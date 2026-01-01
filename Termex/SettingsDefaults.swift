@@ -7,7 +7,6 @@ enum SettingsDefaults {
     static let fontNameKey = "settings.defaultFontName"
     static let keepDisplayOnKey = "settings.keepDisplayOn"
     static let globalKeyIDKey = "settings.globalKeyID"
-    static let saveConnectionHistoryKey = "settings.saveConnectionHistory"
     static let appAppearanceKey = "settings.appAppearance"
 
     static var themeID: UUID {
