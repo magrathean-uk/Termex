@@ -1,0 +1,121 @@
+import Foundation
+import SwiftUI
+import SwiftData
+
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    @AppStorage(SettingsDefaults.themeIDKey) private var selectedThemeID = ThemeCatalog.defaultThemeID.uuidString
+    @AppStorage(SettingsDefaults.keepDisplayOnKey) private var keepDisplayOn = false
+    @AppStorage(SettingsDefaults.appAppearanceKey) private var appAppearance = "system"
+
+    @State private var themes: [ThemeRecord] = []
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                ColorTokens.background.ignoresSafeArea()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: DesignTokens.spacing[4]) {
+                        appearanceSection
+                        KeysView()
+                        ConnectionKeeperView()
+                        aboutSection
+                    }
+                    .padding(.horizontal, DesignTokens.spacing[3])
+                    .padding(.top, DesignTokens.spacing[4])
+                    .padding(.bottom, DesignTokens.spacing[5])
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .task {
+            // No longer fetching themes as we only use default
+        }
+    }
+
+    private var appearanceSection: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spacing[2]) {
+            SectionHeader(title: "Appearance")
+            InsetGroupedSection {
+                VStack(spacing: 0) {
+                    // Dark Mode Switch
+                    HStack(spacing: DesignTokens.spacing[2]) {
+                        Image(systemName: appearanceIcon)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(ColorTokens.accent)
+                            .frame(width: 24, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Theme")
+                                .font(.bodySemibold)
+                                .foregroundStyle(ColorTokens.textPrimary)
+                        }
+
+                        Spacer()
+
+                        Picker("", selection: $appAppearance) {
+                            Text("System").tag("system")
+                            Text("Light").tag("light")
+                            Text("Dark").tag("dark")
+                        }
+                        .pickerStyle(.menu)
+                        .tint(ColorTokens.textSecondary)
+                        .labelsHidden()
+                    }
+                    .padding(.vertical, DesignTokens.spacing[1])
+
+                    SettingsRowDivider()
+
+                    SettingsToggleRow(
+                        icon: "sun.max",
+                        title: "Keep Display On",
+                        subtitle: "Prevent sleep while connected",
+                        isOn: $keepDisplayOn
+                    )
+                    .padding(.vertical, DesignTokens.spacing[1])
+                }
+            }
+        }
+    }
+
+    private var appearanceIcon: String {
+        switch appAppearance {
+        case "light": return "sun.min"
+        case "dark": return "moon"
+        default: return "circle.lefthalf.filled"
+        }
+    }
+
+    private var aboutSection: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spacing[2]) {
+            SectionHeader(title: "About")
+            InsetGroupedSection {
+                SettingsRowLabel(
+                    icon: "info.circle",
+                    title: "Termex",
+                    subtitle: appVersionText,
+                    trailingText: nil,
+                    showsChevron: false
+                )
+                .padding(.vertical, DesignTokens.spacing[1])
+            }
+        }
+    }
+
+    private var appVersionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "Version \(version) (\(build))"
+    }
+}

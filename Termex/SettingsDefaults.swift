@@ -1,0 +1,37 @@
+import Foundation
+
+enum SettingsDefaults {
+    static let themeIDKey = "settings.defaultThemeID"
+    static let fontSizeKey = "settings.defaultFontSize"
+    static let agentForwardingKey = "settings.defaultAgentForwarding"
+    static let fontNameKey = "settings.defaultFontName"
+    static let keepDisplayOnKey = "settings.keepDisplayOn"
+    static let globalKeyIDKey = "settings.globalKeyID"
+    static let saveConnectionHistoryKey = "settings.saveConnectionHistory"
+    static let appAppearanceKey = "settings.appAppearance"
+
+    static var themeID: UUID {
+        if let stored = UserDefaults.standard.string(forKey: themeIDKey),
+           let parsed = UUID(uuidString: stored) {
+            return parsed
+        }
+        return ThemeCatalog.defaultThemeID
+    }
+
+    static var fontSize: Double {
+        let value = UserDefaults.standard.double(forKey: fontSizeKey)
+        return value == 0 ? 12 : value
+    }
+
+    static var agentForwarding: Bool {
+        if UserDefaults.standard.object(forKey: agentForwardingKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: agentForwardingKey)
+    }
+
+    static var fontName: String? {
+        let value = UserDefaults.standard.string(forKey: fontNameKey) ?? ""
+        return value.isEmpty ? nil : value
+    }
+}
