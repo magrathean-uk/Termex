@@ -57,7 +57,7 @@ struct TerminalScreen: View {
                 connectionState: $connectionState,
                 onDetectDistro: handleDistroDetection,
                 onExit: {
-                    sessionID = UUID()
+                    restartSession(shouldResetConnectionState: false)
                 }
             )
             .id(sessionID)
@@ -73,10 +73,7 @@ struct TerminalScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    Task {
-                        sessionID = UUID()
-                        shellError = nil
-                    }
+                    restartSession(shouldResetConnectionState: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -145,9 +142,7 @@ struct TerminalScreen: View {
 
             if canReconnect {
                 Button("Connect") {
-                    sessionID = UUID()
-                    shellError = nil
-                    connectionState = .connecting
+                    restartSession(shouldResetConnectionState: true)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
@@ -375,6 +370,20 @@ struct TerminalScreen: View {
 #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = false
 #endif
+    }
+
+    private func restartSession(shouldResetConnectionState: Bool) {
+        let previousID = sessionID
+        Task {
+            await SessionManager.shared.stop(sessionID: previousID)
+            await MainActor.run {
+                sessionID = UUID()
+                shellError = nil
+                if shouldResetConnectionState {
+                    connectionState = .connecting
+                }
+            }
+        }
     }
 }
 
