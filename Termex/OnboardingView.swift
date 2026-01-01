@@ -46,6 +46,12 @@ struct OnboardingView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(ColorTokens.accent)
+
+                    if case .failed = localNetworkAccess.state {
+                        Text("If permission was denied, enable Local Network for Termex in Settings.")
+                            .font(.caption)
+                            .foregroundStyle(ColorTokens.textSecondary)
+                    }
                 }
 
                 Spacer()
@@ -73,8 +79,8 @@ struct OnboardingView: View {
             return "Requesting…"
         case .requested:
             return "Requested"
-        case .failed:
-            return "Requested"
+        case .failed(let message):
+            return message.isEmpty ? "Failed" : message
         }
     }
 
