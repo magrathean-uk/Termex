@@ -22,6 +22,7 @@ struct SettingsView: View {
                         appearanceSection
                         KeysView()
                         ConnectionKeeperView()
+                        securitySection
                         aboutSection
                     }
                     .padding(.horizontal, DesignTokens.spacing[3])
@@ -117,5 +118,26 @@ struct SettingsView: View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "Version \(version) (\(build))"
+    }
+
+    private var securitySection: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spacing[2]) {
+            SectionHeader(title: "Security")
+            InsetGroupedSection {
+                NavigationLink {
+                    KnownHostsView()
+                } label: {
+                    SettingsRowLabel(
+                        icon: "lock.shield",
+                        title: "Known Hosts",
+                        subtitle: "Review trusted host keys",
+                        trailingText: nil,
+                        showsChevron: true
+                    )
+                    .padding(.vertical, DesignTokens.spacing[1])
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 }
