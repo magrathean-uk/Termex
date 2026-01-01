@@ -252,7 +252,7 @@ struct NewKeySheet: View {
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled(true)
 
-                                    Text("Supported PEM keys: ECDSA P-256/P-384/P-521 and Ed25519 (if supported). Encrypted keys require a passphrase.")
+                                    Text("Supported PEM keys: ECDSA P-256/P-384/P-521. Encrypted keys aren't supported yet.")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }

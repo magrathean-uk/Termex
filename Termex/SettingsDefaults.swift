@@ -4,6 +4,7 @@ enum SettingsDefaults {
     static let themeIDKey = "settings.defaultThemeID"
     static let fontSizeKey = "settings.defaultFontSize"
     static let agentForwardingKey = "settings.defaultAgentForwarding"
+    static let agentForwardingKeyIDsKey = "settings.agentForwardingKeyIDs"
     static let fontNameKey = "settings.defaultFontName"
     static let keepDisplayOnKey = "settings.keepDisplayOn"
     static let globalKeyIDKey = "settings.globalKeyID"
@@ -27,6 +28,20 @@ enum SettingsDefaults {
             return true
         }
         return UserDefaults.standard.bool(forKey: agentForwardingKey)
+    }
+
+    static var agentForwardingKeyIDs: [String] {
+        get {
+            UserDefaults.standard.stringArray(forKey: agentForwardingKeyIDsKey) ?? []
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: agentForwardingKeyIDsKey)
+        }
+    }
+
+    static var globalKeyID: String? {
+        let value = UserDefaults.standard.string(forKey: globalKeyIDKey) ?? ""
+        return value.isEmpty ? nil : value
     }
 
     static var fontName: String? {

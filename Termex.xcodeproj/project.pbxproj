@@ -156,9 +156,9 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		FB1E561656234561B9C88509 /* swift-nio */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/apple/swift-nio"; requirement = {kind = upToNextMajorVersion; minimumVersion = 2.0.0; }; };
-		2BC5B9B1C194434BA41AC007 /* swift-crypto */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/apple/swift-crypto"; requirement = {kind = upToNextMajorVersion; minimumVersion = 2.0.0; }; };
-		FEADB9815BA843349DDF6E9B /* SwiftTerm */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/migueldeicaza/SwiftTerm"; requirement = {kind = upToNextMajorVersion; minimumVersion = 1.2.2; }; };
+		FB1E561656234561B9C88509 /* swift-nio */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/apple/swift-nio"; requirement = {kind = upToNextMajorVersion; minimumVersion = 2.92.0; }; };
+		2BC5B9B1C194434BA41AC007 /* swift-crypto */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/apple/swift-crypto"; requirement = {kind = upToNextMajorVersion; minimumVersion = 3.15.1; }; };
+		FEADB9815BA843349DDF6E9B /* SwiftTerm */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/migueldeicaza/SwiftTerm"; requirement = {kind = revision; revision = 7f7541ae0c0ab9835b964f0d4c913bc3ce68833b; }; };
 /* End XCRemoteSwiftPackageReference section */
 
 

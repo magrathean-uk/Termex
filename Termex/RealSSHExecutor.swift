@@ -222,7 +222,11 @@ actor SSHClient {
                         return childChannel.eventLoop.makeFailedFuture(SSHError.commandFailed("Invalid channel type"))
                     }
                     return childChannel.pipeline.addHandlers([
-                        SSHSessionCommandHandler(command: command, resultPromise: promise),
+                        SSHSessionCommandHandler(
+                            command: command,
+                            resultPromise: promise,
+                            shouldRequestAgentForwarding: connection.agent != nil
+                        ),
                         SSHSessionErrorHandler(resultPromise: promise)
                     ])
                 }
@@ -264,7 +268,7 @@ actor SSHClient {
                         )
                         
                         childChannel.triggerUserOutboundEvent(ptyReq, promise: nil)
-                        if host.agentForwardingEnabled {
+                        if connection.agent != nil {
                             childChannel.triggerUserOutboundEvent(
                                 SSHChannelRequestEvent.AgentForwardingRequest(wantReply: false),
                                 promise: nil
@@ -424,16 +428,42 @@ private func describeConnectionError(_ error: Error) -> String {
 
 private func makeAgent(for host: HostConfig) -> SSHAgent? {
     guard host.agentForwardingEnabled else { return nil }
-    return SSHAgent(keyData: agentKeyData(for: host))
+    let configuredIDs = SettingsDefaults.agentForwardingKeyIDs.filter { !$0.isEmpty }
+    if !configuredIDs.isEmpty {
+        let agent = SSHAgent(keychainIDs: configuredIDs)
+        return agent.identities().isEmpty ? nil : agent
+    }
+
+    let fallbackIDs = agentKeyIDs(for: host)
+    if !fallbackIDs.isEmpty {
+        let agent = SSHAgent(keychainIDs: fallbackIDs)
+        if !agent.identities().isEmpty {
+            return agent
+        }
+    }
+
+    let fallbackKeyData = agentKeyData(for: host)
+    guard !fallbackKeyData.isEmpty else { return nil }
+    let agent = SSHAgent(keyData: fallbackKeyData)
+    return agent.identities().isEmpty ? nil : agent
+}
+
+private func agentKeyIDs(for host: HostConfig) -> [String] {
+    switch host.authMethod {
+    case .agent(let ids):
+        return ids
+    case .keyData(let id, let passphraseID):
+        guard passphraseID == nil else { return [] }
+        return [id]
+    default:
+        return []
+    }
 }
 
 private func agentKeyData(for host: HostConfig) -> [Data] {
     switch host.authMethod {
-    case .agent(let ids):
-        return ids.compactMap { KeychainHelper.read(id: $0) }
-    case .keyData(let id, _):
-        return KeychainHelper.read(id: id).map { [$0] } ?? []
-    case .keyFile(let path, _):
+    case .keyFile(let path, let passphraseID):
+        guard passphraseID == nil else { return [] }
         return (try? Data(contentsOf: URL(fileURLWithPath: path))).map { [$0] } ?? []
     default:
         return []
@@ -491,16 +521,24 @@ private final class SSHSessionCommandHandler: ChannelInboundHandler {
 
     private let command: String
     private let resultPromise: EventLoopPromise<String>
+    private let shouldRequestAgentForwarding: Bool
     private var output = ""
     private var exitStatus: Int?
     private var completed = false
 
-    init(command: String, resultPromise: EventLoopPromise<String>) {
+    init(command: String, resultPromise: EventLoopPromise<String>, shouldRequestAgentForwarding: Bool) {
         self.command = command
         self.resultPromise = resultPromise
+        self.shouldRequestAgentForwarding = shouldRequestAgentForwarding
     }
 
     func channelActive(context: ChannelHandlerContext) {
+        if shouldRequestAgentForwarding {
+            context.triggerUserOutboundEvent(
+                SSHChannelRequestEvent.AgentForwardingRequest(wantReply: false),
+                promise: nil
+            )
+        }
         let exec = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
         context.triggerUserOutboundEvent(exec, promise: nil)
     }

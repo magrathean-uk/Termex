@@ -9,20 +9,14 @@ func parsePrivateKey(from pem: String, passphrase: String?) throws -> NIOSSHPriv
     guard !trimmed.isEmpty else {
         throw SSHKeyParsingError.invalidEncoding
     }
+    _ = passphrase
 
-    if let key = parseECDSAKey(from: trimmed, passphrase: passphrase) {
-        return key
-    }
-
-    if let key = parseEd25519Key(from: trimmed, passphrase: passphrase) {
+    if let key = parseECDSAKey(from: trimmed) {
         return key
     }
 
     if isLikelyEncryptedKey(trimmed) {
-        if passphrase == nil {
-            throw SSHKeyParsingError.passphraseRequired
-        }
-        throw SSHKeyParsingError.invalidPassphrase
+        throw SSHKeyParsingError.encryptedUnsupported
     }
 
     throw SSHKeyParsingError.unsupportedFormat
@@ -30,49 +24,17 @@ func parsePrivateKey(from pem: String, passphrase: String?) throws -> NIOSSHPriv
 
 // MARK: - Private Helpers
 
-private func parseECDSAKey(from pem: String, passphrase: String?) -> NIOSSHPrivateKey? {
-    if let key = parseKey(
-        pemRepresentation: pem,
-        passphrase: passphrase,
-        parse: P256.Signing.PrivateKey.init(pemRepresentation:password:)
-    ) ?? (try? P256.Signing.PrivateKey(pemRepresentation: pem)) {
+private func parseECDSAKey(from pem: String) -> NIOSSHPrivateKey? {
+    if let key = try? P256.Signing.PrivateKey(pemRepresentation: pem) {
         return NIOSSHPrivateKey(p256Key: key)
     }
-    if let key = parseKey(
-        pemRepresentation: pem,
-        passphrase: passphrase,
-        parse: P384.Signing.PrivateKey.init(pemRepresentation:password:)
-    ) ?? (try? P384.Signing.PrivateKey(pemRepresentation: pem)) {
+    if let key = try? P384.Signing.PrivateKey(pemRepresentation: pem) {
         return NIOSSHPrivateKey(p384Key: key)
     }
-    if let key = parseKey(
-        pemRepresentation: pem,
-        passphrase: passphrase,
-        parse: P521.Signing.PrivateKey.init(pemRepresentation:password:)
-    ) ?? (try? P521.Signing.PrivateKey(pemRepresentation: pem)) {
+    if let key = try? P521.Signing.PrivateKey(pemRepresentation: pem) {
         return NIOSSHPrivateKey(p521Key: key)
     }
     return nil
-}
-
-private func parseEd25519Key(from pem: String, passphrase: String?) -> NIOSSHPrivateKey? {
-    if let key = parseKey(
-        pemRepresentation: pem,
-        passphrase: passphrase,
-        parse: Curve25519.Signing.PrivateKey.init(pemRepresentation:password:)
-    ) ?? (try? Curve25519.Signing.PrivateKey(pemRepresentation: pem)) {
-        return NIOSSHPrivateKey(ed25519Key: key)
-    }
-    return nil
-}
-
-private func parseKey<KeyType>(
-    pemRepresentation: String,
-    passphrase: String?,
-    parse: (String, String) throws -> KeyType
-) -> KeyType? {
-    guard let passphrase else { return nil }
-    return try? parse(pemRepresentation, passphrase)
 }
 
 private func isLikelyEncryptedKey(_ pem: String) -> Bool {
@@ -81,20 +43,17 @@ private func isLikelyEncryptedKey(_ pem: String) -> Bool {
 
 private enum SSHKeyParsingError: LocalizedError {
     case invalidEncoding
-    case passphraseRequired
-    case invalidPassphrase
+    case encryptedUnsupported
     case unsupportedFormat
 
     var errorDescription: String? {
         switch self {
         case .invalidEncoding:
             return "Key data must be valid UTF-8."
-        case .passphraseRequired:
-            return "This key appears to be encrypted. Please provide the passphrase."
-        case .invalidPassphrase:
-            return "Unable to decrypt the key with the provided passphrase."
+        case .encryptedUnsupported:
+            return "Encrypted private keys aren't supported in this build."
         case .unsupportedFormat:
-            return "Unsupported private key format. Supported PEM keys include ECDSA (P-256/P-384/P-521) and Ed25519 (when available). Encrypted keys require a passphrase."
+            return "Unsupported private key format. Supported PEM keys include ECDSA (P-256/P-384/P-521)."
         }
     }
 }

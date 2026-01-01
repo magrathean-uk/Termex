@@ -166,7 +166,31 @@ struct SettingsView: View {
                     .padding(.vertical, DesignTokens.spacing[1])
                 }
                 .buttonStyle(.plain)
+
+                SettingsRowDivider()
+
+                NavigationLink {
+                    AgentForwardingSettingsView()
+                } label: {
+                    SettingsRowLabel(
+                        icon: "key.horizontal",
+                        title: "Agent Forwarding",
+                        subtitle: agentForwardingSubtitle,
+                        trailingText: nil,
+                        showsChevron: true
+                    )
+                    .padding(.vertical, DesignTokens.spacing[1])
+                }
+                .buttonStyle(.plain)
             }
         }
+    }
+
+    private var agentForwardingSubtitle: String {
+        let count = SettingsDefaults.agentForwardingKeyIDs.count
+        if count == 0 {
+            return "Uses session key or select keys"
+        }
+        return count == 1 ? "1 key selected" : "\(count) keys selected"
     }
 }

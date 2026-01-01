@@ -23,6 +23,7 @@ struct TerminalScreen: View {
     @State private var sessionID = UUID()
     @State private var shellError: String?
     @State private var connectionState: ConnectionState = .connecting
+    @ObservedObject private var knownHostsCoordinator = KnownHostsPromptCoordinator.shared
 
     // Terminal look
     @State private var theme: ThemeRecord?
@@ -68,6 +69,7 @@ struct TerminalScreen: View {
                 isInputFocused = false
             }
         }
+        .background(KnownHostsPromptPresenter(coordinator: knownHostsCoordinator))
         .background(backgroundColor.ignoresSafeArea())
         .navigationTitle(server.name.isEmpty ? server.hostname : server.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -439,12 +441,23 @@ struct SwiftTermContainer: UIViewRepresentable {
         context.coordinator.sessionID = sessionID
         context.coordinator.hostConfig = hostConfig
         context.coordinator.parent = self
+        
         if #available(iOS 11.0, *) {
             uiView.contentInsetAdjustmentBehavior = .never
         }
         uiView.contentInset = .zero
         uiView.scrollIndicatorInsets = .zero
-        applyAppearance(to: uiView)
+        
+        let shouldUpdateAppearance = context.coordinator.lastThemeID != theme?.id ||
+                                     context.coordinator.lastFontSize != fontSize ||
+                                     context.coordinator.lastFontName != fontName
+                                     
+        if shouldUpdateAppearance {
+            applyAppearance(to: uiView)
+            context.coordinator.lastThemeID = theme?.id
+            context.coordinator.lastFontSize = fontSize
+            context.coordinator.lastFontName = fontName
+        }
     }
 
     private func applyAppearance(to terminalView: SwiftTerm.TerminalView) {
@@ -517,6 +530,12 @@ struct SwiftTermContainer: UIViewRepresentable {
         var session: TerminalShellSession?
         var outputTask: Task<Void, Never>?
         var parent: SwiftTermContainer
+        
+        // Optimization state
+        var lastThemeID: UUID?
+        var lastFontSize: Double?
+        var lastFontName: String?
+
         private var pendingResize: (cols: Int, rows: Int)?
         private var didDetectDistro = false
 
@@ -555,7 +574,6 @@ struct SwiftTermContainer: UIViewRepresentable {
                     await MainActor.run { [weak self] in
                         self?.applyPendingResize()
                     }
-                    await detectDistroIfNeeded()
                     outputTask = Task {
                         for await bytes in s.output {
                             await MainActor.run { [weak self] in
@@ -569,6 +587,9 @@ struct SwiftTermContainer: UIViewRepresentable {
                     }
                     await MainActor.run {
                         self.parent.connectionState = .connected
+                    }
+                    Task {
+                        await self.detectDistroIfNeeded()
                     }
                 } catch {
                     await MainActor.run { [weak self] in

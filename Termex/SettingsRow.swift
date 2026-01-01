@@ -73,10 +73,4 @@ struct SettingsToggleRow: View {
     }
 }
 
-struct SettingsRowDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(ColorTokens.separator)
-            .frame(height: 1)
-    }
-}
+

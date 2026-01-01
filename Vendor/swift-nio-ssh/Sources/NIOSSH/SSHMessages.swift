@@ -903,7 +903,6 @@ extension ByteBuffer {
                         originatorAddress: originator
                     )
                 )
-
             case "auth-agent@openssh.com":
                 type = .authAgent
 
@@ -1461,7 +1460,6 @@ extension ByteBuffer {
 
         case .directTCPIP:
             writtenBytes += self.writeSSHString("direct-tcpip".utf8)
-
         case .authAgent:
             writtenBytes += self.writeSSHString("auth-agent@openssh.com".utf8)
         }
@@ -1487,7 +1485,6 @@ extension ByteBuffer {
             writtenBytes += self.writeInteger(UInt32(data.portToConnectTo))
             writtenBytes += self.writeSSHString((data.originatorAddress.ipAddress ?? "<nio-error>").utf8)
             writtenBytes += self.writeInteger(UInt32(data.originatorAddress.port ?? -1))
-
         case .authAgent:
             break
         }

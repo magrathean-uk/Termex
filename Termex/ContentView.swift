@@ -103,81 +103,106 @@ struct ContentView: View {
     }
 
     private var headerCluster: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spacing[1]) {
+        VStack(alignment: .leading, spacing: AppSpacing.xs) {
             Text("Termex")
-                .font(.title)
+                .font(.appTitle)
                 .foregroundStyle(ColorTokens.textPrimary)
             Text("SSH terminal for your servers.")
-                .font(.body)
+                .font(.appBody)
                 .foregroundStyle(ColorTokens.textSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var serverSection: some View {
-        LazyVStack(spacing: DesignTokens.spacing[2]) {
+        VStack(alignment: .leading, spacing: DesignTokens.spacing[2]) {
+            SectionHeader(title: "Servers")
+
             if servers.isEmpty {
                 SurfaceCard {
                     EmptyStateView()
                 }
             } else {
-                ForEach(servers) { server in
-                    SurfaceCard {
-                        ServerRowCard(
-                            leading: {
-                                Image(systemName: "terminal")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(ColorTokens.textSecondary)
-                            },
-                            content: {
-                                VStack(alignment: .leading, spacing: DesignTokens.spacing[0]) {
-                                    Text(server.name.isEmpty ? server.hostname : server.name)
-                                        .font(.bodySemibold)
-                                        .foregroundStyle(ColorTokens.textPrimary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
+                InsetGroupedSection {
+                    VStack(spacing: 0) {
+                        ForEach(Array(servers.enumerated()), id: \.element.id) { index, server in
+                            SwipeActionRow(
+                                leadingActions: [
+                                    SwipeActionRow.Action(
+                                        title: "Delete",
+                                        systemImage: "trash",
+                                        tint: .red
+                                    ) {
+                                        modelContext.delete(server)
+                                        try? modelContext.save()
+                                    }
+                                ],
+                                trailingActions: [
+                                    SwipeActionRow.Action(
+                                        title: "Settings",
+                                        systemImage: "slider.horizontal.3",
+                                        tint: ColorTokens.accent
+                                    ) {
+                                        showingEditor = true
+                                        editingServer = server
+                                    },
+                                    SwipeActionRow.Action(
+                                        title: "Delete",
+                                        systemImage: "trash",
+                                        tint: .red
+                                    ) {
+                                        modelContext.delete(server)
+                                        try? modelContext.save()
+                                    }
+                                ],
+                                contentBackground: Color.clear,
+                                cornerRadius: 0
+                            ) {
+                                Button {
+                                    navigationPath.append(server.id)
+                                } label: {
+                                    HStack(spacing: DesignTokens.spacing[2]) {
+                                        Image(systemName: "terminal")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundStyle(ColorTokens.accent)
+                                            .frame(width: 24, alignment: .leading)
 
-                                    Text("\(server.username)@\(server.hostname):\(server.port)")
-                                        .font(.caption)
-                                        .foregroundStyle(ColorTokens.textSecondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(server.name.isEmpty ? server.hostname : server.name)
+                                                .font(.bodySemibold)
+                                                .foregroundStyle(ColorTokens.textPrimary)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+
+                                            Text("\(server.username)@\(server.hostname):\(server.port)")
+                                                .font(.caption)
+                                                .foregroundStyle(ColorTokens.textSecondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+
+                                        Spacer()
+
+                                        if server.agentForwardingEnabled {
+                                            Image(systemName: "key.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(ColorTokens.textSecondary)
+                                        }
+
+                                        Image(systemName: "chevron.right")
+                                            .font(.captionSemibold)
+                                            .foregroundStyle(ColorTokens.textSecondary)
+                                    }
+                                    .contentShape(Rectangle())
+                                    .padding(.vertical, AppSpacing.m)
+                                    .padding(.horizontal, AppSpacing.m)
                                 }
-                            },
-                            trailing: {
-                                if server.agentForwardingEnabled {
-                                    Image(systemName: "key.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(ColorTokens.textSecondary)
-                                }
-                            },
-                            action: {
-                                navigationPath.append(server.id)
+                                .buttonStyle(.plain)
                             }
-                        )
-                    }
-                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            modelContext.delete(server)
-                            try? modelContext.save()
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button {
-                            showingEditor = true
-                            editingServer = server
-                        } label: {
-                            Label("Settings", systemImage: "slider.horizontal.3")
-                        }
-                        .tint(ColorTokens.accent)
 
-                        Button(role: .destructive) {
-                            modelContext.delete(server)
-                            try? modelContext.save()
-                        } label: {
-                            Label("Delete", systemImage: "trash")
+                            if index < servers.count - 1 {
+                                SettingsRowDivider()
+                            }
                         }
                     }
                 }
@@ -395,6 +420,21 @@ struct ServerEditorSheet: View {
 
                 Section(header: Text("Advanced")) {
                     Toggle("Agent Forwarding", isOn: $agentForwardingEnabled)
+                    NavigationLink {
+                        AgentForwardingSettingsView()
+                    } label: {
+                        HStack {
+                            Text("Forwarded Keys")
+                            Spacer()
+                            Text(agentForwardingSelectionTitle)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!agentForwardingEnabled)
+                    Text("Choose which local keys are exposed to this server.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle(server == nil ? "Add Server" : "Edit Server")
@@ -497,9 +537,17 @@ struct ServerEditorSheet: View {
 
     private var keyHelperText: String {
         if hasExistingKey {
-            return "Leave blank to keep the existing key. Encrypted keys require a passphrase."
+            return "Leave blank to keep the existing key. Encrypted keys aren't supported yet."
         }
-        return "Paste a PEM key (ECDSA P-256/P-384/P-521 or Ed25519 if supported). Encrypted keys require a passphrase."
+        return "Paste a PEM key (ECDSA P-256/P-384/P-521). Encrypted keys aren't supported yet."
+    }
+
+    private var agentForwardingSelectionTitle: String {
+        let count = SettingsDefaults.agentForwardingKeyIDs.count
+        if count == 0 {
+            return "Uses session key"
+        }
+        return count == 1 ? "1 key" : "\(count) keys"
     }
 
     private func resolveAuthMethod() -> AuthMethod? {

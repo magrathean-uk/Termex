@@ -1,61 +1,110 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Design Tokens
-
-struct DesignTokens {
-    // Spacing: 4pt grid system
+// MARK: - App Spacing
+struct AppSpacing {
+    static let xs: CGFloat = 6
+    static let s: CGFloat = 10
+    static let m: CGFloat = 14
+    static let l: CGFloat = 18
+    static let xl: CGFloat = 24
+    
+    // Legacy support
     static let spacing: [CGFloat] = [4, 8, 12, 16, 20, 24, 32]
-
-    // Corner radius: consistent across components
-    static let cornerRadius: [CGFloat] = [12, 16, 20, 24]
-
-    // Materials and effects
-    static let cardMaterial = Material.ultraThinMaterial
-    static let cardStrokeOpacity: CGFloat = 0.1
 }
 
-// MARK: - Color Tokens
+// MARK: - App Radius
+struct AppCornerRadius {
+    static let card: CGFloat = 16
+    static let control: CGFloat = 12
+    static let button: CGFloat = 14
+    static let pill: CGFloat = 999
+    
+    // Legacy
+    static let cornerRadius: [CGFloat] = [12, 16, 20, 24]
+}
 
+// MARK: - App Colors
 struct ColorTokens {
-    // Base colors
-    static var background: Color { Color(hex: "0B0F1A") }
-    static var surface: Color { Color.white.opacity(0.06) }
-    static var surface2: Color { Color.white.opacity(0.04) }
-    static var separator: Color { Color.white.opacity(0.1) }
+    // Base colors (Glassmorphism dark theme)
+    static var background: Color { Color(hex: "05050A") } // Very dark, almost black
+    static var glassBackground: Color { Color.black.opacity(0.4) }
+    
+    static var surface: Color { Color.white.opacity(0.08) }
+    static var surface2: Color { Color.white.opacity(0.05) }
+    static var separator: Color { Color.white.opacity(0.15) }
 
-    // Text colors
+    // Brand / Functional
+    static var accent: Color { Color(hex: "3498DB") } // Driving Blue style
+    static var success: Color { Color(hex: "2ECC71") } // Charging Green
+    static var warning: Color { Color(hex: "F1C40F") }
+    static var error: Color { Color(hex: "E74C3C") }
+
+    // Text
     static var textPrimary: Color { Color.white }
-    static var textSecondary: Color { Color.white.opacity(0.7) }
-    static var accent: Color { Color(hex: "4CD7C9") }
+    static var textSecondary: Color { Color.white.opacity(0.65) }
+    static var textTertiary: Color { Color.white.opacity(0.4) }
 
-    // Terminal colors
-    static var terminalBackground: Color { Color(UIColor.systemBackground) }
-    static var terminalForeground: Color { Color(UIColor.label) }
+    // Terminal Specific
+    static var terminalBackground: Color { Color(hex: "000000") }
+    static var terminalForeground: Color { Color(hex: "E0E0E0") }
+    
+    static var terminalBackgroundUI: UIColor { .black }
+    static var terminalForegroundUI: UIColor { UIColor(white: 0.9, alpha: 1) }
+}
 
-    static var terminalBackgroundUI: UIColor { .systemBackground }
-    static var terminalForegroundUI: UIColor { .label }
+struct DesignTokens {
+    static let spacing = AppSpacing.spacing
+    static let cornerRadius = AppCornerRadius.cornerRadius
+    static let cardMaterial = Material.ultraThinMaterial
+    static let cardStrokeOpacity: CGFloat = 0.2
 }
 
 // MARK: - Typography
-
 extension Font {
-    // Title hierarchy
-    static let title = Font.system(size: 28, weight: .bold)
-    static let heading = Font.system(size: 20, weight: .semibold)
-
-    // Body text
-    static let body = Font.system(size: 16, weight: .regular)
-    static let bodySemibold = Font.system(size: 16, weight: .semibold)
-
-    // Supporting text
-    static let caption = Font.system(size: 14, weight: .regular)
-    static let captionSemibold = Font.system(size: 14, weight: .semibold)
+    static let appTitle = Font.system(size: 28, weight: .bold, design: .rounded)
+    static let appHeading = Font.system(size: 20, weight: .semibold, design: .rounded)
+    static let appBody = Font.system(size: 16, weight: .regular, design: .default)
+    static let appBodyBold = Font.system(size: 16, weight: .semibold, design: .rounded)
+    static let appCaption = Font.system(size: 14, weight: .regular, design: .default)
+    static let appCaptionBold = Font.system(size: 14, weight: .semibold, design: .rounded)
+    
+    // Legacy Mapping
+    static let title = appTitle
+    static let heading = appHeading
+    static let body = appBody
+    static let bodySemibold = appBodyBold
+    static let caption = appCaption
+    static let captionSemibold = appCaptionBold
     static let footnote = Font.system(size: 12, weight: .regular)
     static let footnoteSemibold = Font.system(size: 12, weight: .semibold)
 }
 
-// MARK: - Reusable Components
+// MARK: - Glass Components
+
+struct GlassCard<Content: View>: View {
+    let content: Content
+    let cornerRadius: CGFloat
+    
+    init(cornerRadius: CGFloat = AppCornerRadius.card, @ViewBuilder content: () -> Content) {
+        self.cornerRadius = cornerRadius
+        self.content = content()
+    }
+    
+    var body: some View {
+        content
+            .background(.ultraThinMaterial)
+            .background(Color.black.opacity(0.2)) // Tint
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.2), radius: 10, x: 0, y: 5)
+    }
+}
+
+// MARK: - Legacy / Adapters
 
 struct SurfaceCard<Content: View>: View {
     let content: Content
@@ -65,47 +114,10 @@ struct SurfaceCard<Content: View>: View {
     }
 
     var body: some View {
-        content
-            .padding(DesignTokens.spacing[2])
-            .background(ColorTokens.surface)
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cornerRadius[0]))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.cornerRadius[0])
-                    .stroke(ColorTokens.separator, lineWidth: 1)
-            )
-    }
-}
-
-struct ServerRowCard<Content: View>: View {
-    let leading: AnyView?
-    let content: Content
-    let trailing: AnyView?
-    let action: (() -> Void)?
-
-    init(
-        @ViewBuilder leading: () -> some View = { EmptyView() },
-        @ViewBuilder content: () -> Content,
-        @ViewBuilder trailing: () -> some View = { EmptyView() },
-        action: (() -> Void)? = nil
-    ) {
-        self.leading = AnyView(leading())
-        self.content = content()
-        self.trailing = AnyView(trailing())
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action ?? {}) {
-            HStack(spacing: DesignTokens.spacing[2]) {
-                leading
-                content
-                Spacer()
-                trailing
-            }
-            .padding(.vertical, DesignTokens.spacing[1])
-            .contentShape(Rectangle())
+        GlassCard(cornerRadius: AppCornerRadius.card) {
+            content
+                .padding(AppSpacing.m)
         }
-        .buttonStyle(PressableButtonStyle())
     }
 }
 
@@ -120,49 +132,21 @@ struct PrimaryActionCard<Content: View>: View {
 
     var body: some View {
         Button(action: action) {
-            SurfaceCard {
+            GlassCard(cornerRadius: AppCornerRadius.card) {
                 content
+                    .padding(AppSpacing.m)
             }
         }
         .buttonStyle(PressableButtonStyle())
     }
 }
 
-struct PressableButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
-struct SectionHeader: View {
-    let title: String
-
+struct SettingsRowDivider: View {
     var body: some View {
-        Text(title)
-            .font(.captionSemibold)
-            .foregroundStyle(ColorTokens.textSecondary)
-            .textCase(.uppercase)
-            .padding(.bottom, DesignTokens.spacing[0])
-    }
-}
-
-struct TopTitleHeader: View {
-    let title: String
-    let subtitle: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spacing[0]) {
-            Text(title)
-                .font(.title)
-                .foregroundStyle(ColorTokens.textPrimary)
-            if let subtitle = subtitle {
-                Text(subtitle)
-                    .font(.body)
-                    .foregroundStyle(ColorTokens.textSecondary)
-            }
-        }
+        Rectangle()
+            .frame(height: 1)
+            .foregroundStyle(ColorTokens.separator)
+            .padding(.horizontal, AppSpacing.m)
     }
 }
 
@@ -174,50 +158,50 @@ struct InsetGroupedSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: DesignTokens.spacing[1]) {
-            content
+        GlassCard(cornerRadius: AppCornerRadius.card) {
+            VStack(spacing: 0) {
+                content
+            }
         }
-        .padding(DesignTokens.spacing[2])
-        .background(ColorTokens.surface)
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cornerRadius[0]))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.cornerRadius[0])
-                .stroke(ColorTokens.separator, lineWidth: 1)
-        )
     }
 }
 
-struct PillSegmentedControl: View {
-    let options: [String]
-    @Binding var selection: Int
+struct SectionHeader: View {
+    let title: String
 
     var body: some View {
-        HStack(spacing: DesignTokens.spacing[1]) {
-            ForEach(options.indices, id: \.self) { index in
-                Button(action: { selection = index }) {
-                    Text(options[index])
-                        .font(.captionSemibold)
-                         .foregroundStyle(.white)
-                         .padding(.horizontal, DesignTokens.spacing[2])
-                         .padding(.vertical, DesignTokens.spacing[0])
-                         .background(
-                             Capsule()
-                                 .fill(ColorTokens.surface)
-                         )
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
+        Text(title)
+            .font(.appCaptionBold)
+            .foregroundStyle(ColorTokens.textSecondary)
+            .textCase(.uppercase)
+            .padding(.leading, AppSpacing.xs)
+            .padding(.bottom, AppSpacing.xs)
     }
 }
 
-struct CompactToolbarStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    content
-                }
+struct TopTitleHeader: View {
+    let title: String
+    let subtitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.s) {
+            Text(title)
+                .font(.appTitle)
+                .foregroundStyle(ColorTokens.textPrimary)
+            if let subtitle = subtitle {
+                Text(subtitle)
+                    .font(.appBody)
+                    .foregroundStyle(ColorTokens.textSecondary)
             }
+        }
+    }
+}
+
+struct PressableButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
