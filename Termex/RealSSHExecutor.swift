@@ -2,7 +2,6 @@ import Foundation
 import NIOCore
 import NIOPosix
 @preconcurrency import NIOSSH
-import Crypto
 
 actor SSHClient {
     static let shared = SSHClient()
@@ -354,29 +353,35 @@ actor SSHClient {
                     offer: .password(.init(password: pwd))
                 )
             )
-        case .keyFile(let path, _):
+        case .keyFile(let path, let passphraseID):
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
-            return try delegateForKeyData(data, username: host.username)
-        case .keyData(let id, _):
+            let passphrase = try readPassphrase(id: passphraseID)
+            return try delegateForKeyData(data, username: host.username, passphrase: passphrase)
+        case .keyData(let id, let passphraseID):
             guard let keyData = KeychainHelper.read(id: id) else {
                  throw SSHError.connectionFailed("SSH Key not found in Keychain")
             }
-            return try delegateForKeyData(keyData, username: host.username)
+            let passphrase = try readPassphrase(id: passphraseID)
+            return try delegateForKeyData(keyData, username: host.username, passphrase: passphrase)
         case .agent(let ids):
             guard let first = ids.first, let keyData = KeychainHelper.read(id: first) else {
                 throw SSHError.connectionFailed("Agent key not found in Keychain")
             }
-            return try delegateForKeyData(keyData, username: host.username)
+            return try delegateForKeyData(keyData, username: host.username, passphrase: nil)
         case .none:
             throw SSHError.connectionFailed("No authentication configured")
         }
     }
     
-    private static func delegateForKeyData(_ data: Data, username: String) throws -> NIOSSHClientUserAuthenticationDelegate {
+    private static func delegateForKeyData(
+        _ data: Data,
+        username: String,
+        passphrase: String?
+    ) throws -> NIOSSHClientUserAuthenticationDelegate {
         guard let pem = String(data: data, encoding: .utf8) else {
             throw SSHError.connectionFailed("SSH key must be UTF-8 PEM data.")
         }
-        let privateKey = try parsePrivateKey(from: pem)
+        let privateKey = try parsePrivateKey(from: pem, passphrase: passphrase)
         let privateOffer = NIOSSHUserAuthenticationOffer.Offer.PrivateKey(privateKey: privateKey)
         let offer = NIOSSHUserAuthenticationOffer(
             username: username,
@@ -385,23 +390,18 @@ actor SSHClient {
         )
         return SSHAuthDelegate(offer: offer)
     }
+
+    private static func readPassphrase(id: String?) throws -> String? {
+        guard let id else { return nil }
+        guard let data = KeychainHelper.read(id: id),
+              let passphrase = String(data: data, encoding: .utf8) else {
+            throw SSHError.connectionFailed("Passphrase not found in Keychain")
+        }
+        return passphrase
+    }
 }
 
 // MARK: - Private Helpers
-
-private func parsePrivateKey(from pem: String) throws -> NIOSSHPrivateKey {
-    // Try ECDSA keys (Ed25519 PEM parsing not yet implemented)
-    if let key = try? P256.Signing.PrivateKey(pemRepresentation: pem) {
-        return NIOSSHPrivateKey(p256Key: key)
-    }
-    if let key = try? P384.Signing.PrivateKey(pemRepresentation: pem) {
-        return NIOSSHPrivateKey(p384Key: key)
-    }
-    if let key = try? P521.Signing.PrivateKey(pemRepresentation: pem) {
-        return NIOSSHPrivateKey(p521Key: key)
-    }
-    throw SSHError.connectionFailed("Unsupported private key format. Use an unencrypted ECDSA (P-256/P-384/P-521) key in PEM format.")
-}
 
 private func describeConnectionError(_ error: Error) -> String {
     if let sshError = error as? SSHError {

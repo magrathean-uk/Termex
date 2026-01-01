@@ -276,6 +276,7 @@ struct ServerEditorSheet: View {
     @State private var authMethodKind: AuthMethodKind
     @State private var passwordInput: String = ""
     @State private var keyDataInput: String = ""
+    @State private var keyPassphraseInput: String = ""
     @State private var authError: String?
     @State private var connectionTestError: String?
     @State private var showingKeyImporter = false
@@ -350,6 +351,10 @@ struct ServerEditorSheet: View {
                         }
                         .buttonStyle(.bordered)
 
+                        SecureField("Key passphrase (if encrypted)", text: $keyPassphraseInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+
                         Text(keyHelperText)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -405,6 +410,12 @@ struct ServerEditorSheet: View {
                 connectionTestError = nil
             }
             .onChange(of: keyDataInput) { _, _ in
+                if authError != nil {
+                    authError = nil
+                }
+                connectionTestError = nil
+            }
+            .onChange(of: keyPassphraseInput) { _, _ in
                 if authError != nil {
                     authError = nil
                 }
@@ -486,9 +497,9 @@ struct ServerEditorSheet: View {
 
     private var keyHelperText: String {
         if hasExistingKey {
-            return "Leave blank to keep the existing key."
+            return "Leave blank to keep the existing key. Encrypted keys require a passphrase."
         }
-        return "Paste a PEM key (unencrypted ECDSA P-256/P-384/P-521)."
+        return "Paste a PEM key (ECDSA P-256/P-384/P-521 or Ed25519 if supported). Encrypted keys require a passphrase."
     }
 
     private func resolveAuthMethod() -> AuthMethod? {
@@ -515,9 +526,27 @@ struct ServerEditorSheet: View {
             }
         case .keyData:
             let trimmed = keyDataInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedPassphrase = keyPassphraseInput.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 switch existingAuthMethod {
-                case .keyData, .keyFile, .agent:
+                case .keyData(let id, _):
+                    if trimmedPassphrase.isEmpty {
+                        return existingAuthMethod
+                    }
+                    guard let existingKeyData = KeychainHelper.read(id: id),
+                          let existingPem = String(data: existingKeyData, encoding: .utf8) else {
+                        authError = "Existing key data is missing."
+                        return nil
+                    }
+                    do {
+                        _ = try parsePrivateKey(from: existingPem, passphrase: trimmedPassphrase)
+                        let passphraseID = try storeSecret(trimmedPassphrase)
+                        return .keyData(keychainID: id, passphraseKeychainID: passphraseID)
+                    } catch {
+                        authError = error.localizedDescription
+                        return nil
+                    }
+                case .keyFile, .agent:
                     return existingAuthMethod
                 default:
                     authError = "Key data is required."
@@ -525,8 +554,11 @@ struct ServerEditorSheet: View {
                 }
             }
             do {
+                let passphrase = trimmedPassphrase.isEmpty ? nil : trimmedPassphrase
+                _ = try parsePrivateKey(from: trimmed, passphrase: passphrase)
                 let id = try storeSecret(trimmed)
-                return .keyData(keychainID: id, passphraseKeychainID: nil)
+                let passphraseID = try passphrase.map(storeSecret)
+                return .keyData(keychainID: id, passphraseKeychainID: passphraseID)
             } catch {
                 authError = error.localizedDescription
                 return nil

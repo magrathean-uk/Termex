@@ -214,6 +214,7 @@ struct NewKeySheet: View {
 
     @State private var keyName = ""
     @State private var keyData = ""
+    @State private var passphrase = ""
     @State private var errorMessage: String?
 
     var body: some View {
@@ -238,13 +239,23 @@ struct NewKeySheet: View {
                         VStack(alignment: .leading, spacing: DesignTokens.spacing[2]) {
                             SectionHeader(title: "Private Key")
                             InsetGroupedSection {
-                                TextEditor(text: $keyData)
-                                    .font(.system(.footnote, design: .monospaced))
-                                    .frame(minHeight: 160)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled(true)
-                                    .background(Color.clear)
-                                    .hideScrollContentBackground()
+                                VStack(alignment: .leading, spacing: DesignTokens.spacing[2]) {
+                                    TextEditor(text: $keyData)
+                                        .font(.system(.footnote, design: .monospaced))
+                                        .frame(minHeight: 160)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled(true)
+                                        .background(Color.clear)
+                                        .hideScrollContentBackground()
+
+                                    SecureField("Passphrase (if encrypted)", text: $passphrase)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled(true)
+
+                                    Text("Supported PEM keys: ECDSA P-256/P-384/P-521 and Ed25519 (if supported). Encrypted keys require a passphrase.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
 
@@ -261,6 +272,12 @@ struct NewKeySheet: View {
             }
             .navigationTitle("New Key")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: keyData) { _, _ in
+                errorMessage = nil
+            }
+            .onChange(of: passphrase) { _, _ in
+                errorMessage = nil
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
@@ -283,21 +300,45 @@ struct NewKeySheet: View {
             errorMessage = "Key data is required."
             return
         }
+        let trimmedPassphrase = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let passphraseValue = trimmedPassphrase.isEmpty ? nil : trimmedPassphrase
         guard let data = trimmed.data(using: .utf8) else {
             errorMessage = "Invalid key data encoding."
             return
         }
 
         do {
+            _ = try parsePrivateKey(from: trimmed, passphrase: passphraseValue)
             let id = UUID().uuidString
             try KeychainHelper.save(id: id, data: data)
+            let passphraseID = try passphraseValue.map { try storeSecret($0) }
             let name = keyName.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayName = name.isEmpty ? "Imported Key" : name
-            let newKey = StoredKey(id: id, name: displayName, createdAt: Date())
+            let newKey = StoredKey(id: id, name: displayName, createdAt: Date(), passphraseKeychainID: passphraseID)
             onSave(newKey)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func storeSecret(_ text: String) throws -> String {
+        guard let data = text.data(using: .utf8) else {
+            throw KeyInputError.invalidEncoding
+        }
+        let id = UUID().uuidString
+        try KeychainHelper.save(id: id, data: data)
+        return id
+    }
+
+    private enum KeyInputError: LocalizedError {
+        case invalidEncoding
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidEncoding:
+                return "Invalid text encoding."
+            }
         }
     }
 }

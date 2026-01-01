@@ -4,6 +4,7 @@ struct StoredKey: Identifiable, Codable, Equatable {
     let id: String
     var name: String
     var createdAt: Date
+    var passphraseKeychainID: String? = nil
 }
 
 enum KeyStore {
