@@ -9,7 +9,7 @@ final class ModelContainerProvider: ObservableObject {
     @Published private(set) var container: ModelContainer?
     @Published private(set) var errorMessage: String = ""
 
-    private let schema = Schema([ServerRecord.self, ClipRecord.self, ThemeRecord.self])
+    private let schema = Schema([ServerRecord.self, ClipRecord.self, ThemeRecord.self, KnownHostRecord.self])
     private let storeURL: URL?
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "ModelContainer")
 
@@ -43,6 +43,7 @@ final class ModelContainerProvider: ObservableObject {
             let container = try ModelContainer(for: schema, configurations: [configuration])
             self.container = container
             ThemeCatalog.seedIfNeeded(modelContext: container.mainContext)
+            Task { await KnownHostsStore.shared.configure(container: container) }
             return
         } catch {
             logger.error("Failed to load model container: \(error.localizedDescription, privacy: .public)")
@@ -56,6 +57,7 @@ final class ModelContainerProvider: ObservableObject {
                 let container = try ModelContainer(for: schema, configurations: [configuration])
                 self.container = container
                 ThemeCatalog.seedIfNeeded(modelContext: container.mainContext)
+                Task { await KnownHostsStore.shared.configure(container: container) }
                 errorMessage = ""
                 return
             } catch {

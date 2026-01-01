@@ -156,8 +156,8 @@ actor SSHClient {
                     }
                     
                     let serverAuth = HostKeyVerificationDelegate(
-                        hostIdentifier: "\(server.hostname):\(server.port)",
-                        trustNewHosts: true
+                        hostname: server.hostname,
+                        port: server.port
                     )
                     
                     let handler = NIOSSHHandler(
@@ -443,19 +443,31 @@ private func agentKeyData(for host: HostConfig) -> [Data] {
 // MARK: - Delegates & Handlers (Private to File)
 
 private final class HostKeyVerificationDelegate: NIOSSHClientServerAuthenticationDelegate {
-    private let hostIdentifier: String
-    private let trustNewHosts: Bool
+    private let hostname: String
+    private let port: Int
 
-    init(hostIdentifier: String, trustNewHosts: Bool) {
-        self.hostIdentifier = hostIdentifier
-        self.trustNewHosts = trustNewHosts
+    init(hostname: String, port: Int) {
+        self.hostname = hostname
+        self.port = port
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
-        // Simplified for now - trusting new hosts by default for development speed
-        // In a real refactor we should properly check KnownHostsStore
-        validationCompletePromise.futureResult.eventLoop.execute {
-            validationCompletePromise.succeed(())
+        let eventLoop = validationCompletePromise.futureResult.eventLoop
+        Task {
+            do {
+                try await KnownHostsStore.shared.validate(
+                    hostname: hostname,
+                    port: port,
+                    publicKey: hostKey
+                )
+                eventLoop.execute {
+                    validationCompletePromise.succeed(())
+                }
+            } catch {
+                eventLoop.execute {
+                    validationCompletePromise.fail(error)
+                }
+            }
         }
     }
 }

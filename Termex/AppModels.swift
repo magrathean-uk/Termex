@@ -162,3 +162,29 @@ final class ThemeRecord {
         self.ansiPaletteData = (try? JSONEncoder().encode(ansiPaletteHex)) ?? Data()
     }
 }
+
+@Model
+final class KnownHostRecord {
+    @Attribute(.unique) var id: UUID
+    var hostname: String
+    var port: Int
+    var keyFingerprint: String
+    var keyType: String
+    var createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        hostname: String,
+        port: Int,
+        keyFingerprint: String,
+        keyType: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.hostname = hostname
+        self.port = port
+        self.keyFingerprint = keyFingerprint
+        self.keyType = keyType
+        self.createdAt = createdAt
+    }
+}
