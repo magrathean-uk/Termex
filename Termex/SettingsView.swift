@@ -40,7 +40,11 @@ struct SettingsView: View {
             }
         }
         .task {
-            // No longer fetching themes as we only use default
+            themes = (try? modelContext.fetch(FetchDescriptor<ThemeRecord>())) ?? ThemeCatalog.presets
+            if !themes.contains(where: { $0.id.uuidString == selectedThemeID }),
+               let fallback = themes.first {
+                selectedThemeID = fallback.id.uuidString
+            }
         }
     }
 
@@ -77,6 +81,21 @@ struct SettingsView: View {
 
                     SettingsRowDivider()
 
+                    NavigationLink {
+                        ThemeSelectionView()
+                    } label: {
+                        SettingsRowLabel(
+                            icon: "paintpalette",
+                            title: "Terminal Theme",
+                            subtitle: selectedThemeName,
+                            showsChevron: true
+                        )
+                        .padding(.vertical, DesignTokens.spacing[1])
+                    }
+                    .buttonStyle(.plain)
+
+                    SettingsRowDivider()
+
                     SettingsToggleRow(
                         icon: "sun.max",
                         title: "Keep Display On",
@@ -95,6 +114,16 @@ struct SettingsView: View {
         case "dark": return "moon"
         default: return "circle.lefthalf.filled"
         }
+    }
+
+    private var selectedThemeName: String {
+        if let theme = themes.first(where: { $0.id.uuidString == selectedThemeID }) {
+            return theme.name
+        }
+        if let preset = ThemeCatalog.presets.first(where: { $0.id.uuidString == selectedThemeID }) {
+            return preset.name
+        }
+        return ThemeCatalog.presets.first?.name ?? "Default"
     }
 
     private var aboutSection: some View {

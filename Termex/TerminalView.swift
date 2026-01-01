@@ -37,6 +37,7 @@ struct TerminalScreen: View {
     @State private var ctrlPressed: Bool = false
     @State private var altPressed: Bool = false
     @State private var cmdPressed: Bool = false
+    @AppStorage(SettingsDefaults.themeIDKey) private var selectedThemeID = ThemeCatalog.defaultThemeID.uuidString
     @AppStorage(SettingsDefaults.keepDisplayOnKey) private var keepDisplayOn = false
 
     var body: some View {
@@ -90,7 +91,7 @@ struct TerminalScreen: View {
             loadCommandHistory()
             applyIdleTimerSetting()
         }
-        .task(id: server.themeID) {
+        .task(id: selectedThemeID) {
             loadTheme()
         }
         .onChange(of: keepDisplayOn) { _, _ in
@@ -128,9 +129,17 @@ struct TerminalScreen: View {
     }
 
     private func loadTheme() {
-        // We now only use the Default theme with the palette fix
-        theme = ThemeCatalog.presets.first
-        backgroundColor = ColorTokens.terminalBackground
+        let themeID = UUID(uuidString: selectedThemeID) ?? ThemeCatalog.defaultThemeID
+        let descriptor = FetchDescriptor<ThemeRecord>(predicate: #Predicate { $0.id == themeID })
+        let storedTheme = try? modelContext.fetch(descriptor).first
+        let fallbackTheme = ThemeCatalog.presets.first(where: { $0.id == themeID }) ?? ThemeCatalog.presets.first
+        let resolvedTheme = storedTheme ?? fallbackTheme
+        theme = resolvedTheme
+        if let resolvedTheme {
+            backgroundColor = Color(hex: resolvedTheme.backgroundHex)
+        } else {
+            backgroundColor = ColorTokens.terminalBackground
+        }
     }
 
     private var connectionStatusHeader: some View {
@@ -430,51 +439,25 @@ struct SwiftTermContainer: UIViewRepresentable {
     }
 
     private func applyAppearance(to terminalView: SwiftTerm.TerminalView) {
-        let isDark = colorScheme == .dark
+        let resolvedTheme = theme ?? ThemeCatalog.presets.first
+        let bgHex = resolvedTheme?.backgroundHex ?? "000000"
+        let fgHex = resolvedTheme?.foregroundHex ?? "FFFFFF"
+        let cursorHex = resolvedTheme?.cursorHex ?? fgHex
 
-        // Explicitly set colors based on the SwiftUI ColorScheme to ensure accuracy
-        // Dark Mode: Black BG, White FG
-        // Light Mode: White BG, Black FG
-        let bgHex = isDark ? "000000" : "FFFFFF"
-        let fgHex = isDark ? "FFFFFF" : "000000"
-        
         let background = UIColor(hex: bgHex)
         let foreground = UIColor(hex: fgHex)
         
         terminalView.backgroundColor = background
         terminalView.nativeBackgroundColor = background
         terminalView.nativeForegroundColor = foreground
-        terminalView.caretColor = foreground
+        terminalView.caretColor = UIColor(hex: cursorHex)
 
-        // Construct dynamic palette
-        // ANSI Black (Index 0) -> Matches FG color to ensure visibility
-        let visibleBlack = fgHex
-        
-        // ANSI Bright Black (Index 8) -> Gray
-        let visibleBrightBlack = isDark ? "AAAAAA" : "555555"
-        
-        // ANSI White (Index 7) -> Matches FG color
-        let visibleWhite = fgHex
-        
-        let paletteHex: [String] = [
-            visibleBlack,   // 0: Black
-            "FF6E67",       // 1: Red
-            "5FFA68",       // 2: Green
-            "FFFB67",       // 3: Yellow
-            "6871FF",       // 4: Blue
-            "FF76FF",       // 5: Magenta
-            "5FFDFF",       // 6: Cyan
-            visibleWhite,   // 7: White
-            
-            visibleBrightBlack, // 8: Bright Black
-            "FF6E67",           // 9: Bright Red
-            "5FFA68",           // 10: Bright Green
-            "FFFB67",           // 11: Bright Yellow
-            "6871FF",           // 12: Bright Blue
-            "FF76FF",           // 13: Bright Magenta
-            "5FFDFF",           // 14: Bright Cyan
-            visibleWhite        // 15: Bright White
-        ]
+        var paletteHex = resolvedTheme?.ansiPaletteHex ?? ThemeRecord.defaultANSIPaletteHex
+        if paletteHex.count < 16 {
+            paletteHex.append(contentsOf: ThemeRecord.defaultANSIPaletteHex.dropFirst(paletteHex.count))
+        } else if paletteHex.count > 16 {
+            paletteHex = Array(paletteHex.prefix(16))
+        }
 
         let palette = paletteHex.map { swiftTermColor(from: $0) }
         terminalView.installColors(palette)
