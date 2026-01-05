@@ -2,7 +2,6 @@ import SwiftUI
 import SwiftData
 import Combine
 import UniformTypeIdentifiers
-import Citadel
 import SSHCore
 @preconcurrency import NIOSSH
 
@@ -23,15 +22,6 @@ final class KeyImportViewModel: ObservableObject {
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-
-    func detectKeyType() -> String? {
-        do {
-            let detected = try SSHKeyDetection.detectPrivateKeyType(from: keyText)
-            return detected.description
-        } catch {
-            return nil
         }
     }
 }
@@ -200,7 +190,8 @@ struct KeyImportView: View {
             let privateKey = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
             let publicKeyData = OpenSSHPublicKeyParser.serializedPublicKeyData(from: privateKey.publicKey)
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicKeyData)
-            let keyType = viewModel.detectKeyType() ?? "Unknown"
+            let keyLine = String(openSSHPublicKey: privateKey.publicKey)
+            let keyType = OpenSSHPublicKeyParser.parse(keyLine)?.type ?? "Unknown"
 
             try KeychainHelper.saveSensitive(id: keychainID, data: keyData)
             let record = KeyRecord(

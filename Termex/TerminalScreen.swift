@@ -5,7 +5,6 @@ import SSHCore
 import TerminalKit
 import ConfigKit
 import AgentKit
-import Citadel
 import Crypto
 @preconcurrency import NIOSSH
 
