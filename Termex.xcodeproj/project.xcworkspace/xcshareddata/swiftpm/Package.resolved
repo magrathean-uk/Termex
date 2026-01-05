@@ -11,6 +11,24 @@
       }
     },
     {
+      "identity" : "citadel",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Joannis/Citadel",
+      "state" : {
+        "revision" : "be1a5bc51b29d64e89a223a755159b8a8c678f47",
+        "version" : "0.9.2"
+      }
+    },
+    {
+      "identity" : "colorizeswift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mtynior/ColorizeSwift.git",
+      "state" : {
+        "revision" : "3ef411f8b2022a7666caf7488b364cc5598fb4df",
+        "version" : "1.5.0"
+      }
+    },
+    {
       "identity" : "sshconfig",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/xxlabaza/SshConfig.git",
@@ -80,6 +98,15 @@
       "state" : {
         "revision" : "a1605a3303a28e14d822dec8aaa53da8a9490461",
         "version" : "2.92.0"
+      }
+    },
+    {
+      "identity" : "swift-nio-ssh",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-nio-ssh",
+      "state" : {
+        "revision" : "e0ad5be6b474d24849b5b6ba8263bdfd0ede2eae",
+        "version" : "0.9.1"
       }
     },
     {

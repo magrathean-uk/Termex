@@ -135,9 +135,9 @@
 				A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "Packages/ConfigKit" */,
 				A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "Packages/TerminalKit" */,
 				A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */,
-				A1C5D2E3F4B5A6C7D8E9F006 /* XCLocalSwiftPackageReference "Vendor/Citadel" */,
+				A1C5D2E3F4B5A6C7D8E9F006 /* XCRemoteSwiftPackageReference "Citadel" */,
 				FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */,
-				A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Vendor/swift-nio-ssh" */,
+				A1C5D2E3F4B5A6C7D8E9F005 /* XCRemoteSwiftPackageReference "swift-nio-ssh" */,
 				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 				FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
@@ -421,14 +421,6 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/AgentKit;
 		};
-		A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Vendor/swift-nio-ssh" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Vendor/swift-nio-ssh;
-		};
-		A1C5D2E3F4B5A6C7D8E9F006 /* XCLocalSwiftPackageReference "Vendor/Citadel" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Vendor/Citadel;
-		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -438,6 +430,22 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 3.15.1;
+			};
+		};
+		A1C5D2E3F4B5A6C7D8E9F005 /* XCRemoteSwiftPackageReference "swift-nio-ssh" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio-ssh";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.9.1;
+			};
+		};
+		A1C5D2E3F4B5A6C7D8E9F006 /* XCRemoteSwiftPackageReference "Citadel" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Joannis/Citadel";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.9.2;
 			};
 		};
 		995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */ = {
@@ -489,12 +497,12 @@
 		};
 		B1C5D2E3F4B5A6C7D8E9F015 /* Citadel */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F006 /* XCLocalSwiftPackageReference "Vendor/Citadel" */;
+			package = A1C5D2E3F4B5A6C7D8E9F006 /* XCRemoteSwiftPackageReference "Citadel" */;
 			productName = Citadel;
 		};
 		0C297FB9CD2A4F268BFF87A4 /* NIOSSH */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Vendor/swift-nio-ssh" */;
+			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCRemoteSwiftPackageReference "swift-nio-ssh" */;
 			productName = NIOSSH;
 		};
 		1C375ED7B561422CA4FF42EC /* SwiftTerm */ = {
