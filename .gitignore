@@ -4,6 +4,8 @@
 # Xcode
 DerivedData/
 build/
+.xcode_tmp/
+.xcode_spm/
 *.xcuserdatad/
 xcuserdata/
 *.xcworkspace/xcuserdata/
