@@ -1,0 +1,218 @@
+import SwiftUI
+import SwiftData
+import UIKit
+
+struct TerminalWorkspaceView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
+    @State private var activeServers: [ServerProfile] = []
+    @State private var showingPicker = false
+    @State private var showingAddServer = false
+    @State private var selectionError: String?
+
+    private var maxPanes: Int {
+        UIDevice.current.userInterfaceIdiom == .pad ? 4 : 2
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let layout = WorkspaceLayout(size: proxy.size, maxPanes: maxPanes)
+
+            ZStack {
+                if servers.isEmpty {
+                    emptyState
+                } else {
+                    grid(layout: layout)
+                        .padding(layout.padding)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+        }
+        .navigationTitle("Workspace")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if activeServers.count < maxPanes {
+                        showingPicker = true
+                    } else {
+                        selectionError = "Workspace limit reached."
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .sheet(isPresented: $showingPicker) {
+            WorkspaceServerPicker(
+                servers: servers,
+                activeIDs: Set(activeServers.map { $0.id })
+            ) { server in
+                guard !activeServers.contains(where: { $0.id == server.id }) else {
+                    selectionError = "Server already active."
+                    return
+                }
+                if activeServers.count < maxPanes {
+                    activeServers.append(server)
+                } else {
+                    selectionError = "Workspace limit reached."
+                }
+            }
+        }
+        .sheet(isPresented: $showingAddServer) {
+            EditServerView(server: nil)
+        }
+        .alert("Workspace", isPresented: Binding(
+            get: { selectionError != nil },
+            set: { if !$0 { selectionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(selectionError ?? "Unknown error.")
+        }
+        .onChange(of: servers.map { $0.id }) { _, newValue in
+            let ids = Set(newValue)
+            activeServers.removeAll { !ids.contains($0.id) }
+        }
+    }
+
+    private func grid(layout: WorkspaceLayout) -> some View {
+        let slots = workspaceSlots(maxPanes: layout.maxPanes)
+
+        return LazyVGrid(columns: layout.columns, spacing: layout.spacing) {
+            ForEach(slots.indices, id: \.self) { index in
+                if let server = slots[index] {
+                    TerminalPaneView(server: server) {
+                        remove(server)
+                    }
+                    .frame(height: layout.cellHeight)
+                } else {
+                    AddPaneTile {
+                        showingPicker = true
+                    }
+                    .frame(height: layout.cellHeight)
+                }
+            }
+        }
+    }
+
+    private func workspaceSlots(maxPanes: Int) -> [ServerProfile?] {
+        var slots: [ServerProfile?] = activeServers
+            .prefix(maxPanes)
+            .map { Optional($0) }
+        while slots.count < maxPanes {
+            slots.append(nil)
+        }
+        return slots
+    }
+
+    private func remove(_ server: ServerProfile) {
+        if let index = activeServers.firstIndex(where: { $0.id == server.id }) {
+            activeServers.remove(at: index)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "rectangle.split.2x2")
+                .font(.system(size: 32, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+            Text("No servers yet")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Text("Add a server to start a workspace.")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.7))
+            Button("Add Server") {
+                showingAddServer = true
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding()
+        .frame(maxWidth: 320)
+    }
+}
+
+private struct WorkspaceLayout {
+    let columns: [GridItem]
+    let spacing: CGFloat
+    let padding: CGFloat
+    let cellHeight: CGFloat
+    let maxPanes: Int
+
+    init(size: CGSize, maxPanes: Int) {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let isLandscape = size.width > size.height
+        let columnCount = isPad ? 2 : (isLandscape ? 2 : 1)
+        let spacing: CGFloat = 12
+        let padding: CGFloat = 12
+
+        let rows = max(1, Int(ceil(Double(maxPanes) / Double(columnCount))))
+        let availableHeight = max(0, size.height - (padding * 2) - (spacing * CGFloat(rows - 1)))
+        let cellHeight = max(120, availableHeight / CGFloat(rows))
+
+        self.columns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount)
+        self.spacing = spacing
+        self.padding = padding
+        self.cellHeight = cellHeight
+        self.maxPanes = maxPanes
+    }
+}
+
+private struct AddPaneTile: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                Text("Add Session")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct WorkspaceServerPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    let servers: [ServerProfile]
+    let activeIDs: Set<UUID>
+    let onSelect: (ServerProfile) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List(servers) { server in
+                Button {
+                    onSelect(server)
+                    dismiss()
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(server.displayName)
+                            .font(.headline)
+                        Text("\(server.username)@\(server.hostname):\(server.port)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(activeIDs.contains(server.id))
+            }
+            .navigationTitle("Add Session")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+}

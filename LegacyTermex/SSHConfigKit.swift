@@ -1,0 +1,330 @@
+import Foundation
+import SshConfig
+
+// MARK: - Public API
+
+struct ResolvedHostConfig: Identifiable, Codable, Equatable {
+    var id: UUID
+    var hostAlias: String
+    var hostName: String
+    var user: String?
+    var port: Int?
+    var identityFiles: [String]
+    var identitiesOnly: Bool?
+    var forwardAgent: Bool?
+    var proxyJump: [String]
+    var localForwards: [SSHForwardSpec]
+    var remoteForwards: [SSHForwardSpec]
+    var dynamicForwards: [SSHForwardSpec]
+    var hostKeyAlgorithms: [String]
+    var pubkeyAcceptedAlgorithms: [String]
+    var serverAliveInterval: Int?
+    var serverAliveCountMax: Int?
+
+    init(
+        id: UUID = UUID(),
+        hostAlias: String,
+        hostName: String,
+        user: String? = nil,
+        port: Int? = nil,
+        identityFiles: [String] = [],
+        identitiesOnly: Bool? = nil,
+        forwardAgent: Bool? = nil,
+        proxyJump: [String] = [],
+        localForwards: [SSHForwardSpec] = [],
+        remoteForwards: [SSHForwardSpec] = [],
+        dynamicForwards: [SSHForwardSpec] = [],
+        hostKeyAlgorithms: [String] = [],
+        pubkeyAcceptedAlgorithms: [String] = [],
+        serverAliveInterval: Int? = nil,
+        serverAliveCountMax: Int? = nil
+    ) {
+        self.id = id
+        self.hostAlias = hostAlias
+        self.hostName = hostName
+        self.user = user
+        self.port = port
+        self.identityFiles = identityFiles
+        self.identitiesOnly = identitiesOnly
+        self.forwardAgent = forwardAgent
+        self.proxyJump = proxyJump
+        self.localForwards = localForwards
+        self.remoteForwards = remoteForwards
+        self.dynamicForwards = dynamicForwards
+        self.hostKeyAlgorithms = hostKeyAlgorithms
+        self.pubkeyAcceptedAlgorithms = pubkeyAcceptedAlgorithms
+        self.serverAliveInterval = serverAliveInterval
+        self.serverAliveCountMax = serverAliveCountMax
+    }
+}
+
+struct SSHForwardSpec: Identifiable, Codable, Equatable {
+    enum Kind: String, Codable {
+        case local
+        case remote
+        case dynamic
+    }
+
+    var id: UUID
+    var kind: Kind
+    var bindAddress: String
+    var bindPort: Int
+    var targetHost: String?
+    var targetPort: Int?
+
+    init(
+        id: UUID = UUID(),
+        kind: Kind,
+        bindAddress: String,
+        bindPort: Int,
+        targetHost: String? = nil,
+        targetPort: Int? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.bindAddress = bindAddress
+        self.bindPort = bindPort
+        self.targetHost = targetHost
+        self.targetPort = targetPort
+    }
+}
+
+enum SSHConfigError: Error, LocalizedError {
+    case invalidConfig(String)
+    case missingConfigFile
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidConfig(let message):
+            return message
+        case .missingConfigFile:
+            return "SSH config file not found."
+        }
+    }
+}
+
+struct SSHConfigResolver {
+    private let config: ssh.Config
+
+    init(config: ssh.Config) {
+        self.config = config
+    }
+
+    func resolve(host: String) -> ResolvedHostConfig? {
+        guard !host.isEmpty else { return nil }
+        let properties = config.resolve(for: host)
+        return resolvedHostConfig(host: host, properties: properties)
+    }
+
+    func resolveAllHosts() -> [ResolvedHostConfig] {
+        let hostAliases = resolveHostAliases(from: config)
+        return hostAliases.compactMap { resolve(host: $0) }
+    }
+}
+
+struct SSHConfigLoader {
+    func load(from url: URL) throws -> SSHConfigResolver {
+        let contents = try String(contentsOf: url, encoding: .utf8)
+        let expanded = try expandIncludes(in: contents, baseURL: url.deletingLastPathComponent())
+        let config = try ssh.Config.parse(expanded)
+        return SSHConfigResolver(config: config)
+    }
+}
+
+// MARK: - Private Helpers
+
+private func resolvedHostConfig(host: String, properties: ssh.Properties) -> ResolvedHostConfig {
+    let forwardAgent: Bool? = {
+        switch properties.forwardAgent {
+        case .yes?, .socket?, .environmentVariable?:
+            return true
+        case .no?:
+            return false
+        default:
+            return nil
+        }
+    }()
+
+    let localForwards = (properties.localForward ?? []).compactMap {
+        parseForward(kind: .local, forwarding: $0)
+    }
+    let remoteForwards = (properties.remoteForward ?? []).compactMap {
+        parseForward(kind: .remote, forwarding: $0)
+    }
+
+    var dynamicForwards: [SSHForwardSpec] = []
+    if let dynamic = properties.dynamicForward,
+       let spec = parseDynamicForward(value: dynamic) {
+        dynamicForwards = [spec]
+    }
+
+    return ResolvedHostConfig(
+        hostAlias: host,
+        hostName: properties.hostname ?? host,
+        user: properties.user,
+        port: properties.port.map { Int($0) },
+        identityFiles: (properties.identityFile ?? []).map(expandTilde),
+        identitiesOnly: properties.identitiesOnly.map { $0 == .yes },
+        forwardAgent: forwardAgent,
+        proxyJump: properties.proxyJump ?? [],
+        localForwards: localForwards,
+        remoteForwards: remoteForwards,
+        dynamicForwards: dynamicForwards,
+        hostKeyAlgorithms: properties.hostKeyAlgorithms ?? [],
+        pubkeyAcceptedAlgorithms: properties.pubkeyAcceptedAlgorithms ?? [],
+        serverAliveInterval: properties.serverAliveInterval.map { Int($0) },
+        serverAliveCountMax: properties.serverAliveCountMax.map { Int($0) }
+    )
+}
+
+private func resolveHostAliases(from config: ssh.Config) -> [String] {
+    let aliases = config.hosts.flatMap { host in
+        host.alias
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .map(String.init)
+    }
+
+    let filtered = aliases.filter { isConcreteHostAlias($0) }
+    return Array(Set(filtered)).sorted()
+}
+
+private func isConcreteHostAlias(_ value: String) -> Bool {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    if trimmed.hasPrefix("!") { return false }
+    return !trimmed.contains("*") && !trimmed.contains("?")
+}
+
+private func parseForward(kind: SSHForwardSpec.Kind, forwarding: ssh.Forwarding) -> SSHForwardSpec? {
+    let bind = parseBindAddress(forwarding.bind)
+    let target = forwarding.host.flatMap(parseTarget)
+    guard let bindPort = bind.port else { return nil }
+    return SSHForwardSpec(
+        kind: kind,
+        bindAddress: bind.address ?? "127.0.0.1",
+        bindPort: bindPort,
+        targetHost: target?.host,
+        targetPort: target?.port
+    )
+}
+
+private func parseDynamicForward(value: String) -> SSHForwardSpec? {
+    let bindInfo = parseBindAddress(value)
+    guard let bindPort = bindInfo.port else { return nil }
+    return SSHForwardSpec(
+        kind: .dynamic,
+        bindAddress: bindInfo.address ?? "127.0.0.1",
+        bindPort: bindPort
+    )
+}
+
+private func parseBindAddress(_ value: String) -> (address: String?, port: Int?) {
+    let parts = value.split(separator: ":").map(String.init)
+    if parts.count == 1 {
+        return (nil, Int(parts[0]))
+    }
+    if parts.count == 2 {
+        return (parts[0], Int(parts[1]))
+    }
+    return (nil, nil)
+}
+
+private func parseTarget(_ value: String) -> (host: String?, port: Int?) {
+    let parts = value.split(separator: ":").map(String.init)
+    if parts.count == 2 {
+        return (parts[0], Int(parts[1]))
+    }
+    return (nil, nil)
+}
+
+private func expandTilde(_ value: String) -> String {
+    (value as NSString).expandingTildeInPath
+}
+
+private func expandIncludes(in contents: String, baseURL: URL) throws -> String {
+    var expandedLines: [String] = []
+
+    for rawLine in contents.split(separator: "\n", omittingEmptySubsequences: false) {
+        let line = String(rawLine)
+        let stripped = stripComments(from: line).trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = stripped.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        if tokens.first?.lowercased() == "include" {
+            let includePaths = Array(tokens.dropFirst())
+            let resolved = try resolveIncludes(includePaths, baseURL: baseURL)
+            for includeURL in resolved {
+                let content = try String(contentsOf: includeURL, encoding: .utf8)
+                let nested = try expandIncludes(in: content, baseURL: includeURL.deletingLastPathComponent())
+                expandedLines.append(nested)
+            }
+        } else {
+            expandedLines.append(line)
+        }
+    }
+
+    return expandedLines.joined(separator: "\n")
+}
+
+private func stripComments(from line: String) -> String {
+    guard let hashIndex = line.firstIndex(of: "#") else { return line }
+    return String(line[..<hashIndex])
+}
+
+private func resolveIncludes(_ paths: [String], baseURL: URL) throws -> [URL] {
+    var results: [URL] = []
+    let fileManager = FileManager.default
+
+    for path in paths {
+        let resolvedPath = (path as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: resolvedPath, relativeTo: baseURL)
+        let standardized = url.standardizedFileURL
+
+        if standardized.path.contains("*") || standardized.path.contains("?") {
+            let matches = try globMatch(patternURL: standardized)
+            results.append(contentsOf: matches)
+        } else if fileManager.fileExists(atPath: standardized.path) {
+            results.append(standardized)
+        }
+    }
+    return results
+}
+
+private func globMatch(patternURL: URL) throws -> [URL] {
+    let fileManager = FileManager.default
+    let directory = patternURL.deletingLastPathComponent()
+    let pattern = patternURL.lastPathComponent
+    let files = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    return files.filter { wildcardMatch(pattern: pattern, value: $0.lastPathComponent) }
+}
+
+private func wildcardMatch(pattern: String, value: String) -> Bool {
+    let patternChars = Array(pattern)
+    let valueChars = Array(value)
+    var patternIndex = 0
+    var valueIndex = 0
+    var starIndex: Int?
+    var matchIndex = 0
+
+    while valueIndex < valueChars.count {
+        if patternIndex < patternChars.count,
+           (patternChars[patternIndex] == "?" || patternChars[patternIndex] == valueChars[valueIndex]) {
+            patternIndex += 1
+            valueIndex += 1
+        } else if patternIndex < patternChars.count, patternChars[patternIndex] == "*" {
+            starIndex = patternIndex
+            matchIndex = valueIndex
+            patternIndex += 1
+        } else if let star = starIndex {
+            patternIndex = star + 1
+            matchIndex += 1
+            valueIndex = matchIndex
+        } else {
+            return false
+        }
+    }
+
+    while patternIndex < patternChars.count, patternChars[patternIndex] == "*" {
+        patternIndex += 1
+    }
+
+    return patternIndex == patternChars.count
+}

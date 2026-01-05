@@ -1,0 +1,43 @@
+import SwiftUI
+import SwiftData
+
+struct KnownHostsView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: [SortDescriptor(\KnownHostRecord.hostname), SortDescriptor(\KnownHostRecord.port)])
+    private var knownHosts: [KnownHostRecord]
+
+    var body: some View {
+        List {
+            if knownHosts.isEmpty {
+                Text("No known hosts.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(knownHosts) { host in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(host.hostname):\(host.port)")
+                            .font(.headline)
+                        Text("\(host.keyType) • \(host.keyFingerprint)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Added \(host.createdAt.formatted(date: .numeric, time: .omitted))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .onDelete(perform: delete)
+            }
+        }
+        .navigationTitle("Known Hosts")
+        .toolbar {
+            EditButton()
+        }
+    }
+
+    private func delete(at offsets: IndexSet) {
+        for index in offsets {
+            let host = knownHosts[index]
+            modelContext.delete(host)
+        }
+    }
+}

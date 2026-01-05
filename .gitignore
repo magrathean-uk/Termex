@@ -1,0 +1,40 @@
+# macOS
+.DS_Store
+
+# Xcode
+DerivedData/
+build/
+*.xcuserdatad/
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+*.xcuserstate
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.hmap
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.app
+*.xcarchive
+
+# SwiftPM
+.build/
+.swiftpm/
+
+# Logs
+*.log
+
+# Local artifacts
+build_err.log
+diagnostics/
+scr/
+
+# Editor
+*.swp
+*~
+*.bak

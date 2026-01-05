@@ -1,0 +1,528 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		C1C5D2E3F4B5A6C7D8E9F021 /* SSHCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */; };
+		C1C5D2E3F4B5A6C7D8E9F022 /* ConfigKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */; };
+		C1C5D2E3F4B5A6C7D8E9F023 /* TerminalKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */; };
+		C1C5D2E3F4B5A6C7D8E9F024 /* AgentKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */; };
+		C1C5D2E3F4B5A6C7D8E9F025 /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F015 /* Citadel */; };
+		1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 0C297FB9CD2A4F268BFF87A4 /* NIOSSH */; };
+		4A0FD59788A1468EB5B59125 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6F3BDD965AEE46EA8A4E5A30 /* NIOCore */; };
+		5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */ = {isa = PBXBuildFile; productRef = F73C5724CA9B4877A09B8DA8 /* SshConfig */; };
+		B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 1C375ED7B561422CA4FF42EC /* SwiftTerm */; };
+		C1F87C75010B472A8AC80054 /* Crypto in Frameworks */ = {isa = PBXBuildFile; productRef = DA9151A23CD84D078C652F6A /* Crypto */; };
+		E194DD52CD6D46F1AD7334AD /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		5036BA1F2EFD49F000F25F10 /* Termex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Termex.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5036BA212EFD49F000F25F10 /* Termex */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Termex;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5036BA1C2EFD49F000F25F10 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C1C5D2E3F4B5A6C7D8E9F021 /* SSHCore in Frameworks */,
+				C1C5D2E3F4B5A6C7D8E9F022 /* ConfigKit in Frameworks */,
+				C1C5D2E3F4B5A6C7D8E9F023 /* TerminalKit in Frameworks */,
+				C1C5D2E3F4B5A6C7D8E9F024 /* AgentKit in Frameworks */,
+				C1C5D2E3F4B5A6C7D8E9F025 /* Citadel in Frameworks */,
+				4A0FD59788A1468EB5B59125 /* NIOCore in Frameworks */,
+				E194DD52CD6D46F1AD7334AD /* NIOPosix in Frameworks */,
+				1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */,
+				C1F87C75010B472A8AC80054 /* Crypto in Frameworks */,
+				B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */,
+				5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5036BA162EFD49F000F25F10 = {
+			isa = PBXGroup;
+			children = (
+				5036BA212EFD49F000F25F10 /* Termex */,
+				5036BA202EFD49F000F25F10 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5036BA202EFD49F000F25F10 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5036BA1F2EFD49F000F25F10 /* Termex.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5036BA1E2EFD49F000F25F10 /* Termex */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5036BA2F2EFD49F100F25F10 /* Build configuration list for PBXNativeTarget "Termex" */;
+			buildPhases = (
+				5036BA1B2EFD49F000F25F10 /* Sources */,
+				5036BA1C2EFD49F000F25F10 /* Frameworks */,
+				5036BA1D2EFD49F000F25F10 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5036BA212EFD49F000F25F10 /* Termex */,
+			);
+			name = Termex;
+			packageProductDependencies = (
+				B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */,
+				B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */,
+				B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */,
+				B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */,
+				B1C5D2E3F4B5A6C7D8E9F015 /* Citadel */,
+				6F3BDD965AEE46EA8A4E5A30 /* NIOCore */,
+				FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */,
+				0C297FB9CD2A4F268BFF87A4 /* NIOSSH */,
+				DA9151A23CD84D078C652F6A /* Crypto */,
+				1C375ED7B561422CA4FF42EC /* SwiftTerm */,
+				F73C5724CA9B4877A09B8DA8 /* SshConfig */,
+			);
+			productName = Termex;
+			productReference = 5036BA1F2EFD49F000F25F10 /* Termex.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5036BA172EFD49F000F25F10 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2620;
+				LastUpgradeCheck = 2620;
+				TargetAttributes = {
+					5036BA1E2EFD49F000F25F10 = {
+						CreatedOnToolsVersion = 26.2;
+					};
+				};
+			};
+			buildConfigurationList = 5036BA1A2EFD49F000F25F10 /* Build configuration list for PBXProject "Termex" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5036BA162EFD49F000F25F10;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "Packages/SSHCore" */,
+				A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "Packages/ConfigKit" */,
+				A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "Packages/TerminalKit" */,
+				A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */,
+				A1C5D2E3F4B5A6C7D8E9F006 /* XCLocalSwiftPackageReference "Vendor/Citadel" */,
+				FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */,
+				A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Vendor/swift-nio-ssh" */,
+				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
+				FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5036BA202EFD49F000F25F10 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5036BA1E2EFD49F000F25F10 /* Termex */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5036BA1D2EFD49F000F25F10 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5036BA1B2EFD49F000F25F10 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		5036BA2D2EFD49F100F25F10 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = 4AA2EMZ2HA;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		5036BA2E2EFD49F100F25F10 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 4AA2EMZ2HA;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		5036BA302EFD49F100F25F10 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4AA2EMZ2HA;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SELECTED_FILES = readonly;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.Termex;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = auto;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				XROS_DEPLOYMENT_TARGET = 26.2;
+			};
+			name = Debug;
+		};
+		5036BA312EFD49F100F25F10 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4AA2EMZ2HA;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SELECTED_FILES = readonly;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.Termex;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = auto;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				XROS_DEPLOYMENT_TARGET = 26.2;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5036BA1A2EFD49F000F25F10 /* Build configuration list for PBXProject "Termex" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5036BA2D2EFD49F100F25F10 /* Debug */,
+				5036BA2E2EFD49F100F25F10 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5036BA2F2EFD49F100F25F10 /* Build configuration list for PBXNativeTarget "Termex" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5036BA302EFD49F100F25F10 /* Debug */,
+				5036BA312EFD49F100F25F10 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "Packages/SSHCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SSHCore;
+		};
+		A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "Packages/ConfigKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ConfigKit;
+		};
+		A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "Packages/TerminalKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/TerminalKit;
+		};
+		A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/AgentKit;
+		};
+		A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Vendor/swift-nio-ssh" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/swift-nio-ssh;
+		};
+		A1C5D2E3F4B5A6C7D8E9F006 /* XCLocalSwiftPackageReference "Vendor/Citadel" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/Citadel;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-crypto";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 3.15.1;
+			};
+		};
+		995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/xxlabaza/SshConfig.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.1;
+			};
+		};
+		FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.92.0;
+			};
+		};
+		FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
+			requirement = {
+				kind = revision;
+				revision = 7f7541ae0c0ab9835b964f0d4c913bc3ce68833b;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "Packages/SSHCore" */;
+			productName = SSHCore;
+		};
+		B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "Packages/ConfigKit" */;
+			productName = ConfigKit;
+		};
+		B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "Packages/TerminalKit" */;
+			productName = TerminalKit;
+		};
+		B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */;
+			productName = AgentKit;
+		};
+		B1C5D2E3F4B5A6C7D8E9F015 /* Citadel */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C5D2E3F4B5A6C7D8E9F006 /* XCLocalSwiftPackageReference "Vendor/Citadel" */;
+			productName = Citadel;
+		};
+		0C297FB9CD2A4F268BFF87A4 /* NIOSSH */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Vendor/swift-nio-ssh" */;
+			productName = NIOSSH;
+		};
+		1C375ED7B561422CA4FF42EC /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
+		};
+		6F3BDD965AEE46EA8A4E5A30 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
+		DA9151A23CD84D078C652F6A /* Crypto */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */;
+			productName = Crypto;
+		};
+		F73C5724CA9B4877A09B8DA8 /* SshConfig */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */;
+			productName = SshConfig;
+		};
+		FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOPosix;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 5036BA172EFD49F000F25F10 /* Project object */;
+}

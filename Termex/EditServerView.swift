@@ -1,0 +1,307 @@
+import SwiftUI
+import SwiftData
+import ConfigKit
+
+struct EditServerView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
+    @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
+
+    private let server: ServerProfile?
+
+    @State private var name: String
+    @State private var hostname: String
+    @State private var port: String
+    @State private var username: String
+    @State private var password: String
+    @State private var errorMessage: String?
+    @State private var configHosts: [ResolvedHostConfig] = []
+    @State private var configError: String?
+    @State private var authMode: AuthMode
+    @State private var selectedKeyIDs: Set<String>
+    @State private var selectedCertificateIDs: Set<UUID>
+    @State private var identitiesOnly: Bool
+
+    init(server: ServerProfile?) {
+        self.server = server
+        _name = State(initialValue: server?.name ?? "")
+        _hostname = State(initialValue: server?.hostname ?? "")
+        _port = State(initialValue: String(server?.port ?? 22))
+        _username = State(initialValue: server?.username ?? "")
+        _password = State(initialValue: "")
+        _authMode = State(initialValue: server?.authMode ?? .password)
+        _selectedKeyIDs = State(initialValue: Set(server?.preferredKeyIDs ?? []))
+        _selectedCertificateIDs = State(initialValue: Set(server?.preferredCertificateIDs ?? []))
+        _identitiesOnly = State(initialValue: server?.identitiesOnly ?? false)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("SSH Config") {
+                    if configHosts.isEmpty {
+                        Text(configError ?? "No ssh_config hosts found.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(configHosts) { host in
+                            Button {
+                                applyConfigHost(host)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host.hostAlias)
+                                        .font(.headline)
+                                    Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    Button("Refresh Config Hosts") {
+                        loadConfigHosts()
+                    }
+                }
+                Section("Server") {
+                    TextField("Name", text: $name)
+                    TextField("Host", text: $hostname)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Port", text: $port)
+                        .keyboardType(.numberPad)
+                    TextField("Username", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section("Authentication") {
+                    Picker("Auth Mode", selection: $authMode) {
+                        Text("Password").tag(AuthMode.password)
+                        Text("Key").tag(AuthMode.key)
+                        Text("Auto").tag(AuthMode.auto)
+                    }
+
+                    if authMode != .key {
+                        SecureField("Password", text: $password)
+                        if server?.passwordKeychainID != nil {
+                            Text("Leave blank to keep existing password.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if authMode != .password {
+                        Toggle("IdentitiesOnly", isOn: $identitiesOnly)
+                        if keys.isEmpty {
+                            Text("No keys imported yet.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(keys) { key in
+                                Button {
+                                    toggleKeySelection(key.keychainID)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(key.displayName)
+                                            Text(key.keyType)
+                                                .font(.footnote)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if selectedKeyIDs.contains(key.keychainID) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                        } else {
+                                            Image(systemName: "circle")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if authMode != .password {
+                    Section("Certificates") {
+                        if certificates.isEmpty {
+                            Text("No certificates imported yet.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(certificates) { cert in
+                                Button {
+                                    toggleCertificateSelection(cert.id)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(cert.displayName)
+                                            Text(cert.certType)
+                                                .font(.footnote)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if selectedCertificateIDs.contains(cert.id) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                        } else {
+                                            Image(systemName: "circle")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if authMode != .password, !selectedKeyIDs.isEmpty {
+                    Section("Key Certificates") {
+                        ForEach(selectedKeys) { key in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(key.displayName)
+                                    .font(.subheadline)
+                                if attachedCertificateNames(for: key).isEmpty {
+                                    Text("No certificates attached.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text(attachedCertificateNames(for: key).joined(separator: ", "))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .foregroundStyle(.red)
+                }
+            }
+            .navigationTitle(server == nil ? "Add Server" : "Edit Server")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        save()
+                    }
+                }
+            }
+            .onAppear {
+                loadConfigHosts()
+            }
+        }
+    }
+
+    private func save() {
+        errorMessage = nil
+
+        let trimmedHost = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let portValue = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
+
+        guard !trimmedHost.isEmpty, !trimmedUser.isEmpty else {
+            errorMessage = "Host and username are required."
+            return
+        }
+
+        var passwordID = server?.passwordKeychainID
+        if authMode != .key {
+            if !password.isEmpty {
+                do {
+                    let id = UUID().uuidString
+                    try KeychainHelper.save(id: id, data: Data(password.utf8))
+                    if let existing = passwordID {
+                        KeychainHelper.delete(id: existing)
+                    }
+                    passwordID = id
+                } catch {
+                    errorMessage = "Failed to store password."
+                    return
+                }
+            } else if server == nil && authMode == .password {
+                errorMessage = "Password is required."
+                return
+            }
+        }
+
+        if let server {
+            server.name = trimmedName
+            server.hostname = trimmedHost
+            server.port = portValue
+            server.username = trimmedUser
+            server.passwordKeychainID = passwordID
+            server.authMode = authMode
+            server.preferredKeyIDs = Array(selectedKeyIDs)
+            server.preferredCertificateIDs = Array(selectedCertificateIDs)
+            server.identitiesOnly = identitiesOnly
+        } else {
+            let profile = ServerProfile(
+                name: trimmedName,
+                hostname: trimmedHost,
+                port: portValue,
+                username: trimmedUser,
+                passwordKeychainID: passwordID,
+                authModeRaw: authMode.rawValue,
+                preferredKeyIDsData: try? JSONEncoder().encode(Array(selectedKeyIDs)),
+                preferredCertificateIDsData: try? JSONEncoder().encode(Array(selectedCertificateIDs)),
+                identitiesOnly: identitiesOnly
+            )
+            modelContext.insert(profile)
+        }
+
+        dismiss()
+    }
+
+    private func loadConfigHosts() {
+        do {
+            configHosts = try ConfigStore.resolveHosts()
+            configError = nil
+        } catch {
+            configHosts = []
+            configError = error.localizedDescription
+        }
+    }
+
+    private func applyConfigHost(_ host: ResolvedHostConfig) {
+        let alias = host.hostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !alias.isEmpty {
+            name = alias
+        }
+        hostname = host.hostName
+        if let hostPort = host.port {
+            port = String(hostPort)
+        }
+        if let hostUser = host.user {
+            username = hostUser
+        }
+    }
+
+    private func toggleKeySelection(_ id: String) {
+        if selectedKeyIDs.contains(id) {
+            selectedKeyIDs.remove(id)
+        } else {
+            selectedKeyIDs.insert(id)
+        }
+    }
+
+    private func toggleCertificateSelection(_ id: UUID) {
+        if selectedCertificateIDs.contains(id) {
+            selectedCertificateIDs.remove(id)
+        } else {
+            selectedCertificateIDs.insert(id)
+        }
+    }
+
+    private var selectedKeys: [KeyRecord] {
+        keys.filter { selectedKeyIDs.contains($0.keychainID) }
+    }
+
+    private func attachedCertificateNames(for key: KeyRecord) -> [String] {
+        let lookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
+        return key.certificateIDs.compactMap { lookup[$0]?.displayName }
+    }
+}

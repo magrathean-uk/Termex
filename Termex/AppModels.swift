@@ -1,0 +1,204 @@
+import Foundation
+import SwiftData
+
+@Model
+final class ServerProfile {
+    var id: UUID
+    var name: String
+    var hostname: String
+    var port: Int
+    var username: String
+    var passwordKeychainID: String?
+    var authModeRaw: String
+    var preferredKeyIDsData: Data?
+    var preferredCertificateIDsData: Data?
+    var identitiesOnly: Bool
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        hostname: String,
+        port: Int = 22,
+        username: String,
+        passwordKeychainID: String? = nil,
+        authModeRaw: String = AuthMode.password.rawValue,
+        preferredKeyIDsData: Data? = nil,
+        preferredCertificateIDsData: Data? = nil,
+        identitiesOnly: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.hostname = hostname
+        self.port = port
+        self.username = username
+        self.passwordKeychainID = passwordKeychainID
+        self.authModeRaw = authModeRaw
+        self.preferredKeyIDsData = preferredKeyIDsData
+        self.preferredCertificateIDsData = preferredCertificateIDsData
+        self.identitiesOnly = identitiesOnly
+    }
+
+    var displayName: String {
+        name.isEmpty ? hostname : name
+    }
+
+    var authMode: AuthMode {
+        get { AuthMode(rawValue: authModeRaw) ?? .password }
+        set { authModeRaw = newValue.rawValue }
+    }
+
+    var preferredKeyIDs: [String] {
+        get {
+            guard let data = preferredKeyIDsData else { return [] }
+            return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+        }
+        set {
+            preferredKeyIDsData = try? JSONEncoder().encode(newValue)
+        }
+    }
+
+    var preferredCertificateIDs: [UUID] {
+        get {
+            guard let data = preferredCertificateIDsData else { return [] }
+            return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+        }
+        set {
+            preferredCertificateIDsData = try? JSONEncoder().encode(newValue)
+        }
+    }
+}
+
+enum AuthMode: String, CaseIterable, Identifiable {
+    case password
+    case key
+    case auto
+
+    var id: String { rawValue }
+}
+
+@Model
+final class KeyRecord {
+    var id: UUID
+    var name: String
+    var keyType: String
+    var keychainID: String
+    var passphraseKeychainID: String?
+    var publicKeyData: Data?
+    var fingerprint: String?
+    var comment: String?
+    var certificateIDsData: Data?
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        keyType: String,
+        keychainID: String,
+        passphraseKeychainID: String? = nil,
+        publicKeyData: Data? = nil,
+        fingerprint: String? = nil,
+        comment: String? = nil,
+        certificateIDsData: Data? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.keyType = keyType
+        self.keychainID = keychainID
+        self.passphraseKeychainID = passphraseKeychainID
+        self.publicKeyData = publicKeyData
+        self.fingerprint = fingerprint
+        self.comment = comment
+        self.certificateIDsData = certificateIDsData
+    }
+
+    var displayName: String {
+        name.isEmpty ? keyType : name
+    }
+
+    var certificateIDs: [UUID] {
+        get {
+            guard let data = certificateIDsData else { return [] }
+            return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+        }
+        set {
+            certificateIDsData = try? JSONEncoder().encode(newValue)
+        }
+    }
+}
+
+@Model
+final class CertificateRecord {
+    var id: UUID
+    var name: String
+    var certType: String
+    var publicKeyData: Data
+    var fingerprint: String?
+    var comment: String?
+    var principalsData: Data?
+    var validAfter: Date?
+    var validBefore: Date?
+    var signerKeyID: String?
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        certType: String,
+        publicKeyData: Data,
+        fingerprint: String? = nil,
+        comment: String? = nil,
+        principalsData: Data? = nil,
+        validAfter: Date? = nil,
+        validBefore: Date? = nil,
+        signerKeyID: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.certType = certType
+        self.publicKeyData = publicKeyData
+        self.fingerprint = fingerprint
+        self.comment = comment
+        self.principalsData = principalsData
+        self.validAfter = validAfter
+        self.validBefore = validBefore
+        self.signerKeyID = signerKeyID
+    }
+
+    var displayName: String {
+        name.isEmpty ? certType : name
+    }
+
+    var principals: [String] {
+        get {
+            guard let data = principalsData else { return [] }
+            return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+        }
+        set {
+            principalsData = try? JSONEncoder().encode(newValue)
+        }
+    }
+}
+
+@Model
+final class KnownHostRecord {
+    @Attribute(.unique) var id: UUID
+    var hostname: String
+    var port: Int
+    var keyFingerprint: String
+    var keyType: String
+    var createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        hostname: String,
+        port: Int,
+        keyFingerprint: String,
+        keyType: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.hostname = hostname
+        self.port = port
+        self.keyFingerprint = keyFingerprint
+        self.keyType = keyType
+        self.createdAt = createdAt
+    }
+}

@@ -1,0 +1,24 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "ConfigKit",
+    platforms: [
+        .iOS(.v16),
+        .macOS(.v13)
+    ],
+    products: [
+        .library(name: "ConfigKit", targets: ["ConfigKit"])
+    ],
+    dependencies: [
+        .package(url: "https://github.com/xxlabaza/SshConfig.git", from: "1.0.1")
+    ],
+    targets: [
+        .target(
+            name: "ConfigKit",
+            dependencies: [
+                .product(name: "SshConfig", package: "SshConfig")
+            ]
+        )
+    ]
+)

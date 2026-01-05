@@ -1,0 +1,44 @@
+import Foundation
+import NIOCore
+@preconcurrency import NIOSSH
+
+public final class SSHShellSession: @unchecked Sendable {
+    private let channel: Channel
+    private let outputContinuation: AsyncStream<[UInt8]>.Continuation
+
+    public let output: AsyncStream<[UInt8]>
+
+    init(channel: Channel, output: AsyncStream<[UInt8]>, continuation: AsyncStream<[UInt8]>.Continuation) {
+        self.channel = channel
+        self.output = output
+        self.outputContinuation = continuation
+    }
+
+    public func send(_ data: Data) async throws {
+        let buffer = channel.allocator.buffer(bytes: data)
+        let payload = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
+        try await channel.writeAndFlush(payload).get()
+    }
+
+    public func send(_ text: String) async throws {
+        guard let data = text.data(using: .utf8) else { return }
+        try await send(data)
+    }
+
+    public func resize(columns: Int, rows: Int) {
+        let request = SSHChannelRequestEvent.WindowChangeRequest(
+            terminalCharacterWidth: columns,
+            terminalRowHeight: rows,
+            terminalPixelWidth: 0,
+            terminalPixelHeight: 0
+        )
+        channel.eventLoop.execute {
+            self.channel.triggerUserOutboundEvent(request, promise: nil)
+        }
+    }
+
+    public func close() async {
+        outputContinuation.finish()
+        try? await channel.close(mode: .all).get()
+    }
+}
