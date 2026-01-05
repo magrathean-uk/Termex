@@ -429,7 +429,7 @@ private struct KeyMaterialResolver {
             }
 
             let prompt = KeyPrompt(keychainID: record.keychainID, displayName: record.displayName)
-            let (privateKey, didFailPassphrase) = await resolvePrivateKey(from: keyData, prompt: prompt)
+            let (privateKeys, didFailPassphrase) = await resolvePrivateKeys(from: keyData, prompt: prompt)
             if didFailPassphrase {
                 failures.append(KeyUnlockFailure(keychainID: record.keychainID, displayName: record.displayName))
             }
@@ -439,11 +439,13 @@ private struct KeyMaterialResolver {
             let certs = certIDs.compactMap { certificateLookup[$0] }
             let certifiedKeys = certs.compactMap { certifiedKey(from: $0) }
 
-            if let privateKey {
-                for certifiedKey in certifiedKeys {
-                    materials.append(SSHKeyMaterial(privateKey: privateKey, certifiedKey: certifiedKey))
+            if !privateKeys.isEmpty {
+                for privateKey in privateKeys {
+                    for certifiedKey in certifiedKeys {
+                        materials.append(SSHKeyMaterial(privateKey: privateKey, certifiedKey: certifiedKey))
+                    }
+                    materials.append(SSHKeyMaterial(privateKey: privateKey))
                 }
-                materials.append(SSHKeyMaterial(privateKey: privateKey))
             } else {
                 for certifiedKey in certifiedKeys {
                     materials.append(SSHKeyMaterial(keyData: keyData, passphrase: nil, certifiedKey: certifiedKey))
@@ -454,42 +456,35 @@ private struct KeyMaterialResolver {
         return KeyResolutionResult(materials: materials, unlockFailures: failures)
     }
 
-    private func resolvePrivateKey(from keyData: Data, prompt: KeyPrompt) async -> (NIOSSHPrivateKey?, Bool) {
+    private func resolvePrivateKeys(from keyData: Data, prompt: KeyPrompt) async -> ([NIOSSHPrivateKey], Bool) {
         do {
-            let parsedKey = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
+            let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: nil)
             await MainActor.run {
                 KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
             }
-            return (parsedKey, false)
+            return (parsedKeys, false)
         } catch OpenSSHKeyParserError.encryptedKeyUnsupported {
             // Fall through to passphrase prompt.
         } catch {
-            return (nil, false)
+            return ([], false)
         }
 
         guard let passphrase = await requestPassphrase(prompt) else {
-            return (nil, false)
+            return ([], false)
         }
 
-        guard let keyText = String(data: keyData, encoding: .utf8) else {
-            return (nil, true)
-        }
-
-        let passphraseData = Data(passphrase.utf8)
-        if let ed25519 = try? Curve25519.Signing.PrivateKey(
-            sshEd25519: keyText,
-            decryptionKey: passphraseData
-        ) {
+        do {
+            let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: passphrase)
             await MainActor.run {
                 KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
             }
-            return (NIOSSHPrivateKey(ed25519Key: ed25519), false)
+            return (parsedKeys, false)
+        } catch {
+            await MainActor.run {
+                KeyUnlockCache.shared.clear(id: prompt.keychainID)
+            }
+            return ([], true)
         }
-
-        await MainActor.run {
-            KeyUnlockCache.shared.clear(id: prompt.keychainID)
-        }
-        return (nil, true)
     }
 
     private func certifiedKey(from record: CertificateRecord) -> NIOSSHCertifiedPublicKey? {

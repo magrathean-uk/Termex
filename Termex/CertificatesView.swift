@@ -86,6 +86,7 @@ struct CertificatesView: View {
             let cert = certificates[index]
             modelContext.delete(cert)
         }
+        try? modelContext.save()
     }
 
     private func isAttached(_ cert: CertificateRecord) -> Bool {
@@ -197,6 +198,7 @@ struct CertificateImportView: View {
                 }
             }
         }
+        try? modelContext.save()
         dismiss()
     }
 }

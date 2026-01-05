@@ -16,6 +16,12 @@ public protocol AgentIdentityProvider: Sendable {
     func sign(publicKey: Data, data: Data, flags: UInt32) async throws -> Data
 }
 
+public enum AgentSignatureFlags {
+    public static let oldSignature: UInt32 = 0x01
+    public static let rsaSha2_256: UInt32 = 0x02
+    public static let rsaSha2_512: UInt32 = 0x04
+}
+
 enum AgentMessageType: UInt8 {
     case failure = 5
     case success = 6

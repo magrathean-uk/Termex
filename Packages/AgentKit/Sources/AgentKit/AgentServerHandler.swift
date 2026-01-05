@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import Crypto
+import _CryptoExtras
 
 public final class AgentServerHandler: ChannelInboundHandler {
     public typealias InboundIn = ByteBuffer
@@ -182,6 +183,7 @@ private enum ParsedHostKey {
     case ecdsaP256(P256.Signing.PublicKey)
     case ecdsaP384(P384.Signing.PublicKey)
     case ecdsaP521(P521.Signing.PublicKey)
+    case rsa(RSAKeyMaterial)
 
     func verify(signature: ParsedSignature, data: Data) -> Bool {
         switch (self, signature) {
@@ -193,6 +195,13 @@ private enum ParsedHostKey {
             return key.isValidSignature(sig, for: data)
         case (.ecdsaP521(let key), .ecdsaP521(let sig)):
             return key.isValidSignature(sig, for: data)
+        case (.rsa(let key), .rsa(let signature, let algorithm)):
+            return verifyRSASignature(
+                signature: signature,
+                algorithm: algorithm,
+                key: key,
+                data: data
+            )
         default:
             return false
         }
@@ -204,6 +213,18 @@ private enum ParsedSignature {
     case ecdsaP256(P256.Signing.ECDSASignature)
     case ecdsaP384(P384.Signing.ECDSASignature)
     case ecdsaP521(P521.Signing.ECDSASignature)
+    case rsa(Data, RSAAgentAlgorithm)
+}
+
+private struct RSAKeyMaterial {
+    let modulus: Data
+    let publicExponent: Data
+}
+
+private enum RSAAgentAlgorithm {
+    case sshRsa
+    case rsaSha256
+    case rsaSha512
 }
 
 private func parseHostKey(blob: Data) -> ParsedHostKey? {
@@ -239,6 +260,10 @@ private func parseHostKey(blob: Data) -> ParsedHostKey? {
               let keyData = reader.readString() else { return nil }
         guard let key = try? P521.Signing.PublicKey(x963Representation: keyData) else { return nil }
         return .ecdsaP521(key)
+    case "ssh-rsa", "rsa-sha2-256", "rsa-sha2-512":
+        guard let publicExponent = reader.readString(),
+              let modulus = reader.readString() else { return nil }
+        return .rsa(RSAKeyMaterial(modulus: modulus, publicExponent: publicExponent))
     default:
         return nil
     }
@@ -261,6 +286,12 @@ private func parseSignature(blob: Data) -> ParsedSignature? {
         return parseECDSASignatureP384(sigData)
     case "ecdsa-sha2-nistp521":
         return parseECDSASignatureP521(sigData)
+    case "ssh-rsa":
+        return .rsa(sigData, .sshRsa)
+    case "rsa-sha2-256":
+        return .rsa(sigData, .rsaSha256)
+    case "rsa-sha2-512":
+        return .rsa(sigData, .rsaSha512)
     default:
         return nil
     }
@@ -312,4 +343,30 @@ private func normalizeMPInt(_ data: Data, size: Int) -> Data {
         bytes = Array(bytes.suffix(size))
     }
     return Data(bytes)
+}
+
+private func verifyRSASignature(
+    signature: Data,
+    algorithm: RSAAgentAlgorithm,
+    key: RSAKeyMaterial,
+    data: Data
+) -> Bool {
+    do {
+        let publicKey = try _RSA.Signing.PublicKey(n: key.modulus, e: key.publicExponent)
+        let rsaSignature = _RSA.Signing.RSASignature(rawRepresentation: signature)
+
+        switch algorithm {
+        case .sshRsa:
+            let digest = Insecure.SHA1.hash(data: data)
+            return publicKey.isValidSignature(rsaSignature, for: digest, padding: .insecurePKCS1v1_5)
+        case .rsaSha256:
+            let digest = SHA256.hash(data: data)
+            return publicKey.isValidSignature(rsaSignature, for: digest, padding: .insecurePKCS1v1_5)
+        case .rsaSha512:
+            let digest = SHA512.hash(data: data)
+            return publicKey.isValidSignature(rsaSignature, for: digest, padding: .insecurePKCS1v1_5)
+        }
+    } catch {
+        return false
+    }
 }

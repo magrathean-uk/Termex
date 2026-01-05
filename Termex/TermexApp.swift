@@ -15,6 +15,7 @@ struct TermexApp: App {
         ])
         let modelContainer = try! ModelContainer(for: schema)
         container = modelContainer
+        RSAKeySupport.registerAlgorithms()
         Task { [modelContainer] in
             await KnownHostsStore.shared.configure(container: modelContainer)
             await SSHClient.shared.setHostKeyValidator(KnownHostsValidator())

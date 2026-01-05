@@ -100,6 +100,7 @@ struct KeysView: View {
             }
             modelContext.delete(key)
         }
+        try? modelContext.save()
     }
 
     private enum EncryptionState {
@@ -112,11 +113,12 @@ struct KeysView: View {
         guard let keyData = KeychainHelper.read(id: key.keychainID) else {
             return .unknown
         }
+        if (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) == true {
+            return .encrypted
+        }
         do {
             _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
             return .unlocked
-        } catch OpenSSHKeyParserError.encryptedKeyUnsupported {
-            return .encrypted
         } catch {
             return .unknown
         }
@@ -187,25 +189,27 @@ struct KeyImportView: View {
         do {
             let keychainID = UUID().uuidString
             let keyData = Data(trimmed.utf8)
-            let privateKey = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
-            let publicKeyData = OpenSSHPublicKeyParser.serializedPublicKeyData(from: privateKey.publicKey)
-            let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicKeyData)
-            let keyLine = String(openSSHPublicKey: privateKey.publicKey)
-            let keyType = OpenSSHPublicKeyParser.parse(keyLine)?.type ?? "Unknown"
+            let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
+            if (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) == false {
+                _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
+            }
+            let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
+            let keyType = publicInfo.type
 
             try KeychainHelper.saveSensitive(id: keychainID, data: keyData)
             let record = KeyRecord(
                 name: name,
                 keyType: keyType,
                 keychainID: keychainID,
-                publicKeyData: publicKeyData,
+                publicKeyData: publicInfo.data,
                 fingerprint: fingerprint,
                 comment: nil
             )
             modelContext.insert(record)
+            try? modelContext.save()
             dismiss()
         } catch {
-            viewModel.errorMessage = "Failed to import key. Encrypted keys are not supported yet."
+            viewModel.errorMessage = "Failed to import key."
         }
     }
 }

@@ -28,10 +28,24 @@ actor TermexAgentProvider: AgentIdentityProvider {
         }
 
         let signer = try OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil)
-        return try signer.sign(data: data)
+        let rsaAlgorithm = rsaAlgorithm(for: flags)
+        return try signer.sign(data: data, rsaAlgorithm: rsaAlgorithm)
     }
 }
 
 enum AgentProviderError: Error {
     case keyNotFound
+}
+
+private func rsaAlgorithm(for flags: UInt32) -> RSAKeyAlgorithm? {
+    if flags & AgentSignatureFlags.rsaSha2_512 != 0 {
+        return .rsaSha512
+    }
+    if flags & AgentSignatureFlags.rsaSha2_256 != 0 {
+        return .rsaSha256
+    }
+    if flags & AgentSignatureFlags.oldSignature != 0 {
+        return .sshRsa
+    }
+    return nil
 }

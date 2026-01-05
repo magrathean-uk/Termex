@@ -19,7 +19,8 @@ let package = Package(
             name: "AgentKit",
             dependencies: [
                 .product(name: "NIOCore", package: "swift-nio"),
-                .product(name: "Crypto", package: "swift-crypto")
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "_CryptoExtras", package: "swift-crypto")
             ]
         )
     ]

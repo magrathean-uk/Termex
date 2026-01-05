@@ -694,30 +694,37 @@ private func makeAuthDelegate(for host: SSHHost, auth: SSHAuthentication) -> NIO
         )
         return PasswordAuthDelegate(offer: offer)
     case .keys(let materials):
-        let offers = materials.compactMap { material -> NIOSSHUserAuthenticationOffer? in
-            let privateKey: NIOSSHPrivateKey
+        let offers = materials.flatMap { material -> [NIOSSHUserAuthenticationOffer] in
+            let privateKeys: [NIOSSHPrivateKey]
             if let override = material.privateKey {
-                privateKey = override
-            } else if let keyData = material.keyData,
-                      let parsed = try? OpenSSHPrivateKeyParser.parse(keyData, passphrase: material.passphrase) {
-                privateKey = parsed
+                privateKeys = [override]
+            } else if let keyData = material.keyData {
+                privateKeys = (try? OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: material.passphrase)) ?? []
             } else {
-                return nil
+                privateKeys = []
+            }
+
+            guard !privateKeys.isEmpty else {
+                return []
             }
 
             if let certifiedKey = material.certifiedKey {
-                return NIOSSHUserAuthenticationOffer(
-                    username: host.username,
-                    serviceName: "ssh-connection",
-                    offer: .privateKey(.init(privateKey: privateKey, certifiedKey: certifiedKey))
-                )
+                return privateKeys.map {
+                    NIOSSHUserAuthenticationOffer(
+                        username: host.username,
+                        serviceName: "ssh-connection",
+                        offer: .privateKey(.init(privateKey: $0, certifiedKey: certifiedKey))
+                    )
+                }
             }
 
-            return NIOSSHUserAuthenticationOffer(
-                username: host.username,
-                serviceName: "ssh-connection",
-                offer: .privateKey(.init(privateKey: privateKey))
-            )
+            return privateKeys.map {
+                NIOSSHUserAuthenticationOffer(
+                    username: host.username,
+                    serviceName: "ssh-connection",
+                    offer: .privateKey(.init(privateKey: $0))
+                )
+            }
         }
         if offers.isEmpty {
             return NoAuthDelegate()

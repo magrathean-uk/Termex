@@ -39,5 +39,6 @@ struct KnownHostsView: View {
             let host = knownHosts[index]
             modelContext.delete(host)
         }
+        try? modelContext.save()
     }
 }

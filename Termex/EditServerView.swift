@@ -253,6 +253,7 @@ struct EditServerView: View {
             modelContext.insert(profile)
         }
 
+        try? modelContext.save()
         dismiss()
     }
 
