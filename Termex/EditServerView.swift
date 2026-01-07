@@ -68,17 +68,25 @@ struct EditServerView: View {
                 Section("Server") {
                     TextField("Name", text: $name)
                         .textContentType(.none)
-                        .autocorrectionDisabled()
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)  // Legacy modifier sometimes helps
+
                     TextField("Host", text: $hostname)
+                        .textContentType(.none)
+                        .keyboardType(.asciiCapable)  // Critical for avoiding emoji/smart keyboard lag
+                        .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+
                     TextField("Port", text: $port)
+                        .textContentType(.none)
                         .keyboardType(.numberPad)
-                        .textContentType(.none)
+
                     TextField("Username", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                         .textContentType(.none)
+                        .keyboardType(.asciiCapable)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
                 }
 
                 Section("Authentication") {

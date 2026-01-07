@@ -20,6 +20,9 @@ struct EditWorkplaceView: View {
             Form {
                 Section("Workplace Details") {
                     TextField("Workplace Name", text: $name)
+                        .textContentType(.none)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
                 }
 
                 Section("Servers") {
