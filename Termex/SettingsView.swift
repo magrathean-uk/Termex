@@ -1,5 +1,5 @@
-import SwiftUI
 import Combine
+import SwiftUI
 
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
@@ -19,11 +19,12 @@ final class AppSettings: ObservableObject {
         "Courier",
         "Courier New",
         "SF Mono",
-        "Monaco"
+        "Monaco",
     ]
 
     private init() {
-        self.terminalFontSize = UserDefaults.standard.object(forKey: "terminalFontSize") as? Double ?? 14.0
+        self.terminalFontSize =
+            UserDefaults.standard.object(forKey: "terminalFontSize") as? Double ?? 14.0
         self.terminalFontName = UserDefaults.standard.string(forKey: "terminalFontName") ?? "Menlo"
     }
 }
@@ -86,8 +87,11 @@ struct SettingsView: View {
                 HStack {
                     Text("Version")
                     Spacer()
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
-                        .foregroundStyle(.secondary)
+                    Text(
+                        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+                            ?? "1.0"
+                    )
+                    .foregroundStyle(.secondary)
                 }
 
                 HStack {

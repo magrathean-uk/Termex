@@ -1,5 +1,5 @@
-import SwiftUI
 import SSHCore
+import SwiftUI
 
 struct ForwardsView: View {
     @ObservedObject var viewModel: TerminalSessionViewModel
@@ -48,15 +48,19 @@ struct ForwardsView: View {
                     TextField("Bind Address", text: $bindAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .textContentType(.none)
                     TextField("Bind Port", text: $bindPort)
                         .keyboardType(.numberPad)
+                        .textContentType(.none)
 
                     if kind != .dynamic {
                         TextField("Target Host", text: $targetHost)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .textContentType(.none)
                         TextField("Target Port", text: $targetPort)
                             .keyboardType(.numberPad)
+                            .textContentType(.none)
                     }
 
                     Button("Start") {
@@ -102,9 +106,11 @@ struct ForwardsView: View {
     private func format(_ forward: SSHForward) -> String {
         switch forward.kind {
         case .local:
-            return "L \(forward.bindAddress):\(forward.bindPort) -> \(forward.targetHost ?? "?"):\(forward.targetPort ?? 0)"
+            return
+                "L \(forward.bindAddress):\(forward.bindPort) -> \(forward.targetHost ?? "?"):\(forward.targetPort ?? 0)"
         case .remote:
-            return "R \(forward.bindAddress):\(forward.bindPort) -> \(forward.targetHost ?? "?"):\(forward.targetPort ?? 0)"
+            return
+                "R \(forward.bindAddress):\(forward.bindPort) -> \(forward.targetHost ?? "?"):\(forward.targetPort ?? 0)"
         case .dynamic:
             return "D \(forward.bindAddress):\(forward.bindPort)"
         }

@@ -1,6 +1,6 @@
-import SwiftUI
-import SwiftData
 import Combine
+import SwiftData
+import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
@@ -138,9 +138,12 @@ struct CertificateImportView: View {
         Form {
             Section("Certificate") {
                 TextField("Name", text: $viewModel.name)
+                    .textContentType(.none)
+                    .autocorrectionDisabled()
                 TextEditor(text: $viewModel.certText)
                     .frame(minHeight: 140)
                     .font(.system(.footnote, design: .monospaced))
+                    .autocorrectionDisabled()
                 Button("Import From File") {
                     showingFileImporter = true
                 }
@@ -188,7 +191,9 @@ struct CertificateImportView: View {
         let record: CertificateRecord
         if let parsed = parsed {
             NSLog("CertImport: cert type = \(parsed.type)")
-            let name = trimmedName.isEmpty ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
+            let name =
+                trimmedName.isEmpty
+                ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
             NSLog("CertImport: fingerprint = \(fingerprint ?? "nil")")
             record = CertificateRecord(
@@ -210,8 +215,11 @@ struct CertificateImportView: View {
                 if let keys = try? modelContext.fetch(descriptor) {
                     NSLog("CertImport: checking \(keys.count) keys")
                     for key in keys {
-                        let keyFingerprint = key.fingerprint ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
-                        NSLog("CertImport: key '\(key.name)' fingerprint: \(keyFingerprint ?? "nil")")
+                        let keyFingerprint =
+                            key.fingerprint
+                            ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
+                        NSLog(
+                            "CertImport: key '\(key.name)' fingerprint: \(keyFingerprint ?? "nil")")
                         if keyFingerprint == subjectFingerprint {
                             NSLog("CertImport: MATCH! Attaching cert to key: \(key.name)")
                             var ids = key.certificateIDs

@@ -444,7 +444,6 @@ private struct KeyMaterialResolver {
         preferredKeyIDs: [String],
         preferredCertificateIDs: [UUID]
     ) async -> KeyResolutionResult {
-        let preferredSet = Set(preferredKeyIDs)
         var orderedKeys: [KeyRecord] = []
         if !preferredKeyIDs.isEmpty {
             let lookup = Dictionary(uniqueKeysWithValues: records.map { ($0.keychainID, $0) })

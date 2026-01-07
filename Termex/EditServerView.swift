@@ -1,6 +1,6 @@
-import SwiftUI
-import SwiftData
 import ConfigKit
+import SwiftData
+import SwiftUI
 
 struct EditServerView: View {
     @Environment(\.modelContext) private var modelContext
@@ -67,14 +67,18 @@ struct EditServerView: View {
                 }
                 Section("Server") {
                     TextField("Name", text: $name)
+                        .textContentType(.none)
+                        .autocorrectionDisabled()
                     TextField("Host", text: $hostname)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("Port", text: $port)
                         .keyboardType(.numberPad)
+                        .textContentType(.none)
                     TextField("Username", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .textContentType(.none)
                 }
 
                 Section("Authentication") {
@@ -269,7 +273,8 @@ struct EditServerView: View {
                 passwordKeychainID: passwordID,
                 authModeRaw: authMode.rawValue,
                 preferredKeyIDsData: try? JSONEncoder().encode(Array(selectedKeyIDs)),
-                preferredCertificateIDsData: try? JSONEncoder().encode(Array(selectedCertificateIDs)),
+                preferredCertificateIDsData: try? JSONEncoder().encode(
+                    Array(selectedCertificateIDs)),
                 identitiesOnly: identitiesOnly,
                 portForwardsData: try? JSONEncoder().encode(portForwards)
             )
@@ -350,8 +355,10 @@ struct PortForwardRow: View {
                 TextField("Bind Address", text: $forward.bindAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .textContentType(.none)
                 TextField("Port", value: $forward.bindPort, format: .number)
                     .keyboardType(.numberPad)
+                    .textContentType(.none)
                     .frame(width: 80)
             }
 
@@ -360,8 +367,10 @@ struct PortForwardRow: View {
                     TextField("Target Address", text: $forward.targetAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .textContentType(.none)
                     TextField("Port", value: $forward.targetPort, format: .number)
                         .keyboardType(.numberPad)
+                        .textContentType(.none)
                         .frame(width: 80)
                 }
             }

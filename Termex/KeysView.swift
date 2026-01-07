@@ -1,9 +1,9 @@
-import SwiftUI
-import SwiftData
 import Combine
-import UniformTypeIdentifiers
-import SSHCore
 @preconcurrency import NIOSSH
+import SSHCore
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class KeyImportViewModel: ObservableObject {
@@ -46,7 +46,9 @@ final class KeyImportViewModel: ObservableObject {
                 name = url.deletingPathExtension().lastPathComponent
             }
             checkEncryption()
-            NSLog("KeyImport: SUCCESS - loaded key, name=\(name), text length=\(text.count), encrypted=\(isEncrypted)")
+            NSLog(
+                "KeyImport: SUCCESS - loaded key, name=\(name), text length=\(text.count), encrypted=\(isEncrypted)"
+            )
             errorMessage = nil
         } catch {
             NSLog("KeyImport: ERROR - \(error.localizedDescription)")
@@ -79,7 +81,8 @@ struct KeysView: View {
                                 .foregroundStyle(.secondary)
                         }
                         let state = encryptionState(for: key)
-                        let isUnlocked = state == .unlocked || unlockCache.unlockedIDs.contains(key.keychainID)
+                        let isUnlocked =
+                            state == .unlocked || unlockCache.unlockedIDs.contains(key.keychainID)
                         let isEncrypted = state == .encrypted
                         if isUnlocked || isEncrypted || !key.certificateIDs.isEmpty {
                             HStack(spacing: 6) {
@@ -164,9 +167,12 @@ struct KeyImportView: View {
         Form {
             Section("Key") {
                 TextField("Name", text: $viewModel.name)
+                    .textContentType(.none)
+                    .autocorrectionDisabled()
                 TextEditor(text: $viewModel.keyText)
                     .frame(minHeight: 140)
                     .font(.system(.footnote, design: .monospaced))
+                    .autocorrectionDisabled()
                     .onChange(of: viewModel.keyText) { _, _ in
                         viewModel.checkEncryption()
                     }
