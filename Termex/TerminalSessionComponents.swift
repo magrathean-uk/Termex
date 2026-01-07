@@ -3,11 +3,14 @@ import TerminalKit
 
 struct TerminalSurfaceView: View {
     @ObservedObject var viewModel: TerminalSessionViewModel
+    @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
         ZStack {
             TerminalEmulatorView(
                 controller: viewModel.terminalController,
+                fontName: settings.terminalFontName,
+                fontSize: CGFloat(settings.terminalFontSize),
                 onInput: viewModel.send,
                 onResize: viewModel.resize
             )
@@ -53,6 +56,7 @@ struct TerminalAlertsModifier: ViewModifier {
                 )
             ) {
                 SecureField("Passphrase", text: $viewModel.passphraseEntry)
+                    .textContentType(.none)
                 Button("Unlock") {
                     viewModel.submitPassphrase()
                 }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 @preconcurrency import SwiftTerm
 
 public final class TerminalController: ObservableObject {
@@ -15,6 +16,12 @@ public final class TerminalController: ObservableObject {
         let bytes = Array(data)
         feed(bytes: bytes[bytes.startIndex...])
     }
+
+    public func updateFont(name: String, size: CGFloat) {
+        if let font = UIFont(name: name, size: size) {
+            terminalView?.font = font
+        }
+    }
 }
 
 public struct TerminalEmulatorView: UIViewRepresentable {
@@ -23,13 +30,19 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     private let controller: TerminalController
     private let onInput: (ArraySlice<UInt8>) -> Void
     private let onResize: (Int, Int) -> Void
+    private let fontName: String
+    private let fontSize: CGFloat
 
     public init(
         controller: TerminalController,
+        fontName: String = "Menlo",
+        fontSize: CGFloat = 14,
         onInput: @escaping (ArraySlice<UInt8>) -> Void,
         onResize: @escaping (Int, Int) -> Void
     ) {
         self.controller = controller
+        self.fontName = fontName
+        self.fontSize = fontSize
         self.onInput = onInput
         self.onResize = onResize
     }
@@ -37,11 +50,18 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     public func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(frame: .zero)
         view.terminalDelegate = context.coordinator
+        if let font = UIFont(name: fontName, size: fontSize) {
+            view.font = font
+        }
         controller.terminalView = view
         return view
     }
 
-    public func updateUIView(_ uiView: TerminalView, context: Context) {}
+    public func updateUIView(_ uiView: TerminalView, context: Context) {
+        if let font = UIFont(name: fontName, size: fontSize) {
+            uiView.font = font
+        }
+    }
 
     public func makeCoordinator() -> Coordinator {
         Coordinator(onInput: onInput, onResize: onResize)

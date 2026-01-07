@@ -5,6 +5,7 @@ struct RootView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @State private var showingAdd = false
+    @State private var serverToEdit: ServerProfile?
 
     var body: some View {
         NavigationStack {
@@ -32,8 +33,22 @@ struct RootView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            .swipeActions(edge: .leading) {
+                                Button {
+                                    serverToEdit = server
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                .tint(.blue)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    deleteServer(server)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
                         }
-                        .onDelete(perform: deleteServers)
                     }
                 }
 
@@ -51,6 +66,14 @@ struct RootView: View {
                         KnownHostsView()
                     }
                 }
+
+                Section {
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Label("Settings", systemImage: "gear")
+                    }
+                }
             }
             .navigationTitle("Termex")
             .toolbar {
@@ -65,18 +88,18 @@ struct RootView: View {
             .sheet(isPresented: $showingAdd) {
                 EditServerView(server: nil)
             }
+            .sheet(item: $serverToEdit) { server in
+                EditServerView(server: server)
+            }
         }
         .background(KnownHostsPromptPresenter(coordinator: .shared))
     }
 
-    private func deleteServers(at offsets: IndexSet) {
-        for index in offsets {
-            let server = servers[index]
-            if let id = server.passwordKeychainID {
-                KeychainHelper.delete(id: id)
-            }
-            modelContext.delete(server)
+    private func deleteServer(_ server: ServerProfile) {
+        if let id = server.passwordKeychainID {
+            KeychainHelper.delete(id: id)
         }
+        modelContext.delete(server)
         try? modelContext.save()
     }
 }

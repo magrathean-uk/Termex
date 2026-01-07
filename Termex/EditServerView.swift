@@ -22,6 +22,7 @@ struct EditServerView: View {
     @State private var selectedKeyIDs: Set<String>
     @State private var selectedCertificateIDs: Set<UUID>
     @State private var identitiesOnly: Bool
+    @State private var portForwards: [PortForwardConfig]
 
     init(server: ServerProfile?) {
         self.server = server
@@ -34,6 +35,7 @@ struct EditServerView: View {
         _selectedKeyIDs = State(initialValue: Set(server?.preferredKeyIDs ?? []))
         _selectedCertificateIDs = State(initialValue: Set(server?.preferredCertificateIDs ?? []))
         _identitiesOnly = State(initialValue: server?.identitiesOnly ?? false)
+        _portForwards = State(initialValue: server?.portForwards ?? [])
     }
 
     var body: some View {
@@ -84,6 +86,8 @@ struct EditServerView: View {
 
                     if authMode != .key {
                         SecureField("Password", text: $password)
+                            .textContentType(.none)
+                            .autocorrectionDisabled()
                         if server?.passwordKeychainID != nil {
                             Text("Leave blank to keep existing password.")
                                 .font(.footnote)
@@ -171,6 +175,23 @@ struct EditServerView: View {
                     }
                 }
 
+                Section("Port Forwarding") {
+                    if portForwards.isEmpty {
+                        Text("No port forwards configured.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach($portForwards) { $forward in
+                            PortForwardRow(forward: $forward)
+                        }
+                        .onDelete(perform: deletePortForward)
+                    }
+                    Button {
+                        portForwards.append(PortForwardConfig())
+                    } label: {
+                        Label("Add Port Forward", systemImage: "plus")
+                    }
+                }
+
                 if let errorMessage {
                     Text(errorMessage)
                         .foregroundStyle(.red)
@@ -238,6 +259,7 @@ struct EditServerView: View {
             server.preferredKeyIDs = Array(selectedKeyIDs)
             server.preferredCertificateIDs = Array(selectedCertificateIDs)
             server.identitiesOnly = identitiesOnly
+            server.portForwards = portForwards
         } else {
             let profile = ServerProfile(
                 name: trimmedName,
@@ -248,7 +270,8 @@ struct EditServerView: View {
                 authModeRaw: authMode.rawValue,
                 preferredKeyIDsData: try? JSONEncoder().encode(Array(selectedKeyIDs)),
                 preferredCertificateIDsData: try? JSONEncoder().encode(Array(selectedCertificateIDs)),
-                identitiesOnly: identitiesOnly
+                identitiesOnly: identitiesOnly,
+                portForwardsData: try? JSONEncoder().encode(portForwards)
             )
             modelContext.insert(profile)
         }
@@ -304,5 +327,49 @@ struct EditServerView: View {
     private func attachedCertificateNames(for key: KeyRecord) -> [String] {
         let lookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
         return key.certificateIDs.compactMap { lookup[$0]?.displayName }
+    }
+
+    private func deletePortForward(at offsets: IndexSet) {
+        portForwards.remove(atOffsets: offsets)
+    }
+}
+
+struct PortForwardRow: View {
+    @Binding var forward: PortForwardConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Type", selection: $forward.type) {
+                ForEach(PortForwardType.allCases) { type in
+                    Text(type.label).tag(type)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            HStack {
+                TextField("Bind Address", text: $forward.bindAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Port", value: $forward.bindPort, format: .number)
+                    .keyboardType(.numberPad)
+                    .frame(width: 80)
+            }
+
+            if forward.type != .dynamic {
+                HStack {
+                    TextField("Target Address", text: $forward.targetAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Port", value: $forward.targetPort, format: .number)
+                        .keyboardType(.numberPad)
+                        .frame(width: 80)
+                }
+            }
+
+            Text(forward.summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
     }
 }

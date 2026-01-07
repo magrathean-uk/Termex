@@ -1,6 +1,58 @@
 import Foundation
 import SwiftData
 
+enum PortForwardType: String, Codable, CaseIterable, Identifiable {
+    case local
+    case remote
+    case dynamic
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .local: return "Local"
+        case .remote: return "Remote"
+        case .dynamic: return "Dynamic"
+        }
+    }
+}
+
+struct PortForwardConfig: Codable, Identifiable, Equatable {
+    var id: UUID
+    var type: PortForwardType
+    var bindAddress: String
+    var bindPort: Int
+    var targetAddress: String
+    var targetPort: Int
+
+    init(
+        id: UUID = UUID(),
+        type: PortForwardType = .local,
+        bindAddress: String = "127.0.0.1",
+        bindPort: Int = 0,
+        targetAddress: String = "127.0.0.1",
+        targetPort: Int = 0
+    ) {
+        self.id = id
+        self.type = type
+        self.bindAddress = bindAddress
+        self.bindPort = bindPort
+        self.targetAddress = targetAddress
+        self.targetPort = targetPort
+    }
+
+    var summary: String {
+        switch type {
+        case .local:
+            return "L \(bindAddress):\(bindPort) → \(targetAddress):\(targetPort)"
+        case .remote:
+            return "R \(bindAddress):\(bindPort) → \(targetAddress):\(targetPort)"
+        case .dynamic:
+            return "D \(bindAddress):\(bindPort)"
+        }
+    }
+}
+
 @Model
 final class ServerProfile {
     var id: UUID
@@ -13,6 +65,7 @@ final class ServerProfile {
     var preferredKeyIDsData: Data?
     var preferredCertificateIDsData: Data?
     var identitiesOnly: Bool
+    var portForwardsData: Data?
 
     init(
         id: UUID = UUID(),
@@ -24,7 +77,8 @@ final class ServerProfile {
         authModeRaw: String = AuthMode.password.rawValue,
         preferredKeyIDsData: Data? = nil,
         preferredCertificateIDsData: Data? = nil,
-        identitiesOnly: Bool = false
+        identitiesOnly: Bool = false,
+        portForwardsData: Data? = nil
     ) {
         self.id = id
         self.name = name
@@ -36,6 +90,7 @@ final class ServerProfile {
         self.preferredKeyIDsData = preferredKeyIDsData
         self.preferredCertificateIDsData = preferredCertificateIDsData
         self.identitiesOnly = identitiesOnly
+        self.portForwardsData = portForwardsData
     }
 
     var displayName: String {
@@ -64,6 +119,16 @@ final class ServerProfile {
         }
         set {
             preferredCertificateIDsData = try? JSONEncoder().encode(newValue)
+        }
+    }
+
+    var portForwards: [PortForwardConfig] {
+        get {
+            guard let data = portForwardsData else { return [] }
+            return (try? JSONDecoder().decode([PortForwardConfig].self, from: data)) ?? []
+        }
+        set {
+            portForwardsData = try? JSONEncoder().encode(newValue)
         }
     }
 }

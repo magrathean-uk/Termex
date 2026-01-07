@@ -40,6 +40,7 @@ struct TerminalScreen: View {
         .sheet(isPresented: $showingForwards) {
             ForwardsView(viewModel: viewModel)
         }
+        .background(KnownHostsPromptPresenter(coordinator: .shared))
     }
 }
 
@@ -154,7 +155,7 @@ final class TerminalSessionViewModel: ObservableObject {
                     self.statusText = nil
                 }
 
-                await self.startConfigForwards(using: config)
+                await self.startConfigForwards(using: config, server: serverSnapshot)
 
                 for await chunk in session.output {
                     if Task.isCancelled { break }
@@ -210,8 +211,27 @@ final class TerminalSessionViewModel: ObservableObject {
         statusText = nil
     }
 
-    private func startConfigForwards(using config: ResolvedHostConfig?) async {
-        let forwards = configForwards(from: config)
+    private func startConfigForwards(using config: ResolvedHostConfig?, server: ServerSnapshot) async {
+        var forwards = configForwards(from: config)
+
+        // Add server-saved port forwards
+        for pf in server.portForwards {
+            let kind: SSHForwardKind
+            switch pf.type {
+            case .local: kind = .local
+            case .remote: kind = .remote
+            case .dynamic: kind = .dynamic
+            }
+            let forward = SSHForward(
+                kind: kind,
+                bindAddress: pf.bindAddress,
+                bindPort: pf.bindPort,
+                targetHost: pf.targetAddress,
+                targetPort: pf.targetPort
+            )
+            forwards.append(forward)
+        }
+
         configuredForwards = forwards
         for forward in forwards {
             await startForward(forward, source: .config)
@@ -359,6 +379,7 @@ private struct ServerSnapshot: Sendable {
     let preferredKeyIDs: [String]
     let preferredCertificateIDs: [UUID]
     let identitiesOnly: Bool
+    let portForwards: [PortForwardConfig]
 
     init(server: ServerProfile) {
         self.id = server.id
@@ -371,6 +392,7 @@ private struct ServerSnapshot: Sendable {
         self.preferredKeyIDs = server.preferredKeyIDs
         self.preferredCertificateIDs = server.preferredCertificateIDs
         self.identitiesOnly = server.identitiesOnly
+        self.portForwards = server.portForwards
     }
 
     var displayName: String {
@@ -415,10 +437,10 @@ private struct KeyMaterialResolver {
             orderedKeys.append(contentsOf: preferredKeyIDs.compactMap { lookup[$0] })
         }
 
-        if !identitiesOnly {
-            let fallback = records.filter { !preferredSet.contains($0.keychainID) }
-            let maxCount = max(0, 4 - orderedKeys.count)
-            orderedKeys.append(contentsOf: fallback.prefix(maxCount))
+        // Only add fallback keys if no specific keys were selected
+        if !identitiesOnly && preferredKeyIDs.isEmpty {
+            let maxCount = min(4, records.count)
+            orderedKeys.append(contentsOf: records.prefix(maxCount))
         }
 
         var materials: [SSHKeyMaterial] = []

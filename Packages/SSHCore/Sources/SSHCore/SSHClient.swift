@@ -246,6 +246,8 @@ public actor SSHClient {
 
     private func openChannel(host: SSHHost, auth: SSHAuthentication, connection: SSHConnection) async throws -> Channel {
         let validator = hostKeyValidator
+        let authBox = AuthPromiseBox()
+
         let bootstrap = ClientBootstrap(group: group)
             .connectTimeout(.seconds(12))
             .channelInitializer { channel in
@@ -258,15 +260,22 @@ public actor SSHClient {
                     inboundChildChannelInitializer: connection.inboundChildChannelInitializer
                 )
 
+                // Create a promise to wait for auth completion
+                let authPromise = channel.eventLoop.makePromise(of: Void.self)
+                authBox.promise = authPromise
+                let authHandler = AuthCompletionHandler(promise: authPromise)
+
                 do {
                     try channel.pipeline.syncOperations.addHandler(handler)
+                    try channel.pipeline.syncOperations.addHandler(authHandler)
                     return channel.eventLoop.makeSucceededFuture(())
                 } catch {
                     return channel.eventLoop.makeFailedFuture(error)
                 }
             }
 
-        return try await withCheckedThrowingContinuation { continuation in
+        // First, establish TCP connection
+        let channel = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Channel, Error>) in
             bootstrap.connect(host: host.hostname, port: host.port).whenComplete { result in
                 switch result {
                 case .success(let channel):
@@ -276,6 +285,13 @@ public actor SSHClient {
                 }
             }
         }
+
+        // Now wait for SSH authentication to complete
+        if let authPromise = authBox.promise {
+            try await authPromise.futureResult.get()
+        }
+
+        return channel
     }
 
     private func openChannel(
@@ -292,15 +308,21 @@ public actor SSHClient {
             inboundChildChannelInitializer: connection.inboundChildChannelInitializer
         )
 
-        return try await withCheckedThrowingContinuation { continuation in
-            do {
-                try channel.pipeline.syncOperations.addHandler(SSHWrapperHandler())
-                try channel.pipeline.syncOperations.addHandler(handler)
-                continuation.resume(returning: channel)
-            } catch {
-                continuation.resume(throwing: error)
-            }
+        // Create a promise to wait for auth completion
+        let authPromise = channel.eventLoop.makePromise(of: Void.self)
+        let authHandler = AuthCompletionHandler(promise: authPromise)
+
+        do {
+            try channel.pipeline.syncOperations.addHandler(SSHWrapperHandler())
+            try channel.pipeline.syncOperations.addHandler(handler)
+            try channel.pipeline.syncOperations.addHandler(authHandler)
+        } catch {
+            throw error
         }
+
+        // Wait for SSH authentication to complete
+        try await authPromise.futureResult.get()
+        return channel
     }
 
     private func openShellSession(
@@ -607,22 +629,28 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
     init(host: SSHHost, validator: SSHHostKeyValidating?) {
         self.host = host
         self.validator = validator
+        NSLog("SSH: HostKeyValidationDelegate initialized")
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+        NSLog("SSH: validateHostKey called")
         guard let validator else {
+            NSLog("SSH: No validator, auto-accepting host key")
             validationCompletePromise.succeed(())
             return
         }
 
+        NSLog("SSH: Asking validator to validate host key...")
         let eventLoop = validationCompletePromise.futureResult.eventLoop
         Task {
             do {
                 try await validator.validate(host: host, key: hostKey)
+                NSLog("SSH: Host key validation SUCCEEDED")
                 eventLoop.execute {
                     validationCompletePromise.succeed(())
                 }
             } catch {
+                NSLog("SSH: Host key validation FAILED: \(error)")
                 eventLoop.execute {
                     validationCompletePromise.fail(error)
                 }
@@ -636,13 +664,16 @@ private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate
 
     init(offer: NIOSSHUserAuthenticationOffer) {
         self.offer = offer
+        NSLog("SSH: PasswordAuthDelegate initialized for user: \(offer.username)")
     }
 
     func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
+        NSLog("SSH: nextAuthenticationType called, available: \(availableMethods)")
         nextChallengePromise.futureResult.eventLoop.execute { [offer] in
+            NSLog("SSH: Offering password auth for \(offer.username)")
             nextChallengePromise.succeed(offer)
         }
     }
@@ -732,6 +763,63 @@ private func makeAuthDelegate(for host: SSHHost, auth: SSHAuthentication) -> NIO
         return KeyAuthDelegate(offers: offers)
     case .none:
         return NoAuthDelegate()
+    }
+}
+
+/// Simple box to pass a promise out of the channel initializer
+private final class AuthPromiseBox: @unchecked Sendable {
+    var promise: EventLoopPromise<Void>?
+}
+
+/// Handler that waits for UserAuthSuccessEvent to signal authentication completion
+private final class AuthCompletionHandler: ChannelInboundHandler {
+    typealias InboundIn = Any
+
+    private let promise: EventLoopPromise<Void>
+    private var completed = false
+
+    init(promise: EventLoopPromise<Void>) {
+        self.promise = promise
+        NSLog("SSH: AuthCompletionHandler initialized")
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        NSLog("SSH: AuthCompletionHandler added to pipeline")
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        NSLog("SSH: AuthCompletionHandler received event: \(type(of: event))")
+        if event is UserAuthSuccessEvent {
+            NSLog("SSH: Got UserAuthSuccessEvent! Auth completed.")
+            guard !completed else { return }
+            completed = true
+            promise.succeed(())
+            // Remove ourselves from the pipeline - we're done
+            context.pipeline.removeHandler(context: context, promise: nil)
+        }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        NSLog("SSH: AuthCompletionHandler error: \(error)")
+        guard !completed else {
+            context.fireErrorCaught(error)
+            return
+        }
+        completed = true
+        promise.fail(error)
+        context.fireErrorCaught(error)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        NSLog("SSH: AuthCompletionHandler channelInactive, completed=\(completed)")
+        guard !completed else {
+            context.fireChannelInactive()
+            return
+        }
+        completed = true
+        promise.fail(SSHCoreError.connectionLost)
+        context.fireChannelInactive()
     }
 }
 
