@@ -286,12 +286,23 @@ struct EditServerView: View {
     }
 
     private func loadConfigHosts() {
-        do {
-            configHosts = try ConfigStore.resolveHosts()
-            configError = nil
-        } catch {
-            configHosts = []
-            configError = error.localizedDescription
+        Task {
+            do {
+                // Ensure IO happens off main thread
+                let hosts = try await Task.detached(priority: .userInitiated) {
+                    try ConfigStore.resolveHosts()
+                }.value
+
+                await MainActor.run {
+                    configHosts = hosts
+                    configError = nil
+                }
+            } catch {
+                await MainActor.run {
+                    configHosts = []
+                    configError = error.localizedDescription
+                }
+            }
         }
     }
 

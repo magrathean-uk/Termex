@@ -12,6 +12,7 @@ struct TermexApp: App {
             KeyRecord.self,
             CertificateRecord.self,
             KnownHostRecord.self,
+            Workplace.self,
         ])
         let modelContainer = try! ModelContainer(for: schema)
         container = modelContainer
