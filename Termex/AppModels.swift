@@ -267,3 +267,29 @@ final class KnownHostRecord {
         self.createdAt = createdAt
     }
 }
+
+@Model
+final class Workplace {
+    var id: UUID
+    var name: String
+    var serverIDsData: Data
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        serverIDsData: Data = Data()
+    ) {
+        self.id = id
+        self.name = name
+        self.serverIDsData = serverIDsData
+    }
+
+    var serverIDs: [UUID] {
+        get {
+            (try? JSONDecoder().decode([UUID].self, from: serverIDsData)) ?? []
+        }
+        set {
+            serverIDsData = (try? JSONEncoder().encode(newValue)) ?? Data()
+        }
+    }
+}

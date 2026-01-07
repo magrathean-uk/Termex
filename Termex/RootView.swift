@@ -1,11 +1,15 @@
-import SwiftUI
 import SwiftData
+import SwiftUI
 
 struct RootView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
-    @State private var showingAdd = false
+    @Query(sort: \Workplace.name) private var workplaces: [Workplace]
+    @State private var showingAddServer = false
+    @State private var showingAddWorkplace = false
     @State private var serverToEdit: ServerProfile?
+    @State private var workplaceToEdit: Workplace?
 
     var body: some View {
         NavigationStack {
@@ -13,6 +17,42 @@ struct RootView: View {
                 Section("Workspace") {
                     NavigationLink("Multi-Terminal") {
                         TerminalWorkspaceView()
+                    }
+                }
+
+                Section("Workplaces") {
+                    if workplaces.isEmpty {
+                        Text("Create a workplace to group servers.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(workplaces) { workplace in
+                            NavigationLink {
+                                TerminalWorkspaceView(initialServers: getServers(for: workplace))
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(workplace.name)
+                                        .font(.headline)
+                                    Text("\(workplace.serverIDs.count) servers")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .swipeActions(edge: .leading) {
+                                Button {
+                                    workplaceToEdit = workplace
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                .tint(.blue)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    deleteWorkplace(workplace)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -78,18 +118,33 @@ struct RootView: View {
             .navigationTitle("Termex")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingAdd = true
+                    Menu {
+                        Button {
+                            showingAddServer = true
+                        } label: {
+                            Label("Add Server", systemImage: "server.rack")
+                        }
+                        Button {
+                            showingAddWorkplace = true
+                        } label: {
+                            Label("Add Workplace", systemImage: "folder")
+                        }
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
-            .sheet(isPresented: $showingAdd) {
+            .sheet(isPresented: $showingAddServer) {
                 EditServerView(server: nil)
+            }
+            .sheet(isPresented: $showingAddWorkplace) {
+                EditWorkplaceView(workplace: nil)
             }
             .sheet(item: $serverToEdit) { server in
                 EditServerView(server: server)
+            }
+            .sheet(item: $workplaceToEdit) { workplace in
+                EditWorkplaceView(workplace: workplace)
             }
         }
         .background(KnownHostsPromptPresenter(coordinator: .shared))
@@ -101,5 +156,15 @@ struct RootView: View {
         }
         modelContext.delete(server)
         try? modelContext.save()
+    }
+
+    private func deleteWorkplace(_ workplace: Workplace) {
+        modelContext.delete(workplace)
+        try? modelContext.save()
+    }
+
+    private func getServers(for workplace: Workplace) -> [ServerProfile] {
+        let ids = Set(workplace.serverIDs)
+        return servers.filter { ids.contains($0.id) }
     }
 }

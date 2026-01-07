@@ -46,27 +46,13 @@ struct PaywallView: View {
             // Pricing Card
             if let product = subscriptionManager.products.first {
                 VStack(spacing: 8) {
-                    // Trial badge
-                    if product.subscription?.introductoryOffer != nil {
-                        Text("7-DAY FREE TRIAL")
-                            .font(.caption)
-                            .fontWeight(.bold)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 4)
-                            .background(Color.green)
-                            .clipShape(Capsule())
-                    }
-
-                    Text(product.displayPrice + "/year")
-                        .font(.title2)
+                    Text("\(product.displayPrice)/year and 7 day trial")
+                        .font(.headline)
                         .fontWeight(.semibold)
 
-                    if product.subscription?.introductoryOffer != nil {
-                        Text("Cancel anytime during trial")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Cancel anytime")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .padding()
                 .frame(maxWidth: .infinity)

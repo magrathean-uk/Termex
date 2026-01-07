@@ -5,10 +5,14 @@ import UIKit
 struct TerminalWorkspaceView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
-    @State private var activeServers: [ServerProfile] = []
+    @State private var activeServers: [ServerProfile]
     @State private var showingPicker = false
     @State private var showingAddServer = false
     @State private var selectionError: String?
+
+    init(initialServers: [ServerProfile] = []) {
+        _activeServers = State(initialValue: initialServers)
+    }
 
     private var maxPanes: Int {
         UIDevice.current.userInterfaceIdiom == .pad ? 4 : 2
