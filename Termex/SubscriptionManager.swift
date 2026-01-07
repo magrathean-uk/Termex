@@ -57,13 +57,17 @@ final class SubscriptionManager {
         // Start listening for transactions immediately
         transactionListener = listenForTransactions()
 
-        // Load cached status first for fast UI
-        loadCachedStatus()
+        // Offload Keychain read to prevent Main Thread blocking on launch
+        Task.detached {
+            if let status = Self.readCachedStatus() {
+                await MainActor.run {
+                    self.isSubscribed = status
+                }
+            }
 
-        // Then verify with App Store
-        Task {
-            await loadProducts()
-            await updateSubscriptionStatus()
+            // Then verify with App Store
+            await self.loadProducts()
+            await self.updateSubscriptionStatus()
         }
     }
 
@@ -197,10 +201,10 @@ final class SubscriptionManager {
     }
 
     /// Loads cached subscription status from Keychain
-    private func loadCachedStatus() {
+    nonisolated private static func readCachedStatus() -> Bool? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: keychainKey,
+            kSecAttrAccount as String: "com.magrathean.Termex.subscriptionStatus",
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -212,8 +216,16 @@ final class SubscriptionManager {
             let data = result as? Data,
             let byte = data.first
         {
-            isSubscribed = byte == 1
+            return byte == 1
         }
+        return nil
+    }
+
+    private func loadCachedStatus() {
+        // Legacy wrapper if needed, or remove.
+        // Keeping this method signature if needed, but it's now unused in init.
+        // We can remove it or redirect.
+        // For minimal diff, let's just leave the helper but update usage.
     }
 }
 
