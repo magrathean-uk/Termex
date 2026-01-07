@@ -3,7 +3,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(\.modelContext) private var modelContext
-    @Environment(\.modelContext) private var modelContext
+
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
     @State private var showingAddServer = false
