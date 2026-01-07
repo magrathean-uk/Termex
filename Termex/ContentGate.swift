@@ -11,7 +11,11 @@ struct ContentGate: View {
             if !hasCompletedOnboarding {
                 // First launch: show onboarding → paywall
                 OnboardingView {
-                    showPaywall = true
+                    if subscriptionManager.hasAccess {
+                        hasCompletedOnboarding = true
+                    } else {
+                        showPaywall = true
+                    }
                 }
                 .sheet(isPresented: $showPaywall) {
                     PaywallView {

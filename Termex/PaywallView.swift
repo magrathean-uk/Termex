@@ -126,10 +126,14 @@ struct PaywallView: View {
 
             // Legal Links
             HStack(spacing: 16) {
-                Link("Terms of Service", destination: URL(string: "https://example.com/terms")!)
+                Link(
+                    "Terms of Service",
+                    destination: URL(string: "https://magrathean.uk/apps/termex/terms")!)
                 Text("•")
                     .foregroundStyle(.secondary)
-                Link("Privacy Policy", destination: URL(string: "https://example.com/privacy")!)
+                Link(
+                    "Privacy Policy",
+                    destination: URL(string: "https://magrathean.uk/apps/termex/privacy")!)
             }
             .font(.caption)
             .foregroundStyle(.secondary)

@@ -95,6 +95,18 @@ struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
+            Section("Legal & Support") {
+                Link(
+                    "Contact Developer",
+                    destination: URL(string: "mailto:contact+termex@magrathean.uk")!)
+                Link(
+                    "Terms of Service",
+                    destination: URL(string: "https://magrathean.uk/apps/termex/terms")!)
+                Link(
+                    "Privacy Policy",
+                    destination: URL(string: "https://magrathean.uk/apps/termex/privacy")!)
+            }
+
             Section("About") {
                 HStack {
                     Text("Version")

@@ -47,6 +47,13 @@ final class SubscriptionManager {
     // MARK: - Initialization
 
     private init() {
+        // Check for launch arguments (Debug only)
+        #if DEBUG
+            if CommandLine.arguments.contains("-DisablePaywall") {
+                debugBypassEnabled = true
+            }
+        #endif
+
         // Start listening for transactions immediately
         transactionListener = listenForTransactions()
 
