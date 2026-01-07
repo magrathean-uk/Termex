@@ -1,0 +1,49 @@
+{
+  "identifier" : "A1B2C3D4-E5F6-G7H8-I9J0-K1L2M3N4O5P6",
+  "type" : "Default",
+  "name" : "Products",
+  "products" : [
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : false,
+      "internalID" : "1234567890",
+      "introductoryOffer" : {
+        "internalID" : "TRIAL7DAY",
+        "paymentMode" : "free",
+        "subscriptionPeriod" : "P1W"
+      },
+      "localizations" : [
+        {
+          "description" : "Unlimited access to all Termex features for one year. Start with a 7-day free trial.",
+          "displayName" : "Termex Yearly",
+          "locale" : "en_GB"
+        }
+      ],
+      "productID" : "com.magrathean.Termex.yearly",
+      "recurringSubscriptionPeriod" : "P1Y",
+      "referenceName" : "Termex Yearly Subscription",
+      "subscriptionGroupID" : "B2C3D4E5-F6G7-H8I9-J0K1-L2M3N4O5P6Q7",
+      "type" : "RecurringSubscription"
+    }
+  ],
+  "subscriptionGroups" : [
+    {
+      "id" : "B2C3D4E5-F6G7-H8I9-J0K1-L2M3N4O5P6Q7",
+      "localizations" : [
+        {
+          "description" : "Termex subscription options",
+          "displayName" : "Termex Subscription",
+          "locale" : "en_GB"
+        }
+      ],
+      "name" : "termex.subscription",
+      "subscriptions" : [
+        "com.magrathean.Termex.yearly"
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

@@ -1,6 +1,6 @@
-import SwiftUI
-import SwiftData
 import SSHCore
+import SwiftData
+import SwiftUI
 
 @main
 struct TermexApp: App {
@@ -11,7 +11,7 @@ struct TermexApp: App {
             ServerProfile.self,
             KeyRecord.self,
             CertificateRecord.self,
-            KnownHostRecord.self
+            KnownHostRecord.self,
         ])
         let modelContainer = try! ModelContainer(for: schema)
         container = modelContainer
@@ -24,7 +24,8 @@ struct TermexApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            ContentGate()
+                .environment(SubscriptionManager.shared)
         }
         .modelContainer(container)
     }

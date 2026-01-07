@@ -7,14 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		C1C5D2E3F4B5A6C7D8E9F021 /* SSHCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */; };
-		C1C5D2E3F4B5A6C7D8E9F022 /* ConfigKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */; };
-		C1C5D2E3F4B5A6C7D8E9F023 /* TerminalKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */; };
-		C1C5D2E3F4B5A6C7D8E9F024 /* AgentKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */; };
 		1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 0C297FB9CD2A4F268BFF87A4 /* NIOSSH */; };
 		4A0FD59788A1468EB5B59125 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6F3BDD965AEE46EA8A4E5A30 /* NIOCore */; };
 		5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */ = {isa = PBXBuildFile; productRef = F73C5724CA9B4877A09B8DA8 /* SshConfig */; };
 		B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 1C375ED7B561422CA4FF42EC /* SwiftTerm */; };
+		C1C5D2E3F4B5A6C7D8E9F021 /* SSHCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */; };
+		C1C5D2E3F4B5A6C7D8E9F022 /* ConfigKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */; };
+		C1C5D2E3F4B5A6C7D8E9F023 /* TerminalKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */; };
+		C1C5D2E3F4B5A6C7D8E9F024 /* AgentKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */; };
 		C1F87C75010B472A8AC80054 /* Crypto in Frameworks */ = {isa = PBXBuildFile; productRef = DA9151A23CD84D078C652F6A /* Crypto */; };
 		E194DD52CD6D46F1AD7334AD /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */; };
 /* End PBXBuildFile section */
@@ -290,6 +290,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 4AA2EMZ2HA;
@@ -298,6 +299,8 @@
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Termex;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -336,6 +339,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 4AA2EMZ2HA;
@@ -344,6 +348,8 @@
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Termex;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -419,7 +425,7 @@
 		};
 		A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Packages/swift-nio-ssh" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/swift-nio-ssh;
+			relativePath = "Packages/swift-nio-ssh";
 		};
 /* End XCLocalSwiftPackageReference section */
 
@@ -459,6 +465,21 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		0C297FB9CD2A4F268BFF87A4 /* NIOSSH */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Packages/swift-nio-ssh" */;
+			productName = NIOSSH;
+		};
+		1C375ED7B561422CA4FF42EC /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
+		};
+		6F3BDD965AEE46EA8A4E5A30 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
 		B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "Packages/SSHCore" */;
@@ -478,21 +499,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */;
 			productName = AgentKit;
-		};
-		0C297FB9CD2A4F268BFF87A4 /* NIOSSH */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Packages/swift-nio-ssh" */;
-			productName = NIOSSH;
-		};
-		1C375ED7B561422CA4FF42EC /* SwiftTerm */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */;
-			productName = SwiftTerm;
-		};
-		6F3BDD965AEE46EA8A4E5A30 /* NIOCore */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */;
-			productName = NIOCore;
 		};
 		DA9151A23CD84D078C652F6A /* Crypto */ = {
 			isa = XCSwiftPackageProductDependency;
