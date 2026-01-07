@@ -1,5 +1,5 @@
-import SwiftUI
 import SwiftData
+import SwiftUI
 import UIKit
 
 struct TerminalWorkspaceView: View {
@@ -63,10 +63,13 @@ struct TerminalWorkspaceView: View {
         .sheet(isPresented: $showingAddServer) {
             EditServerView(server: nil)
         }
-        .alert("Workspace", isPresented: Binding(
-            get: { selectionError != nil },
-            set: { if !$0 { selectionError = nil } }
-        )) {
+        .alert(
+            "Workspace",
+            isPresented: Binding(
+                get: { selectionError != nil },
+                set: { if !$0 { selectionError = nil } }
+            )
+        ) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(selectionError ?? "Unknown error.")
@@ -81,8 +84,8 @@ struct TerminalWorkspaceView: View {
         let slots = workspaceSlots(maxPanes: layout.maxPanes)
 
         return LazyVGrid(columns: layout.columns, spacing: layout.spacing) {
-            ForEach(slots.indices, id: \.self) { index in
-                if let server = slots[index] {
+            ForEach(slots) { slot in
+                if let server = slot.server {
                     TerminalPaneView(server: server) {
                         remove(server)
                     }
@@ -97,12 +100,16 @@ struct TerminalWorkspaceView: View {
         }
     }
 
-    private func workspaceSlots(maxPanes: Int) -> [ServerProfile?] {
-        var slots: [ServerProfile?] = activeServers
-            .prefix(maxPanes)
-            .map { Optional($0) }
-        while slots.count < maxPanes {
-            slots.append(nil)
+    private struct WorkspaceSlot: Identifiable {
+        let id: Int
+        let server: ServerProfile?
+    }
+
+    private func workspaceSlots(maxPanes: Int) -> [WorkspaceSlot] {
+        var slots: [WorkspaceSlot] = []
+        for i in 0..<maxPanes {
+            let server = i < activeServers.count ? activeServers[i] : nil
+            slots.append(WorkspaceSlot(id: i, server: server))
         }
         return slots
     }
@@ -177,7 +184,8 @@ private struct AddPaneTile: View {
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+                    .stroke(
+                        Color.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
             )
         }
         .buttonStyle(.plain)

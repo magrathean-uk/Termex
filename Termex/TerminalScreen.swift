@@ -1,12 +1,12 @@
-import SwiftUI
-import SwiftData
-import Combine
-import SSHCore
-import TerminalKit
-import ConfigKit
 import AgentKit
+import Combine
+import ConfigKit
 import Crypto
 @preconcurrency import NIOSSH
+import SSHCore
+import SwiftData
+import SwiftUI
+import TerminalKit
 
 struct TerminalScreen: View {
     @Environment(\.modelContext) private var modelContext
@@ -19,28 +19,28 @@ struct TerminalScreen: View {
 
     var body: some View {
         TerminalSurfaceView(viewModel: viewModel)
-        .navigationTitle(viewModel.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showingForwards = true
-                } label: {
-                    Image(systemName: "arrow.triangle.branch")
+            .navigationTitle(viewModel.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingForwards = true
+                    } label: {
+                        Image(systemName: "arrow.triangle.branch")
+                    }
                 }
             }
-        }
-        .onAppear {
-            viewModel.connect(using: modelContext)
-        }
-        .onDisappear {
-            viewModel.disconnect()
-        }
-        .terminalAlerts(viewModel)
-        .sheet(isPresented: $showingForwards) {
-            ForwardsView(viewModel: viewModel)
-        }
-        .background(KnownHostsPromptPresenter(coordinator: .shared))
+            .onAppear {
+                viewModel.connect(using: modelContext)
+            }
+            .onDisappear {
+                viewModel.disconnect()
+            }
+            .terminalAlerts(viewModel)
+            .sheet(isPresented: $showingForwards) {
+                ForwardsView(viewModel: viewModel)
+            }
+            .background(KnownHostsPromptPresenter(coordinator: .shared))
     }
 }
 
@@ -159,9 +159,13 @@ final class TerminalSessionViewModel: ObservableObject {
 
                 for await chunk in session.output {
                     if Task.isCancelled { break }
+                    let terminalController = self.terminalController
+
                     await MainActor.run {
-                        self.terminalController.feed(bytes: chunk[chunk.startIndex...])
-                        self.statusText = nil
+                        terminalController.feed(bytes: chunk[chunk.startIndex...])
+                        if self.statusText != nil {
+                            self.statusText = nil
+                        }
                     }
                 }
             } catch is CancellationError {
@@ -181,11 +185,13 @@ final class TerminalSessionViewModel: ObservableObject {
         Task {
             await session?.close()
             session = nil
-            let host = cachedHost ?? SSHHost(
-                hostname: server.hostname,
-                port: server.port,
-                username: server.username
-            )
+            let host =
+                cachedHost
+                ?? SSHHost(
+                    hostname: server.hostname,
+                    port: server.port,
+                    username: server.username
+                )
             await SSHClient.shared.disconnect(
                 host: host,
                 proxyHops: cachedProxyHops,
@@ -211,7 +217,9 @@ final class TerminalSessionViewModel: ObservableObject {
         statusText = nil
     }
 
-    private func startConfigForwards(using config: ResolvedHostConfig?, server: ServerSnapshot) async {
+    private func startConfigForwards(using config: ResolvedHostConfig?, server: ServerSnapshot)
+        async
+    {
         var forwards = configForwards(from: config)
 
         // Add server-saved port forwards
@@ -261,13 +269,17 @@ final class TerminalSessionViewModel: ObservableObject {
 
     @MainActor
     func stopForward(_ session: ForwardSession) async {
-        let host = cachedHost ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
+        let host =
+            cachedHost
+            ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
         await SSHClient.shared.stopForward(on: host, handle: session.handle)
         activeForwards.removeAll { $0.id == session.id }
     }
 
     private func stopAllForwards() async {
-        let host = cachedHost ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
+        let host =
+            cachedHost
+            ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
         for session in activeForwards {
             await SSHClient.shared.stopForward(on: host, handle: session.handle)
         }
@@ -282,26 +294,28 @@ final class TerminalSessionViewModel: ObservableObject {
         }
 
         let weakSelf = WeakBox(self)
-        return await withTaskCancellationHandler(operation: {
-            await withCheckedContinuation { continuation in
-                passphraseContinuation = continuation
-                if Task.isCancelled {
-                    passphraseContinuation?.resume(returning: nil)
-                    passphraseContinuation = nil
-                    passphrasePrompt = nil
-                    return
+        return await withTaskCancellationHandler(
+            operation: {
+                await withCheckedContinuation { continuation in
+                    passphraseContinuation = continuation
+                    if Task.isCancelled {
+                        passphraseContinuation?.resume(returning: nil)
+                        passphraseContinuation = nil
+                        passphrasePrompt = nil
+                        return
+                    }
+                    passphraseEntry = ""
+                    passphrasePrompt = PassphrasePrompt(
+                        keychainID: key.keychainID,
+                        message: "Enter passphrase for \(key.displayName)"
+                    )
                 }
-                passphraseEntry = ""
-                passphrasePrompt = PassphrasePrompt(
-                    keychainID: key.keychainID,
-                    message: "Enter passphrase for \(key.displayName)"
-                )
-            }
-        }, onCancel: {
-            Task { @MainActor in
-                weakSelf.value?.cancelPassphrase()
-            }
-        })
+            },
+            onCancel: {
+                Task { @MainActor in
+                    weakSelf.value?.cancelPassphrase()
+                }
+            })
     }
 
     func submitPassphrase() {
@@ -451,11 +465,15 @@ private struct KeyMaterialResolver {
             }
 
             let prompt = KeyPrompt(keychainID: record.keychainID, displayName: record.displayName)
-            let (privateKeys, didFailPassphrase) = await resolvePrivateKeys(from: keyData, prompt: prompt)
+            let (privateKeys, didFailPassphrase) = await resolvePrivateKeys(
+                from: keyData, prompt: prompt)
             if didFailPassphrase {
-                failures.append(KeyUnlockFailure(keychainID: record.keychainID, displayName: record.displayName))
+                failures.append(
+                    KeyUnlockFailure(keychainID: record.keychainID, displayName: record.displayName)
+                )
             }
-            let certIDs = preferredCertificateIDs.isEmpty
+            let certIDs =
+                preferredCertificateIDs.isEmpty
                 ? record.certificateIDs
                 : record.certificateIDs.filter { preferredCertificateIDs.contains($0) }
             let certs = certIDs.compactMap { certificateLookup[$0] }
@@ -464,13 +482,16 @@ private struct KeyMaterialResolver {
             if !privateKeys.isEmpty {
                 for privateKey in privateKeys {
                     for certifiedKey in certifiedKeys {
-                        materials.append(SSHKeyMaterial(privateKey: privateKey, certifiedKey: certifiedKey))
+                        materials.append(
+                            SSHKeyMaterial(privateKey: privateKey, certifiedKey: certifiedKey))
                     }
                     materials.append(SSHKeyMaterial(privateKey: privateKey))
                 }
             } else {
                 for certifiedKey in certifiedKeys {
-                    materials.append(SSHKeyMaterial(keyData: keyData, passphrase: nil, certifiedKey: certifiedKey))
+                    materials.append(
+                        SSHKeyMaterial(
+                            keyData: keyData, passphrase: nil, certifiedKey: certifiedKey))
                 }
                 materials.append(SSHKeyMaterial(keyData: keyData, passphrase: nil))
             }
@@ -478,7 +499,9 @@ private struct KeyMaterialResolver {
         return KeyResolutionResult(materials: materials, unlockFailures: failures)
     }
 
-    private func resolvePrivateKeys(from keyData: Data, prompt: KeyPrompt) async -> ([NIOSSHPrivateKey], Bool) {
+    private func resolvePrivateKeys(from keyData: Data, prompt: KeyPrompt) async -> (
+        [NIOSSHPrivateKey], Bool
+    ) {
         do {
             let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: nil)
             await MainActor.run {
@@ -496,7 +519,8 @@ private struct KeyMaterialResolver {
         }
 
         do {
-            let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: passphrase)
+            let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(
+                keyData, passphrase: passphrase)
             await MainActor.run {
                 KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
             }
@@ -511,7 +535,8 @@ private struct KeyMaterialResolver {
 
     private func certifiedKey(from record: CertificateRecord) -> NIOSSHCertifiedPublicKey? {
         let encoded = record.publicKeyData.base64EncodedString()
-        let line = ([record.certType, encoded, record.comment].compactMap { $0 }).joined(separator: " ")
+        let line = ([record.certType, encoded, record.comment].compactMap { $0 }).joined(
+            separator: " ")
         guard let publicKey = try? NIOSSHPublicKey(openSSHPublicKey: line) else { return nil }
         return NIOSSHCertifiedPublicKey(publicKey)
     }
@@ -531,8 +556,9 @@ private func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostCon
 
 private func loadPassword(from server: ServerSnapshot) -> String? {
     guard let id = server.passwordKeychainID,
-          let data = KeychainHelper.read(id: id),
-          let password = String(data: data, encoding: .utf8) else {
+        let data = KeychainHelper.read(id: id),
+        let password = String(data: data, encoding: .utf8)
+    else {
         return nil
     }
     return password
@@ -547,7 +573,9 @@ private func resolveAuthentication(
     let password = loadPassword(from: server)
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
-    let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
+    let certificates =
+        (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)])))
+        ?? []
     let certificateLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
     let preferredIDs = preferredKeyIDs(from: config, server: server, records: records)
     let preferredCertificateIDs = server.preferredCertificateIDs
@@ -690,15 +718,22 @@ private func configForwards(from config: ResolvedHostConfig?) -> [SSHForward] {
     guard let config else { return [] }
     var forwards: [SSHForward] = []
 
-    forwards.append(contentsOf: config.localForwards.map {
-        SSHForward(kind: .local, bindAddress: $0.bindAddress, bindPort: $0.bindPort, targetHost: $0.targetHost, targetPort: $0.targetPort)
-    })
-    forwards.append(contentsOf: config.remoteForwards.map {
-        SSHForward(kind: .remote, bindAddress: $0.bindAddress, bindPort: $0.bindPort, targetHost: $0.targetHost, targetPort: $0.targetPort)
-    })
-    forwards.append(contentsOf: config.dynamicForwards.map {
-        SSHForward(kind: .dynamic, bindAddress: $0.bindAddress, bindPort: $0.bindPort)
-    })
+    forwards.append(
+        contentsOf: config.localForwards.map {
+            SSHForward(
+                kind: .local, bindAddress: $0.bindAddress, bindPort: $0.bindPort,
+                targetHost: $0.targetHost, targetPort: $0.targetPort)
+        })
+    forwards.append(
+        contentsOf: config.remoteForwards.map {
+            SSHForward(
+                kind: .remote, bindAddress: $0.bindAddress, bindPort: $0.bindPort,
+                targetHost: $0.targetHost, targetPort: $0.targetPort)
+        })
+    forwards.append(
+        contentsOf: config.dynamicForwards.map {
+            SSHForward(kind: .dynamic, bindAddress: $0.bindAddress, bindPort: $0.bindPort)
+        })
 
     return forwards
 }
@@ -710,7 +745,9 @@ private func makeAgentProvider(
     guard config?.forwardAgent ?? false else { return nil }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
-    let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
+    let certificates =
+        (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)])))
+        ?? []
     let certificateLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
 
     let entries = buildAgentEntries(records: records, certificateLookup: certificateLookup)
@@ -727,23 +764,26 @@ private func buildAgentEntries(
     for record in records {
         guard let keyData = KeychainHelper.read(id: record.keychainID) else { continue }
         guard let signer = try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil),
-              let publicKey = try? signer.publicKeyBlob() else {
+            let publicKey = try? signer.publicKeyBlob()
+        else {
             continue
         }
 
-        entries.append(TermexAgentProvider.Entry(
-            publicKey: publicKey,
-            keychainID: record.keychainID,
-            comment: record.displayName
-        ))
+        entries.append(
+            TermexAgentProvider.Entry(
+                publicKey: publicKey,
+                keychainID: record.keychainID,
+                comment: record.displayName
+            ))
 
         let certs = record.certificateIDs.compactMap { certificateLookup[$0] }
         for cert in certs {
-            entries.append(TermexAgentProvider.Entry(
-                publicKey: cert.publicKeyData,
-                keychainID: record.keychainID,
-                comment: cert.displayName
-            ))
+            entries.append(
+                TermexAgentProvider.Entry(
+                    publicKey: cert.publicKeyData,
+                    keychainID: record.keychainID,
+                    comment: cert.displayName
+                ))
         }
     }
     return entries

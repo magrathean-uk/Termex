@@ -50,6 +50,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     public func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(frame: .zero)
         view.terminalDelegate = context.coordinator
+        view.backgroundColor = .black
+        view.isOpaque = true
         if let font = UIFont(name: fontName, size: fontSize) {
             view.font = font
         }
@@ -61,6 +63,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         if let font = UIFont(name: fontName, size: fontSize) {
             uiView.font = font
         }
+        controller.terminalView = uiView
     }
 
     public func makeCoordinator() -> Coordinator {
