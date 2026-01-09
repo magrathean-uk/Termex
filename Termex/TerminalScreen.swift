@@ -459,7 +459,7 @@ private struct KeyMaterialResolver {
         var materials: [SSHKeyMaterial] = []
         var failures: [KeyUnlockFailure] = []
         for record in orderedKeys {
-            guard let keyData = KeychainHelper.read(id: record.keychainID) else {
+            guard let keyData = LocalSecureStore.read(id: record.keychainID) else {
                 continue
             }
 
@@ -555,7 +555,7 @@ private func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostCon
 
 private func loadPassword(from server: ServerSnapshot) -> String? {
     guard let id = server.passwordKeychainID,
-        let data = KeychainHelper.read(id: id),
+        let data = LocalSecureStore.read(id: id),
         let password = String(data: data, encoding: .utf8)
     else {
         return nil
@@ -761,7 +761,7 @@ private func buildAgentEntries(
 ) -> [TermexAgentProvider.Entry] {
     var entries: [TermexAgentProvider.Entry] = []
     for record in records {
-        guard let keyData = KeychainHelper.read(id: record.keychainID) else { continue }
+        guard let keyData = LocalSecureStore.read(id: record.keychainID) else { continue }
         guard let signer = try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil),
             let publicKey = try? signer.publicKeyBlob()
         else {

@@ -25,20 +25,20 @@ final class KeyImportViewModel: ObservableObject {
     }
 
     func loadFile(url: URL) {
-        NSLog("KeyImport: loadFile called for \(url.lastPathComponent)")
+        Log.keyImport.debug(" loadFile called for \(url.lastPathComponent)")
         // Need security-scoped access for sandboxed apps
         let hasAccess = url.startAccessingSecurityScopedResource()
-        NSLog("KeyImport: security scoped access = \(hasAccess)")
+        Log.keyImport.debug(" security scoped access = \(hasAccess)")
         defer {
             if hasAccess { url.stopAccessingSecurityScopedResource() }
         }
 
         do {
             let data = try Data(contentsOf: url)
-            NSLog("KeyImport: read \(data.count) bytes")
+            Log.keyImport.debug(" read \(data.count) bytes")
             guard let text = String(data: data, encoding: .utf8) else {
                 errorMessage = "Key file must be UTF-8 text."
-                NSLog("KeyImport: ERROR - not UTF-8")
+                Log.keyImport.debug(" ERROR - not UTF-8")
                 return
             }
             keyText = text
@@ -46,12 +46,10 @@ final class KeyImportViewModel: ObservableObject {
                 name = url.deletingPathExtension().lastPathComponent
             }
             checkEncryption()
-            NSLog(
-                "KeyImport: SUCCESS - loaded key, name=\(name), text length=\(text.count), encrypted=\(isEncrypted)"
-            )
+            Log.keyImport.debug("SUCCESS - loaded key, name=\(name), text length=\(text.count), encrypted=\(isEncrypted)")
             errorMessage = nil
         } catch {
-            NSLog("KeyImport: ERROR - \(error.localizedDescription)")
+            Log.keyImport.debug(" ERROR - \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
@@ -125,9 +123,9 @@ struct KeysView: View {
     private func delete(at offsets: IndexSet) {
         for index in offsets {
             let key = keys[index]
-            KeychainHelper.delete(id: key.keychainID)
+            LocalSecureStore.delete(id: key.keychainID)
             if let passphraseID = key.passphraseKeychainID {
-                KeychainHelper.delete(id: passphraseID)
+                LocalSecureStore.delete(id: passphraseID)
             }
             modelContext.delete(key)
         }
@@ -141,7 +139,7 @@ struct KeysView: View {
     }
 
     private func encryptionState(for key: KeyRecord) -> EncryptionState {
-        guard let keyData = KeychainHelper.read(id: key.keychainID) else {
+        guard let keyData = LocalSecureStore.read(id: key.keychainID) else {
             return .unknown
         }
         if (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) == true {
@@ -214,24 +212,24 @@ struct KeyImportView: View {
     }
 
     private func save() {
-        NSLog("KeyImport: save() called")
+        Log.keyImport.debug(" save() called")
         viewModel.errorMessage = nil
         let trimmed = viewModel.keyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             viewModel.errorMessage = "Key text is required."
-            NSLog("KeyImport: ERROR - key text is empty")
+            Log.keyImport.debug(" ERROR - key text is empty")
             return
         }
 
         let name = viewModel.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        NSLog("KeyImport: saving key with name=\(name), text length=\(trimmed.count)")
+        Log.keyImport.debug(" saving key with name=\(name), text length=\(trimmed.count)")
 
         do {
             let keychainID = UUID().uuidString
             let keyData = Data(trimmed.utf8)
-            NSLog("KeyImport: parsing public key info...")
+            Log.keyImport.debug(" parsing public key info...")
             let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
-            NSLog("KeyImport: key type = \(publicInfo.type)")
+            Log.keyImport.debug(" key type = \(publicInfo.type)")
 
             let isEncrypted = (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) ?? false
             var passphraseKeychainID: String? = nil
@@ -240,31 +238,31 @@ struct KeyImportView: View {
                 let passphrase = viewModel.passphrase
                 if !passphrase.isEmpty {
                     // Validate passphrase works
-                    NSLog("KeyImport: validating passphrase...")
+                    Log.keyImport.debug(" validating passphrase...")
                     _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: passphrase)
-                    NSLog("KeyImport: passphrase valid")
+                    Log.keyImport.debug(" passphrase valid")
 
                     // Save passphrase if user opted in
                     if viewModel.savePassphrase {
                         let ppID = UUID().uuidString
-                        try KeychainHelper.saveSensitive(id: ppID, data: Data(passphrase.utf8))
+                        try LocalSecureStore.saveSensitive(id: ppID, data: Data(passphrase.utf8))
                         passphraseKeychainID = ppID
-                        NSLog("KeyImport: passphrase saved")
+                        Log.keyImport.debug(" passphrase saved")
                     }
                 } else {
-                    NSLog("KeyImport: encrypted key, no passphrase provided - will prompt on use")
+                    Log.keyImport.debug(" encrypted key, no passphrase provided - will prompt on use")
                 }
             } else {
-                NSLog("KeyImport: key is not encrypted, validating...")
+                Log.keyImport.debug(" key is not encrypted, validating...")
                 _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
             }
 
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
             let keyType = publicInfo.type
-            NSLog("KeyImport: fingerprint = \(fingerprint ?? "nil")")
+            Log.keyImport.debug(" fingerprint = \(fingerprint ?? "nil")")
 
-            try KeychainHelper.saveSensitive(id: keychainID, data: keyData)
-            NSLog("KeyImport: saved to keychain")
+            try LocalSecureStore.saveSensitive(id: keychainID, data: keyData)
+            Log.keyImport.debug(" saved to keychain")
             let record = KeyRecord(
                 name: name,
                 keyType: keyType,
@@ -276,10 +274,10 @@ struct KeyImportView: View {
             )
             modelContext.insert(record)
             try? modelContext.save()
-            NSLog("KeyImport: SUCCESS - key saved to database")
+            Log.keyImport.debug(" SUCCESS - key saved to database")
             dismiss()
         } catch {
-            NSLog("KeyImport: ERROR - \(error)")
+            Log.keyImport.debug(" ERROR - \(error)")
             viewModel.errorMessage = "Failed to import key: \(error.localizedDescription)"
         }
     }

@@ -246,9 +246,9 @@ struct EditServerView: View {
             if !password.isEmpty {
                 do {
                     let id = UUID().uuidString
-                    try KeychainHelper.save(id: id, data: Data(password.utf8))
+                    try LocalSecureStore.save(id: id, data: Data(password.utf8))
                     if let existing = passwordID {
-                        KeychainHelper.delete(id: existing)
+                        LocalSecureStore.delete(id: existing)
                     }
                     passwordID = id
                 } catch {

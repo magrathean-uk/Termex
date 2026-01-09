@@ -184,48 +184,24 @@ final class SubscriptionManager {
         }
     }
 
-    // MARK: - Keychain Caching
+    // MARK: - UserDefaults Caching
 
-    /// Caches subscription status in Keychain for faster app launch
+    /// Caches subscription status in UserDefaults for faster app launch
     private func cacheStatus(_ isActive: Bool) {
-        let data = Data([isActive ? 1 : 0])
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: keychainKey,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-        ]
-
-        SecItemDelete(query as CFDictionary)
-        SecItemAdd(query as CFDictionary, nil)
+        UserDefaults.standard.set(isActive, forKey: keychainKey)
     }
 
-    /// Loads cached subscription status from Keychain
+    /// Loads cached subscription status from UserDefaults
     nonisolated private static func readCachedStatus() -> Bool? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: "com.magrathean.Termex.subscriptionStatus",
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-
-        if status == errSecSuccess,
-            let data = result as? Data,
-            let byte = data.first
-        {
-            return byte == 1
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "com.magrathean.Termex.subscriptionStatus") != nil {
+            return defaults.bool(forKey: "com.magrathean.Termex.subscriptionStatus")
         }
         return nil
     }
 
     private func loadCachedStatus() {
-        // Legacy wrapper if needed, or remove.
-        // Keeping this method signature if needed, but it's now unused in init.
-        // We can remove it or redirect.
-        // For minimal diff, let's just leave the helper but update usage.
+        // Legacy wrapper - unused.
     }
 }
 

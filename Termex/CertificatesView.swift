@@ -10,42 +10,42 @@ final class CertificateImportViewModel: ObservableObject {
     @Published var errorMessage: String?
 
     func loadFile(url: URL) {
-        NSLog("CertImport: loadFile called for \(url.lastPathComponent)")
+        Log.certImport.debug(" loadFile called for \(url.lastPathComponent)")
         // Need security-scoped access for sandboxed apps
         let hasAccess = url.startAccessingSecurityScopedResource()
-        NSLog("CertImport: security scoped access = \(hasAccess)")
+        Log.certImport.debug(" security scoped access = \(hasAccess)")
 
         let text: String
         do {
             let data = try Data(contentsOf: url)
-            NSLog("CertImport: read \(data.count) bytes")
+            Log.certImport.debug(" read \(data.count) bytes")
             if hasAccess { url.stopAccessingSecurityScopedResource() }
 
             guard let decoded = String(data: data, encoding: .utf8) else {
                 errorMessage = "Certificate file must be UTF-8 text."
-                NSLog("CertImport: ERROR - not UTF-8")
+                Log.certImport.debug(" ERROR - not UTF-8")
                 return
             }
             text = decoded
         } catch {
             if hasAccess { url.stopAccessingSecurityScopedResource() }
-            NSLog("CertImport: ERROR - \(error.localizedDescription)")
+            Log.certImport.debug(" ERROR - \(error.localizedDescription)")
             errorMessage = error.localizedDescription
             return
         }
 
         let fileName = url.deletingPathExtension().lastPathComponent
-        NSLog("CertImport: scheduling property update for text length=\(text.count)")
+        Log.certImport.debug(" scheduling property update for text length=\(text.count)")
 
         // Delay property updates to avoid SwiftUI sheet dismissal bug
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            NSLog("CertImport: executing delayed property update")
+            Log.certImport.debug(" executing delayed property update")
             self?.certText = text
             if self?.name.isEmpty == true {
                 self?.name = fileName
             }
             self?.errorMessage = nil
-            NSLog("CertImport: SUCCESS - loaded cert")
+            Log.certImport.debug(" SUCCESS - loaded cert")
         }
     }
 }
@@ -173,16 +173,16 @@ struct CertificateImportView: View {
     }
 
     private func save() {
-        NSLog("CertImport: save() called")
+        Log.certImport.debug(" save() called")
         viewModel.errorMessage = nil
         let trimmed = viewModel.certText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             viewModel.errorMessage = "Certificate text is required."
-            NSLog("CertImport: ERROR - cert text is empty")
+            Log.certImport.debug(" ERROR - cert text is empty")
             return
         }
 
-        NSLog("CertImport: parsing certificate, text length=\(trimmed.count)")
+        Log.certImport.debug(" parsing certificate, text length=\(trimmed.count)")
         let trimmedName = viewModel.name.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Try to parse, but don't require success - user knows what they're doing
@@ -190,12 +190,12 @@ struct CertificateImportView: View {
 
         let record: CertificateRecord
         if let parsed = parsed {
-            NSLog("CertImport: cert type = \(parsed.type)")
+            Log.certImport.debug(" cert type = \(parsed.type)")
             let name =
                 trimmedName.isEmpty
                 ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
-            NSLog("CertImport: fingerprint = \(fingerprint ?? "nil")")
+            Log.certImport.debug(" fingerprint = \(fingerprint ?? "nil")")
             record = CertificateRecord(
                 name: name,
                 certType: parsed.type,
@@ -210,18 +210,17 @@ struct CertificateImportView: View {
 
             // Try to auto-attach to matching key
             if let subjectFingerprint = parsed.subjectFingerprint {
-                NSLog("CertImport: looking for key with subject fingerprint: \(subjectFingerprint)")
+                Log.certImport.debug(" looking for key with subject fingerprint: \(subjectFingerprint)")
                 let descriptor = FetchDescriptor<KeyRecord>()
                 if let keys = try? modelContext.fetch(descriptor) {
-                    NSLog("CertImport: checking \(keys.count) keys")
+                    Log.certImport.debug(" checking \(keys.count) keys")
                     for key in keys {
                         let keyFingerprint =
                             key.fingerprint
                             ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
-                        NSLog(
-                            "CertImport: key '\(key.name)' fingerprint: \(keyFingerprint ?? "nil")")
+                        Log.certImport.debug("key '\(key.name)' fingerprint: \(keyFingerprint ?? "nil")")
                         if keyFingerprint == subjectFingerprint {
-                            NSLog("CertImport: MATCH! Attaching cert to key: \(key.name)")
+                            Log.certImport.debug(" MATCH! Attaching cert to key: \(key.name)")
                             var ids = key.certificateIDs
                             if !ids.contains(record.id) {
                                 ids.append(record.id)
@@ -232,11 +231,11 @@ struct CertificateImportView: View {
                     }
                 }
             } else {
-                NSLog("CertImport: no subject fingerprint available for matching")
+                Log.certImport.debug(" no subject fingerprint available for matching")
             }
         } else {
             // Parsing failed - store raw data with minimal metadata
-            NSLog("CertImport: parsing failed, storing raw certificate")
+            Log.certImport.debug(" parsing failed, storing raw certificate")
             let components = trimmed.split(separator: " ", maxSplits: 2)
             let certType = components.first.map(String.init) ?? "unknown"
             let name = trimmedName.isEmpty ? certType : trimmedName
@@ -249,7 +248,7 @@ struct CertificateImportView: View {
 
         modelContext.insert(record)
         try? modelContext.save()
-        NSLog("CertImport: SUCCESS - certificate saved to database")
+        Log.certImport.debug(" SUCCESS - certificate saved to database")
         dismiss()
     }
 }

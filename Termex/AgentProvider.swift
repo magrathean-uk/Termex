@@ -23,7 +23,7 @@ actor TermexAgentProvider: AgentIdentityProvider {
         guard let entry = entries.first(where: { $0.publicKey == publicKey }) else {
             throw AgentProviderError.keyNotFound
         }
-        guard let keyData = KeychainHelper.read(id: entry.keychainID) else {
+        guard let keyData = LocalSecureStore.read(id: entry.keychainID) else {
             throw AgentProviderError.keyNotFound
         }
 

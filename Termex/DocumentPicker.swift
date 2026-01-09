@@ -30,14 +30,14 @@ struct DocumentPicker: UIViewControllerRepresentable {
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            NSLog("DocumentPicker: didPickDocumentsAt \(urls)")
+            Log.picker.debug(" didPickDocumentsAt \(urls)")
             if let url = urls.first {
                 onPick(url)
             }
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            NSLog("DocumentPicker: cancelled")
+            Log.picker.debug(" cancelled")
             onCancel()
         }
     }
@@ -47,7 +47,7 @@ struct DocumentPicker: UIViewControllerRepresentable {
 class DocumentPickerPresenter {
     static func present(from view: UIView, contentTypes: [UTType], onPick: @escaping (URL) -> Void) {
         guard let viewController = view.findViewController() else {
-            NSLog("DocumentPickerPresenter: Could not find view controller")
+            Log.picker.debug(" Could not find view controller")
             return
         }
 
@@ -57,7 +57,7 @@ class DocumentPickerPresenter {
         picker.delegate = delegate
         picker.allowsMultipleSelection = false
 
-        NSLog("DocumentPickerPresenter: Presenting picker")
+        Log.picker.debug(" Presenting picker")
         viewController.present(picker, animated: true)
     }
 
@@ -69,14 +69,14 @@ class DocumentPickerPresenter {
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            NSLog("PickerDelegate: didPickDocumentsAt \(urls)")
+            Log.picker.debug(" didPickDocumentsAt \(urls)")
             if let url = urls.first {
                 onPick(url)
             }
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            NSLog("PickerDelegate: cancelled")
+            Log.picker.debug(" cancelled")
         }
     }
 }

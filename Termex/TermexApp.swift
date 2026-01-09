@@ -4,7 +4,8 @@ import SwiftUI
 
 @main
 struct TermexApp: App {
-    private let container: ModelContainer
+    private let container: ModelContainer?
+    private let initError: String?
 
     init() {
         let schema = Schema([
@@ -14,20 +15,55 @@ struct TermexApp: App {
             KnownHostRecord.self,
             Workplace.self,
         ])
-        let modelContainer = try! ModelContainer(for: schema)
-        container = modelContainer
-        RSAKeySupport.registerAlgorithms()
-        Task { [modelContainer] in
-            await KnownHostsStore.shared.configure(container: modelContainer)
-            await SSHClient.shared.setHostKeyValidator(KnownHostsValidator())
+        do {
+            let modelContainer = try ModelContainer(for: schema)
+            container = modelContainer
+            initError = nil
+            RSAKeySupport.registerAlgorithms()
+            Task { [modelContainer] in
+                await KnownHostsStore.shared.configure(container: modelContainer)
+                await SSHClient.shared.setHostKeyValidator(KnownHostsValidator())
+            }
+        } catch {
+            container = nil
+            initError = "Failed to initialize database: \(error.localizedDescription)"
         }
     }
 
     var body: some Scene {
         WindowGroup {
-            ContentGate()
-                .environment(SubscriptionManager.shared)
+            if let container {
+                ContentGate()
+                    .environment(SubscriptionManager.shared)
+                    .modelContainer(container)
+            } else {
+                FatalErrorView(message: initError ?? "Unknown initialization error")
+            }
         }
-        .modelContainer(container)
+    }
+}
+
+/// Displayed when app fails to initialize
+private struct FatalErrorView: View {
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 64))
+                .foregroundStyle(.red)
+            Text("Termex Failed to Start")
+                .font(.title2)
+                .fontWeight(.bold)
+            Text(message)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal)
+            Text("Try reinstalling the app or contact support.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
     }
 }

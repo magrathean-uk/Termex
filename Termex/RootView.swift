@@ -152,7 +152,7 @@ struct RootView: View {
 
     private func deleteServer(_ server: ServerProfile) {
         if let id = server.passwordKeychainID {
-            KeychainHelper.delete(id: id)
+            LocalSecureStore.delete(id: id)
         }
         modelContext.delete(server)
         try? modelContext.save()
