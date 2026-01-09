@@ -66,6 +66,7 @@ final class ServerProfile {
     var preferredCertificateIDsData: Data?
     var identitiesOnly: Bool
     var portForwardsData: Data?
+    var jumpHostID: UUID?
 
     init(
         id: UUID = UUID(),
@@ -78,7 +79,8 @@ final class ServerProfile {
         preferredKeyIDsData: Data? = nil,
         preferredCertificateIDsData: Data? = nil,
         identitiesOnly: Bool = false,
-        portForwardsData: Data? = nil
+        portForwardsData: Data? = nil,
+        jumpHostID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -91,6 +93,7 @@ final class ServerProfile {
         self.preferredCertificateIDsData = preferredCertificateIDsData
         self.identitiesOnly = identitiesOnly
         self.portForwardsData = portForwardsData
+        self.jumpHostID = jumpHostID
     }
 
     var displayName: String {
