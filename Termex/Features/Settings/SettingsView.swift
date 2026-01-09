@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UIKit
 
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
@@ -9,6 +10,15 @@ final class AppSettings: ObservableObject {
     }
     @Published var terminalFontName: String {
         didSet { UserDefaults.standard.set(terminalFontName, forKey: "terminalFontName") }
+    }
+    @Published var terminalColorScheme: TerminalColorScheme {
+        didSet { UserDefaults.standard.set(terminalColorScheme.rawValue, forKey: "terminalColorScheme") }
+    }
+    @Published var keepAliveEnabled: Bool {
+        didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: "keepAliveEnabled") }
+    }
+    @Published var keepAliveInterval: Int {
+        didSet { UserDefaults.standard.set(keepAliveInterval, forKey: "keepAliveInterval") }
     }
 
     static let minFontSize: Double = 8.0
@@ -26,6 +36,38 @@ final class AppSettings: ObservableObject {
         self.terminalFontSize =
             UserDefaults.standard.object(forKey: "terminalFontSize") as? Double ?? 14.0
         self.terminalFontName = UserDefaults.standard.string(forKey: "terminalFontName") ?? "Menlo"
+        let schemeRaw = UserDefaults.standard.string(forKey: "terminalColorScheme") ?? TerminalColorScheme.greenOnBlack.rawValue
+        self.terminalColorScheme = TerminalColorScheme(rawValue: schemeRaw) ?? .greenOnBlack
+        self.keepAliveEnabled = UserDefaults.standard.object(forKey: "keepAliveEnabled") as? Bool ?? true
+        self.keepAliveInterval = UserDefaults.standard.object(forKey: "keepAliveInterval") as? Int ?? 30
+    }
+}
+
+enum TerminalColorScheme: String, CaseIterable, Identifiable {
+    case greenOnBlack
+    case whiteOnBlack
+    case amberOnBlack
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .greenOnBlack: return "Green on Black"
+        case .whiteOnBlack: return "White on Black"
+        case .amberOnBlack: return "Amber on Black"
+        }
+    }
+
+    var foregroundColor: UIColor {
+        switch self {
+        case .greenOnBlack: return UIColor(red: 0.2, green: 0.9, blue: 0.4, alpha: 1.0)
+        case .whiteOnBlack: return .white
+        case .amberOnBlack: return UIColor(red: 1.0, green: 0.75, blue: 0.0, alpha: 1.0)
+        }
+    }
+
+    var backgroundColor: UIColor {
+        .black // Always dark for visibility
     }
 }
 
@@ -85,14 +127,34 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("Color Scheme", selection: $settings.terminalColorScheme) {
+                    ForEach(TerminalColorScheme.allCases) { scheme in
+                        Text(scheme.displayName)
+                            .tag(scheme)
+                    }
+                }
+
                 // Preview
                 Text("AaBbCc 123 ~!@#")
                     .font(.custom(settings.terminalFontName, size: fontSize))
                     .padding(8)
                     .frame(maxWidth: .infinity)
-                    .background(Color.black)
-                    .foregroundStyle(.green)
+                    .background(Color(settings.terminalColorScheme.backgroundColor))
+                    .foregroundStyle(Color(settings.terminalColorScheme.foregroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            Section("Connection") {
+                Toggle("Keep-Alive", isOn: $settings.keepAliveEnabled)
+
+                if settings.keepAliveEnabled {
+                    Picker("Interval", selection: $settings.keepAliveInterval) {
+                        Text("15 seconds").tag(15)
+                        Text("30 seconds").tag(30)
+                        Text("60 seconds").tag(60)
+                        Text("120 seconds").tag(120)
+                    }
+                }
             }
 
             Section("Legal & Support") {
@@ -130,6 +192,7 @@ struct SettingsView: View {
                 Button("Reset to Defaults") {
                     settings.terminalFontSize = 14.0
                     settings.terminalFontName = "Menlo"
+                    settings.terminalColorScheme = .greenOnBlack
                     fontSize = 14.0
                 }
                 .foregroundStyle(.red)

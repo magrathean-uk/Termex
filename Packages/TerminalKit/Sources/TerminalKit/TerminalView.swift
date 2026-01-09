@@ -32,17 +32,23 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     private let onResize: (Int, Int) -> Void
     private let fontName: String
     private let fontSize: CGFloat
+    private let foregroundColor: UIColor
+    private let backgroundColor: UIColor
 
     public init(
         controller: TerminalController,
         fontName: String = "Menlo",
         fontSize: CGFloat = 14,
+        foregroundColor: UIColor = .green,
+        backgroundColor: UIColor = .black,
         onInput: @escaping (ArraySlice<UInt8>) -> Void,
         onResize: @escaping (Int, Int) -> Void
     ) {
         self.controller = controller
         self.fontName = fontName
         self.fontSize = fontSize
+        self.foregroundColor = foregroundColor
+        self.backgroundColor = backgroundColor
         self.onInput = onInput
         self.onResize = onResize
     }
@@ -50,7 +56,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     public func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(frame: .zero)
         view.terminalDelegate = context.coordinator
-        view.backgroundColor = .black
+        view.backgroundColor = backgroundColor
+        view.nativeForegroundColor = foregroundColor
         view.isOpaque = true
         if let font = UIFont(name: fontName, size: fontSize) {
             view.font = font
@@ -63,6 +70,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         if let font = UIFont(name: fontName, size: fontSize) {
             uiView.font = font
         }
+        uiView.backgroundColor = backgroundColor
+        uiView.nativeForegroundColor = foregroundColor
         controller.terminalView = uiView
     }
 

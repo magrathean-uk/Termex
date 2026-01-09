@@ -4,30 +4,58 @@ import TerminalKit
 struct TerminalSurfaceView: View {
     @ObservedObject var viewModel: TerminalSessionViewModel
     @ObservedObject private var settings = AppSettings.shared
+    @State private var ctrlActive = false
 
     var body: some View {
-        ZStack {
-            TerminalEmulatorView(
-                controller: viewModel.terminalController,
-                fontName: settings.terminalFontName,
-                fontSize: CGFloat(settings.terminalFontSize),
-                onInput: viewModel.send,
-                onResize: viewModel.resize
-            )
-            .background(Color.black)
+        VStack(spacing: 0) {
+            ZStack {
+                TerminalEmulatorView(
+                    controller: viewModel.terminalController,
+                    fontName: settings.terminalFontName,
+                    fontSize: CGFloat(settings.terminalFontSize),
+                    foregroundColor: settings.terminalColorScheme.foregroundColor,
+                    backgroundColor: settings.terminalColorScheme.backgroundColor,
+                    onInput: viewModel.send,
+                    onResize: viewModel.resize
+                )
+                .background(Color(settings.terminalColorScheme.backgroundColor))
 
-            if let status = viewModel.statusText {
-                VStack {
-                    Text(status)
-                        .font(.footnote)
-                        .padding(8)
-                        .background(Color.black.opacity(0.6))
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    Spacer()
+                if let status = viewModel.statusText {
+                    VStack {
+                        Text(status)
+                            .font(.footnote)
+                            .padding(8)
+                            .background(Color.black.opacity(0.6))
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Spacer()
+                    }
+                    .padding()
                 }
-                .padding()
             }
+
+            ExtraKeysView(ctrlActive: $ctrlActive) { key in
+                handleExtraKey(key)
+            }
+        }
+    }
+
+    private func handleExtraKey(_ key: ExtraKey) {
+        if key == .ctrl {
+            ctrlActive.toggle()
+            return
+        }
+
+        let bytes: [UInt8]
+        if ctrlActive, let ctrlByte = key.ctrlModifiedByte {
+            bytes = [ctrlByte]
+            ctrlActive = false
+        } else {
+            bytes = key.escapeSequence
+        }
+
+        if !bytes.isEmpty {
+            viewModel.send(bytes[bytes.startIndex...])
         }
     }
 }

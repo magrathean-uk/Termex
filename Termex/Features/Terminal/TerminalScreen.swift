@@ -10,6 +10,7 @@ import TerminalKit
 
 struct TerminalScreen: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: TerminalSessionViewModel
     @State private var showingForwards = false
 
@@ -28,6 +29,7 @@ struct TerminalScreen: View {
                     } label: {
                         Image(systemName: "arrow.triangle.branch")
                     }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
                 }
             }
             .onAppear {
@@ -41,6 +43,12 @@ struct TerminalScreen: View {
                 ForwardsView(viewModel: viewModel)
             }
             .background(KnownHostsPromptPresenter(coordinator: .shared))
+            // Keyboard shortcuts
+            .keyboardShortcut(.escape, modifiers: [])
+            .onKeyPress(.escape) {
+                viewModel.send([0x1B][0...])
+                return .handled
+            }
     }
 }
 
@@ -394,6 +402,7 @@ private struct ServerSnapshot: Sendable {
     let preferredCertificateIDs: [UUID]
     let identitiesOnly: Bool
     let portForwards: [PortForwardConfig]
+    let jumpHostID: UUID?
 
     init(server: ServerProfile) {
         self.id = server.id
@@ -407,6 +416,7 @@ private struct ServerSnapshot: Sendable {
         self.preferredCertificateIDs = server.preferredCertificateIDs
         self.identitiesOnly = server.identitiesOnly
         self.portForwards = server.portForwards
+        self.jumpHostID = server.jumpHostID
     }
 
     var displayName: String {
@@ -635,13 +645,57 @@ private func resolveProxyHops(
     context: ModelContext,
     keyResolver: KeyMaterialResolver
 ) async throws -> (hops: [SSHProxyHop], unlockFailures: [KeyUnlockFailure]) {
-    guard let config, !config.proxyJump.isEmpty else { return ([], []) }
-    let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
-    let records = (try? context.fetch(descriptor)) ?? []
-    let password = loadPassword(from: server)
-
     var hops: [SSHProxyHop] = []
     var failures: [KeyUnlockFailure] = []
+
+    // Handle UI-configured jump host first
+    if let jumpHostID = server.jumpHostID {
+        let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == jumpHostID })
+        if let jumpServer = try? context.fetch(descriptor).first {
+            let jumpSnapshot = ServerSnapshot(server: jumpServer)
+            let jumpConfig = try? resolveConfig(for: jumpSnapshot)
+            let jumpHost = SSHHost(
+                hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
+                port: jumpConfig?.port ?? jumpSnapshot.port,
+                username: jumpConfig?.user ?? jumpSnapshot.username
+            )
+
+            let jumpRecords = (try? context.fetch(FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
+            let jumpCerts = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
+            let jumpCertLookup = Dictionary(uniqueKeysWithValues: jumpCerts.map { ($0.id, $0) })
+            let jumpPreferredIDs = preferredKeyIDs(from: jumpConfig, server: jumpSnapshot, records: jumpRecords)
+            let jumpIdentitiesOnly = jumpConfig?.identitiesOnly ?? jumpSnapshot.identitiesOnly
+
+            let jumpKeyResult = await keyResolver.loadKeyMaterials(
+                records: jumpRecords,
+                certificateLookup: jumpCertLookup,
+                identitiesOnly: jumpIdentitiesOnly,
+                preferredKeyIDs: jumpPreferredIDs,
+                preferredCertificateIDs: jumpSnapshot.preferredCertificateIDs
+            )
+            failures.append(contentsOf: jumpKeyResult.unlockFailures)
+
+            let jumpAuth: SSHAuthentication
+            if !jumpKeyResult.materials.isEmpty {
+                jumpAuth = .keys(jumpKeyResult.materials)
+            } else if let jumpPassword = loadPassword(from: jumpSnapshot) {
+                jumpAuth = .password(jumpPassword)
+            } else {
+                jumpAuth = .none
+            }
+
+            let forwardAgent = jumpConfig?.forwardAgent ?? false
+            hops.append(SSHProxyHop(host: jumpHost, authentication: jumpAuth, forwardAgent: forwardAgent))
+        }
+    }
+
+    // Handle config-based proxy hops
+    guard let config, !config.proxyJump.isEmpty else { return (hops, failures) }
+    let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
+    let configRecords = (try? context.fetch(descriptor)) ?? []
+    let password = loadPassword(from: server)
+
+
     for token in config.proxyJump {
         let parsed = parseProxyJumpToken(token)
         let configHost = try ConfigStore.resolveHost(parsed.host)
@@ -650,9 +704,9 @@ private func resolveProxyHops(
         let port = parsed.port ?? configHost?.port ?? 22
 
         let identitiesOnly = configHost?.identitiesOnly ?? server.identitiesOnly
-        let preferredIDs = preferredKeyIDs(from: configHost, server: server, records: records)
+        let preferredIDs = preferredKeyIDs(from: configHost, server: server, records: configRecords)
         let keyResult = await keyResolver.loadKeyMaterials(
-            records: records,
+            records: configRecords,
             certificateLookup: [:],
             identitiesOnly: identitiesOnly,
             preferredKeyIDs: preferredIDs,

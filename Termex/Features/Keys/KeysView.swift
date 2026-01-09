@@ -1,4 +1,5 @@
 import Combine
+import os
 @preconcurrency import NIOSSH
 import SSHCore
 import SwiftData
@@ -46,7 +47,7 @@ final class KeyImportViewModel: ObservableObject {
                 name = url.deletingPathExtension().lastPathComponent
             }
             checkEncryption()
-            Log.keyImport.debug("SUCCESS - loaded key, name=\(name), text length=\(text.count), encrypted=\(isEncrypted)")
+            Log.keyImport.debug("SUCCESS - loaded key, name=\(self.name), text length=\(text.count), encrypted=\(self.isEncrypted)")
             errorMessage = nil
         } catch {
             Log.keyImport.debug(" ERROR - \(error.localizedDescription)")

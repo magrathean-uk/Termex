@@ -7,6 +7,7 @@ struct EditServerView: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
+    @Query(sort: \ServerProfile.name) private var allServers: [ServerProfile]
 
     private let server: ServerProfile?
 
@@ -23,6 +24,7 @@ struct EditServerView: View {
     @State private var selectedCertificateIDs: Set<UUID>
     @State private var identitiesOnly: Bool
     @State private var portForwards: [PortForwardConfig]
+    @State private var selectedJumpHostID: UUID?
 
     init(server: ServerProfile?) {
         self.server = server
@@ -36,6 +38,7 @@ struct EditServerView: View {
         _selectedCertificateIDs = State(initialValue: Set(server?.preferredCertificateIDs ?? []))
         _identitiesOnly = State(initialValue: server?.identitiesOnly ?? false)
         _portForwards = State(initialValue: server?.portForwards ?? [])
+        _selectedJumpHostID = State(initialValue: server?.jumpHostID)
     }
 
     var body: some View {
@@ -204,6 +207,15 @@ struct EditServerView: View {
                     }
                 }
 
+                Section("Jump Host") {
+                    Picker("Connect via", selection: $selectedJumpHostID) {
+                        Text("Direct Connection").tag(nil as UUID?)
+                        ForEach(availableJumpHosts) { host in
+                            Text(host.displayName).tag(host.id as UUID?)
+                        }
+                    }
+                }
+
                 if let errorMessage {
                     Text(errorMessage)
                         .foregroundStyle(.red)
@@ -272,6 +284,7 @@ struct EditServerView: View {
             server.preferredCertificateIDs = Array(selectedCertificateIDs)
             server.identitiesOnly = identitiesOnly
             server.portForwards = portForwards
+            server.jumpHostID = selectedJumpHostID
         } else {
             let profile = ServerProfile(
                 name: trimmedName,
@@ -284,7 +297,8 @@ struct EditServerView: View {
                 preferredCertificateIDsData: try? JSONEncoder().encode(
                     Array(selectedCertificateIDs)),
                 identitiesOnly: identitiesOnly,
-                portForwardsData: try? JSONEncoder().encode(portForwards)
+                portForwardsData: try? JSONEncoder().encode(portForwards),
+                jumpHostID: selectedJumpHostID
             )
             modelContext.insert(profile)
         }
@@ -355,6 +369,11 @@ struct EditServerView: View {
 
     private func deletePortForward(at offsets: IndexSet) {
         portForwards.remove(atOffsets: offsets)
+    }
+
+    /// Servers available as jump hosts (excludes self to prevent circular reference)
+    private var availableJumpHosts: [ServerProfile] {
+        allServers.filter { $0.id != server?.id }
     }
 }
 

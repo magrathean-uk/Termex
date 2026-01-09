@@ -1,6 +1,7 @@
-import Foundation
-import SwiftUI
 import Combine
+import Foundation
+import os
+import SwiftUI
 
 @MainActor
 final class KnownHostsPromptCoordinator: ObservableObject {
@@ -36,9 +37,9 @@ final class KnownHostsPromptCoordinator: ObservableObject {
                     request.continuation = nil
                     return
                 }
-                queue.append(request)
-                Log.ssh.debug(" requestDecision - added to queue, queue size: \(queue.count)")
-                showNextIfNeeded()
+                self.queue.append(request)
+                Log.ssh.debug(" requestDecision - added to queue, queue size: \(self.queue.count)")
+                self.showNextIfNeeded()
             }
         }, onCancel: {
             Log.ssh.debug(" requestDecision - onCancel called for \(requestID)")
@@ -64,13 +65,13 @@ final class KnownHostsPromptCoordinator: ObservableObject {
     // MARK: - Private Helpers
 
     private func showNextIfNeeded() {
-        Log.ssh.debug(" showNextIfNeeded - pendingRequest=\(pendingRequest != nil ? "set" : "nil"), queue.count=\(queue.count)")
+        Log.ssh.debug(" showNextIfNeeded - pendingRequest=\(self.pendingRequest != nil ? "set" : "nil"), queue.count=\(self.queue.count)")
         guard pendingRequest == nil, !queue.isEmpty else {
             Log.ssh.debug(" showNextIfNeeded - nothing to do")
             return
         }
         pendingRequest = queue.removeFirst()
-        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(pendingRequest!.id)")
+        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(self.pendingRequest!.id)")
     }
 
     private func cancel(requestID: UUID) {

@@ -14,9 +14,14 @@ struct TermexApp: App {
             CertificateRecord.self,
             KnownHostRecord.self,
             Workplace.self,
+            Snippet.self,
         ])
         do {
-            let modelContainer = try ModelContainer(for: schema)
+            let configuration = ModelConfiguration(
+                schema: schema,
+                cloudKitDatabase: .automatic
+            )
+            let modelContainer = try ModelContainer(for: schema, configurations: [configuration])
             container = modelContainer
             initError = nil
             RSAKeySupport.registerAlgorithms()
