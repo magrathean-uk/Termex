@@ -1,8 +1,10 @@
 import SwiftUI
+import SwiftData
 
 /// Root-level view that gates app access behind subscription
 struct ContentGate: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(\.modelContext) private var modelContext
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var showPaywall = false
 
@@ -10,13 +12,20 @@ struct ContentGate: View {
         Group {
             if !hasCompletedOnboarding {
                 // First launch: show onboarding → paywall
-                OnboardingView {
-                    if subscriptionManager.hasAccess {
+                OnboardingView(
+                    onContinue: {
+                        if subscriptionManager.hasAccess {
+                            hasCompletedOnboarding = true
+                        } else {
+                            showPaywall = true
+                        }
+                    },
+                    onDemoMode: {
+                        subscriptionManager.isDemoMode = true
                         hasCompletedOnboarding = true
-                    } else {
-                        showPaywall = true
+                        seedDemoData()
                     }
-                }
+                )
                 .sheet(isPresented: $showPaywall) {
                     PaywallView {
                         hasCompletedOnboarding = true
@@ -36,6 +45,16 @@ struct ContentGate: View {
             }
         }
         .animation(.easeInOut, value: subscriptionManager.hasAccess)
+    }
+
+    private func seedDemoData() {
+        let demoServer = ServerProfile(
+            name: "Demo Server",
+            hostname: "demo.termex.app",
+            port: 22,
+            username: "demo_user"
+        )
+        modelContext.insert(demoServer)
     }
 }
 

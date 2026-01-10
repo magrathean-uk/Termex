@@ -13,6 +13,9 @@ final class SubscriptionManager {
     /// Whether the user currently has an active subscription
     private(set) var isSubscribed = false
 
+    /// Whether the user is in Demo Mode (hidden App Store review bypass)
+    var isDemoMode = false
+
     /// Available products for purchase
     private(set) var products: [Product] = []
 
@@ -37,6 +40,7 @@ final class SubscriptionManager {
 
     /// Returns true if user should have access (subscribed or DEBUG bypass)
     var hasAccess: Bool {
+        if isDemoMode { return true }
         #if DEBUG
             return isSubscribed || debugBypassEnabled
         #else

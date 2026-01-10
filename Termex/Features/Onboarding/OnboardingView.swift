@@ -4,6 +4,9 @@ import UIKit
 /// Welcome screen shown on first app launch
 struct OnboardingView: View {
     let onContinue: () -> Void
+    var onDemoMode: (() -> Void)?
+    
+    @State private var tapCount = 0
 
     var body: some View {
         VStack(spacing: 32) {
@@ -20,6 +23,12 @@ struct OnboardingView: View {
                     )
                 )
                 .padding(.bottom, 8)
+                .onTapGesture {
+                    tapCount += 1
+                    if tapCount == 5 {
+                        onDemoMode?()
+                    }
+                }
 
             // Title
             Text("Welcome to Termex")
@@ -111,5 +120,5 @@ private struct FeatureRow: View {
 }
 
 #Preview {
-    OnboardingView(onContinue: {})
+    OnboardingView(onContinue: {}, onDemoMode: {})
 }
