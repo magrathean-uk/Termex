@@ -1,7 +1,15 @@
 {
   "colors" : [
     {
-      "filename" : "Icon-iOS-Default-1024x1024@1x.png",
+      "color" : {
+        "color-space" : "srgb",
+        "components" : {
+          "alpha" : "1.000",
+          "blue" : "1.000",
+          "green" : "0.518",
+          "red" : "0.039"
+        }
+      },
       "idiom" : "universal"
     }
   ],
