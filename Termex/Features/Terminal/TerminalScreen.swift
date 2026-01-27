@@ -74,6 +74,8 @@ final class TerminalSessionViewModel: ObservableObject {
     private var forwardAgentEnabled = false
     private var passphraseContinuation: CheckedContinuation<String?, Never>?
     private var passphraseCache: [String: String] = [:]
+    private var didSeedDemoOutput = false
+    private let demoModeKey = "com.magrathean.Termex.demoMode"
 
     init(server: ServerProfile) {
         self.server = server
@@ -85,6 +87,12 @@ final class TerminalSessionViewModel: ObservableObject {
 
     func connect(using modelContext: ModelContext) {
         guard outputTask == nil else { return }
+
+        if isDemoModeEnabled {
+            statusText = "Demo Mode - no live connection"
+            seedDemoOutputIfNeeded()
+            return
+        }
 
         statusText = "Connecting..."
         let serverSnapshot = ServerSnapshot(server: server)
@@ -187,6 +195,9 @@ final class TerminalSessionViewModel: ObservableObject {
     func disconnect() {
         outputTask?.cancel()
         outputTask = nil
+        if isDemoModeEnabled {
+            return
+        }
         Task {
             await stopAllForwards()
         }
@@ -209,6 +220,13 @@ final class TerminalSessionViewModel: ObservableObject {
     }
 
     func send(_ data: ArraySlice<UInt8>) {
+        if isDemoModeEnabled {
+            terminalController.feed(bytes: data)
+            if data.contains(10) || data.contains(13) {
+                feedDemoText("$ ")
+            }
+            return
+        }
         guard let session else { return }
         let payload = Data(data)
         Task {
@@ -256,6 +274,10 @@ final class TerminalSessionViewModel: ObservableObject {
 
     @MainActor
     func startForward(_ forward: SSHForward, source: ForwardSource) async {
+        if isDemoModeEnabled {
+            forwardError = "Demo mode does not support live forwarding."
+            return
+        }
         guard let host = cachedHost, let auth = cachedAuth else {
             forwardError = "No active connection."
             return
@@ -285,6 +307,12 @@ final class TerminalSessionViewModel: ObservableObject {
     }
 
     private func stopAllForwards() async {
+        if isDemoModeEnabled {
+            await MainActor.run {
+                activeForwards = []
+            }
+            return
+        }
         let host =
             cachedHost
             ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
@@ -338,6 +366,39 @@ final class TerminalSessionViewModel: ObservableObject {
         passphrasePrompt = nil
         passphraseContinuation?.resume(returning: nil)
         passphraseContinuation = nil
+    }
+
+    private var isDemoModeEnabled: Bool {
+        UserDefaults.standard.bool(forKey: demoModeKey)
+    }
+
+    private func seedDemoOutputIfNeeded() {
+        guard !didSeedDemoOutput else { return }
+        didSeedDemoOutput = true
+
+        let demoLines = [
+            "Termex Demo Mode",
+            "-----------------",
+            "This terminal is read-only and does not connect to live hosts.",
+            "",
+            "$ whoami",
+            "demo_user",
+            "$ pwd",
+            "/Users/demo",
+            "$ ls -la",
+            "drwxr-xr-x  5 demo staff   160 Jan 10 10:00 .",
+            "drwxr-xr-x  6 demo staff   192 Jan 10 09:30 ..",
+            "-rw-r--r--  1 demo staff   418 Jan 10 09:45 README.md",
+            "drwxr-xr-x  3 demo staff    96 Jan 10 09:50 termex",
+            "$ "
+        ]
+
+        feedDemoText(demoLines.joined(separator: "\r\n"))
+    }
+
+    private func feedDemoText(_ text: String) {
+        let bytes = Array(text.utf8)
+        terminalController.feed(bytes: bytes[bytes.startIndex...])
     }
 }
 

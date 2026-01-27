@@ -14,7 +14,11 @@ final class SubscriptionManager {
     private(set) var isSubscribed = false
 
     /// Whether the user is in Demo Mode (hidden App Store review bypass)
-    var isDemoMode = false
+    var isDemoMode = false {
+        didSet {
+            UserDefaults.standard.set(isDemoMode, forKey: demoModeKey)
+        }
+    }
 
     /// Available products for purchase
     private(set) var products: [Product] = []
@@ -34,6 +38,7 @@ final class SubscriptionManager {
 
     private let productID = "com.magrathean.Termex.yearly"
     private let keychainKey = "com.magrathean.Termex.subscriptionStatus"
+    private let demoModeKey = "com.magrathean.Termex.demoMode"
     private nonisolated(unsafe) var transactionListener: Task<Void, Error>?
 
     // MARK: - Computed Properties
@@ -51,6 +56,8 @@ final class SubscriptionManager {
     // MARK: - Initialization
 
     private init() {
+        isDemoMode = UserDefaults.standard.bool(forKey: demoModeKey)
+
         // Check for launch arguments (Debug only)
         #if DEBUG
             if CommandLine.arguments.contains("-DisablePaywall") {

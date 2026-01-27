@@ -83,16 +83,6 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var bindableSubscription = subscriptionManager
         Form {
-            #if DEBUG
-                Section("Development") {
-                    Toggle("Bypass Subscription", isOn: $bindableSubscription.debugBypassEnabled)
-                        .tint(.orange)
-                    Text("Debug only – bypasses payment requirement")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            #endif
-
             Section("Terminal") {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {

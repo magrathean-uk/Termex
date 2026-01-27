@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(SubscriptionManager.self) private var subscriptionManager
 
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
@@ -14,6 +15,22 @@ struct RootView: View {
     var body: some View {
         NavigationStack {
             List {
+                if subscriptionManager.isDemoMode {
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Demo Mode Enabled", systemImage: "sparkles")
+                                .font(.headline)
+                            Text("Explore Termex with sample data. Live SSH sessions are disabled.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            NavigationLink("Open Demo Terminal") {
+                                DemoTerminalView()
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 Section("Workspace") {
                     NavigationLink("Multi-Terminal") {
                         TerminalWorkspaceView()
@@ -63,7 +80,13 @@ struct RootView: View {
                     } else {
                         ForEach(servers) { server in
                             NavigationLink {
-                                TerminalScreen(server: server)
+                                if subscriptionManager.isDemoMode,
+                                   server.hostname == "demo.termex.app"
+                                {
+                                    DemoTerminalView()
+                                } else {
+                                    TerminalScreen(server: server)
+                                }
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(server.displayName)

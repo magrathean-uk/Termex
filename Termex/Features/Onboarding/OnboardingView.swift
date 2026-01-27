@@ -1,33 +1,26 @@
 import SwiftUI
-import UIKit
 
 /// Welcome screen shown on first app launch
 struct OnboardingView: View {
     let onContinue: () -> Void
     var onDemoMode: (() -> Void)?
+    @State private var demoTapCount = 0
     
-    @State private var tapCount = 0
-
     var body: some View {
         VStack(spacing: 32) {
             Spacer()
 
             // App Icon
-            Image(systemName: "terminal.fill")
-                .font(.system(size: 80))
-                .foregroundStyle(
-                    .linearGradient(
-                        colors: [.blue, .cyan],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            Image("AppIconOnboarding")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 96, height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .shadow(color: .black.opacity(0.2), radius: 12, x: 0, y: 6)
                 .padding(.bottom, 8)
+                .contentShape(Rectangle())
                 .onTapGesture {
-                    tapCount += 1
-                    if tapCount == 5 {
-                        onDemoMode?()
-                    }
+                    handleDemoTap()
                 }
 
             // Title
@@ -90,6 +83,14 @@ struct OnboardingView: View {
             .padding(.bottom, 32)
         }
         .background(Color(uiColor: .systemBackground))
+    }
+
+    private func handleDemoTap() {
+        demoTapCount += 1
+        if demoTapCount >= 5 {
+            demoTapCount = 0
+            onDemoMode?()
+        }
     }
 }
 

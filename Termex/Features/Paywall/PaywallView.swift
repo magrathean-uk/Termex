@@ -15,9 +15,12 @@ struct PaywallView: View {
 
             // Header
             VStack(spacing: 12) {
-                Image(systemName: "star.circle.fill")
-                    .font(.system(size: 64))
-                    .foregroundStyle(.yellow)
+                Image("AppIconOnboarding")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 80, height: 80)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .shadow(color: .black.opacity(0.15), radius: 12, x: 0, y: 6)
 
                 Text("Unlock Termex")
                     .font(.title)
@@ -43,12 +46,23 @@ struct PaywallView: View {
 
             Spacer()
 
-            // Pricing Card
+            // Trial + Pricing Card
             if let product = subscriptionManager.products.first {
+                let hasTrial = product.subscription?.introductoryOffer != nil
                 VStack(spacing: 8) {
-                    Text("\(product.displayPrice)/year and 7 day trial")
-                        .font(.headline)
-                        .fontWeight(.semibold)
+                    if hasTrial {
+                        Text("7-day free trial")
+                            .font(.headline)
+                            .fontWeight(.semibold)
+
+                        Text("then \(product.displayPrice)/year")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("\(product.displayPrice)/year")
+                            .font(.headline)
+                            .fontWeight(.semibold)
+                    }
 
                     Text("Cancel anytime")
                         .font(.caption)
@@ -59,6 +73,14 @@ struct PaywallView: View {
                 .background(Color(.secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .padding(.horizontal, 24)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.85)
+                    Text("Loading subscription...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             // Subscribe Button
@@ -80,6 +102,11 @@ struct PaywallView: View {
                                 != nil
                                 ? "Start Free Trial"
                                 : "Subscribe Now")
+                        if let price = subscriptionManager.products.first?.displayPrice {
+                            Text("then \(price)/year")
+                                .font(.caption)
+                                .opacity(0.8)
+                        }
                     }
                 }
                 .font(.headline)
