@@ -293,6 +293,19 @@ extension NIOSSHHandler {
         self.sendGlobalRequestsIfPossible()
     }
 
+    /// Sends a keep-alive request using the standard OpenSSH global request type.
+    ///
+    /// This function is **not** thread-safe: it may only be called from on the channel.
+    public func sendKeepAlive() {
+        let payload = ByteBuffer()
+        let message = SSHMessage.GlobalRequestMessage(
+            wantReply: false,
+            type: .unknown("keepalive@openssh.com", payload)
+        )
+        self.pendingGlobalRequests.append((value: message, promise: nil))
+        self.sendGlobalRequestsIfPossible()
+    }
+
     private func dropAllPendingGlobalRequests(_ error: Error) {
         while let next = self.pendingGlobalRequests.popFirst() {
             next.1?.fail(error)

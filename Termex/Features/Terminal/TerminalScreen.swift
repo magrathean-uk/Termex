@@ -13,6 +13,7 @@ struct TerminalScreen: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: TerminalSessionViewModel
     @State private var showingForwards = false
+    @State private var showingSnippets = false
 
     init(server: ServerProfile) {
         _viewModel = StateObject(wrappedValue: TerminalSessionViewModel(server: server))
@@ -23,6 +24,14 @@ struct TerminalScreen: View {
             .navigationTitle(viewModel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingSnippets = true
+                    } label: {
+                        Image(systemName: "text.insert")
+                    }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showingForwards = true
@@ -41,6 +50,11 @@ struct TerminalScreen: View {
             .terminalAlerts(viewModel)
             .sheet(isPresented: $showingForwards) {
                 ForwardsView(viewModel: viewModel)
+            }
+            .sheet(isPresented: $showingSnippets) {
+                SnippetsView { command in
+                    viewModel.sendSnippet(command)
+                }
             }
             .background(KnownHostsPromptPresenter(coordinator: .shared))
             // Keyboard shortcuts
@@ -72,10 +86,15 @@ final class TerminalSessionViewModel: ObservableObject {
     private var cachedHost: SSHHost?
     private var cachedAgentProvider: AgentIdentityProvider?
     private var forwardAgentEnabled = false
+    private var keepAliveInterval: TimeInterval?
     private var passphraseContinuation: CheckedContinuation<String?, Never>?
     private var passphraseCache: [String: String] = [:]
     private var didSeedDemoOutput = false
+    private var demoCommandBuffer = ""
+    private var demoIgnoreNextLineFeed = false
     private let demoModeKey = "com.magrathean.Termex.demoMode"
+    private let demoPrompt = "$ "
+    private let demoSupportedCommands: Set<String> = ["help", "status", "version"]
 
     init(server: ServerProfile) {
         self.server = server
@@ -89,7 +108,7 @@ final class TerminalSessionViewModel: ObservableObject {
         guard outputTask == nil else { return }
 
         if isDemoModeEnabled {
-            statusText = "Demo Mode - no live connection"
+            statusText = "Demo Mode - simulated terminal"
             seedDemoOutputIfNeeded()
             return
         }
@@ -97,9 +116,12 @@ final class TerminalSessionViewModel: ObservableObject {
         statusText = "Connecting..."
         let serverSnapshot = ServerSnapshot(server: server)
         let container = modelContext.container
+        let settings = AppSettings.shared
+        let interval = settings.keepAliveEnabled ? TimeInterval(settings.keepAliveInterval) : nil
+        let selfBox = WeakBox(self)
 
-        outputTask = Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
+        outputTask = Task.detached(priority: .userInitiated) { [serverSnapshot, container, interval, selfBox] in
+            guard let self = selfBox.value else { return }
             defer {
                 Task { @MainActor in
                     self.outputTask = nil
@@ -127,9 +149,17 @@ final class TerminalSessionViewModel: ObservableObject {
                     context: context,
                     keyResolver: keyResolver
                 )
+                let passphraseLookup = await MainActor.run { () -> [String: String] in
+                    var merged = KeyUnlockCache.shared.allPassphrases()
+                    for (keyID, passphrase) in self.passphraseCache {
+                        merged[keyID] = passphrase
+                    }
+                    return merged
+                }
                 let agentProvider = makeAgentProvider(
                     config: config,
-                    context: context
+                    context: context,
+                    passphraseLookup: passphraseLookup
                 )
                 let unlockFailures = authOutcome.unlockFailures + proxyOutcome.unlockFailures
                 if !unlockFailures.isEmpty {
@@ -156,6 +186,7 @@ final class TerminalSessionViewModel: ObservableObject {
                     self.cachedProxyHops = proxyHops
                     self.cachedAgentProvider = agentProvider
                     self.forwardAgentEnabled = forwardAgent
+                    self.keepAliveInterval = interval
                 }
 
                 let session = try await SSHClient.shared.openShell(
@@ -163,7 +194,8 @@ final class TerminalSessionViewModel: ObservableObject {
                     auth: auth,
                     proxyHops: proxyHops,
                     forwardAgent: forwardAgent,
-                    agentProvider: agentProvider
+                    agentProvider: agentProvider,
+                    keepAliveInterval: interval
                 )
                 try Task.checkCancellation()
                 await MainActor.run {
@@ -175,10 +207,9 @@ final class TerminalSessionViewModel: ObservableObject {
 
                 for await chunk in session.output {
                     if Task.isCancelled { break }
-                    let terminalController = self.terminalController
 
                     await MainActor.run {
-                        terminalController.feed(bytes: chunk[chunk.startIndex...])
+                        self.terminalController.feed(bytes: chunk[chunk.startIndex...])
                         if self.statusText != nil {
                             self.statusText = nil
                         }
@@ -187,7 +218,10 @@ final class TerminalSessionViewModel: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
-                await self.updateError(error.localizedDescription)
+                await MainActor.run {
+                    self.errorMessage = error.localizedDescription
+                    self.statusText = nil
+                }
             }
         }
     }
@@ -221,10 +255,7 @@ final class TerminalSessionViewModel: ObservableObject {
 
     func send(_ data: ArraySlice<UInt8>) {
         if isDemoModeEnabled {
-            terminalController.feed(bytes: data)
-            if data.contains(10) || data.contains(13) {
-                feedDemoText("$ ")
-            }
+            handleDemoInput(data)
             return
         }
         guard let session else { return }
@@ -238,9 +269,11 @@ final class TerminalSessionViewModel: ObservableObject {
         session?.resize(columns: columns, rows: rows)
     }
 
-    private func updateError(_ message: String) async {
-        errorMessage = message
-        statusText = nil
+    func sendSnippet(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let payload = Array((trimmed + "\n").utf8)
+        send(payload[payload.startIndex...])
     }
 
     private func startConfigForwards(using config: ResolvedHostConfig?, server: ServerSnapshot)
@@ -289,7 +322,8 @@ final class TerminalSessionViewModel: ObservableObject {
                 forward: forward,
                 proxyHops: cachedProxyHops,
                 forwardAgent: forwardAgentEnabled,
-                agentProvider: cachedAgentProvider
+                agentProvider: cachedAgentProvider,
+                keepAliveInterval: keepAliveInterval
             )
             activeForwards.append(ForwardSession(handle: handle, forward: forward, source: source))
         } catch {
@@ -328,6 +362,10 @@ final class TerminalSessionViewModel: ObservableObject {
         if let cached = passphraseCache[key.keychainID] {
             return cached
         }
+        if let cached = KeyUnlockCache.shared.passphrase(for: key.keychainID) {
+            passphraseCache[key.keychainID] = cached
+            return cached
+        }
 
         let weakSelf = WeakBox(self)
         return await withTaskCancellationHandler(
@@ -357,6 +395,7 @@ final class TerminalSessionViewModel: ObservableObject {
     func submitPassphrase() {
         guard let prompt = passphrasePrompt else { return }
         passphraseCache[prompt.keychainID] = passphraseEntry
+        KeyUnlockCache.shared.storePassphrase(passphraseEntry, for: prompt.keychainID)
         passphrasePrompt = nil
         passphraseContinuation?.resume(returning: passphraseEntry)
         passphraseContinuation = nil
@@ -379,21 +418,53 @@ final class TerminalSessionViewModel: ObservableObject {
         let demoLines = [
             "Termex Demo Mode",
             "-----------------",
-            "This terminal is read-only and does not connect to live hosts.",
+            "This terminal is simulated and does not connect to live hosts.",
+            "Try: help, status, version",
             "",
-            "$ whoami",
-            "demo_user",
-            "$ pwd",
-            "/Users/demo",
-            "$ ls -la",
-            "drwxr-xr-x  5 demo staff   160 Jan 10 10:00 .",
-            "drwxr-xr-x  6 demo staff   192 Jan 10 09:30 ..",
-            "-rw-r--r--  1 demo staff   418 Jan 10 09:45 README.md",
-            "drwxr-xr-x  3 demo staff    96 Jan 10 09:50 termex",
-            "$ "
+            demoPrompt
         ]
 
         feedDemoText(demoLines.joined(separator: "\r\n"))
+    }
+
+    private func handleDemoInput(_ data: ArraySlice<UInt8>) {
+        for byte in data {
+            switch byte {
+            case 13:
+                demoIgnoreNextLineFeed = true
+                submitDemoCommand()
+            case 10:
+                if demoIgnoreNextLineFeed {
+                    demoIgnoreNextLineFeed = false
+                    continue
+                }
+                submitDemoCommand()
+            case 8, 127:
+                guard !demoCommandBuffer.isEmpty else { continue }
+                demoCommandBuffer.removeLast()
+                terminalController.feed(bytes: [0x08, 0x20, 0x08][0...])
+            case 32...126:
+                demoCommandBuffer.append(Character(UnicodeScalar(byte)))
+                terminalController.feed(bytes: [byte][0...])
+            default:
+                continue
+            }
+        }
+    }
+
+    private func submitDemoCommand() {
+        feedDemoText("\r\n")
+
+        let trimmed = demoCommandBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        demoCommandBuffer = ""
+
+        if let token = trimmed.split(whereSeparator: \.isWhitespace).first,
+           demoSupportedCommands.contains(token.lowercased())
+        {
+            feedDemoText("DEMO MODE\r\n")
+        }
+
+        feedDemoText(demoPrompt)
     }
 
     private func feedDemoText(_ text: String) {
@@ -419,6 +490,7 @@ private enum AuthResolutionError: LocalizedError {
     case missingPassword
     case missingKeys
     case keyUnlockFailed(String)
+    case missingProxyJumpCredentials(String)
 
     var errorDescription: String? {
         switch self {
@@ -428,6 +500,8 @@ private enum AuthResolutionError: LocalizedError {
             return "No keys available for this server."
         case .keyUnlockFailed(let name):
             return "Failed to unlock \(name)."
+        case .missingProxyJumpCredentials(let host):
+            return "No saved credentials for proxy jump host \(host). Add it as a server profile or specify IdentityFile in SSH config."
         }
     }
 }
@@ -592,7 +666,7 @@ private struct KeyMaterialResolver {
             let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(
                 keyData, passphrase: passphrase)
             await MainActor.run {
-                KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
+                KeyUnlockCache.shared.storePassphrase(passphrase, for: prompt.keychainID)
             }
             return (parsedKeys, false)
         } catch {
@@ -687,6 +761,12 @@ private func resolveAuthentication(
         }
         return AuthResolutionOutcome(auth: .keys(keyMaterials), unlockFailures: unlockFailures)
     case .auto:
+        if !keyMaterials.isEmpty, let password {
+            return AuthResolutionOutcome(
+                auth: .keysThenPassword(keys: keyMaterials, password: password),
+                unlockFailures: unlockFailures
+            )
+        }
         if !keyMaterials.isEmpty {
             return AuthResolutionOutcome(auth: .keys(keyMaterials), unlockFailures: unlockFailures)
         }
@@ -754,8 +834,8 @@ private func resolveProxyHops(
     guard let config, !config.proxyJump.isEmpty else { return (hops, failures) }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let configRecords = (try? context.fetch(descriptor)) ?? []
-    let password = loadPassword(from: server)
-
+    let hopDescriptor = FetchDescriptor<ServerProfile>()
+    let hopProfiles = (try? context.fetch(hopDescriptor)) ?? []
 
     for token in config.proxyJump {
         let parsed = parseProxyJumpToken(token)
@@ -764,29 +844,48 @@ private func resolveProxyHops(
         let username = parsed.user ?? configHost?.user ?? server.username
         let port = parsed.port ?? configHost?.port ?? 22
 
-        let identitiesOnly = configHost?.identitiesOnly ?? server.identitiesOnly
-        let preferredIDs = preferredKeyIDs(from: configHost, server: server, records: configRecords)
+        if let hopProfile = hopProfiles.first(where: { $0.hostname == hostname && $0.port == port && $0.username == username }) {
+            let hopSnapshot = ServerSnapshot(server: hopProfile)
+            let hopConfig = configHost ?? (try? resolveConfig(for: hopSnapshot))
+            let hopOutcome = try await resolveAuthentication(
+                server: hopSnapshot,
+                config: hopConfig,
+                context: context,
+                keyResolver: keyResolver
+            )
+            failures.append(contentsOf: hopOutcome.unlockFailures)
+            let host = SSHHost(hostname: hostname, port: port, username: username)
+            let forwardAgent = hopConfig?.forwardAgent ?? false
+            hops.append(SSHProxyHop(host: host, authentication: hopOutcome.auth, forwardAgent: forwardAgent))
+            continue
+        }
+
+        let hasIdentityFiles = !(configHost?.identityFiles.isEmpty ?? true)
+        guard hasIdentityFiles else {
+            throw AuthResolutionError.missingProxyJumpCredentials(hostname)
+        }
+
+        let preferredIDs = preferredKeyIDs(from: configHost, records: configRecords)
         let keyResult = await keyResolver.loadKeyMaterials(
             records: configRecords,
             certificateLookup: [:],
-            identitiesOnly: identitiesOnly,
+            identitiesOnly: true,
             preferredKeyIDs: preferredIDs,
             preferredCertificateIDs: []
         )
         failures.append(contentsOf: keyResult.unlockFailures)
 
-        let auth: SSHAuthentication
         if !keyResult.materials.isEmpty {
-            auth = .keys(keyResult.materials)
-        } else if let password {
-            auth = .password(password)
-        } else {
-            auth = .none
+            let auth: SSHAuthentication = .keys(keyResult.materials)
+            let host = SSHHost(hostname: hostname, port: port, username: username)
+            let forwardAgent = configHost?.forwardAgent ?? false
+            hops.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: forwardAgent))
+            continue
         }
-
-        let host = SSHHost(hostname: hostname, port: port, username: username)
-        let forwardAgent = configHost?.forwardAgent ?? false
-        hops.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: forwardAgent))
+        if let unlockFailureName = keyResult.unlockFailures.first?.displayName {
+            throw AuthResolutionError.keyUnlockFailed(unlockFailureName)
+        }
+        throw AuthResolutionError.missingProxyJumpCredentials(hostname)
     }
     return (hops, failures)
 }
@@ -805,6 +904,20 @@ private func preferredKeyIDs(
     }
     if matched.isEmpty {
         return server.preferredKeyIDs
+    }
+    return matched.map { $0.keychainID }
+}
+
+private func preferredKeyIDs(
+    from config: ResolvedHostConfig?,
+    records: [KeyRecord]
+) -> [String] {
+    guard let config, !config.identityFiles.isEmpty else {
+        return []
+    }
+    let basenames = config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent }
+    let matched = records.filter { record in
+        basenames.contains(record.name) || basenames.contains(record.displayName)
     }
     return matched.map { $0.keychainID }
 }
@@ -854,7 +967,8 @@ private func configForwards(from config: ResolvedHostConfig?) -> [SSHForward] {
 
 private func makeAgentProvider(
     config: ResolvedHostConfig?,
-    context: ModelContext
+    context: ModelContext,
+    passphraseLookup: [String: String]
 ) -> AgentIdentityProvider? {
     guard config?.forwardAgent ?? false else { return nil }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
@@ -864,7 +978,11 @@ private func makeAgentProvider(
         ?? []
     let certificateLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
 
-    let entries = buildAgentEntries(records: records, certificateLookup: certificateLookup)
+    let entries = buildAgentEntries(
+        records: records,
+        certificateLookup: certificateLookup,
+        passphraseLookup: passphraseLookup
+    )
 
     if entries.isEmpty { return nil }
     return TermexAgentProvider(entries: entries)
@@ -872,14 +990,19 @@ private func makeAgentProvider(
 
 private func buildAgentEntries(
     records: [KeyRecord],
-    certificateLookup: [UUID: CertificateRecord]
+    certificateLookup: [UUID: CertificateRecord],
+    passphraseLookup: [String: String]
 ) -> [TermexAgentProvider.Entry] {
     var entries: [TermexAgentProvider.Entry] = []
     for record in records {
         guard let keyData = LocalSecureStore.read(id: record.keychainID) else { continue }
-        guard let signer = try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil),
-            let publicKey = try? signer.publicKeyBlob()
-        else {
+        let passphrase = passphraseLookup[record.keychainID]
+        let signer =
+            (try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil))
+            ?? (passphrase.flatMap {
+                try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: $0)
+            })
+        guard let signer, let publicKey = try? signer.publicKeyBlob() else {
             continue
         }
 
@@ -887,7 +1010,8 @@ private func buildAgentEntries(
             TermexAgentProvider.Entry(
                 publicKey: publicKey,
                 keychainID: record.keychainID,
-                comment: record.displayName
+                comment: record.displayName,
+                passphrase: passphrase
             ))
 
         let certs = record.certificateIDs.compactMap { certificateLookup[$0] }
@@ -896,7 +1020,8 @@ private func buildAgentEntries(
                 TermexAgentProvider.Entry(
                     publicKey: cert.publicKeyData,
                     keychainID: record.keychainID,
-                    comment: cert.displayName
+                    comment: cert.displayName,
+                    passphrase: passphrase
                 ))
         }
     }

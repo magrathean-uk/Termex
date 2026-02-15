@@ -1,12 +1,13 @@
 import SwiftData
 import SwiftUI
+import os
 
 struct SnippetsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Snippet.createdAt, order: .reverse) private var snippets: [Snippet]
 
-    let onSelect: (String) -> Void
+    var onSelect: ((String) -> Void)? = nil
 
     @State private var showingAddSheet = false
 
@@ -17,22 +18,22 @@ struct SnippetsView: View {
                     Text("No snippets yet. Tap + to add one.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(snippets) { snippet in
-                        Button {
-                            onSelect(snippet.command)
-                            dismiss()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(snippet.name.isEmpty ? "Untitled" : snippet.name)
-                                    .font(.headline)
-                                Text(snippet.command)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                    if let onSelect {
+                        ForEach(snippets) { snippet in
+                            Button {
+                                onSelect(snippet.command)
+                                dismiss()
+                            } label: {
+                                snippetRow(for: snippet)
                             }
                         }
+                        .onDelete(perform: deleteSnippets)
+                    } else {
+                        ForEach(snippets) { snippet in
+                            snippetRow(for: snippet)
+                        }
+                        .onDelete(perform: deleteSnippets)
                     }
-                    .onDelete(perform: deleteSnippets)
                 }
             }
             .navigationTitle("Snippets")
@@ -61,7 +62,23 @@ struct SnippetsView: View {
         for index in offsets {
             modelContext.delete(snippets[index])
         }
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to delete snippet: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    @ViewBuilder
+    private func snippetRow(for snippet: Snippet) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(snippet.name.isEmpty ? "Untitled" : snippet.name)
+                .font(.headline)
+            Text(snippet.command)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 }
 
@@ -103,7 +120,12 @@ struct AddSnippetView: View {
     private func save() {
         let snippet = Snippet(name: name, command: command)
         modelContext.insert(snippet)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to save snippet: \(error.localizedDescription, privacy: .private)")
+            return
+        }
         dismiss()
     }
 }

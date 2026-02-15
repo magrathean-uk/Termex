@@ -1,0 +1,14 @@
+{
+  "pins" : [
+    {
+      "identity" : "sshconfig",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/xxlabaza/SshConfig.git",
+      "state" : {
+        "revision" : "7974cd36d2b8f9d841e9c9aa83b24581dfdf55be",
+        "version" : "1.0.1"
+      }
+    }
+  ],
+  "version" : 2
+}

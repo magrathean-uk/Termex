@@ -303,7 +303,12 @@ struct EditServerView: View {
             modelContext.insert(profile)
         }
 
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            errorMessage = "Failed to save server: \(error.localizedDescription)"
+            return
+        }
         dismiss()
     }
 

@@ -7,6 +7,11 @@ struct DemoTerminalView: View {
     @StateObject private var terminalController = TerminalController()
     @State private var ctrlActive = false
     @State private var didSeed = false
+    @State private var currentCommand = ""
+    @State private var ignoreNextLineFeed = false
+
+    private let prompt = "$ "
+    private let supportedCommands: Set<String> = ["help", "status", "version"]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,27 +64,37 @@ struct DemoTerminalView: View {
         let demoLines = [
             "Termex Demo Mode",
             "-----------------",
-            "This terminal is read-only and does not connect to live hosts.",
+            "This terminal is simulated and does not connect to live hosts.",
+            "Try: help, status, version",
             "",
-            "$ whoami",
-            "demo_user",
-            "$ pwd",
-            "/Users/demo",
-            "$ ls -la",
-            "drwxr-xr-x  5 demo staff   160 Jan 10 10:00 .",
-            "drwxr-xr-x  6 demo staff   192 Jan 10 09:30 ..",
-            "-rw-r--r--  1 demo staff   418 Jan 10 09:45 README.md",
-            "drwxr-xr-x  3 demo staff    96 Jan 10 09:50 termex",
-            "$ "
+            prompt
         ]
 
         feed(demoLines.joined(separator: "\r\n"))
     }
 
     private func handleInput(_ data: ArraySlice<UInt8>) {
-        terminalController.feed(bytes: data)
-        if data.contains(10) || data.contains(13) {
-            feed("$ ")
+        for byte in data {
+            switch byte {
+            case 13:
+                ignoreNextLineFeed = true
+                submitCommand()
+            case 10:
+                if ignoreNextLineFeed {
+                    ignoreNextLineFeed = false
+                    continue
+                }
+                submitCommand()
+            case 8, 127:
+                guard !currentCommand.isEmpty else { continue }
+                currentCommand.removeLast()
+                terminalController.feed(bytes: [0x08, 0x20, 0x08][0...])
+            case 32...126:
+                currentCommand.append(Character(UnicodeScalar(byte)))
+                terminalController.feed(bytes: [byte][0...])
+            default:
+                continue
+            }
         }
     }
 
@@ -104,6 +119,21 @@ struct DemoTerminalView: View {
     private func feed(_ text: String) {
         let bytes = Array(text.utf8)
         terminalController.feed(bytes: bytes[bytes.startIndex...])
+    }
+
+    private func submitCommand() {
+        feed("\r\n")
+
+        let trimmed = currentCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        currentCommand = ""
+
+        if let token = trimmed.split(whereSeparator: \.isWhitespace).first,
+           supportedCommands.contains(token.lowercased())
+        {
+            feed("DEMO MODE\r\n")
+        }
+
+        feed(prompt)
     }
 }
 

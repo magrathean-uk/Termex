@@ -2,7 +2,10 @@ import Foundation
 import NIOCore
 import NIOPosix
 import AgentKit
+import os
 @preconcurrency import NIOSSH
+
+private let log = Logger(subsystem: "com.magrathean.Termex", category: "SSHCore")
 
 public actor SSHClient {
     public static let shared = SSHClient()
@@ -12,9 +15,11 @@ public actor SSHClient {
     private var hostKeyValidator: SSHHostKeyValidating?
     private var connectionLeases: [ConnectionKey: Int] = [:]
     private var forwardLeases: [SSHForwardHandle: ConnectionKey] = [:]
+    private var networkConnectionsAllowed = true
 
     public init() {
-        self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let threadCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        self.group = MultiThreadedEventLoopGroup(numberOfThreads: threadCount)
     }
 
     deinit {
@@ -27,7 +32,8 @@ public actor SSHClient {
         proxyHops: [SSHProxyHop] = [],
         forwardAgent: Bool = false,
         agentProvider: AgentIdentityProvider? = nil,
-        timeout: TimeInterval = 12
+        timeout: TimeInterval = 12,
+        keepAliveInterval: TimeInterval? = nil
     ) async throws -> SSHShellSession {
         let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
         let connection = try await connect(
@@ -36,7 +42,8 @@ public actor SSHClient {
             proxyHops: proxyHops,
             forwardAgent: forwardAgent,
             agentProvider: agentProvider,
-            timeout: timeout
+            timeout: timeout,
+            keepAliveInterval: keepAliveInterval
         )
         retainConnection(key)
         do {
@@ -61,6 +68,20 @@ public actor SSHClient {
         hostKeyValidator = validator
     }
 
+    public func setNetworkConnectionsAllowed(_ allowed: Bool) async {
+        networkConnectionsAllowed = allowed
+        guard !allowed else { return }
+
+        let activeConnections = Array(connections.values)
+        connections.removeAll()
+        connectionLeases.removeAll()
+        forwardLeases.removeAll()
+
+        for connection in activeConnections {
+            await connection.close()
+        }
+    }
+
     public func startForward(
         on host: SSHHost,
         auth: SSHAuthentication,
@@ -68,7 +89,8 @@ public actor SSHClient {
         proxyHops: [SSHProxyHop] = [],
         forwardAgent: Bool = false,
         agentProvider: AgentIdentityProvider? = nil,
-        timeout: TimeInterval = 12
+        timeout: TimeInterval = 12,
+        keepAliveInterval: TimeInterval? = nil
     ) async throws -> SSHForwardHandle {
         let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
         let connection = try await connect(
@@ -77,7 +99,8 @@ public actor SSHClient {
             proxyHops: proxyHops,
             forwardAgent: forwardAgent,
             agentProvider: agentProvider,
-            timeout: timeout
+            timeout: timeout,
+            keepAliveInterval: keepAliveInterval
         )
         retainConnection(key)
         let manager = connection.forwardManager
@@ -117,15 +140,21 @@ public actor SSHClient {
         proxyHops: [SSHProxyHop],
         forwardAgent: Bool,
         agentProvider: AgentIdentityProvider?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        keepAliveInterval: TimeInterval?
     ) async throws -> SSHConnection {
+        guard networkConnectionsAllowed else {
+            throw SSHCoreError.connectionsDisabled
+        }
+
         if proxyHops.isEmpty {
             return try await connectDirect(
                 host: host,
                 auth: auth,
                 forwardAgent: forwardAgent,
                 agentProvider: agentProvider,
-                timeout: timeout
+                timeout: timeout,
+                keepAliveInterval: keepAliveInterval
             )
         }
         return try await connectViaProxy(
@@ -134,7 +163,8 @@ public actor SSHClient {
             proxyHops: proxyHops,
             forwardAgent: forwardAgent,
             agentProvider: agentProvider,
-            timeout: timeout
+            timeout: timeout,
+            keepAliveInterval: keepAliveInterval
         )
     }
 
@@ -143,10 +173,12 @@ public actor SSHClient {
         auth: SSHAuthentication,
         forwardAgent: Bool,
         agentProvider: AgentIdentityProvider?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        keepAliveInterval: TimeInterval?
     ) async throws -> SSHConnection {
         let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: forwardAgent)
         if let existing = connections[key], existing.isActive {
+            existing.applyKeepAlive(interval: keepAliveInterval)
             return existing
         }
 
@@ -155,9 +187,10 @@ public actor SSHClient {
 
         do {
             let channel = try await withTimeout(seconds: timeout) {
-                try await self.openChannel(host: host, auth: auth, connection: connection)
+                try await self.openChannel(host: host, auth: auth, connection: connection, timeout: timeout)
             }
             connection.channel = channel
+            connection.applyKeepAlive(interval: keepAliveInterval)
             return connection
         } catch {
             connections.removeValue(forKey: key)
@@ -170,13 +203,15 @@ public actor SSHClient {
         auth: SSHAuthentication,
         forwardAgent: Bool,
         agentProvider: AgentIdentityProvider?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        keepAliveInterval: TimeInterval?
     ) async throws -> SSHConnection {
         let connection = SSHConnection(host: host, group: group, forwardAgent: forwardAgent, agentProvider: agentProvider)
         let channel = try await withTimeout(seconds: timeout) {
-            try await self.openChannel(host: host, auth: auth, connection: connection)
+            try await self.openChannel(host: host, auth: auth, connection: connection, timeout: timeout)
         }
         connection.channel = channel
+        connection.applyKeepAlive(interval: keepAliveInterval)
         return connection
     }
 
@@ -186,10 +221,12 @@ public actor SSHClient {
         proxyHops: [SSHProxyHop],
         forwardAgent: Bool,
         agentProvider: AgentIdentityProvider?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        keepAliveInterval: TimeInterval?
     ) async throws -> SSHConnection {
         let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
         if let existing = connections[key], existing.isActive {
+            existing.applyKeepAlive(interval: keepAliveInterval)
             return existing
         }
         connections.removeValue(forKey: key)
@@ -208,7 +245,8 @@ public actor SSHClient {
                 auth: first.authentication,
                 forwardAgent: first.forwardAgent,
                 agentProvider: agentProvider,
-                timeout: timeout
+                timeout: timeout,
+                keepAliveInterval: keepAliveInterval
             )
 
             for hop in chain.dropFirst() {
@@ -230,6 +268,7 @@ public actor SSHClient {
                     try await self.openChannel(over: tunnel, host: hop.host, auth: hop.authentication, connection: nextConnection)
                 }
                 nextConnection.channel = channel
+                nextConnection.applyKeepAlive(interval: keepAliveInterval)
                 currentConnection = nextConnection
             }
 
@@ -244,12 +283,19 @@ public actor SSHClient {
         }
     }
 
-    private func openChannel(host: SSHHost, auth: SSHAuthentication, connection: SSHConnection) async throws -> Channel {
+    private func openChannel(
+        host: SSHHost,
+        auth: SSHAuthentication,
+        connection: SSHConnection,
+        timeout: TimeInterval
+    ) async throws -> Channel {
         let validator = hostKeyValidator
         let authBox = AuthPromiseBox()
 
+        let clampedTimeout = max(1, timeout)
+        let timeoutAmount = TimeAmount.nanoseconds(Int64(clampedTimeout * 1_000_000_000))
         let bootstrap = ClientBootstrap(group: group)
-            .connectTimeout(.seconds(12))
+            .connectTimeout(timeoutAmount)
             .channelInitializer { channel in
                 let authDelegate = makeAuthDelegate(for: host, auth: auth)
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
@@ -336,6 +382,17 @@ public actor SSHClient {
 
         return try await withTimeout(seconds: timeout) {
             try await withCheckedThrowingContinuation { continuation in
+                let resumeLock = NSLock()
+                var didResume = false
+
+                func resumeOnce(_ result: Result<SSHShellSession, Error>) {
+                    resumeLock.lock()
+                    defer { resumeLock.unlock() }
+                    guard !didResume else { return }
+                    didResume = true
+                    continuation.resume(with: result)
+                }
+
                 channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
                     let promise = channel.eventLoop.makePromise(of: Channel.self)
                     sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
@@ -361,12 +418,12 @@ public actor SSHClient {
                                 output: outputStream,
                                 continuation: outputContinuation
                             )
-                            continuation.resume(returning: session)
+                            resumeOnce(.success(session))
                         }
                     }
                     return promise.futureResult
                 }.whenFailure { error in
-                    continuation.resume(throwing: error)
+                    resumeOnce(.failure(error))
                 }
             }
         }
@@ -442,6 +499,7 @@ final class SSHConnection {
     private var remoteForwardTargets: [RemoteForwardKey: RemoteForwardTarget] = [:]
     private let agentProvider: AgentIdentityProvider?
     private let forwardAgent: Bool
+    private var keepAliveTask: RepeatedTask?
 
     init(
         host: SSHHost,
@@ -462,9 +520,39 @@ final class SSHConnection {
     }
 
     func close() async {
+        stopKeepAlive()
         try? await channel?.close(mode: .all).get()
         channel = nil
         await parent?.close()
+    }
+
+    func applyKeepAlive(interval: TimeInterval?) {
+        guard let interval else {
+            stopKeepAlive()
+            return
+        }
+        startKeepAlive(interval: interval)
+    }
+
+    private func startKeepAlive(interval: TimeInterval) {
+        stopKeepAlive()
+        guard let channel else { return }
+        let clampedInterval = max(1, interval)
+        let delay = TimeAmount.nanoseconds(Int64(clampedInterval * 1_000_000_000))
+        keepAliveTask = channel.eventLoop.scheduleRepeatedTask(initialDelay: delay, delay: delay) { task in
+            guard channel.isActive else {
+                task.cancel()
+                return
+            }
+            channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
+                handler.sendKeepAlive()
+            }
+        }
+    }
+
+    private func stopKeepAlive() {
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
     }
 
     func openDirectTCPIP(targetHost: String, targetPort: Int) async throws -> Channel {
@@ -607,6 +695,8 @@ enum SSHCoreError: LocalizedError {
     case invalidChannel
     case connectionLost
     case unsupportedFeature
+    case hostKeyValidationUnavailable
+    case connectionsDisabled
 
     var errorDescription: String? {
         switch self {
@@ -618,6 +708,10 @@ enum SSHCoreError: LocalizedError {
             return "SSH connection lost."
         case .unsupportedFeature:
             return "This SSH feature is not supported yet."
+        case .hostKeyValidationUnavailable:
+            return "Host key validator unavailable. Retry after app initialization."
+        case .connectionsDisabled:
+            return "Live SSH is disabled in Demo Mode."
         }
     }
 }
@@ -629,28 +723,39 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
     init(host: SSHHost, validator: SSHHostKeyValidating?) {
         self.host = host
         self.validator = validator
-        NSLog("SSH: HostKeyValidationDelegate initialized")
+        #if DEBUG
+        log.debug("HostKeyValidationDelegate initialized")
+        #endif
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
-        NSLog("SSH: validateHostKey called")
+        #if DEBUG
+        log.debug("validateHostKey called")
+        #endif
+        let eventLoop = validationCompletePromise.futureResult.eventLoop
         guard let validator else {
-            NSLog("SSH: No validator, auto-accepting host key")
-            validationCompletePromise.succeed(())
+            eventLoop.execute {
+                validationCompletePromise.fail(SSHCoreError.hostKeyValidationUnavailable)
+            }
             return
         }
 
-        NSLog("SSH: Asking validator to validate host key...")
-        let eventLoop = validationCompletePromise.futureResult.eventLoop
+        #if DEBUG
+        log.debug("Asking validator to validate host key")
+        #endif
         Task {
             do {
                 try await validator.validate(host: host, key: hostKey)
-                NSLog("SSH: Host key validation SUCCEEDED")
+                #if DEBUG
+                log.debug("Host key validation succeeded")
+                #endif
                 eventLoop.execute {
                     validationCompletePromise.succeed(())
                 }
             } catch {
-                NSLog("SSH: Host key validation FAILED: \(error)")
+                #if DEBUG
+                log.debug("Host key validation failed: \(String(describing: error), privacy: .private)")
+                #endif
                 eventLoop.execute {
                     validationCompletePromise.fail(error)
                 }
@@ -664,16 +769,22 @@ private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate
 
     init(offer: NIOSSHUserAuthenticationOffer) {
         self.offer = offer
-        NSLog("SSH: PasswordAuthDelegate initialized for user: \(offer.username)")
+        #if DEBUG
+        log.debug("PasswordAuthDelegate initialized for user: \(offer.username, privacy: .private)")
+        #endif
     }
 
     func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
-        NSLog("SSH: nextAuthenticationType called, available: \(availableMethods)")
+        #if DEBUG
+        log.debug("nextAuthenticationType called, available: \(String(describing: availableMethods), privacy: .private)")
+        #endif
         nextChallengePromise.futureResult.eventLoop.execute { [offer] in
-            NSLog("SSH: Offering password auth for \(offer.username)")
+            #if DEBUG
+            log.debug("Offering password auth for \(offer.username, privacy: .private)")
+            #endif
             nextChallengePromise.succeed(offer)
         }
     }
@@ -704,6 +815,38 @@ private final class KeyAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
     }
 }
 
+private final class KeysThenPasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
+    private let keyOffers: [NIOSSHUserAuthenticationOffer]
+    private let passwordOffer: NIOSSHUserAuthenticationOffer
+    private var keyIndex = 0
+    private var passwordTried = false
+
+    init(keyOffers: [NIOSSHUserAuthenticationOffer], passwordOffer: NIOSSHUserAuthenticationOffer) {
+        self.keyOffers = keyOffers
+        self.passwordOffer = passwordOffer
+    }
+
+    func nextAuthenticationType(
+        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
+    ) {
+        nextChallengePromise.futureResult.eventLoop.execute {
+            if availableMethods.contains(.publicKey), self.keyIndex < self.keyOffers.count {
+                let offer = self.keyOffers[self.keyIndex]
+                self.keyIndex += 1
+                nextChallengePromise.succeed(offer)
+                return
+            }
+            if availableMethods.contains(.password), !self.passwordTried {
+                self.passwordTried = true
+                nextChallengePromise.succeed(self.passwordOffer)
+                return
+            }
+            nextChallengePromise.succeed(nil)
+        }
+    }
+}
+
 private final class NoAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
     func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
@@ -716,16 +859,8 @@ private final class NoAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
 }
 
 private func makeAuthDelegate(for host: SSHHost, auth: SSHAuthentication) -> NIOSSHClientUserAuthenticationDelegate {
-    switch auth {
-    case .password(let password):
-        let offer = NIOSSHUserAuthenticationOffer(
-            username: host.username,
-            serviceName: "ssh-connection",
-            offer: .password(.init(password: password))
-        )
-        return PasswordAuthDelegate(offer: offer)
-    case .keys(let materials):
-        let offers = materials.flatMap { material -> [NIOSSHUserAuthenticationOffer] in
+    func keyOffers(for materials: [SSHKeyMaterial]) -> [NIOSSHUserAuthenticationOffer] {
+        materials.flatMap { material -> [NIOSSHUserAuthenticationOffer] in
             let privateKeys: [NIOSSHPrivateKey]
             if let override = material.privateKey {
                 privateKeys = [override]
@@ -757,10 +892,33 @@ private func makeAuthDelegate(for host: SSHHost, auth: SSHAuthentication) -> NIO
                 )
             }
         }
+    }
+
+    switch auth {
+    case .password(let password):
+        let offer = NIOSSHUserAuthenticationOffer(
+            username: host.username,
+            serviceName: "ssh-connection",
+            offer: .password(.init(password: password))
+        )
+        return PasswordAuthDelegate(offer: offer)
+    case .keys(let materials):
+        let offers = keyOffers(for: materials)
         if offers.isEmpty {
             return NoAuthDelegate()
         }
         return KeyAuthDelegate(offers: offers)
+    case .keysThenPassword(let materials, let password):
+        let offers = keyOffers(for: materials)
+        let passwordOffer = NIOSSHUserAuthenticationOffer(
+            username: host.username,
+            serviceName: "ssh-connection",
+            offer: .password(.init(password: password))
+        )
+        if offers.isEmpty {
+            return PasswordAuthDelegate(offer: passwordOffer)
+        }
+        return KeysThenPasswordAuthDelegate(keyOffers: offers, passwordOffer: passwordOffer)
     case .none:
         return NoAuthDelegate()
     }
@@ -780,17 +938,25 @@ private final class AuthCompletionHandler: ChannelInboundHandler {
 
     init(promise: EventLoopPromise<Void>) {
         self.promise = promise
-        NSLog("SSH: AuthCompletionHandler initialized")
+        #if DEBUG
+        log.debug("AuthCompletionHandler initialized")
+        #endif
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
-        NSLog("SSH: AuthCompletionHandler added to pipeline")
+        #if DEBUG
+        log.debug("AuthCompletionHandler added to pipeline")
+        #endif
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        NSLog("SSH: AuthCompletionHandler received event: \(type(of: event))")
+        #if DEBUG
+        log.debug("AuthCompletionHandler received event: \(String(describing: type(of: event)), privacy: .private)")
+        #endif
         if event is UserAuthSuccessEvent {
-            NSLog("SSH: Got UserAuthSuccessEvent! Auth completed.")
+            #if DEBUG
+            log.debug("UserAuthSuccessEvent received, auth completed")
+            #endif
             guard !completed else { return }
             completed = true
             promise.succeed(())
@@ -801,7 +967,9 @@ private final class AuthCompletionHandler: ChannelInboundHandler {
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        NSLog("SSH: AuthCompletionHandler error: \(error)")
+        #if DEBUG
+        log.debug("AuthCompletionHandler error: \(String(describing: error), privacy: .private)")
+        #endif
         guard !completed else {
             context.fireErrorCaught(error)
             return
@@ -812,7 +980,9 @@ private final class AuthCompletionHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        NSLog("SSH: AuthCompletionHandler channelInactive, completed=\(completed)")
+        #if DEBUG
+        log.debug("AuthCompletionHandler channelInactive, completed=\(self.completed)")
+        #endif
         guard !completed else {
             context.fireChannelInactive()
             return

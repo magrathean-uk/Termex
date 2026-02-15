@@ -25,9 +25,12 @@ struct TermexApp: App {
             container = modelContainer
             initError = nil
             RSAKeySupport.registerAlgorithms()
-            Task { [modelContainer] in
-                await KnownHostsStore.shared.configure(container: modelContainer)
-                await SSHClient.shared.setHostKeyValidator(KnownHostsValidator())
+            let demoModeEnabled = UserDefaults.standard.bool(forKey: "com.magrathean.Termex.demoMode")
+            Task { [modelContainer, demoModeEnabled] in
+                await SSHClient.shared.setHostKeyValidator(
+                    KnownHostsValidator(container: modelContainer)
+                )
+                await SSHClient.shared.setNetworkConnectionsAllowed(!demoModeEnabled)
             }
         } catch {
             container = nil

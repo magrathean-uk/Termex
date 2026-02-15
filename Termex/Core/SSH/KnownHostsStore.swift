@@ -4,14 +4,11 @@ import Crypto
 @preconcurrency import NIOSSH
 
 enum KnownHostsError: LocalizedError {
-    case storeUnavailable
     case keyMismatch(hostname: String, port: Int, expected: String, received: String)
     case trustDenied(hostname: String, port: Int)
 
     var errorDescription: String? {
         switch self {
-        case .storeUnavailable:
-            return "Known hosts store unavailable."
         case .keyMismatch(let hostname, let port, let expected, let received):
             return "Host key mismatch for \(hostname):\(port). Expected \(expected), got \(received)."
         case .trustDenied(let hostname, let port):
@@ -23,19 +20,9 @@ enum KnownHostsError: LocalizedError {
 actor KnownHostsStore {
     static let shared = KnownHostsStore()
 
-    private var container: ModelContainer?
-
-    // MARK: - Public API
-
-    func configure(container: ModelContainer) {
-        self.container = container
-    }
-
-    func validate(hostname: String, port: Int, publicKey: NIOSSHPublicKey) async throws {
-        guard let container else {
-            throw KnownHostsError.storeUnavailable
-        }
-
+    func validate(hostname: String, port: Int, publicKey: NIOSSHPublicKey, container: ModelContainer)
+        async throws
+    {
         let (fingerprint, keyType) = fingerprintDetails(for: publicKey)
         let context = ModelContext(container)
 

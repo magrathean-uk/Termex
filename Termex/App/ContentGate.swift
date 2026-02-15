@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import os
 
 /// Root-level view that gates app access behind subscription
 struct ContentGate: View {
@@ -7,49 +8,61 @@ struct ContentGate: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var showPaywall = false
-    @State private var showDemo = false
+    @State private var pendingOnboardingServer: OnboardingServerDraft?
+    @State private var onboardingTerminalServerID: UUID?
 
     var body: some View {
         Group {
             if !hasCompletedOnboarding {
                 // First launch: show onboarding → paywall
                 OnboardingView(
-                    onContinue: {
+                    onComplete: { draft in
+                        pendingOnboardingServer = draft
                         if subscriptionManager.hasAccess {
-                            hasCompletedOnboarding = true
+                            finishOnboarding()
                         } else {
                             showPaywall = true
                         }
                     },
                     onDemoMode: {
-                        subscriptionManager.isDemoMode = true
-                        hasCompletedOnboarding = true
-                        seedDemoData()
-                        showDemo = true
+                        enableDemoModeForOnboarding()
                     }
                 )
                 .sheet(isPresented: $showPaywall) {
-                    PaywallView {
-                        hasCompletedOnboarding = true
-                    }
+                    PaywallView(
+                        onSubscribed: {
+                            finishOnboarding()
+                            showPaywall = false
+                        },
+                        onDemoMode: {
+                            enterDemoMode()
+                        },
+                        allowsDismiss: true
+                    )
                     .environment(subscriptionManager)
-                    .interactiveDismissDisabled()
                 }
             } else if subscriptionManager.hasAccess {
                 // Active subscription or DEBUG bypass
-                RootView()
+                RootView(
+                    autoOpenServerID: onboardingTerminalServerID,
+                    onAutoOpenConsumed: {
+                        onboardingTerminalServerID = nil
+                    }
+                )
             } else {
                 // Lapsed subscription: show paywall
-                PaywallView {
-                    // Already onboarded, just need subscription
-                }
+                PaywallView(
+                    onSubscribed: {
+                        // Already onboarded, just need subscription.
+                    },
+                    onDemoMode: {
+                        enterDemoMode()
+                    }
+                )
                 .environment(subscriptionManager)
             }
         }
         .animation(.easeInOut, value: subscriptionManager.hasAccess)
-        .sheet(isPresented: $showDemo) {
-            DemoTerminalView()
-        }
         .onAppear {
             if subscriptionManager.isDemoMode {
                 seedDemoData()
@@ -87,12 +100,143 @@ struct ContentGate: View {
         modelContext.insert(demoWorkplace)
 
         let demoSnippet = Snippet(
-            name: "List Deployments",
-            command: "kubectl get deploy -A"
+            name: "Status",
+            command: "status"
         )
         modelContext.insert(demoSnippet)
 
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to save demo data: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    private func finishOnboarding() {
+        onboardingTerminalServerID = createPendingOnboardingServerIfNeeded()
+        hasCompletedOnboarding = true
+    }
+
+    private func enableDemoModeForOnboarding() {
+        subscriptionManager.isDemoMode = true
+        showPaywall = false
+    }
+
+    private func enterDemoMode() {
+        showPaywall = false
+        hasCompletedOnboarding = true
+        pendingOnboardingServer = nil
+        onboardingTerminalServerID = nil
+        subscriptionManager.isDemoMode = true
+        seedDemoData()
+    }
+
+    private func createPendingOnboardingServerIfNeeded() -> UUID? {
+        guard let draft = pendingOnboardingServer else { return nil }
+        defer { pendingOnboardingServer = nil }
+
+        let hostname = draft.hostname
+        let port = draft.port
+        let username = draft.username
+
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate {
+                $0.hostname == hostname && $0.port == port && $0.username == username
+            }
+        )
+
+        if let existing = try? modelContext.fetch(descriptor), !existing.isEmpty {
+            return existing[0].id
+        }
+
+        let passwordKeychainID = storePasswordIfNeeded(
+            password: draft.password,
+            authMode: draft.authMode,
+            logContext: "onboarding password"
+        )
+
+        var resolvedJumpHostID = draft.jumpHostID
+        if let customJump = draft.customJumpHost {
+            resolvedJumpHostID = resolveOrCreateCustomJumpHost(customJump)
+        }
+
+        let profile = ServerProfile(
+            name: draft.name,
+            hostname: hostname,
+            port: port,
+            username: username,
+            passwordKeychainID: passwordKeychainID,
+            authModeRaw: draft.authMode.rawValue,
+            preferredKeyIDsData: try? JSONEncoder().encode(draft.preferredKeyIDs),
+            preferredCertificateIDsData: try? JSONEncoder().encode(draft.preferredCertificateIDs),
+            identitiesOnly: draft.identitiesOnly,
+            portForwardsData: try? JSONEncoder().encode(draft.portForwards),
+            jumpHostID: resolvedJumpHostID
+        )
+        modelContext.insert(profile)
+
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to save onboarding server: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
+
+        return profile.id
+    }
+
+    private func resolveOrCreateCustomJumpHost(
+        _ jumpDraft: OnboardingJumpHostDraft
+    ) -> UUID? {
+        let host = jumpDraft.hostname
+        let port = jumpDraft.port
+        let username = jumpDraft.username
+
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate {
+                $0.hostname == host && $0.port == port && $0.username == username
+            }
+        )
+
+        if let existing = try? modelContext.fetch(descriptor), let first = existing.first {
+            return first.id
+        }
+
+        let passwordKeychainID = storePasswordIfNeeded(
+            password: jumpDraft.password,
+            authMode: jumpDraft.authMode,
+            logContext: "custom jump-host password"
+        )
+
+        let jumpProfile = ServerProfile(
+            name: jumpDraft.name.isEmpty ? jumpDraft.hostname : jumpDraft.name,
+            hostname: host,
+            port: port,
+            username: username,
+            passwordKeychainID: passwordKeychainID,
+            authModeRaw: jumpDraft.authMode.rawValue,
+            preferredKeyIDsData: try? JSONEncoder().encode(jumpDraft.preferredKeyIDs),
+            preferredCertificateIDsData: try? JSONEncoder().encode(jumpDraft.preferredCertificateIDs),
+            identitiesOnly: jumpDraft.identitiesOnly
+        )
+        modelContext.insert(jumpProfile)
+        return jumpProfile.id
+    }
+
+    private func storePasswordIfNeeded(
+        password: String,
+        authMode: AuthMode,
+        logContext: String
+    ) -> String? {
+        guard authMode != .key, !password.isEmpty else { return nil }
+        do {
+            let id = UUID().uuidString
+            try LocalSecureStore.save(id: id, data: Data(password.utf8))
+            return id
+        } catch {
+            Log.general.error("Failed to store \(logContext, privacy: .public): \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
     }
 }
 

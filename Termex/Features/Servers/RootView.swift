@@ -1,7 +1,12 @@
 import SwiftData
 import SwiftUI
+import os
 
 struct RootView: View {
+    private enum Route: Hashable {
+        case server(UUID)
+    }
+
     @Environment(\.modelContext) private var modelContext
     @Environment(SubscriptionManager.self) private var subscriptionManager
 
@@ -11,9 +16,22 @@ struct RootView: View {
     @State private var showingAddWorkplace = false
     @State private var serverToEdit: ServerProfile?
     @State private var workplaceToEdit: Workplace?
+    @State private var path = NavigationPath()
+    @State private var didAutoOpenOnboardingServer = false
+
+    private let autoOpenServerID: UUID?
+    private let onAutoOpenConsumed: (() -> Void)?
+
+    init(
+        autoOpenServerID: UUID? = nil,
+        onAutoOpenConsumed: (() -> Void)? = nil
+    ) {
+        self.autoOpenServerID = autoOpenServerID
+        self.onAutoOpenConsumed = onAutoOpenConsumed
+    }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if subscriptionManager.isDemoMode {
                     Section {
@@ -23,9 +41,6 @@ struct RootView: View {
                             Text("Explore Termex with sample data. Live SSH sessions are disabled.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            NavigationLink("Open Demo Terminal") {
-                                DemoTerminalView()
-                            }
                         }
                         .padding(.vertical, 4)
                     }
@@ -80,13 +95,7 @@ struct RootView: View {
                     } else {
                         ForEach(servers) { server in
                             NavigationLink {
-                                if subscriptionManager.isDemoMode,
-                                   server.hostname == "demo.termex.app"
-                                {
-                                    DemoTerminalView()
-                                } else {
-                                    TerminalScreen(server: server)
-                                }
+                                TerminalScreen(server: server)
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(server.displayName)
@@ -118,6 +127,9 @@ struct RootView: View {
                 Section("Tools") {
                     NavigationLink("SSH Config") {
                         SSHConfigHostsView()
+                    }
+                    NavigationLink("Snippets") {
+                        SnippetsView()
                     }
                     NavigationLink("Keys") {
                         KeysView()
@@ -169,6 +181,29 @@ struct RootView: View {
             .sheet(item: $workplaceToEdit) { workplace in
                 EditWorkplaceView(workplace: workplace)
             }
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .server(let serverID):
+                    if let server = servers.first(where: { $0.id == serverID }) {
+                        TerminalScreen(server: server)
+                    } else {
+                        ContentUnavailableView(
+                            "Server Not Found",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text("The onboarding server could not be loaded.")
+                        )
+                    }
+                }
+            }
+        }
+        .onAppear {
+            guard !didAutoOpenOnboardingServer,
+                let serverID = autoOpenServerID
+            else { return }
+
+            didAutoOpenOnboardingServer = true
+            path.append(Route.server(serverID))
+            onAutoOpenConsumed?()
         }
         .background(KnownHostsPromptPresenter(coordinator: .shared))
     }
@@ -178,12 +213,20 @@ struct RootView: View {
             LocalSecureStore.delete(id: id)
         }
         modelContext.delete(server)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to delete server: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     private func deleteWorkplace(_ workplace: Workplace) {
         modelContext.delete(workplace)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to delete workplace: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     private func getServers(for workplace: Workplace) -> [ServerProfile] {

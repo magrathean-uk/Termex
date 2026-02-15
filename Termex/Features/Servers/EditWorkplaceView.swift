@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import os
 
 struct EditWorkplaceView: View {
     @Environment(\.modelContext) private var modelContext
@@ -90,7 +91,12 @@ struct EditWorkplaceView: View {
             newWorkplace.serverIDs = Array(selectedServerIDs)
             modelContext.insert(newWorkplace)
         }
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to save workplace: \(error.localizedDescription, privacy: .private)")
+            return
+        }
         dismiss()
     }
 }

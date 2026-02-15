@@ -11,7 +11,7 @@ final class KeyImportViewModel: ObservableObject {
     @Published var name: String = ""
     @Published var keyText: String = ""
     @Published var passphrase: String = ""
-    @Published var savePassphrase: Bool = true
+    @Published var savePassphrase: Bool = false
     @Published var isEncrypted: Bool = false
     @Published var errorMessage: String?
 
@@ -130,7 +130,11 @@ struct KeysView: View {
             }
             modelContext.delete(key)
         }
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to delete key: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     private enum EncryptionState {
@@ -274,7 +278,13 @@ struct KeyImportView: View {
                 comment: nil
             )
             modelContext.insert(record)
-            try? modelContext.save()
+            do {
+                try modelContext.save()
+            } catch {
+                viewModel.errorMessage = "Failed to save key: \(error.localizedDescription)"
+                Log.keyImport.debug(" ERROR - save failed: \(error.localizedDescription)")
+                return
+            }
             Log.keyImport.debug(" SUCCESS - key saved to database")
             dismiss()
         } catch {

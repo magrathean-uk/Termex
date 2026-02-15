@@ -25,6 +25,7 @@ public struct SSHHost: Hashable, Sendable {
 public enum SSHAuthentication: Sendable {
     case password(String)
     case keys([SSHKeyMaterial])
+    case keysThenPassword(keys: [SSHKeyMaterial], password: String)
     case none
 }
 

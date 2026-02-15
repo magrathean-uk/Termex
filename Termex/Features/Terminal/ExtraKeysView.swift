@@ -79,7 +79,5 @@ enum ExtraKey: String, CaseIterable, Identifiable {
 }
 
 #Preview {
-    ExtraKeysView(ctrlActive: .constant(false)) { key in
-        print("Pressed: \(key.label)")
-    }
+    ExtraKeysView(ctrlActive: .constant(false)) { _ in }
 }

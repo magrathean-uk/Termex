@@ -1,4 +1,5 @@
 import Combine
+import SwiftData
 import SwiftUI
 import UIKit
 
@@ -41,6 +42,14 @@ final class AppSettings: ObservableObject {
         self.keepAliveEnabled = UserDefaults.standard.object(forKey: "keepAliveEnabled") as? Bool ?? true
         self.keepAliveInterval = UserDefaults.standard.object(forKey: "keepAliveInterval") as? Int ?? 30
     }
+
+    func resetToDefaults() {
+        terminalFontSize = 14.0
+        terminalFontName = "Menlo"
+        terminalColorScheme = .greenOnBlack
+        keepAliveEnabled = true
+        keepAliveInterval = 30
+    }
 }
 
 enum TerminalColorScheme: String, CaseIterable, Identifiable {
@@ -73,15 +82,17 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
+    @Environment(\.modelContext) private var modelContext
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @State private var fontSize: Double
+    @State private var showingWipeConfirmation = false
+    @State private var wipeErrorMessage: String?
 
     init() {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
     }
 
     var body: some View {
-        @Bindable var bindableSubscription = subscriptionManager
         Form {
             Section("Terminal") {
                 VStack(alignment: .leading, spacing: 12) {
@@ -180,14 +191,104 @@ struct SettingsView: View {
 
             Section {
                 Button("Reset to Defaults") {
-                    settings.terminalFontSize = 14.0
-                    settings.terminalFontName = "Menlo"
-                    settings.terminalColorScheme = .greenOnBlack
+                    settings.resetToDefaults()
                     fontSize = 14.0
                 }
                 .foregroundStyle(.red)
             }
+
+            Section("Danger Zone") {
+                Button(role: .destructive) {
+                    showingWipeConfirmation = true
+                } label: {
+                    Text("Wipe All App Data")
+                        .frame(maxWidth: .infinity)
+                }
+
+                Text(
+                    "Deletes all servers, keys, certificates, known hosts, snippets, workspaces, secure credentials, and onboarding state."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("Settings")
+        .confirmationDialog(
+            "Wipe all app data?",
+            isPresented: $showingWipeConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Wipe Everything", role: .destructive) {
+                wipeAllAppData()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This cannot be undone.")
+        }
+        .alert(
+            "Reset Failed",
+            isPresented: Binding(
+                get: { wipeErrorMessage != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        wipeErrorMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button("OK") {
+                wipeErrorMessage = nil
+            }
+        } message: {
+            Text(wipeErrorMessage ?? "Unknown error")
+        }
+    }
+
+    private func wipeAllAppData() {
+        do {
+            let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
+            let keys = try modelContext.fetch(FetchDescriptor<KeyRecord>())
+            let certificates = try modelContext.fetch(FetchDescriptor<CertificateRecord>())
+            let knownHosts = try modelContext.fetch(FetchDescriptor<KnownHostRecord>())
+            let workplaces = try modelContext.fetch(FetchDescriptor<Workplace>())
+            let snippets = try modelContext.fetch(FetchDescriptor<Snippet>())
+
+            var secureIDs = Set<String>()
+            secureIDs.formUnion(servers.compactMap(\.passwordKeychainID))
+            secureIDs.formUnion(keys.map(\.keychainID))
+            secureIDs.formUnion(keys.compactMap(\.passphraseKeychainID))
+
+            for id in secureIDs {
+                LocalSecureStore.delete(id: id)
+            }
+            LocalSecureStore.deleteAll()
+
+            for item in servers { modelContext.delete(item) }
+            for item in keys { modelContext.delete(item) }
+            for item in certificates { modelContext.delete(item) }
+            for item in knownHosts { modelContext.delete(item) }
+            for item in workplaces { modelContext.delete(item) }
+            for item in snippets { modelContext.delete(item) }
+            try modelContext.save()
+
+            ConfigStore.clearBookmark()
+
+            if let bundleID = Bundle.main.bundleIdentifier {
+                UserDefaults.standard.removePersistentDomain(forName: bundleID)
+                UserDefaults.standard.synchronize()
+            }
+
+            settings.resetToDefaults()
+            fontSize = settings.terminalFontSize
+
+            UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
+            subscriptionManager.isDemoMode = false
+
+            Task {
+                await subscriptionManager.updateSubscriptionStatus()
+            }
+        } catch {
+            wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"
+        }
     }
 }

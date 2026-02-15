@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SSHCore
 import StoreKit
 
 /// Manages StoreKit 2 subscription lifecycle for Termex
@@ -8,15 +9,25 @@ import StoreKit
 final class SubscriptionManager {
     static let shared = SubscriptionManager()
 
+    enum Status: String {
+        case active
+        case trial
+        case inactive
+    }
+
     // MARK: - Published State
 
     /// Whether the user currently has an active subscription
     private(set) var isSubscribed = false
 
+    /// Current subscription status used by onboarding/paywall decisions
+    private(set) var status: Status = .inactive
+
     /// Whether the user is in Demo Mode (hidden App Store review bypass)
     var isDemoMode = false {
         didSet {
             UserDefaults.standard.set(isDemoMode, forKey: demoModeKey)
+            syncSSHConnectionPolicy()
         }
     }
 
@@ -29,27 +40,23 @@ final class SubscriptionManager {
     /// Error message for display
     var errorMessage: String?
 
-    #if DEBUG
-        /// DEBUG-only toggle to bypass subscription requirement
-        var debugBypassEnabled = false
-    #endif
-
     // MARK: - Private Properties
 
     private let productID = "com.magrathean.Termex.yearly"
-    private let keychainKey = "com.magrathean.Termex.subscriptionStatus"
+    private let cachedStatusKey = "com.magrathean.Termex.subscriptionStatus"
     private let demoModeKey = "com.magrathean.Termex.demoMode"
-    private nonisolated(unsafe) var transactionListener: Task<Void, Error>?
+    private nonisolated(unsafe) var transactionListener: Task<Void, Never>?
 
     // MARK: - Computed Properties
 
-    /// Returns true if user should have access (subscribed or DEBUG bypass)
+    /// Returns true if user should have access (subscribed or DEV_UNLOCK bypass)
     var hasAccess: Bool {
         if isDemoMode { return true }
-        #if DEBUG
-            return isSubscribed || debugBypassEnabled
+        if isSubscribed { return true }
+        #if DEV_UNLOCK
+            return true
         #else
-            return isSubscribed
+            return false
         #endif
     }
 
@@ -57,26 +64,18 @@ final class SubscriptionManager {
 
     private init() {
         isDemoMode = UserDefaults.standard.bool(forKey: demoModeKey)
-
-        // Check for launch arguments (Debug only)
-        #if DEBUG
-            if CommandLine.arguments.contains("-DisablePaywall") {
-                debugBypassEnabled = true
-            }
-        #endif
+        syncSSHConnectionPolicy()
 
         // Start listening for transactions immediately
         transactionListener = listenForTransactions()
 
-        // Offload Keychain read to prevent Main Thread blocking on launch
-        Task.detached {
+        Task { [weak self] in
+            guard let self else { return }
             if let status = Self.readCachedStatus() {
-                await MainActor.run {
-                    self.isSubscribed = status
-                }
+                self.isSubscribed = status
+                self.status = status ? .active : .inactive
             }
 
-            // Then verify with App Store
             await self.loadProducts()
             await self.updateSubscriptionStatus()
         }
@@ -90,8 +89,14 @@ final class SubscriptionManager {
 
     /// Fetches available products from the App Store
     func loadProducts() async {
+        isLoading = true
+        defer { isLoading = false }
+
         do {
             products = try await Product.products(for: [productID])
+            if products.isEmpty {
+                errorMessage = "No subscriptions are currently available."
+            }
         } catch {
             errorMessage = "Failed to load products: \(error.localizedDescription)"
         }
@@ -149,8 +154,8 @@ final class SubscriptionManager {
     // MARK: - Private Methods
 
     /// Listens for transaction updates in real-time
-    private func listenForTransactions() -> Task<Void, Error> {
-        Task.detached { [weak self] in
+    private func listenForTransactions() -> Task<Void, Never> {
+        Task { [weak self] in
             for await result in Transaction.updates {
                 guard let self else { continue }
                 if case .verified(let transaction) = result {
@@ -163,26 +168,36 @@ final class SubscriptionManager {
 
     /// Checks current entitlements and updates subscription status
     func updateSubscriptionStatus() async {
-        var hasActiveSubscription = false
+        var nextStatus: Status = .inactive
 
         for await result in Transaction.currentEntitlements {
             do {
                 let transaction = try checkVerified(result)
-                if transaction.productID == productID {
-                    // Check if subscription is still valid
-                    if let expirationDate = transaction.expirationDate,
-                        expirationDate > Date()
-                    {
-                        hasActiveSubscription = true
+                guard transaction.productID == productID else { continue }
+                guard transaction.revocationDate == nil else { continue }
+
+                // Auto-renewable subscriptions should have an expiration date.
+                guard let expirationDate = transaction.expirationDate,
+                    expirationDate > Date()
+                else {
+                    continue
+                }
+
+                if transaction.offerType == .introductory {
+                    if nextStatus == .inactive {
+                        nextStatus = .trial
                     }
+                } else {
+                    nextStatus = .active
                 }
             } catch {
                 // Transaction failed verification
             }
         }
 
-        isSubscribed = hasActiveSubscription
-        cacheStatus(hasActiveSubscription)
+        status = nextStatus
+        isSubscribed = nextStatus == .active || nextStatus == .trial
+        cacheStatus(isSubscribed)
     }
 
     /// Verifies a transaction result
@@ -199,7 +214,7 @@ final class SubscriptionManager {
 
     /// Caches subscription status in UserDefaults for faster app launch
     private func cacheStatus(_ isActive: Bool) {
-        UserDefaults.standard.set(isActive, forKey: keychainKey)
+        UserDefaults.standard.set(isActive, forKey: cachedStatusKey)
     }
 
     /// Loads cached subscription status from UserDefaults
@@ -211,8 +226,11 @@ final class SubscriptionManager {
         return nil
     }
 
-    private func loadCachedStatus() {
-        // Legacy wrapper - unused.
+    private func syncSSHConnectionPolicy() {
+        let allowsConnections = !isDemoMode
+        Task {
+            await SSHClient.shared.setNetworkConnectionsAllowed(allowsConnections)
+        }
     }
 }
 

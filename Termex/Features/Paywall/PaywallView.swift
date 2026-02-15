@@ -8,6 +8,16 @@ struct PaywallView: View {
     @Environment(\.dismiss) private var dismiss
 
     let onSubscribed: () -> Void
+    var onDemoMode: (() -> Void)? = nil
+    var allowsDismiss: Bool = false
+
+    private var product: Product? { subscriptionManager.products.first }
+    private var introductoryOffer: Product.SubscriptionOffer? {
+        product?.subscription?.introductoryOffer
+    }
+    private var hasFreeTrial: Bool {
+        introductoryOffer?.paymentMode == .freeTrial
+    }
 
     var body: some View {
         VStack(spacing: 24) {
@@ -47,21 +57,19 @@ struct PaywallView: View {
             Spacer()
 
             // Trial + Pricing Card
-            if let product = subscriptionManager.products.first {
-                let hasTrial = product.subscription?.introductoryOffer != nil
+            if let product {
                 VStack(spacing: 8) {
-                    if hasTrial {
-                        Text("7-day free trial")
+                    if let trialLine = trialLine(for: product) {
+                        Text(trialLine)
                             .font(.headline)
                             .fontWeight(.semibold)
+                    }
 
-                        Text("then \(product.displayPrice)/year")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("\(product.displayPrice)/year")
-                            .font(.headline)
-                            .fontWeight(.semibold)
+                    if let recurringLine = recurringLine(for: product) {
+                        Text(recurringLine)
+                            .font(trialLine(for: product) == nil ? .headline : .subheadline)
+                            .fontWeight(trialLine(for: product) == nil ? .semibold : .regular)
+                            .foregroundStyle(trialLine(for: product) == nil ? .primary : .secondary)
                     }
 
                     Text("Cancel anytime")
@@ -97,13 +105,9 @@ struct PaywallView: View {
                         ProgressView()
                             .tint(.white)
                     } else {
-                        Text(
-                            subscriptionManager.products.first?.subscription?.introductoryOffer
-                                != nil
-                                ? "Start Free Trial"
-                                : "Subscribe Now")
-                        if let price = subscriptionManager.products.first?.displayPrice {
-                            Text("then \(price)/year")
+                        Text(hasFreeTrial ? "Start Free Trial" : "Subscribe Now")
+                        if let product, let buttonCaption = buttonCaption(for: product) {
+                            Text(buttonCaption)
                                 .font(.caption)
                                 .opacity(0.8)
                         }
@@ -125,6 +129,18 @@ struct PaywallView: View {
             .disabled(subscriptionManager.isLoading || subscriptionManager.products.isEmpty)
             .padding(.horizontal, 24)
 
+            if let onDemoMode {
+                Button("DEMO MODE") {
+                    subscriptionManager.isDemoMode = true
+                    onDemoMode()
+                    if allowsDismiss {
+                        dismiss()
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            }
+
             // Restore Button
             Button("Restore Purchases") {
                 Task {
@@ -136,6 +152,14 @@ struct PaywallView: View {
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)
+
+            if allowsDismiss {
+                Button("Not now") {
+                    dismiss()
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
 
             // Legal Links
             HStack(spacing: 16) {
@@ -170,6 +194,32 @@ struct PaywallView: View {
             }
         }
     }
+
+    private func trialLine(for product: Product) -> String? {
+        guard let offer = product.subscription?.introductoryOffer else { return nil }
+        guard offer.paymentMode == .freeTrial else { return nil }
+        return "\(offer.period.readableDuration) free trial"
+    }
+
+    private func recurringLine(for product: Product) -> String? {
+        guard let period = product.subscription?.subscriptionPeriod else {
+            return product.displayPrice
+        }
+
+        if hasFreeTrial {
+            return "then \(product.displayPrice) per \(period.readableDuration)"
+        }
+
+        return "\(product.displayPrice) per \(period.readableDuration)"
+    }
+
+    private func buttonCaption(for product: Product) -> String? {
+        guard let period = product.subscription?.subscriptionPeriod else { return nil }
+        if hasFreeTrial {
+            return "then \(product.displayPrice) per \(period.readableDuration)"
+        }
+        return "\(product.displayPrice) per \(period.readableDuration)"
+    }
 }
 
 // MARK: - Paywall Feature Row
@@ -190,4 +240,24 @@ private struct PaywallFeature: View {
 #Preview {
     PaywallView(onSubscribed: {})
         .environment(SubscriptionManager.shared)
+}
+
+private extension Product.SubscriptionPeriod {
+    var readableDuration: String {
+        let unitLabel: String
+        switch unit {
+        case .day:
+            unitLabel = value == 1 ? "day" : "days"
+        case .week:
+            unitLabel = value == 1 ? "week" : "weeks"
+        case .month:
+            unitLabel = value == 1 ? "month" : "months"
+        case .year:
+            unitLabel = value == 1 ? "year" : "years"
+        @unknown default:
+            unitLabel = "period"
+        }
+
+        return "\(value) \(unitLabel)"
+    }
 }

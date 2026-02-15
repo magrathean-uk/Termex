@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import os
 
 struct KnownHostsView: View {
     @Environment(\.modelContext) private var modelContext
@@ -39,6 +40,10 @@ struct KnownHostsView: View {
             let host = knownHosts[index]
             modelContext.delete(host)
         }
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to save known hosts: \(error.localizedDescription, privacy: .private)")
+        }
     }
 }

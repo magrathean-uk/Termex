@@ -10,14 +10,22 @@ final class SSHConfigHostsViewModel: ObservableObject {
     @Published var locationDescription: String?
 
     func refresh() {
-        do {
-            errorMessage = nil
-            hosts = try ConfigStore.resolveHosts()
-            locationDescription = ConfigStore.locationDescription()
-        } catch {
-            hosts = []
-            errorMessage = error.localizedDescription
-            locationDescription = ConfigStore.locationDescription()
+        errorMessage = nil
+        Task {
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    let resolved = try ConfigStore.resolveHosts()
+                    let location = ConfigStore.locationDescription()
+                    return (resolved, location)
+                }.value
+
+                hosts = result.0
+                locationDescription = result.1
+            } catch {
+                hosts = []
+                errorMessage = error.localizedDescription
+                locationDescription = ConfigStore.locationDescription()
+            }
         }
     }
 

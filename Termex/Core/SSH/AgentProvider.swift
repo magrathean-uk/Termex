@@ -7,6 +7,7 @@ actor TermexAgentProvider: AgentIdentityProvider {
         let publicKey: Data
         let keychainID: String
         let comment: String
+        let passphrase: String?
     }
 
     private let entries: [Entry]
@@ -27,14 +28,37 @@ actor TermexAgentProvider: AgentIdentityProvider {
             throw AgentProviderError.keyNotFound
         }
 
-        let signer = try OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil)
+        let signer = try makeSigner(for: entry, keyData: keyData)
         let rsaAlgorithm = rsaAlgorithm(for: flags)
         return try signer.sign(data: data, rsaAlgorithm: rsaAlgorithm)
     }
+
+    private func makeSigner(for entry: Entry, keyData: Data) throws -> SSHKeySigner {
+        if let signer = try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil) {
+            return signer
+        }
+        if let passphrase = entry.passphrase,
+           let signer = try? OpenSSHPrivateKeyParser.parseSigner(
+               keyData, passphrase: passphrase)
+        {
+            return signer
+        }
+        throw AgentProviderError.keyLocked(entry.comment)
+    }
 }
 
-enum AgentProviderError: Error {
+enum AgentProviderError: LocalizedError {
     case keyNotFound
+    case keyLocked(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .keyNotFound:
+            return "Agent key not found."
+        case .keyLocked(let displayName):
+            return "Agent key \(displayName) is locked."
+        }
+    }
 }
 
 private func rsaAlgorithm(for flags: UInt32) -> RSAKeyAlgorithm? {

@@ -120,7 +120,11 @@ struct CertificatesView: View {
             }
         }
         modelContext.delete(cert)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to delete certificate: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     private func isAttached(_ cert: CertificateRecord) -> Bool {
@@ -248,7 +252,13 @@ struct CertificateImportView: View {
         }
 
         modelContext.insert(record)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            viewModel.errorMessage = "Failed to save certificate: \(error.localizedDescription)"
+            Log.certImport.debug(" ERROR - save failed: \(error.localizedDescription)")
+            return
+        }
         Log.certImport.debug(" SUCCESS - certificate saved to database")
         dismiss()
     }
