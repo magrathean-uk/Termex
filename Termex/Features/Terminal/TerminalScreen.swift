@@ -7,6 +7,9 @@ import SSHCore
 import SwiftData
 import SwiftUI
 import TerminalKit
+import os
+
+private let log = Logger(subsystem: "com.magrathean.Termex", category: "TerminalSession")
 
 struct TerminalScreen: View {
     @Environment(\.modelContext) private var modelContext
@@ -89,15 +92,24 @@ final class TerminalSessionViewModel: ObservableObject {
     private var keepAliveInterval: TimeInterval?
     private var passphraseContinuation: CheckedContinuation<String?, Never>?
     private var passphraseCache: [String: String] = [:]
+    private let maxPassphraseCacheSize = 20
     private var didSeedDemoOutput = false
     private var demoCommandBuffer = ""
     private var demoIgnoreNextLineFeed = false
-    private let demoModeKey = "com.magrathean.Termex.demoMode"
     private let demoPrompt = "$ "
     private let demoSupportedCommands: Set<String> = ["help", "status", "version"]
 
     init(server: ServerProfile) {
         self.server = server
+    }
+    
+    deinit {
+        // Cancel any active tasks
+        outputTask?.cancel()
+        
+        // Note: Cannot call MainActor methods from deinit
+        // Rely on onDisappear in the view to call disconnect() properly
+        // The session will be cleaned up by SSHShellSession.deinit
     }
 
     var title: String {
@@ -108,7 +120,7 @@ final class TerminalSessionViewModel: ObservableObject {
         guard outputTask == nil else { return }
 
         if isDemoModeEnabled {
-            statusText = "Demo Mode - simulated terminal"
+            statusText = nil
             seedDemoOutputIfNeeded()
             return
         }
@@ -129,6 +141,11 @@ final class TerminalSessionViewModel: ObservableObject {
             }
 
             let context = ModelContext(container)
+            defer {
+                // Ensure context is properly finalized when task completes
+                context.autosaveEnabled = false
+            }
+            
             let keyResolver = KeyMaterialResolver(
                 requestPassphrase: { prompt in
                     await self.requestPassphrase(for: prompt)
@@ -227,24 +244,34 @@ final class TerminalSessionViewModel: ObservableObject {
     }
 
     func disconnect() {
+        // Cancel the output reading task
         outputTask?.cancel()
         outputTask = nil
+        
         if isDemoModeEnabled {
             return
         }
+        
+        // Ensure session is closed before disconnecting
+        Task {
+            if let currentSession = session {
+                await currentSession.close()
+                session = nil
+            }
+        }
+        
+        // Stop all port forwards
         Task {
             await stopAllForwards()
         }
+        
+        // Disconnect from SSH client
         Task {
-            await session?.close()
-            session = nil
-            let host =
-                cachedHost
-                ?? SSHHost(
-                    hostname: server.hostname,
-                    port: server.port,
-                    username: server.username
-                )
+            let host = cachedHost ?? SSHHost(
+                hostname: server.hostname,
+                port: server.port,
+                username: server.username
+            )
             await SSHClient.shared.disconnect(
                 host: host,
                 proxyHops: cachedProxyHops,
@@ -300,8 +327,39 @@ final class TerminalSessionViewModel: ObservableObject {
         }
 
         configuredForwards = forwards
+        
+        // Track failures to report to user
+        var failedCount = 0
         for forward in forwards {
-            await startForward(forward, source: .config)
+            do {
+                guard let host = cachedHost, let auth = cachedAuth else {
+                    failedCount += 1
+                    continue
+                }
+                
+                let handle = try await SSHClient.shared.startForward(
+                    on: host,
+                    auth: auth,
+                    forward: forward,
+                    proxyHops: cachedProxyHops,
+                    forwardAgent: forwardAgentEnabled,
+                    agentProvider: cachedAgentProvider,
+                    keepAliveInterval: keepAliveInterval
+                )
+                await MainActor.run {
+                    activeForwards.append(ForwardSession(handle: handle, forward: forward, source: .config))
+                }
+            } catch {
+                failedCount += 1
+                log.error("Failed to start config forward \(forward.bindPort): \(error)")
+            }
+        }
+        
+        // Notify user if any forwards failed
+        if failedCount > 0 {
+            await MainActor.run {
+                forwardError = "Failed to start \(failedCount) of \(forwards.count) port forward(s). Check logs for details."
+            }
         }
     }
 
@@ -395,6 +453,14 @@ final class TerminalSessionViewModel: ObservableObject {
     func submitPassphrase() {
         guard let prompt = passphrasePrompt else { return }
         passphraseCache[prompt.keychainID] = passphraseEntry
+        
+        // Keep cache bounded to prevent memory growth
+        if passphraseCache.count > maxPassphraseCacheSize {
+            // Remove oldest entries (simple approach: remove first entries)
+            let keysToRemove = passphraseCache.keys.prefix(passphraseCache.count - maxPassphraseCacheSize + 1)
+            keysToRemove.forEach { passphraseCache.removeValue(forKey: $0) }
+        }
+        
         KeyUnlockCache.shared.storePassphrase(passphraseEntry, for: prompt.keychainID)
         passphrasePrompt = nil
         passphraseContinuation?.resume(returning: passphraseEntry)
@@ -406,25 +472,20 @@ final class TerminalSessionViewModel: ObservableObject {
         passphraseContinuation?.resume(returning: nil)
         passphraseContinuation = nil
     }
+    
+    func clearPassphraseCache() {
+        passphraseCache.removeAll()
+    }
 
     private var isDemoModeEnabled: Bool {
-        UserDefaults.standard.bool(forKey: demoModeKey)
+        SubscriptionManager.isDemoModeEnabled()
     }
 
     private func seedDemoOutputIfNeeded() {
         guard !didSeedDemoOutput else { return }
         didSeedDemoOutput = true
 
-        let demoLines = [
-            "Termex Demo Mode",
-            "-----------------",
-            "This terminal is simulated and does not connect to live hosts.",
-            "Try: help, status, version",
-            "",
-            demoPrompt
-        ]
-
-        feedDemoText(demoLines.joined(separator: "\r\n"))
+        feedDemoText(demoPrompt)
     }
 
     private func handleDemoInput(_ data: ArraySlice<UInt8>) {
@@ -476,14 +537,6 @@ final class TerminalSessionViewModel: ObservableObject {
 struct PassphrasePrompt: Sendable {
     let keychainID: String
     let message: String
-}
-
-private final class WeakBox<T: AnyObject>: @unchecked Sendable {
-    weak var value: T?
-
-    init(_ value: T?) {
-        self.value = value
-    }
 }
 
 private enum AuthResolutionError: LocalizedError {

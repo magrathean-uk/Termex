@@ -246,6 +246,10 @@ struct SettingsView: View {
 
     private func wipeAllAppData() {
         do {
+            // Disable demo mode first to prevent demo-data reseeding while the UI transitions.
+            subscriptionManager.isDemoMode = false
+            KeyUnlockCache.shared.clearAll()
+
             let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
             let keys = try modelContext.fetch(FetchDescriptor<KeyRecord>())
             let certificates = try modelContext.fetch(FetchDescriptor<CertificateRecord>())
@@ -282,7 +286,8 @@ struct SettingsView: View {
             fontSize = settings.terminalFontSize
 
             UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
-            subscriptionManager.isDemoMode = false
+            UserDefaults.standard.set(false, forKey: SubscriptionManager.demoModeDefaultsKey)
+            UserDefaults.standard.set(false, forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
 
             Task {
                 await subscriptionManager.updateSubscriptionStatus()

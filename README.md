@@ -49,7 +49,7 @@ xcodebuild -project Termex.xcodeproj \
   build
 
 xcrun simctl install booted /tmp/TermexDD/Build/Products/Debug-iphonesimulator/Termex.app
-xcrun simctl launch booted com.magrathean.Termex1
+xcrun simctl launch booted com.magrathean.TermexApp
 ```
 
 If your simulator is not named `MAIN`, use `xcrun simctl list devices` to find its identifier.

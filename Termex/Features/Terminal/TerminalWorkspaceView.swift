@@ -4,6 +4,7 @@ import UIKit
 
 struct TerminalWorkspaceView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(SubscriptionManager.self) private var subscriptionManager
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @State private var activeServers: [ServerProfile]
     @State private var showingPicker = false
@@ -20,14 +21,23 @@ struct TerminalWorkspaceView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = WorkspaceLayout(size: proxy.size, maxPanes: maxPanes)
+            let layout = WorkspaceLayout(
+                size: proxy.size,
+                maxPanes: maxPanes,
+                topInset: shouldShowDemoBanner ? 40 : 0
+            )
 
             ZStack {
                 if servers.isEmpty {
                     emptyState
                 } else {
-                    grid(layout: layout)
-                        .padding(layout.padding)
+                    VStack(spacing: 8) {
+                        if shouldShowDemoBanner {
+                            demoModeBanner
+                        }
+                        grid(layout: layout)
+                    }
+                    .padding(layout.padding)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -82,6 +92,30 @@ struct TerminalWorkspaceView: View {
             let ids = Set(newValue)
             activeServers.removeAll { !ids.contains($0.id) }
         }
+    }
+
+    private var shouldShowDemoBanner: Bool {
+        subscriptionManager.isDemoMode && !activeServers.isEmpty
+    }
+
+    private var demoModeBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(.yellow)
+            Text("Demo mode active. Live SSH connections are disabled.")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.white.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+        )
     }
 
     private func grid(layout: WorkspaceLayout) -> some View {
@@ -152,7 +186,7 @@ private struct WorkspaceLayout {
     let cellHeight: CGFloat
     let maxPanes: Int
 
-    init(size: CGSize, maxPanes: Int) {
+    init(size: CGSize, maxPanes: Int, topInset: CGFloat = 0) {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let isLandscape = size.width > size.height
         let columnCount = isPad ? 2 : (isLandscape ? 2 : 1)
@@ -160,7 +194,10 @@ private struct WorkspaceLayout {
         let padding: CGFloat = 12
 
         let rows = max(1, Int(ceil(Double(maxPanes) / Double(columnCount))))
-        let availableHeight = max(0, size.height - (padding * 2) - (spacing * CGFloat(rows - 1)))
+        let availableHeight = max(
+            0,
+            size.height - (padding * 2) - topInset - (spacing * CGFloat(rows - 1))
+        )
         let cellHeight = max(120, availableHeight / CGFloat(rows))
 
         self.columns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount)

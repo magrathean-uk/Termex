@@ -29,4 +29,9 @@ final class KeyUnlockCache: ObservableObject {
         unlockedIDs.remove(id)
         passphrasesByID.removeValue(forKey: id)
     }
+
+    func clearAll() {
+        unlockedIDs.removeAll()
+        passphrasesByID.removeAll()
+    }
 }

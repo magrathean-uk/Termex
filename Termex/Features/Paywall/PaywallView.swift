@@ -1,15 +1,15 @@
 import StoreKit
 import SwiftUI
 import UIKit
+import Foundation
 
 /// Subscription paywall screen
 struct PaywallView: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
-    @Environment(\.dismiss) private var dismiss
 
     let onSubscribed: () -> Void
     var onDemoMode: (() -> Void)? = nil
-    var allowsDismiss: Bool = false
+    @State private var didRunInitialEntitlementCheck = false
 
     private var product: Product? { subscriptionManager.products.first }
     private var introductoryOffer: Product.SubscriptionOffer? {
@@ -130,12 +130,9 @@ struct PaywallView: View {
             .padding(.horizontal, 24)
 
             if let onDemoMode {
-                Button("DEMO MODE") {
+                Button("Enter Demo Mode") {
                     subscriptionManager.isDemoMode = true
                     onDemoMode()
-                    if allowsDismiss {
-                        dismiss()
-                    }
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -152,14 +149,6 @@ struct PaywallView: View {
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)
-
-            if allowsDismiss {
-                Button("Not now") {
-                    dismiss()
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            }
 
             // Legal Links
             HStack(spacing: 16) {
@@ -189,6 +178,15 @@ struct PaywallView: View {
             Text(subscriptionManager.errorMessage ?? "")
         }
         .task {
+            guard !didRunInitialEntitlementCheck else { return }
+            didRunInitialEntitlementCheck = true
+
+            await subscriptionManager.updateSubscriptionStatus()
+            if subscriptionManager.isSubscribed {
+                onSubscribed()
+                return
+            }
+
             if subscriptionManager.products.isEmpty {
                 await subscriptionManager.loadProducts()
             }
@@ -244,20 +242,55 @@ private struct PaywallFeature: View {
 
 private extension Product.SubscriptionPeriod {
     var readableDuration: String {
-        let unitLabel: String
+        let formatter = DateComponentsFormatter()
+        formatter.unitsStyle = .full
+        formatter.maximumUnitCount = 1
+
         switch unit {
         case .day:
-            unitLabel = value == 1 ? "day" : "days"
+            formatter.allowedUnits = [.day]
         case .week:
-            unitLabel = value == 1 ? "week" : "weeks"
+            formatter.allowedUnits = [.weekOfMonth]
         case .month:
-            unitLabel = value == 1 ? "month" : "months"
+            formatter.allowedUnits = [.month]
         case .year:
-            unitLabel = value == 1 ? "year" : "years"
+            formatter.allowedUnits = [.year]
         @unknown default:
-            unitLabel = "period"
+            formatter.allowedUnits = [.day]
         }
 
-        return "\(value) \(unitLabel)"
+        let components: DateComponents
+        switch unit {
+        case .day:
+            components = DateComponents(day: value)
+        case .week:
+            components = DateComponents(weekOfMonth: value)
+        case .month:
+            components = DateComponents(month: value)
+        case .year:
+            components = DateComponents(year: value)
+        @unknown default:
+            components = DateComponents(day: value)
+        }
+
+        if let localized = formatter.string(from: components), !localized.isEmpty {
+            return localized
+        }
+
+        let fallbackUnit: String
+        switch unit {
+        case .day:
+            fallbackUnit = value == 1 ? "day" : "days"
+        case .week:
+            fallbackUnit = value == 1 ? "week" : "weeks"
+        case .month:
+            fallbackUnit = value == 1 ? "month" : "months"
+        case .year:
+            fallbackUnit = value == 1 ? "year" : "years"
+        @unknown default:
+            fallbackUnit = value == 1 ? "period" : "periods"
+        }
+
+        return "\(value) \(fallbackUnit)"
     }
 }

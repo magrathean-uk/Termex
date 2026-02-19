@@ -36,13 +36,13 @@ struct ContentGate: View {
                         },
                         onDemoMode: {
                             enterDemoMode()
-                        },
-                        allowsDismiss: true
+                        }
                     )
                     .environment(subscriptionManager)
+                    .interactiveDismissDisabled(true)
                 }
             } else if subscriptionManager.hasAccess {
-                // Active subscription or DEBUG bypass
+                // Active subscription
                 RootView(
                     autoOpenServerID: onboardingTerminalServerID,
                     onAutoOpenConsumed: {

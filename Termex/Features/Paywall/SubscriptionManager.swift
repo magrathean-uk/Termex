@@ -8,6 +8,8 @@ import StoreKit
 @Observable
 final class SubscriptionManager {
     static let shared = SubscriptionManager()
+    nonisolated static let demoModeDefaultsKey = "com.magrathean.TermexApp.demoMode"
+    nonisolated static let legacyDemoModeDefaultsKey = "com.magrathean.Termex.demoMode"
 
     enum Status: String {
         case active
@@ -42,28 +44,24 @@ final class SubscriptionManager {
 
     // MARK: - Private Properties
 
-    private let productID = "com.magrathean.Termex.yearly"
-    private let cachedStatusKey = "com.magrathean.Termex.subscriptionStatus"
-    private let demoModeKey = "com.magrathean.Termex.demoMode"
+    private let productID = "03"
+    private let cachedStatusKey = "com.magrathean.TermexApp.subscriptionStatus"
+    private let demoModeKey = "com.magrathean.TermexApp.demoMode"
+    private let legacyCachedStatusKey = "com.magrathean.Termex.subscriptionStatus"
     private nonisolated(unsafe) var transactionListener: Task<Void, Never>?
 
     // MARK: - Computed Properties
 
-    /// Returns true if user should have access (subscribed or DEV_UNLOCK bypass)
+    /// Returns true for active/trial subscribers and demo mode.
     var hasAccess: Bool {
         if isDemoMode { return true }
-        if isSubscribed { return true }
-        #if DEV_UNLOCK
-            return true
-        #else
-            return false
-        #endif
+        return isSubscribed
     }
 
     // MARK: - Initialization
 
     private init() {
-        isDemoMode = UserDefaults.standard.bool(forKey: demoModeKey)
+        isDemoMode = Self.isDemoModeEnabled()
         syncSSHConnectionPolicy()
 
         // Start listening for transactions immediately
@@ -71,13 +69,16 @@ final class SubscriptionManager {
 
         Task { [weak self] in
             guard let self else { return }
-            if let status = Self.readCachedStatus() {
+            if let status = Self.readCachedStatus(
+                primaryKey: cachedStatusKey,
+                legacyKey: legacyCachedStatusKey
+            ) {
                 self.isSubscribed = status
                 self.status = status ? .active : .inactive
             }
 
-            await self.loadProducts()
             await self.updateSubscriptionStatus()
+            await self.loadProducts()
         }
     }
 
@@ -146,6 +147,9 @@ final class SubscriptionManager {
         do {
             try await AppStore.sync()
             await updateSubscriptionStatus()
+            if !isSubscribed {
+                errorMessage = "No active subscription was found for this Apple Account."
+            }
         } catch {
             errorMessage = "Restore failed: \(error.localizedDescription)"
         }
@@ -178,12 +182,12 @@ final class SubscriptionManager {
 
                 // Auto-renewable subscriptions should have an expiration date.
                 guard let expirationDate = transaction.expirationDate,
-                    expirationDate > Date()
+                      expirationDate > Date()
                 else {
                     continue
                 }
 
-                if transaction.offerType == .introductory {
+                if let offer = transaction.offer, offer.type == .introductory {
                     if nextStatus == .inactive {
                         nextStatus = .trial
                     }
@@ -218,10 +222,14 @@ final class SubscriptionManager {
     }
 
     /// Loads cached subscription status from UserDefaults
-    nonisolated private static func readCachedStatus() -> Bool? {
+    nonisolated private static func readCachedStatus(primaryKey: String, legacyKey: String) -> Bool?
+    {
         let defaults = UserDefaults.standard
-        if defaults.object(forKey: "com.magrathean.Termex.subscriptionStatus") != nil {
-            return defaults.bool(forKey: "com.magrathean.Termex.subscriptionStatus")
+        if defaults.object(forKey: primaryKey) != nil {
+            return defaults.bool(forKey: primaryKey)
+        }
+        if defaults.object(forKey: legacyKey) != nil {
+            return defaults.bool(forKey: legacyKey)
         }
         return nil
     }
@@ -231,6 +239,13 @@ final class SubscriptionManager {
         Task {
             await SSHClient.shared.setNetworkConnectionsAllowed(allowsConnections)
         }
+    }
+
+    nonisolated static func isDemoModeEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: demoModeDefaultsKey) != nil {
+            return defaults.bool(forKey: demoModeDefaultsKey)
+        }
+        return defaults.bool(forKey: legacyDemoModeDefaultsKey)
     }
 }
 

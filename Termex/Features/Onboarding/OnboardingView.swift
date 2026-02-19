@@ -35,7 +35,6 @@ struct OnboardingServerDraft {
 struct OnboardingView: View {
     let onComplete: (OnboardingServerDraft?) -> Void
     let onDemoMode: (() -> Void)?
-    private let demoModeKey = "com.magrathean.Termex.demoMode"
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
@@ -1010,7 +1009,7 @@ struct OnboardingView: View {
     }
 
     private var isDemoModeEnabled: Bool {
-        UserDefaults.standard.bool(forKey: demoModeKey)
+        SubscriptionManager.isDemoModeEnabled()
     }
 
     private func buildServerDraft() -> OnboardingServerDraft? {

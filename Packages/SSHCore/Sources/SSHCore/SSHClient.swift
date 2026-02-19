@@ -16,6 +16,7 @@ public actor SSHClient {
     private var connectionLeases: [ConnectionKey: Int] = [:]
     private var forwardLeases: [SSHForwardHandle: ConnectionKey] = [:]
     private var networkConnectionsAllowed = true
+    private var isShutdown = false
 
     public init() {
         let threadCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
@@ -23,7 +24,33 @@ public actor SSHClient {
     }
 
     deinit {
-        try? group.syncShutdownGracefully()
+        if !isShutdown {
+            do {
+                try group.syncShutdownGracefully()
+            } catch {
+                log.warning("Failed to shutdown EventLoopGroup in deinit: \(error)")
+            }
+        }
+    }
+    
+    /// Explicitly shutdown the SSH client and clean up all resources.
+    /// Call this during app termination to ensure proper cleanup.
+    public func shutdown() async throws {
+        guard !isShutdown else { return }
+        isShutdown = true
+        
+        // Close all active connections first
+        let activeConnections = Array(connections.values)
+        connections.removeAll()
+        connectionLeases.removeAll()
+        forwardLeases.removeAll()
+        
+        for connection in activeConnections {
+            await connection.close()
+        }
+        
+        // Now shutdown the event loop group
+        try group.syncShutdownGracefully()
     }
 
     public func openShell(
@@ -395,18 +422,23 @@ public actor SSHClient {
 
                 channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
                     let promise = channel.eventLoop.makePromise(of: Channel.self)
+                    
+                    // Track the continuation to ensure cleanup on error
+                    var outputContinuation: AsyncStream<[UInt8]>.Continuation?
+                    
                     sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
                         guard case .session = channelType else {
+                            // Ensure continuation is finished if already created
+                            outputContinuation?.finish()
                             return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
                         }
 
-                        var outputContinuation: AsyncStream<[UInt8]>.Continuation!
                         let outputStream = AsyncStream<[UInt8]> { continuation in
                             outputContinuation = continuation
                         }
 
                         let handler = ShellChannelHandler(
-                            output: outputContinuation,
+                            output: outputContinuation!,
                             terminal: host.terminal,
                             initialColumns: 80,
                             initialRows: 24
@@ -416,9 +448,13 @@ public actor SSHClient {
                             let session = SSHShellSession(
                                 channel: childChannel,
                                 output: outputStream,
-                                continuation: outputContinuation
+                                continuation: outputContinuation!
                             )
                             resumeOnce(.success(session))
+                        }.flatMapError { error in
+                            // Ensure continuation is finished on pipeline error
+                            outputContinuation?.finish()
+                            return childChannel.eventLoop.makeFailedFuture(error)
                         }
                     }
                     return promise.futureResult
@@ -434,14 +470,23 @@ public actor SSHClient {
     }
 
     private func releaseConnection(_ key: ConnectionKey) async {
-        let count = (connectionLeases[key] ?? 0) - 1
-        if count > 0 {
-            connectionLeases[key] = count
+        guard let currentCount = connectionLeases[key], currentCount > 0 else {
+            log.error("Attempted to release connection with invalid lease count for key: \(key.route)")
+            // Still attempt cleanup if connection exists
+            if let connection = connections.removeValue(forKey: key) {
+                await connection.close()
+            }
             return
         }
-        connectionLeases.removeValue(forKey: key)
-        if let connection = connections.removeValue(forKey: key) {
-            await connection.close()
+        
+        let newCount = currentCount - 1
+        if newCount > 0 {
+            connectionLeases[key] = newCount
+        } else {
+            connectionLeases.removeValue(forKey: key)
+            if let connection = connections.removeValue(forKey: key) {
+                await connection.close()
+            }
         }
     }
 
@@ -495,7 +540,7 @@ final class SSHConnection {
     let group: EventLoopGroup
     var channel: Channel?
     lazy var forwardManager: SSHForwardManager = SSHForwardManager(connection: self)
-    private let parent: SSHConnection?
+    private weak var parent: SSHConnection?  // Use weak to prevent retain cycle
     private var remoteForwardTargets: [RemoteForwardKey: RemoteForwardTarget] = [:]
     private let agentProvider: AgentIdentityProvider?
     private let forwardAgent: Bool

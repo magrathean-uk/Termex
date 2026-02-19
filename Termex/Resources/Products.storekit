@@ -4,9 +4,9 @@
   "name" : "Products",
   "products" : [
     {
-      "displayPrice" : "£9.99",
-      "familyShareable" : false,
-      "internalID" : "1234567890",
+      "displayPrice" : "9.99",
+      "familyShareable" : true,
+      "internalID" : "6759267002",
       "introductoryOffer" : {
         "internalID" : "TRIAL7DAY",
         "paymentMode" : "free",
@@ -16,29 +16,89 @@
         {
           "description" : "Unlimited access to all Termex features for one year. Start with a 7-day free trial.",
           "displayName" : "Termex Yearly",
+          "locale" : "en_US"
+        },
+        {
+          "description" : "Unlimited access to all Termex features for one year. Start with a 7-day free trial.",
+          "displayName" : "Termex Yearly",
           "locale" : "en_GB"
+        },
+        {
+          "description" : "Accès illimité à toutes les fonctionnalités Termex pendant un an. Commencez par un essai gratuit de 7 jours.",
+          "displayName" : "Termex Annuel",
+          "locale" : "fr_FR"
+        },
+        {
+          "description" : "Unbegrenzter Zugriff auf alle Termex-Funktionen für ein Jahr. Starten Sie mit einer 7-tägigen kostenlosen Testversion.",
+          "displayName" : "Termex Jährlich",
+          "locale" : "de_DE"
+        },
+        {
+          "description" : "Acceso ilimitado a todas las funciones de Termex durante un año. Empieza con una prueba gratuita de 7 días.",
+          "displayName" : "Termex Anual",
+          "locale" : "es_ES"
+        },
+        {
+          "description" : "1年間、Termexのすべての機能を無制限に使用できます。7日間の無料トライアルから始められます。",
+          "displayName" : "Termex 年間",
+          "locale" : "ja_JP"
+        },
+        {
+          "description" : "全年无限使用 Termex 的所有功能。从 7 天免费试用开始。",
+          "displayName" : "Termex 年度订阅",
+          "locale" : "zh_CN"
         }
       ],
-      "productID" : "com.magrathean.Termex.yearly",
+      "productID" : "03",
       "recurringSubscriptionPeriod" : "P1Y",
-      "referenceName" : "Termex Yearly Subscription",
-      "subscriptionGroupID" : "B2C3D4E5-F6G7-H8I9-J0K1-L2M3N4O5P6Q7",
+      "referenceName" : "Yearly",
+      "subscriptionGroupID" : "21936906",
       "type" : "RecurringSubscription"
     }
   ],
   "subscriptionGroups" : [
     {
-      "id" : "B2C3D4E5-F6G7-H8I9-J0K1-L2M3N4O5P6Q7",
+      "id" : "21936906",
       "localizations" : [
         {
           "description" : "Termex subscription options",
-          "displayName" : "Termex Subscription",
+          "displayName" : "Yearly Subscription",
+          "locale" : "en_US"
+        },
+        {
+          "description" : "Termex subscription options",
+          "displayName" : "Yearly Subscription",
           "locale" : "en_GB"
+        },
+        {
+          "description" : "Options d'abonnement Termex",
+          "displayName" : "Abonnement Termex",
+          "locale" : "fr_FR"
+        },
+        {
+          "description" : "Termex-Abonnementoptionen",
+          "displayName" : "Termex-Abonnement",
+          "locale" : "de_DE"
+        },
+        {
+          "description" : "Opciones de suscripción de Termex",
+          "displayName" : "Suscripción Termex",
+          "locale" : "es_ES"
+        },
+        {
+          "description" : "Termex サブスクリプションオプション",
+          "displayName" : "Termex サブスクリプション",
+          "locale" : "ja_JP"
+        },
+        {
+          "description" : "Termex 订阅选项",
+          "displayName" : "Termex 订阅",
+          "locale" : "zh_CN"
         }
       ],
-      "name" : "termex.subscription",
+      "name" : "Yearly",
       "subscriptions" : [
-        "com.magrathean.Termex.yearly"
+        "03"
       ]
     }
   ],

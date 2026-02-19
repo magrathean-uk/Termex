@@ -5,6 +5,8 @@ import NIOCore
 public final class SSHShellSession: @unchecked Sendable {
     private let channel: Channel
     private let outputContinuation: AsyncStream<[UInt8]>.Continuation
+    private let closeLock = NSLock()
+    private var isClosed = false
 
     public let output: AsyncStream<[UInt8]>
 
@@ -12,6 +14,15 @@ public final class SSHShellSession: @unchecked Sendable {
         self.channel = channel
         self.output = output
         self.outputContinuation = continuation
+    }
+    
+    deinit {
+        // Ensure AsyncStream continuation is always finished to prevent resource leaks
+        closeLock.lock()
+        if !isClosed {
+            outputContinuation.finish()
+        }
+        closeLock.unlock()
     }
 
     public func send(_ data: Data) async throws {
@@ -38,7 +49,15 @@ public final class SSHShellSession: @unchecked Sendable {
     }
 
     public func close() async {
+        closeLock.lock()
+        guard !isClosed else {
+            closeLock.unlock()
+            return
+        }
+        isClosed = true
         outputContinuation.finish()
+        closeLock.unlock()
+        
         try? await channel.close(mode: .all).get()
     }
 }
