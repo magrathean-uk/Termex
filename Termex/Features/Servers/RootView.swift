@@ -12,6 +12,7 @@ struct RootView: View {
 
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
+    @ObservedObject private var sessionStore: SessionStore = .shared
     @State private var showingAddServer = false
     @State private var showingAddWorkplace = false
     @State private var serverToEdit: ServerProfile?
@@ -46,6 +47,37 @@ struct RootView: View {
                     }
                 }
 
+                let activeSessions = servers.filter { sessionStore.isConnected(serverID: $0.id) }
+                if !activeSessions.isEmpty {
+                    Section("Active Sessions") {
+                        ForEach(activeSessions) { server in
+                            NavigationLink {
+                                TerminalScreen(server: server)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 8, height: 8)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(server.displayName)
+                                            .font(.headline)
+                                        Text("\(server.username)@\(server.hostname):\(server.port)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    SessionStore.shared.remove(serverID: server.id)
+                                } label: {
+                                    Label("Disconnect", systemImage: "xmark.circle")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Section("Workspace") {
                     NavigationLink("Multi-Terminal") {
                         TerminalWorkspaceView()
@@ -59,7 +91,10 @@ struct RootView: View {
                     } else {
                         ForEach(workplaces) { workplace in
                             NavigationLink {
-                                TerminalWorkspaceView(initialServers: getServers(for: workplace))
+                                TerminalWorkspaceView(
+                                    initialServers: getServers(for: workplace),
+                                    workplaceBacked: true
+                                )
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(workplace.name)
@@ -97,12 +132,17 @@ struct RootView: View {
                             NavigationLink {
                                 TerminalScreen(server: server)
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(server.displayName)
-                                        .font(.headline)
-                                    Text("\(server.username)@\(server.hostname):\(server.port)")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(sessionStore.isConnected(serverID: server.id) ? Color.green : Color.clear)
+                                        .frame(width: 8, height: 8)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(server.displayName)
+                                            .font(.headline)
+                                        Text("\(server.username)@\(server.hostname):\(server.port)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                             .swipeActions(edge: .leading) {
@@ -112,6 +152,12 @@ struct RootView: View {
                                     Label("Edit", systemImage: "pencil")
                                 }
                                 .tint(.blue)
+                                Button {
+                                    SessionStore.shared.remove(serverID: server.id)
+                                } label: {
+                                    Label("Disconnect", systemImage: "xmark.circle")
+                                }
+                                .tint(.orange)
                             }
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
@@ -209,6 +255,7 @@ struct RootView: View {
     }
 
     private func deleteServer(_ server: ServerProfile) {
+        SessionStore.shared.remove(serverID: server.id)
         if let id = server.passwordKeychainID {
             LocalSecureStore.delete(id: id)
         }

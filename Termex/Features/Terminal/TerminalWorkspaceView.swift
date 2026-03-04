@@ -10,13 +10,23 @@ struct TerminalWorkspaceView: View {
     @State private var showingPicker = false
     @State private var showingAddServer = false
     @State private var selectionError: String?
+    /// Whether this workspace is backed by a saved Workplace (names won't be auto-saved as recent)
+    private let isWorkplaceBacked: Bool
 
-    init(initialServers: [ServerProfile] = []) {
+    @AppStorage("recentWorkspaceServerIDs") private var recentWorkspaceServerIDsRaw: String = ""
+
+    init(initialServers: [ServerProfile] = [], workplaceBacked: Bool = false) {
         _activeServers = State(initialValue: initialServers)
+        self.isWorkplaceBacked = workplaceBacked
     }
 
     private var maxPanes: Int {
         UIDevice.current.userInterfaceIdiom == .pad ? 4 : 2
+    }
+
+    private var workspaceTitle: String {
+        if activeServers.isEmpty { return "Workspace" }
+        return activeServers.map { $0.displayName }.joined(separator: " + ")
     }
 
     var body: some View {
@@ -43,7 +53,7 @@ struct TerminalWorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
         }
-        .navigationTitle("Workspace")
+        .navigationTitle(workspaceTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -91,6 +101,23 @@ struct TerminalWorkspaceView: View {
         .onChange(of: servers.map { $0.id }) { _, newValue in
             let ids = Set(newValue)
             activeServers.removeAll { !ids.contains($0.id) }
+        }
+        .onChange(of: activeServers.map { $0.id }) { _, newIDs in
+            if !isWorkplaceBacked {
+                recentWorkspaceServerIDsRaw = newIDs.map { $0.uuidString }.joined(separator: ",")
+            }
+        }
+        .onAppear {
+            // Restore recent session for the free Multi-Terminal workspace
+            if !isWorkplaceBacked && activeServers.isEmpty && !recentWorkspaceServerIDsRaw.isEmpty {
+                let ids = recentWorkspaceServerIDsRaw
+                    .split(separator: ",")
+                    .compactMap { UUID(uuidString: String($0)) }
+                let restored = ids.compactMap { id in servers.first { $0.id == id } }
+                if !restored.isEmpty {
+                    activeServers = restored
+                }
+            }
         }
     }
 

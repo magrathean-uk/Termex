@@ -21,6 +21,9 @@ final class AppSettings: ObservableObject {
     @Published var keepAliveInterval: Int {
         didSet { UserDefaults.standard.set(keepAliveInterval, forKey: "keepAliveInterval") }
     }
+    @Published var extraKeyIDs: [String] {
+        didSet { UserDefaults.standard.set(extraKeyIDs, forKey: "extraKeyIDs") }
+    }
 
     static let minFontSize: Double = 8.0
     static let maxFontSize: Double = 32.0
@@ -41,6 +44,7 @@ final class AppSettings: ObservableObject {
         self.terminalColorScheme = TerminalColorScheme(rawValue: schemeRaw) ?? .greenOnBlack
         self.keepAliveEnabled = UserDefaults.standard.object(forKey: "keepAliveEnabled") as? Bool ?? true
         self.keepAliveInterval = UserDefaults.standard.object(forKey: "keepAliveInterval") as? Int ?? 30
+        self.extraKeyIDs = UserDefaults.standard.stringArray(forKey: "extraKeyIDs") ?? ExtraKey.defaultKeys.map(\.rawValue)
     }
 
     func resetToDefaults() {
@@ -49,6 +53,7 @@ final class AppSettings: ObservableObject {
         terminalColorScheme = .greenOnBlack
         keepAliveEnabled = true
         keepAliveInterval = 30
+        extraKeyIDs = ExtraKey.defaultKeys.map(\.rawValue)
     }
 }
 
@@ -87,6 +92,7 @@ struct SettingsView: View {
     @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
     @State private var wipeErrorMessage: String?
+    @State private var wipeSuccess = false
 
     init() {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
@@ -95,6 +101,15 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Terminal") {
+                // Preview — always visible at top
+                Text("AaBbCc 123 ~!@#")
+                    .font(.custom(settings.terminalFontName, size: fontSize))
+                    .padding(8)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(uiColor: settings.terminalColorScheme.backgroundColor))
+                    .foregroundStyle(Color(uiColor: settings.terminalColorScheme.foregroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("Font Size")
@@ -124,25 +139,18 @@ struct SettingsView: View {
                 Picker("Font", selection: $settings.terminalFontName) {
                     ForEach(AppSettings.availableFonts, id: \.self) { font in
                         Text(font)
+                            .font(.custom(font, size: 14))
                             .tag(font)
                     }
                 }
 
-                Picker("Color Scheme", selection: $settings.terminalColorScheme) {
-                    ForEach(TerminalColorScheme.allCases) { scheme in
-                        Text(scheme.displayName)
-                            .tag(scheme)
-                    }
+                NavigationLink("Color Scheme") {
+                    ColorSchemePickerView()
                 }
 
-                // Preview
-                Text("AaBbCc 123 ~!@#")
-                    .font(.custom(settings.terminalFontName, size: fontSize))
-                    .padding(8)
-                    .frame(maxWidth: .infinity)
-                    .background(Color(settings.terminalColorScheme.backgroundColor))
-                    .foregroundStyle(Color(settings.terminalColorScheme.foregroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                NavigationLink("Extra Keys") {
+                    ExtraKeysSettingsView()
+                }
             }
 
             Section("Connection") {
@@ -154,6 +162,33 @@ struct SettingsView: View {
                         Text("30 seconds").tag(30)
                         Text("60 seconds").tag(60)
                         Text("120 seconds").tag(120)
+                    }
+                }
+            }
+
+            Section("Subscription") {
+                switch subscriptionManager.status {
+                case .active:
+                    LabeledContent("Status") { Text("Active") }
+
+                case .trial(let endDate):
+                    LabeledContent("Status") { Text("Trial") }
+                    LabeledContent("Ends On") {
+                        Text(endDate, format: .dateTime.month().day().year())
+                            .foregroundStyle(.secondary)
+                    }
+
+                case .inactive:
+                    LabeledContent("Status") { Text("Inactive") }
+                }
+
+                if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
+                    Link("Manage Subscription", destination: url)
+                }
+
+                Button("Restore Purchases") {
+                    Task {
+                        await subscriptionManager.restorePurchases()
                     }
                 }
             }
@@ -180,13 +215,6 @@ struct SettingsView: View {
                     )
                     .foregroundStyle(.secondary)
                 }
-
-                HStack {
-                    Text("Build")
-                    Spacer()
-                    Text(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
-                        .foregroundStyle(.secondary)
-                }
             }
 
             Section {
@@ -197,12 +225,12 @@ struct SettingsView: View {
                 .foregroundStyle(.red)
             }
 
-            Section("Danger Zone") {
+            Section {
                 Button(role: .destructive) {
                     showingWipeConfirmation = true
                 } label: {
                     Text("Wipe All App Data")
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Text(
@@ -213,17 +241,16 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
-        .confirmationDialog(
-            "Wipe all app data?",
-            isPresented: $showingWipeConfirmation,
-            titleVisibility: .visible
+        .alert(
+            "Wipe All App Data?",
+            isPresented: $showingWipeConfirmation
         ) {
             Button("Wipe Everything", role: .destructive) {
                 wipeAllAppData()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This cannot be undone.")
+            Text("This will delete all servers, keys, certificates, known hosts, snippets, workspaces, and secure credentials. This cannot be undone.")
         }
         .alert(
             "Reset Failed",

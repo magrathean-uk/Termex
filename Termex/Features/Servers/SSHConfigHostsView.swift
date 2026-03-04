@@ -21,6 +21,9 @@ final class SSHConfigHostsViewModel: ObservableObject {
 
                 hosts = result.0
                 locationDescription = result.1
+            } catch ConfigStoreError.missingBookmark {
+                hosts = []
+                // No config selected yet — expected initial state, not an error
             } catch {
                 hosts = []
                 errorMessage = error.localizedDescription

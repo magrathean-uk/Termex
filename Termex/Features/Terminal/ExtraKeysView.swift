@@ -4,11 +4,18 @@ import SwiftUI
 struct ExtraKeysView: View {
     @Binding var ctrlActive: Bool
     let onKey: (ExtraKey) -> Void
+    @ObservedObject private var settings = AppSettings.shared
+
+    var activeKeys: [ExtraKey] {
+        let ids = settings.extraKeyIDs
+        if ids.isEmpty { return ExtraKey.defaultKeys }
+        return ids.compactMap { ExtraKey(rawValue: $0) }
+    }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(ExtraKey.allCases) { key in
+                ForEach(activeKeys) { key in
                     Button {
                         onKey(key)
                     } label: {
@@ -38,8 +45,16 @@ enum ExtraKey: String, CaseIterable, Identifiable {
     case left
     case right
     case pipe
+    case tilde
+    case slash
+    case dash
+    case hash
+    case pageUp
+    case pageDown
 
     var id: String { rawValue }
+
+    static let defaultKeys: [ExtraKey] = [.esc, .tab, .ctrl, .up, .down, .left, .right, .pipe]
 
     var label: String {
         switch self {
@@ -51,6 +66,12 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .left: return "←"
         case .right: return "→"
         case .pipe: return "|"
+        case .tilde: return "~"
+        case .slash: return "/"
+        case .dash: return "-"
+        case .hash: return "#"
+        case .pageUp: return "PgUp"
+        case .pageDown: return "PgDn"
         }
     }
 
@@ -65,6 +86,12 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .right: return [0x1B, 0x5B, 0x43] // ESC [ C
         case .left: return [0x1B, 0x5B, 0x44]  // ESC [ D
         case .pipe: return [0x7C]
+        case .tilde: return [0x7E]
+        case .slash: return [0x2F]
+        case .dash: return [0x2D]
+        case .hash: return [0x23]
+        case .pageUp: return [0x1B, 0x5B, 0x35, 0x7E]   // ESC [ 5 ~
+        case .pageDown: return [0x1B, 0x5B, 0x36, 0x7E] // ESC [ 6 ~
         }
     }
 
@@ -73,7 +100,7 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         switch self {
         case .esc: return 0x1B
         case .tab: return 0x09
-        case .up, .down, .left, .right, .pipe, .ctrl: return nil
+        default: return nil
         }
     }
 }

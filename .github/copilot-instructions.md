@@ -1,10 +1,16 @@
 # Copilot Instructions for Termex
 
-Termex is an iOS SSH client built with **SwiftUI** and **SwiftData**. This file documents essential patterns and workflows for working in this codebase.
+Termex is an iOS SSH client built with **SwiftUI** and **SwiftData**. iOS 17.0+ deployment target, requires Xcode 17+.
 
 ## Build and Run Commands
 
-### Build for Simulator (Dev scheme)
+### Schemes
+
+- `Termex (Dev)` – Debug build for simulator/device
+- `Termex (Release)` – Release build
+- `SSHCore`, `ConfigKit`, `TerminalKit`, `AgentKit` – Individual package schemes
+
+### Build for Simulator
 
 ```bash
 xcodebuild -project Termex.xcodeproj \
@@ -12,273 +18,110 @@ xcodebuild -project Termex.xcodeproj \
   -destination 'platform=iOS Simulator,name=MAIN' \
   -derivedDataPath /tmp/TermexDD \
   build
-
-# Install and launch on simulator
-xcrun simctl install booted /tmp/TermexDD/Build/Products/Debug-iphonesimulator/Termex.app
-xcrun simctl launch booted com.magrathean.TermexApp
 ```
 
-To find your simulator name: `xcrun simctl list devices`
-
-### Build and Run (Release scheme)
-
-```bash
-xcodebuild -project Termex.xcodeproj \
-  -scheme 'Termex (Release)' \
-  -destination 'platform=iOS Simulator,name=MAIN' \
-  build
-```
+Find simulator names with `xcrun simctl list devices`.
 
 ### Run Tests
 
-Individual package tests:
-
 ```bash
+# Single package
 xcodebuild -project Termex.xcodeproj -scheme SSHCore test
-xcodebuild -project Termex.xcodeproj -scheme ConfigKit test
-xcodebuild -project Termex.xcodeproj -scheme TerminalKit test
+
+# All packages
+xcodebuild -project Termex.xcodeproj -scheme SSHCore test && \
+xcodebuild -project Termex.xcodeproj -scheme ConfigKit test && \
+xcodebuild -project Termex.xcodeproj -scheme TerminalKit test && \
 xcodebuild -project Termex.xcodeproj -scheme AgentKit test
 ```
 
-Full test suite:
+Tests live in `Packages/*/Tests/` directories. Test scheme names match package names.
 
-```bash
-xcodebuild -project Termex.xcodeproj test
-```
-
-### Build Packages
+### Build a Single Package
 
 ```bash
 cd Packages/SSHCore && swift build
-cd Packages/TerminalKit && swift build
-cd Packages/ConfigKit && swift build
-cd Packages/AgentKit && swift build
 ```
 
 ## High-Level Architecture
 
-### App Structure
+### Navigation Flow
 
-- **`Termex/App/`** – App bootstrap and SwiftData initialization
-- **`Termex/Core/`** – Models, SSH helpers, secure storage, config storage
-- **`Termex/Features/`** – Feature screens and workflows (servers, keys, terminal, settings, etc.)
-- **`Packages/`** – Local Swift packages for reusable functionality
+`TermexApp` → `ContentGate` → `OnboardingView` | `PaywallView` | `RootView`
 
-### Core Runtime Flow
+- **`TermexApp`** initializes SwiftData (with CloudKit), registers RSA crypto, configures `SSHClient.shared` with `KnownHostsValidator`
+- **`ContentGate`** gates on onboarding completion and subscription status
+- **`RootView`** is the main navigation shell (servers, workspaces, tools, settings)
 
-1. **`TermexApp`** (entry point)
-   - Initializes SwiftData with models: `ServerProfile`, `KeyRecord`, `CertificateRecord`, `KnownHostRecord`, `Workplace`, `Snippet`
-   - Sets up `SSHClient.shared` with `KnownHostsValidator`
-   - Registers RSA crypto algorithms
-   - Handles demo-mode network policy
+### Terminal Session Flow
 
-2. **`ContentGate`** (top-level navigation gate)
-   - Routes to `OnboardingView` if not onboarded
-   - Routes to `PaywallView` if no subscription access
-   - Routes to `RootView` if fully onboarded with access
+`TerminalScreen` + `TerminalSessionViewModel`:
+1. Resolves SSH config + auth material + proxy hops
+2. Opens SSH shell via `SSHClient`
+3. Applies configured port forwards
+4. Streams I/O through SwiftTerm emulator
 
-3. **`RootView`** (main navigation shell)
-   - Manages navigation between servers, workspaces, tools, and settings
-   - Can auto-open terminal after onboarding
+### Data Layers
 
-4. **`TerminalScreen` + `TerminalSessionViewModel`**
-   - Resolves SSH config + auth material + proxy hops
-   - Opens SSH shell session via `SSHClient`
-   - Applies configured port forwards
-   - Streams terminal I/O through SwiftTerm emulator
-
-### Data Persistence
-
-- **SwiftData models** – All app entities stored with CloudKit sync capability
-- **Keychain (LocalSecureStore)** – Passwords, private keys, passphrases
-- **UserDefaults** – Runtime flags (demo mode, onboarding state, config bookmark)
+| Layer | What | Where |
+|-------|------|-------|
+| SwiftData | `ServerProfile`, `KeyRecord`, `CertificateRecord`, `KnownHostRecord`, `Workplace`, `Snippet` | CloudKit-backed |
+| Keychain | Passwords, private keys, passphrases | `LocalSecureStore` |
+| UserDefaults | Runtime flags (demo mode, onboarding state) | Direct access |
 
 ### SSH Architecture (SSHCore)
 
-`SSHClient` is an actor that manages:
+`SSHClient` is an **actor** (always `await`) that manages:
 - Connection lifecycle and caching (keyed by `ConnectionKey`)
-- Authentication modes: `password`, `keys`, `keysThenPassword`, `none`
-- Proxy-hop chains (ProxyJump)
+- Auth modes: `password`, `keys`, `keysThenPassword`, `none`
+- Proxy-hop chains (`SSHProxyHop` / ProxyJump)
 - Port forwarding: local, remote, dynamic (SOCKS)
-- Host-key validation with `KnownHostsValidator`
+- Host-key validation via `KnownHostsValidator` → `KnownHostsStore` → `KnownHostsPromptCoordinator` (UI trust prompt)
 - Network enable/disable policy (for demo mode)
 
-### Key Flows
+### Demo Mode
 
-**Host-Key Trust Flow:**
-1. SSH handshake delivers server public key
-2. `KnownHostsValidator` → `KnownHostsStore` lookup
-3. If missing, `KnownHostsPromptCoordinator` requests UI decision
-4. User decision persisted in `KnownHostRecord`
-5. Mismatch detected → connection fails with explicit error
-
-**Onboarding Workflow:**
-- Captures: connection details, auth mode, keys/certs, jump-host, port forwards
-- In live mode: performs real SSH connection verification before completion
-- In demo mode: bypasses network verification
-- Creates initial `ServerProfile` and can auto-open terminal
-
-**Demo Mode:**
-- Runtime policy switch (not a separate build)
-- Uses normal onboarding and navigation flows
-- `SSHClient.shared.setNetworkConnectionsAllowed(false)` disables all live SSH
-- Terminal output is simulated instead
+Runtime policy switch (not a separate build). `SSHClient.shared.setNetworkConnectionsAllowed(false)` disables all live SSH; terminal output is simulated. Normal onboarding and navigation flows still execute.
 
 ## Key Conventions
 
-### SwiftUI and SwiftData Patterns
-
-- SwiftData models are annotated with `@Model` macro
-- Use `@Query` for reactive data binding in views
-- Environment models passed via `.environment()` modifier
-- Async operations wrapped in `.task {}` blocks
-
-Example:
-```swift
-@Query var profiles: [ServerProfile]
-var body: some View {
-    List(profiles) { profile in
-        // ...
-    }
-}
-```
-
 ### Secure Storage
 
-- All sensitive data (passwords, keys, passphrases) go through `LocalSecureStore`
-- Never store secrets in SwiftData directly
-- `LocalSecureStore` handles Keychain operations and legacy file-store migration
-
-```swift
-try await localSecureStore.store(password, for: key)
-let password = try await localSecureStore.retrieve(for: key)
-```
-
-### SSH Client Usage
-
-`SSHClient.shared` is an actor—always use `await`:
-
-```swift
-let shell = try await SSHClient.shared.openShell(
-    route: connectionRoute,
-    authMode: .keys(keyIdentities),
-    config: sshConfig
-)
-try await shell.send("ls\n")
-```
-
-### Connection Routes and Proxy Hops
-
-- Use `ConnectionRoute` to encapsulate host/port/proxy chain
-- Build proxy hops with `SSHProxyHop` array
-- `SSHClient` caches connections by route
+All sensitive data (passwords, keys, passphrases) go through `LocalSecureStore` (Keychain). Never store secrets in SwiftData directly.
 
 ### SwiftData Relationships
 
-Relationships stored as encoded `Data` blobs (JSON) due to SwiftData limitations with complex types:
+Complex types stored as encoded JSON `Data` blobs due to SwiftData limitations:
 
 ```swift
-@Model
-final class ServerProfile {
+@Model final class ServerProfile {
     var forwardConfigJSON: Data?  // Encoded [PortForward]
-    
-    var portForwards: [PortForward] {
-        // decode and return
-    }
+    var portForwards: [PortForward] { /* decode */ }
 }
 ```
 
+### Logging
+
+Use the centralized `Log` enum with `os.Logger`:
+
+```swift
+Log.ssh.info("Connected to \(host)")
+Log.keyImport.error("Failed to parse key")
+```
+
+Categories: `keyImport`, `certImport`, `ssh`, `picker`, `general`.
+
 ### Coding Style
 
-- Use full explicit typing where ambiguous
 - Prefer `guard let` for optional unwrapping
-- Keep SwiftUI view bodies under 50 lines; extract complex sections into subviews
+- Keep SwiftUI view bodies short; extract complex sections into subviews
 - Use `@ViewBuilder` for conditional view hierarchies
-
-### Error Handling
-
-- SSH errors surface through `KnownHostsPromptCoordinator` for host trust decisions
-- Connection errors shown as alert overlays in `TerminalScreen`
-- Passphrase entry via alert when key is encrypted and not cached
-- Demo mode returns predictable mock errors for testing UI flows
-
-### Testing Structure
-
-- Unit tests in `Packages/*/Tests/` directories
-- Test scheme names match package names (e.g., `SSHCore` scheme includes `SSHCoreTests`)
-- No UI tests currently in main app (SwiftUI limitations)
-
-## Wipe/Reset Behavior
-
-The settings "Wipe All App Data" action clears:
-- All SwiftData entities
-- All Keychain/secure store items
-- Config bookmark
-- Onboarding completion state
-- Demo mode flag
-- UserDefaults runtime values
-
-This is the reset path to near-first-launch behavior.
-
-## Demo Mode Seeding
-
-Demo mode optionally seeds sample data:
-- `ServerProfile` for demo server
-- `Workplace` for grouping
-- `Snippet` for command examples
-
-This allows product walkthroughs without touching real infrastructure.
+- `SSHClient.shared` is an actor — always use `await`
 
 ## External Dependencies
 
 - **SwiftTerm** (via TerminalKit) – Terminal emulation
 - **SshConfig** – SSH config file parsing
-- **SwiftNIO** (swift-nio-ssh) – Low-level SSH protocol
-- **bcrypt** – Password hashing (CBcrypt)
-
-Packages are managed via local Swift Package Manager references in the Xcode project.
-
-## MCP Server Configuration
-
-### SwiftLens (Swift Code Analysis) ⭐ Recommended
-
-SwiftLens is essential for working with Termex's Swift codebase. Use it for:
-- Analyzing Swift file symbols, imports, and structure
-- Finding symbol definitions and references across files
-- Getting hover information and type details
-- Validating Swift code for compilation errors
-- Extracting declarations and building an understanding of complex architectures
-
-**When to use:**
-- Understanding relationships between SwiftUI views and ViewModels
-- Tracing SSH connection flows through `SSHClient` actor calls
-- Analyzing SwiftData model dependencies and relationships
-- Validating changes before building
-
-**Example:** Use SwiftLens to find all callers of `SSHClient.shared.openShell()` or trace how `KnownHostsValidator` integrates with the app.
-
-### LSP (Language Server Protocol) MCP
-
-Generic language server support for Swift code navigation and diagnostics. Use when SwiftLens doesn't have a specific capability you need.
-
-### GitHub MCP Server
-
-Use to:
-- Query repository issues and pull requests
-- Search code across the repository
-- Retrieve commit history and diffs
-- Manage workflow artifacts and logs
-
-**Configuration:**
-No setup required—connects using GitHub CLI credentials.
-
-### Playwright MCP Server
-
-Use to test terminal UI flows (if extended to web-based testing). Current iOS app uses simulator, but Playwright can help with:
-- Automating integration tests in simulator via xcrun
-- Screenshot capture and comparison
-- Regression testing of terminal output
-
-**When to use:**
-- Adding end-to-end test scenarios for onboarding or terminal workflows
-- Validating UI state changes across app navigation
+- **swift-nio-ssh** (local fork in `Packages/`) – SSH protocol
+- **swift-crypto** – Cryptographic operations
+- **CBcrypt** (C target in SSHCore) – Password hashing

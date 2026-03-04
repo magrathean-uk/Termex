@@ -3,7 +3,7 @@ import SwiftData
 
 struct TerminalPaneView: View {
     @Environment(\.modelContext) private var modelContext
-    @StateObject private var viewModel: TerminalSessionViewModel
+    @ObservedObject private var viewModel: TerminalSessionViewModel
 
     let server: ServerProfile
     let onClose: () -> Void
@@ -11,68 +11,55 @@ struct TerminalPaneView: View {
     init(server: ServerProfile, onClose: @escaping () -> Void) {
         self.server = server
         self.onClose = onClose
-        _viewModel = StateObject(wrappedValue: TerminalSessionViewModel(server: server))
+        self.viewModel = SessionStore.shared.viewModel(for: server)
     }
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            TerminalSurfaceView(viewModel: viewModel)
+        VStack(spacing: 0) {
+            // Thin macOS-style title bar
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 6, height: 6)
+                Text(server.displayName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Button {
+                    viewModel.disconnect()
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(width: 18, height: 18)
+                        .background(Color.white.opacity(0.1))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(Color(white: 0.08))
 
-            header
-                .padding(8)
+            TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.white.opacity(0.1), lineWidth: 1)
         )
         .onAppear {
             viewModel.connect(using: modelContext)
         }
-        .onDisappear {
-            viewModel.disconnect()
-        }
         .terminalAlerts(viewModel)
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(server.displayName)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                if let status = viewModel.statusText {
-                    Text(status)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-            }
-            .padding(6)
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.6))
-        .foregroundStyle(.white)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
     private var statusColor: Color {
-        if viewModel.errorMessage != nil {
-            return .red
-        }
-        if viewModel.statusText != nil {
-            return .orange
-        }
+        if viewModel.errorMessage != nil { return .red }
+        if viewModel.statusText != nil { return .orange }
         return .green
     }
 }

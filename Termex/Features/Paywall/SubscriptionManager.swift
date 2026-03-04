@@ -11,9 +11,9 @@ final class SubscriptionManager {
     nonisolated static let demoModeDefaultsKey = "com.magrathean.TermexApp.demoMode"
     nonisolated static let legacyDemoModeDefaultsKey = "com.magrathean.Termex.demoMode"
 
-    enum Status: String {
-        case active
-        case trial
+    enum Status: Equatable {
+        case active(renewalDate: Date?)
+        case trial(endDate: Date)
         case inactive
     }
 
@@ -54,8 +54,12 @@ final class SubscriptionManager {
 
     /// Returns true for active/trial subscribers and demo mode.
     var hasAccess: Bool {
+        #if DEBUG
+        return true
+        #else
         if isDemoMode { return true }
         return isSubscribed
+        #endif
     }
 
     // MARK: - Initialization
@@ -69,12 +73,12 @@ final class SubscriptionManager {
 
         Task { [weak self] in
             guard let self else { return }
-            if let status = Self.readCachedStatus(
+            if let cachedActive = Self.readCachedStatus(
                 primaryKey: cachedStatusKey,
                 legacyKey: legacyCachedStatusKey
             ) {
-                self.isSubscribed = status
-                self.status = status ? .active : .inactive
+                self.isSubscribed = cachedActive
+                self.status = cachedActive ? .active(renewalDate: nil) : .inactive
             }
 
             await self.updateSubscriptionStatus()
@@ -188,11 +192,11 @@ final class SubscriptionManager {
                 }
 
                 if let offer = transaction.offer, offer.type == .introductory {
-                    if nextStatus == .inactive {
-                        nextStatus = .trial
+                    if case .inactive = nextStatus {
+                        nextStatus = .trial(endDate: expirationDate)
                     }
                 } else {
-                    nextStatus = .active
+                    nextStatus = .active(renewalDate: expirationDate)
                 }
             } catch {
                 // Transaction failed verification
@@ -200,7 +204,12 @@ final class SubscriptionManager {
         }
 
         status = nextStatus
-        isSubscribed = nextStatus == .active || nextStatus == .trial
+        switch nextStatus {
+        case .active, .trial:
+            isSubscribed = true
+        case .inactive:
+            isSubscribed = false
+        }
         cacheStatus(isSubscribed)
     }
 

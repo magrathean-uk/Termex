@@ -39,9 +39,11 @@ struct SnippetsView: View {
             .navigationTitle("Snippets")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        dismiss()
+                if onSelect != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") {
+                            dismiss()
+                        }
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {

@@ -112,8 +112,17 @@ struct KeysView: View {
         .navigationTitle("Keys")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    KeyImportView()
+                Menu {
+                    NavigationLink {
+                        KeyGenerationView()
+                    } label: {
+                        Label("Generate Key", systemImage: "wand.and.sparkles")
+                    }
+                    NavigationLink {
+                        KeyImportView()
+                    } label: {
+                        Label("Import Key", systemImage: "square.and.arrow.down")
+                    }
                 } label: {
                     Image(systemName: "plus")
                 }

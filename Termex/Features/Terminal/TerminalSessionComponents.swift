@@ -5,6 +5,7 @@ struct TerminalSurfaceView: View {
     @ObservedObject var viewModel: TerminalSessionViewModel
     @ObservedObject private var settings = AppSettings.shared
     @State private var ctrlActive = false
+    var showExtraKeys: Bool = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,6 +38,9 @@ struct TerminalSurfaceView: View {
             ExtraKeysView(ctrlActive: $ctrlActive) { key in
                 handleExtraKey(key)
             }
+            .opacity(showExtraKeys ? 1 : 0)
+            .frame(height: showExtraKeys ? nil : 0)
+            .clipped()
         }
     }
 
@@ -62,6 +66,7 @@ struct TerminalSurfaceView: View {
 
 struct TerminalAlertsModifier: ViewModifier {
     @ObservedObject var viewModel: TerminalSessionViewModel
+    var onReconnect: (() -> Void)?
 
     func body(content: Content) -> some View {
         content
@@ -72,7 +77,15 @@ struct TerminalAlertsModifier: ViewModifier {
                     set: { if !$0 { viewModel.errorMessage = nil } }
                 )
             ) {
-                Button("OK", role: .cancel) {}
+                if let reconnect = onReconnect {
+                    Button("Reconnect") {
+                        viewModel.errorMessage = nil
+                        reconnect()
+                    }
+                }
+                Button("Dismiss", role: .cancel) {
+                    viewModel.errorMessage = nil
+                }
             } message: {
                 Text(viewModel.errorMessage ?? "Unknown error")
             }
@@ -98,7 +111,7 @@ struct TerminalAlertsModifier: ViewModifier {
 }
 
 extension View {
-    func terminalAlerts(_ viewModel: TerminalSessionViewModel) -> some View {
-        modifier(TerminalAlertsModifier(viewModel: viewModel))
+    func terminalAlerts(_ viewModel: TerminalSessionViewModel, onReconnect: (() -> Void)? = nil) -> some View {
+        modifier(TerminalAlertsModifier(viewModel: viewModel, onReconnect: onReconnect))
     }
 }

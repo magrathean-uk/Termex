@@ -7,6 +7,7 @@ import SSHCore
 import SwiftData
 import SwiftUI
 import TerminalKit
+import UIKit
 import os
 
 private let log = Logger(subsystem: "com.magrathean.Termex", category: "TerminalSession")
@@ -14,12 +15,12 @@ private let log = Logger(subsystem: "com.magrathean.Termex", category: "Terminal
 struct TerminalScreen: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var viewModel: TerminalSessionViewModel
+    @ObservedObject private var viewModel: TerminalSessionViewModel
     @State private var showingForwards = false
     @State private var showingSnippets = false
 
     init(server: ServerProfile) {
-        _viewModel = StateObject(wrappedValue: TerminalSessionViewModel(server: server))
+        _viewModel = ObservedObject(wrappedValue: SessionStore.shared.viewModel(for: server))
     }
 
     var body: some View {
@@ -43,14 +44,23 @@ struct TerminalScreen: View {
                     }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    if viewModel.isConnected {
+                        Button(role: .destructive) {
+                            SessionStore.shared.remove(serverID: viewModel.server.id)
+                        } label: {
+                            Label("Disconnect", systemImage: "xmark.circle")
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
             }
             .onAppear {
                 viewModel.connect(using: modelContext)
             }
-            .onDisappear {
-                viewModel.disconnect()
-            }
-            .terminalAlerts(viewModel)
+            .terminalAlerts(viewModel, onReconnect: {
+                viewModel.connect(using: modelContext)
+            })
             .sheet(isPresented: $showingForwards) {
                 ForwardsView(viewModel: viewModel)
             }
@@ -80,6 +90,8 @@ final class TerminalSessionViewModel: ObservableObject {
     @Published var forwardError: String?
     @Published var passphrasePrompt: PassphrasePrompt?
     @Published var passphraseEntry: String = ""
+    @Published private(set) var isConnected: Bool = false
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     private var session: SSHShellSession?
     private var outputTask: Task<Void, Never>?
@@ -137,6 +149,11 @@ final class TerminalSessionViewModel: ObservableObject {
             defer {
                 Task { @MainActor in
                     self.outputTask = nil
+                    self.isConnected = false
+                    if self.backgroundTaskID != .invalid {
+                        UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
+                        self.backgroundTaskID = .invalid
+                    }
                 }
             }
 
@@ -218,6 +235,12 @@ final class TerminalSessionViewModel: ObservableObject {
                 await MainActor.run {
                     self.session = session
                     self.statusText = nil
+                    self.isConnected = true
+                    // Extend background execution so the SSH keepalive can fire
+                    self.backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TermexSSH") {
+                        UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
+                        self.backgroundTaskID = .invalid
+                    }
                 }
 
                 await self.startConfigForwards(using: config, server: serverSnapshot)
@@ -244,6 +267,11 @@ final class TerminalSessionViewModel: ObservableObject {
     }
 
     func disconnect() {
+        isConnected = false
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
         // Cancel the output reading task
         outputTask?.cancel()
         outputTask = nil

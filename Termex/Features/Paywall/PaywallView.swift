@@ -36,7 +36,7 @@ struct PaywallView: View {
                     .font(.title)
                     .fontWeight(.bold)
 
-                Text("Get unlimited access to all features")
+                Text("Your full-featured SSH client for iOS")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -45,12 +45,12 @@ struct PaywallView: View {
 
             // Features included
             VStack(alignment: .leading, spacing: 12) {
-                PaywallFeature(text: "Unlimited server connections")
-                PaywallFeature(text: "Multi-terminal workspace")
-                PaywallFeature(text: "SSH key management")
-                PaywallFeature(text: "Port forwarding")
-                PaywallFeature(text: "Certificate support")
-                PaywallFeature(text: "All future updates")
+                PaywallFeature(text: "Unlimited SSH server connections")
+                PaywallFeature(text: "Multi-terminal workspace with split panes")
+                PaywallFeature(text: "SSH key & certificate management")
+                PaywallFeature(text: "Local, remote, and dynamic port forwarding")
+                PaywallFeature(text: "SSH config import & proxy jump chains")
+                PaywallFeature(text: "All future updates included")
             }
             .padding(.horizontal, 32)
 
@@ -59,9 +59,18 @@ struct PaywallView: View {
             // Trial + Pricing Card
             if let product {
                 VStack(spacing: 8) {
+                    Text(product.displayName)
+                        .font(.headline)
+                        .fontWeight(.bold)
+
+                    Text(product.description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+
                     if let trialLine = trialLine(for: product) {
                         Text(trialLine)
-                            .font(.headline)
+                            .font(.subheadline)
                             .fontWeight(.semibold)
                     }
 
@@ -106,11 +115,6 @@ struct PaywallView: View {
                             .tint(.white)
                     } else {
                         Text(hasFreeTrial ? "Start Free Trial" : "Subscribe Now")
-                        if let product, let buttonCaption = buttonCaption(for: product) {
-                            Text(buttonCaption)
-                                .font(.caption)
-                                .opacity(0.8)
-                        }
                     }
                 }
                 .font(.headline)
@@ -153,7 +157,7 @@ struct PaywallView: View {
             // Legal Links
             HStack(spacing: 16) {
                 Link(
-                    "Terms of Service",
+                    "Terms of Use (EULA)",
                     destination: URL(string: "https://magrathean.uk/apps/termex/terms")!)
                 Text("•")
                     .foregroundStyle(.secondary)

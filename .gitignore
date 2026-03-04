@@ -40,3 +40,27 @@ scr/
 *.swp
 *~
 *.bak
+# codex-shared-ignore
+.DS_Store
+*.log
+*.tmp
+*.swp
+*.swo
+.env
+.env.*
+*.pem
+*.key
+*.p8
+*.p12
+*.jks
+*.keystore
+.build/
+DerivedData/
+build/
+dist/
+out/
+target/
+node_modules/
+.gradle/
+Pods/
+.swiftpm/
