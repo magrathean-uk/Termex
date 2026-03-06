@@ -34,6 +34,9 @@ struct SSHDiagnostic {
         if let e = error as? KnownHostsError {
             return fromKnownHosts(e)
         }
+        if let e = error as? AuthResolutionError {
+            return fromAuthResolution(e)
+        }
         if let e = error as? SSHCoreError {
             return fromSSHCore(e)
         }
@@ -279,6 +282,57 @@ struct SSHDiagnostic {
                 suggestion: "Tap the server again and approve the host key when prompted to establish a trusted connection.",
                 rawMessage: e.errorDescription ?? String(describing: e)
             )
+        case .persistenceFailed:
+            return .init(
+                title: "Known Hosts Error",
+                summary: "The host trust change could not be saved.",
+                detail: "Termex could not update its saved known-hosts record, so the same trust prompt or mismatch may appear again.",
+                suggestion: "Retry the action. If it persists, reopen the app and try again.",
+                rawMessage: e.errorDescription ?? String(describing: e)
+            )
+        }
+    }
+
+    // MARK: AuthResolutionError
+
+    private static func fromAuthResolution(_ e: AuthResolutionError) -> SSHDiagnostic {
+        switch e {
+        case .missingPassword:
+            return .init(
+                title: "Missing Password",
+                summary: "No saved password is available.",
+                detail: "This server is configured to use password authentication, but Termex does not currently have a password stored for it.",
+                suggestion: "Edit the server and save a password, or switch to key authentication.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: true
+            )
+        case .missingKeys:
+            return .init(
+                title: "Missing Key",
+                summary: "No usable SSH key is available.",
+                detail: "This server requires key-based authentication, but Termex could not resolve an imported key that matches the connection settings.",
+                suggestion: "Import the correct private key and make sure any IdentityFile from SSH config matches an imported key name.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: true
+            )
+        case .keyUnlockFailed(let name):
+            return .init(
+                title: "Key Unlock Failed",
+                summary: "A private key could not be unlocked.",
+                detail: "Termex tried to use \(name), but the saved or entered passphrase did not unlock the key.",
+                suggestion: "Update the passphrase for that key, or try a different key for this server.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: true
+            )
+        case .missingProxyJumpCredentials(let host):
+            return .init(
+                title: "Proxy Jump Not Ready",
+                summary: "The jump host has no usable credentials.",
+                detail: "The connection requires a proxy jump through \(host), but Termex could not resolve saved credentials or matching config identities for that hop.",
+                suggestion: "Save the jump host as a server with credentials, or import the key referenced by its SSH config.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: true
+            )
         }
     }
 
@@ -355,9 +409,9 @@ struct SSHDiagnostic {
             return .init(
                 title: "Connection Refused",
                 summary: "The server refused the connection.",
-                detail: "Port \(e.userInfo[NSLocalizedDescriptionKey] as? String ?? "unknown") is closed or no SSH service is listening. The most common cause is that the SSH daemon (sshd) is not running, or you are connecting to the wrong port.",
+                detail: "The TCP connection was actively refused. The configured host is reachable, but nothing accepted the connection on that port.",
                 suggestion: "Verify the port number in server settings. Check that sshd is running: 'sudo systemctl status ssh' or 'sudo service ssh status' on the server.",
-                rawMessage: "POSIX ECONNREFUSED (\(e.code))"
+                rawMessage: "POSIX ECONNREFUSED (\(e.code)): \(e.localizedDescription)"
             )
         case ETIMEDOUT:
             return .init(

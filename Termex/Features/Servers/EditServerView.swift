@@ -1,6 +1,7 @@
 import ConfigKit
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct EditServerView: View {
     @Environment(\.modelContext) private var modelContext
@@ -26,6 +27,7 @@ struct EditServerView: View {
     @State private var portForwards: [PortForwardConfig]
     @State private var selectedJumpHostID: UUID?
     @State private var showingKeyImport = false
+    @State private var showingConfigImport = false
 
     init(server: ServerProfile?) {
         self.server = server
@@ -67,6 +69,10 @@ struct EditServerView: View {
 
                     Button("Refresh Config Hosts") {
                         loadConfigHosts()
+                    }
+
+                    Button("Import SSH Config") {
+                        showingConfigImport = true
                     }
                 }
                 Section("Server") {
@@ -252,6 +258,24 @@ struct EditServerView: View {
                     KeyImportView()
                 }
             }
+            .fileImporter(
+                isPresented: $showingConfigImport,
+                allowedContentTypes: [.folder, .plainText, .data],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    do {
+                        try ConfigStore.saveBookmark(for: url)
+                        loadConfigHosts()
+                    } catch {
+                        errorMessage = UserFacingMessage.config(error)
+                    }
+                case .failure(let error):
+                    errorMessage = UserFacingMessage.config(error)
+                }
+            }
         }
     }
 
@@ -265,6 +289,10 @@ struct EditServerView: View {
 
         guard !trimmedHost.isEmpty, !trimmedUser.isEmpty else {
             errorMessage = "Host and username are required."
+            return
+        }
+        guard (1...65_535).contains(portValue) else {
+            errorMessage = "Port must be between 1 and 65535."
             return
         }
 
@@ -286,6 +314,11 @@ struct EditServerView: View {
                 errorMessage = "Password is required."
                 return
             }
+        }
+
+        if let validationError = validateAuthenticationInputs(passwordKeychainID: passwordID) {
+            errorMessage = validationError
+            return
         }
 
         if let server {
@@ -327,6 +360,41 @@ struct EditServerView: View {
         dismiss()
     }
 
+    private func validateAuthenticationInputs(passwordKeychainID: String?) -> String? {
+        let hasPassword = !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordKeychainID != nil
+        let hasSelectedKeys = !selectedKeyIDs.isEmpty || !resolvedConfigKeyIDs().isEmpty
+
+        switch authMode {
+        case .password:
+            return hasPassword ? nil : "Password auth requires a saved password."
+        case .key:
+            return hasSelectedKeys ? nil : "Key auth requires at least one imported key that matches this server."
+        case .auto:
+            return (hasPassword || hasSelectedKeys) ? nil : "Auto auth requires a password or at least one imported key."
+        }
+    }
+
+    private func resolvedConfigKeyIDs() -> [String] {
+        let snapshot = ServerSnapshot(
+            id: server?.id ?? UUID(),
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            hostname: hostname.trimmingCharacters(in: .whitespacesAndNewlines),
+            port: Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22,
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            passwordKeychainID: server?.passwordKeychainID,
+            authMode: authMode,
+            preferredKeyIDs: Array(selectedKeyIDs),
+            preferredCertificateIDs: Array(selectedCertificateIDs),
+            identitiesOnly: identitiesOnly,
+            portForwards: portForwards,
+            jumpHostID: selectedJumpHostID
+        )
+        guard let config = try? resolveConfig(for: snapshot) else {
+            return []
+        }
+        return preferredKeyIDs(from: config, server: snapshot, records: keys)
+    }
+
     private func loadConfigHosts() {
         Task {
             do {
@@ -342,7 +410,7 @@ struct EditServerView: View {
             } catch {
                 await MainActor.run {
                     configHosts = []
-                    configError = error.localizedDescription
+                    configError = UserFacingMessage.config(error)
                 }
             }
         }

@@ -26,7 +26,7 @@ final class SSHConfigHostsViewModel: ObservableObject {
                 // No config selected yet — expected initial state, not an error
             } catch {
                 hosts = []
-                errorMessage = error.localizedDescription
+                errorMessage = UserFacingMessage.config(error)
                 locationDescription = ConfigStore.locationDescription()
             }
         }
@@ -37,7 +37,7 @@ final class SSHConfigHostsViewModel: ObservableObject {
             try ConfigStore.saveBookmark(for: url)
             refresh()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = UserFacingMessage.config(error)
         }
     }
 
@@ -113,7 +113,7 @@ struct SSHConfigHostsView: View {
         }
         .fileImporter(
             isPresented: $showingImporter,
-            allowedContentTypes: [.data, .plainText],
+            allowedContentTypes: [.folder, .data, .plainText],
             allowsMultipleSelection: false
         ) { result in
             switch result {
@@ -122,7 +122,7 @@ struct SSHConfigHostsView: View {
                     viewModel.saveBookmark(url: url)
                 }
             case .failure(let error):
-                viewModel.errorMessage = error.localizedDescription
+                viewModel.errorMessage = UserFacingMessage.config(error)
             }
         }
     }

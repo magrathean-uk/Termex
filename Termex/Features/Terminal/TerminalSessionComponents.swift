@@ -147,14 +147,20 @@ struct TerminalAlertsModifier: ViewModifier {
         switch fix {
         case .updateHostKey(let hostname, let port):
             Task {
-                try? await KnownHostsStore.shared.removeEntry(
-                    hostname: hostname,
-                    port: port,
-                    container: modelContext.container
-                )
-                await MainActor.run {
-                    viewModel.connectionError = nil
-                    onReconnect?()
+                do {
+                    try await KnownHostsStore.shared.removeEntry(
+                        hostname: hostname,
+                        port: port,
+                        container: modelContext.container
+                    )
+                    await MainActor.run {
+                        viewModel.connectionError = nil
+                        onReconnect?()
+                    }
+                } catch {
+                    await MainActor.run {
+                        viewModel.connectionError = error
+                    }
                 }
             }
         case .retryWithPassword(let password):
@@ -169,4 +175,3 @@ extension View {
         modifier(TerminalAlertsModifier(viewModel: viewModel, onReconnect: onReconnect))
     }
 }
-

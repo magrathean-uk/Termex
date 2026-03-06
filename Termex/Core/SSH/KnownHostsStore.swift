@@ -6,6 +6,7 @@ import Crypto
 enum KnownHostsError: LocalizedError {
     case keyMismatch(hostname: String, port: Int, expected: String, received: String)
     case trustDenied(hostname: String, port: Int)
+    case persistenceFailed(action: String)
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +14,8 @@ enum KnownHostsError: LocalizedError {
             return "Host key mismatch for \(hostname):\(port). Expected \(expected), got \(received)."
         case .trustDenied(let hostname, let port):
             return "Host key not trusted for \(hostname):\(port)."
+        case .persistenceFailed(let action):
+            return "Couldn't \(action) the known host entry."
         }
     }
 }
@@ -29,7 +32,12 @@ actor KnownHostsStore {
         let descriptor = FetchDescriptor<KnownHostRecord>(
             predicate: #Predicate { $0.hostname == hostname && $0.port == port }
         )
-        let existing = (try? context.fetch(descriptor))?.first
+        let existing: KnownHostRecord?
+        do {
+            existing = try context.fetch(descriptor).first
+        } catch {
+            throw KnownHostsError.persistenceFailed(action: "load")
+        }
 
         if let existing {
             guard existing.keyFingerprint == fingerprint else {
@@ -61,7 +69,11 @@ actor KnownHostsStore {
             keyType: keyType
         )
         context.insert(record)
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            throw KnownHostsError.persistenceFailed(action: "save")
+        }
     }
 
     func removeEntry(hostname: String, port: Int, container: ModelContainer) throws {
@@ -69,9 +81,19 @@ actor KnownHostsStore {
         let descriptor = FetchDescriptor<KnownHostRecord>(
             predicate: #Predicate { $0.hostname == hostname && $0.port == port }
         )
-        if let existing = (try? context.fetch(descriptor))?.first {
+        let existing: KnownHostRecord?
+        do {
+            existing = try context.fetch(descriptor).first
+        } catch {
+            throw KnownHostsError.persistenceFailed(action: "load")
+        }
+        if let existing {
             context.delete(existing)
-            try context.save()
+            do {
+                try context.save()
+            } catch {
+                throw KnownHostsError.persistenceFailed(action: "remove")
+            }
         }
     }
 

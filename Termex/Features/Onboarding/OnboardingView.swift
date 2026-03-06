@@ -2,6 +2,7 @@ import ConfigKit
 import SSHCore
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 @preconcurrency import NIOSSH
 
 struct OnboardingJumpHostDraft {
@@ -77,6 +78,7 @@ struct OnboardingView: View {
 
     @State private var showingKeyImport = false
     @State private var showingCertificateImport = false
+    @State private var showingConfigImport = false
     @State private var errorMessage: String?
     @State private var statusMessage: String?
     @State private var isTestingConnection = false
@@ -137,6 +139,24 @@ struct OnboardingView: View {
         .sheet(isPresented: $showingCertificateImport) {
             NavigationStack {
                 CertificateImportView()
+            }
+        }
+        .fileImporter(
+            isPresented: $showingConfigImport,
+            allowedContentTypes: [.folder, .plainText, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                do {
+                    try ConfigStore.saveBookmark(for: url)
+                    loadConfigHosts()
+                } catch {
+                    errorMessage = UserFacingMessage.config(error)
+                }
+            case .failure(let error):
+                errorMessage = UserFacingMessage.config(error)
             }
         }
         .background(KnownHostsPromptPresenter(coordinator: .shared))
@@ -283,6 +303,11 @@ struct OnboardingView: View {
 
                     Button("Refresh Config Hosts") {
                         loadConfigHosts()
+                    }
+                    .font(.subheadline.weight(.semibold))
+
+                    Button("Import SSH Config") {
+                        showingConfigImport = true
                     }
                     .font(.subheadline.weight(.semibold))
                 }
@@ -1065,170 +1090,114 @@ struct OnboardingView: View {
     }
 
     private func verifyConnection(for draft: OnboardingServerDraft) async throws {
-        let targetHost = SSHHost(
+        let context = modelContext
+        let snapshot = ServerSnapshot(
+            id: UUID(),
+            name: draft.name,
             hostname: draft.hostname,
             port: draft.port,
-            username: draft.username
-        )
-        let targetAuth = try authentication(
+            username: draft.username,
+            passwordKeychainID: nil,
             authMode: draft.authMode,
-            password: draft.password,
             preferredKeyIDs: draft.preferredKeyIDs,
             preferredCertificateIDs: draft.preferredCertificateIDs,
             identitiesOnly: draft.identitiesOnly,
-            label: draft.name.ifEmpty(draft.hostname)
+            portForwards: draft.portForwards,
+            jumpHostID: draft.jumpHostID
         )
-        let proxyHops = try proxyHops(for: draft)
+        let keyResolver = KeyMaterialResolver(requestPassphrase: { _ in nil })
+        let config = try resolveConfig(for: snapshot)
+        let targetHost = SSHHost(
+            hostname: config?.hostName ?? snapshot.hostname,
+            port: config?.port ?? snapshot.port,
+            username: config?.user ?? snapshot.username
+        )
+        let targetAuth = try await resolveAuthentication(
+            server: snapshot,
+            config: config,
+            context: context,
+            keyResolver: keyResolver,
+            passwordOverride: draft.password
+        )
+        var proxyHops = try await resolveProxyHops(
+            from: config,
+            server: snapshot,
+            context: context,
+            keyResolver: keyResolver
+        ).hops
+
+        if let jumpHostID = draft.jumpHostID {
+            let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == jumpHostID })
+            guard let profile = try? context.fetch(descriptor).first else {
+                throw OnboardingConnectionError.jumpHostNotFound
+            }
+            let jumpSnapshot = ServerSnapshot(server: profile)
+            let jumpConfig = try resolveConfig(for: jumpSnapshot)
+            let jumpAuth = try await resolveAuthentication(
+                server: jumpSnapshot,
+                config: jumpConfig,
+                context: context,
+                keyResolver: keyResolver
+            )
+            let jumpHost = SSHHost(
+                hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
+                port: jumpConfig?.port ?? jumpSnapshot.port,
+                username: jumpConfig?.user ?? jumpSnapshot.username
+            )
+            proxyHops.insert(
+                SSHProxyHop(
+                    host: jumpHost,
+                    authentication: jumpAuth.auth,
+                    forwardAgent: jumpConfig?.forwardAgent ?? false
+                ),
+                at: 0
+            )
+        } else if let custom = draft.customJumpHost {
+            let jumpSnapshot = ServerSnapshot(
+                id: UUID(),
+                name: custom.name,
+                hostname: custom.hostname,
+                port: custom.port,
+                username: custom.username,
+                passwordKeychainID: nil,
+                authMode: custom.authMode,
+                preferredKeyIDs: custom.preferredKeyIDs,
+                preferredCertificateIDs: custom.preferredCertificateIDs,
+                identitiesOnly: custom.identitiesOnly,
+                portForwards: [],
+                jumpHostID: nil
+            )
+            let jumpConfig = try resolveConfig(for: jumpSnapshot)
+            let jumpAuth = try await resolveAuthentication(
+                server: jumpSnapshot,
+                config: jumpConfig,
+                context: context,
+                keyResolver: keyResolver,
+                passwordOverride: custom.password
+            )
+            let jumpHost = SSHHost(
+                hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
+                port: jumpConfig?.port ?? jumpSnapshot.port,
+                username: jumpConfig?.user ?? jumpSnapshot.username
+            )
+            proxyHops.insert(
+                SSHProxyHop(
+                    host: jumpHost,
+                    authentication: jumpAuth.auth,
+                    forwardAgent: jumpConfig?.forwardAgent ?? false
+                ),
+                at: 0
+            )
+        }
 
         let session = try await SSHClient.shared.openShell(
             on: targetHost,
-            auth: targetAuth,
+            auth: targetAuth.auth,
             proxyHops: proxyHops,
             timeout: 10
         )
         await session.close()
         await SSHClient.shared.disconnect(host: targetHost, proxyHops: proxyHops)
-    }
-
-    private func proxyHops(for draft: OnboardingServerDraft) throws -> [SSHProxyHop] {
-        if let jumpHostID = draft.jumpHostID {
-            guard let profile = availableJumpHosts.first(where: { $0.id == jumpHostID }) else {
-                throw OnboardingConnectionError.jumpHostNotFound
-            }
-            let auth = try authentication(
-                authMode: profile.authMode,
-                password: loadPassword(keychainID: profile.passwordKeychainID) ?? "",
-                preferredKeyIDs: profile.preferredKeyIDs,
-                preferredCertificateIDs: profile.preferredCertificateIDs,
-                identitiesOnly: profile.identitiesOnly,
-                label: profile.displayName
-            )
-            let host = SSHHost(hostname: profile.hostname, port: profile.port, username: profile.username)
-            return [SSHProxyHop(host: host, authentication: auth, forwardAgent: false)]
-        }
-
-        if let custom = draft.customJumpHost {
-            let auth = try authentication(
-                authMode: custom.authMode,
-                password: custom.password,
-                preferredKeyIDs: custom.preferredKeyIDs,
-                preferredCertificateIDs: custom.preferredCertificateIDs,
-                identitiesOnly: custom.identitiesOnly,
-                label: custom.name.ifEmpty(custom.hostname)
-            )
-            let host = SSHHost(hostname: custom.hostname, port: custom.port, username: custom.username)
-            return [SSHProxyHop(host: host, authentication: auth, forwardAgent: false)]
-        }
-
-        return []
-    }
-
-    private func authentication(
-        authMode: AuthMode,
-        password: String,
-        preferredKeyIDs: [String],
-        preferredCertificateIDs: [UUID],
-        identitiesOnly: Bool,
-        label: String
-    ) throws -> SSHAuthentication {
-        let materials = keyMaterials(
-            preferredKeyIDs: preferredKeyIDs,
-            preferredCertificateIDs: preferredCertificateIDs,
-            identitiesOnly: identitiesOnly
-        )
-        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        switch authMode {
-        case .password:
-            guard !trimmedPassword.isEmpty else {
-                throw OnboardingConnectionError.missingPassword(label)
-            }
-            return .password(trimmedPassword)
-        case .key:
-            guard !materials.isEmpty else {
-                throw OnboardingConnectionError.missingKeys(label)
-            }
-            return .keys(materials)
-        case .auto:
-            if !materials.isEmpty, !trimmedPassword.isEmpty {
-                return .keysThenPassword(keys: materials, password: trimmedPassword)
-            }
-            if !materials.isEmpty {
-                return .keys(materials)
-            }
-            if !trimmedPassword.isEmpty {
-                return .password(trimmedPassword)
-            }
-            throw OnboardingConnectionError.missingCredentials(label)
-        }
-    }
-
-    private func keyMaterials(
-        preferredKeyIDs: [String],
-        preferredCertificateIDs: [UUID],
-        identitiesOnly: Bool
-    ) -> [SSHKeyMaterial] {
-        let certLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
-        let selected: [KeyRecord]
-        if preferredKeyIDs.isEmpty {
-            selected = identitiesOnly ? [] : Array(keys.prefix(4))
-        } else {
-            let lookup = Dictionary(uniqueKeysWithValues: keys.map { ($0.keychainID, $0) })
-            selected = preferredKeyIDs.compactMap { lookup[$0] }
-        }
-
-        var materials: [SSHKeyMaterial] = []
-        for key in selected {
-            guard let keyData = LocalSecureStore.read(id: key.keychainID) else {
-                continue
-            }
-            let passphrase = loadPassword(keychainID: key.passphraseKeychainID)
-
-            let certIDs =
-                preferredCertificateIDs.isEmpty
-                ? key.certificateIDs
-                : key.certificateIDs.filter { preferredCertificateIDs.contains($0) }
-            let certifiedKeys = certIDs
-                .compactMap { certLookup[$0] }
-                .compactMap(makeCertifiedKey(from:))
-
-            if certifiedKeys.isEmpty {
-                materials.append(SSHKeyMaterial(keyData: keyData, passphrase: passphrase))
-                continue
-            }
-
-            for certificate in certifiedKeys {
-                materials.append(
-                    SSHKeyMaterial(
-                        keyData: keyData,
-                        passphrase: passphrase,
-                        certifiedKey: certificate
-                    )
-                )
-            }
-            materials.append(SSHKeyMaterial(keyData: keyData, passphrase: passphrase))
-        }
-        return materials
-    }
-
-    private func makeCertifiedKey(from record: CertificateRecord) -> NIOSSHCertifiedPublicKey? {
-        let encoded = record.publicKeyData.base64EncodedString()
-        let line = ([record.certType, encoded, record.comment].compactMap { $0 }).joined(separator: " ")
-        guard let publicKey = try? NIOSSHPublicKey(openSSHPublicKey: line) else {
-            return nil
-        }
-        return NIOSSHCertifiedPublicKey(publicKey)
-    }
-
-    private func loadPassword(keychainID: String?) -> String? {
-        guard let keychainID,
-            let data = LocalSecureStore.read(id: keychainID),
-            let value = String(data: data, encoding: .utf8),
-            !value.isEmpty
-        else {
-            return nil
-        }
-        return value
     }
 
     private func friendlyConnectionErrorMessage(_ error: Error, for draft: OnboardingServerDraft) -> String {
@@ -1238,6 +1207,8 @@ struct OnboardingView: View {
                 return "Connection blocked: host \(hostname):\(port) is not trusted yet. Retry and approve the host key prompt."
             case .keyMismatch(let hostname, let port, _, let received):
                 return "Security warning for \(hostname):\(port). Host key changed (\(received)). Check the server identity before continuing."
+            case .persistenceFailed:
+                return "Couldn't update the trusted-host record. Retry the connection and trust prompt."
             }
         }
 
@@ -1246,8 +1217,7 @@ struct OnboardingView: View {
         }
 
         let serverName = draft.name.ifEmpty(draft.hostname)
-        let diagnostic = SSHDiagnostic.from(error)
-        return "Couldn't connect to \(serverName). \(diagnostic.summary) \(diagnostic.suggestion)"
+        return UserFacingMessage.ssh(error, context: "Couldn't connect to \(serverName)")
     }
 
     private func loadConfigHosts() {
@@ -1264,7 +1234,7 @@ struct OnboardingView: View {
             } catch {
                 await MainActor.run {
                     configHosts = []
-                    configError = error.localizedDescription
+                    configError = UserFacingMessage.config(error)
                 }
             }
         }
@@ -1522,19 +1492,10 @@ private enum Field: Hashable {
 }
 
 private enum OnboardingConnectionError: LocalizedError {
-    case missingPassword(String)
-    case missingKeys(String)
-    case missingCredentials(String)
     case jumpHostNotFound
 
     var errorDescription: String? {
         switch self {
-        case .missingPassword(let label):
-            return "Missing password for \(label). Add a password or switch auth mode."
-        case .missingKeys(let label):
-            return "No usable keys found for \(label). Import/select at least one key."
-        case .missingCredentials(let label):
-            return "No credentials configured for \(label). Add a password, key, or certificate-backed key."
         case .jumpHostNotFound:
             return "Selected jump host could not be loaded. Re-select it and try again."
         }

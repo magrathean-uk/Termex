@@ -51,7 +51,7 @@ final class KeyImportViewModel: ObservableObject {
             errorMessage = nil
         } catch {
             Log.keyImport.debug(" ERROR - \(error.localizedDescription)")
-            errorMessage = error.localizedDescription
+            errorMessage = UserFacingMessage.keyImport(error)
         }
     }
 }
@@ -290,7 +290,7 @@ struct KeyImportView: View {
             do {
                 try modelContext.save()
             } catch {
-                viewModel.errorMessage = "Failed to save key: \(error.localizedDescription)"
+                viewModel.errorMessage = UserFacingMessage.keyImport(error)
                 Log.keyImport.debug(" ERROR - save failed: \(error.localizedDescription)")
                 return
             }
@@ -298,7 +298,7 @@ struct KeyImportView: View {
             dismiss()
         } catch {
             Log.keyImport.debug(" ERROR - \(error)")
-            viewModel.errorMessage = "Failed to import key: \(error.localizedDescription)"
+            viewModel.errorMessage = UserFacingMessage.keyImport(error)
         }
     }
 }

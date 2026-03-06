@@ -28,7 +28,6 @@ struct TerminalPaneView: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 Button {
-                    viewModel.disconnect()
                     onClose()
                 } label: {
                     Image(systemName: "xmark")

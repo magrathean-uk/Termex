@@ -4,7 +4,7 @@ import UIKit
 @preconcurrency import SwiftTerm
 
 public final class TerminalController: ObservableObject {
-    fileprivate weak var terminalView: TerminalView?
+    fileprivate var terminalView: TerminalView?
     private var transcript = Data()
     private let maxTranscriptBytes = 512 * 1024
 
@@ -26,15 +26,65 @@ public final class TerminalController: ObservableObject {
         }
     }
 
-    fileprivate func attach(to view: TerminalView) {
-        terminalView = view
-        guard !transcript.isEmpty else { return }
-        let bytes = Array(transcript)
-        view.feed(byteArray: bytes[bytes.startIndex...])
+    fileprivate func makeOrReuseView(
+        delegate: TerminalViewDelegate,
+        fontName: String,
+        fontSize: CGFloat,
+        foregroundColor: UIColor,
+        backgroundColor: UIColor
+    ) -> TerminalView {
+        let view: TerminalView
+        let isReusingExistingView: Bool
+        if let existing = terminalView {
+            if existing.superview != nil {
+                existing.removeFromSuperview()
+            }
+            view = existing
+            isReusingExistingView = true
+        } else {
+            view = TerminalView(frame: .zero)
+            terminalView = view
+            isReusingExistingView = false
+        }
+
+        configure(
+            view: view,
+            delegate: delegate,
+            fontName: fontName,
+            fontSize: fontSize,
+            foregroundColor: foregroundColor,
+            backgroundColor: backgroundColor
+        )
+
+        if !isReusingExistingView, !transcript.isEmpty {
+            let bytes = Array(transcript)
+            view.feed(byteArray: bytes[bytes.startIndex...])
+        }
+
+        return view
     }
 
     public func reset() {
         transcript.removeAll(keepingCapacity: true)
+        terminalView?.removeFromSuperview()
+        terminalView = nil
+    }
+
+    fileprivate func configure(
+        view: TerminalView,
+        delegate: TerminalViewDelegate,
+        fontName: String,
+        fontSize: CGFloat,
+        foregroundColor: UIColor,
+        backgroundColor: UIColor
+    ) {
+        view.terminalDelegate = delegate
+        view.backgroundColor = backgroundColor
+        view.nativeForegroundColor = foregroundColor
+        view.isOpaque = true
+        if let font = UIFont(name: fontName, size: fontSize) {
+            view.font = font
+        }
     }
 
     private func appendToTranscript(_ bytes: ArraySlice<UInt8>) {
@@ -75,27 +125,24 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     }
 
     public func makeUIView(context: Context) -> TerminalView {
-        let view = TerminalView(frame: .zero)
-        view.terminalDelegate = context.coordinator
-        view.backgroundColor = backgroundColor
-        view.nativeForegroundColor = foregroundColor
-        view.isOpaque = true
-        if let font = UIFont(name: fontName, size: fontSize) {
-            view.font = font
-        }
-        controller.attach(to: view)
-        return view
+        controller.makeOrReuseView(
+            delegate: context.coordinator,
+            fontName: fontName,
+            fontSize: fontSize,
+            foregroundColor: foregroundColor,
+            backgroundColor: backgroundColor
+        )
     }
 
     public func updateUIView(_ uiView: TerminalView, context: Context) {
-        if let font = UIFont(name: fontName, size: fontSize) {
-            uiView.font = font
-        }
-        uiView.backgroundColor = backgroundColor
-        uiView.nativeForegroundColor = foregroundColor
-        if controller.terminalView !== uiView {
-            controller.attach(to: uiView)
-        }
+        controller.configure(
+            view: uiView,
+            delegate: context.coordinator,
+            fontName: fontName,
+            fontSize: fontSize,
+            foregroundColor: foregroundColor,
+            backgroundColor: backgroundColor
+        )
     }
 
     public func makeCoordinator() -> Coordinator {

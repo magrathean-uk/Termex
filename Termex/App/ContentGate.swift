@@ -152,15 +152,24 @@ struct ContentGate: View {
             return existing[0].id
         }
 
-        let passwordKeychainID = storePasswordIfNeeded(
-            password: draft.password,
-            authMode: draft.authMode,
-            logContext: "onboarding password"
-        )
+        let passwordKeychainID: String?
+        do {
+            passwordKeychainID = try storePasswordIfNeeded(
+                password: draft.password,
+                authMode: draft.authMode,
+                logContext: "onboarding password"
+            )
+        } catch {
+            Log.general.error("Failed to persist onboarding password: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
 
         var resolvedJumpHostID = draft.jumpHostID
         if let customJump = draft.customJumpHost {
             resolvedJumpHostID = resolveOrCreateCustomJumpHost(customJump)
+            if resolvedJumpHostID == nil {
+                return nil
+            }
         }
 
         let profile = ServerProfile(
@@ -205,11 +214,17 @@ struct ContentGate: View {
             return first.id
         }
 
-        let passwordKeychainID = storePasswordIfNeeded(
-            password: jumpDraft.password,
-            authMode: jumpDraft.authMode,
-            logContext: "custom jump-host password"
-        )
+        let passwordKeychainID: String?
+        do {
+            passwordKeychainID = try storePasswordIfNeeded(
+                password: jumpDraft.password,
+                authMode: jumpDraft.authMode,
+                logContext: "custom jump-host password"
+            )
+        } catch {
+            Log.general.error("Failed to persist custom jump-host password: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
 
         let jumpProfile = ServerProfile(
             name: jumpDraft.name.isEmpty ? jumpDraft.hostname : jumpDraft.name,
@@ -230,15 +245,15 @@ struct ContentGate: View {
         password: String,
         authMode: AuthMode,
         logContext: String
-    ) -> String? {
+    ) throws -> String? {
         guard authMode != .key, !password.isEmpty else { return nil }
+        let id = UUID().uuidString
         do {
-            let id = UUID().uuidString
             try LocalSecureStore.save(id: id, data: Data(password.utf8))
             return id
         } catch {
             Log.general.error("Failed to store \(logContext, privacy: .public): \(error.localizedDescription, privacy: .private)")
-            return nil
+            throw error
         }
     }
 }

@@ -563,7 +563,7 @@ public actor SSHClient {
         let nsError = error as NSError
         if nsError.domain == NSPOSIXErrorDomain {
             switch Int32(nsError.code) {
-            case ECONNRESET, ENOTCONN, ETIMEDOUT:
+            case ECONNRESET, ENOTCONN, ETIMEDOUT, ENETDOWN, ENETUNREACH, EHOSTUNREACH, ECONNABORTED:
                 return true
             default:
                 break
@@ -996,7 +996,7 @@ private final class NoAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
 }
 
 private func makeAuthDelegate(for host: SSHHost, auth: SSHAuthentication) -> NIOSSHClientUserAuthenticationDelegate {
-    log.info("SSH: makeAuthDelegate for \(host.username)@\(host.hostname) auth=\(String(describing: auth))")
+    log.info("SSH: makeAuthDelegate for \(host.username)@\(host.hostname) authType=\(authLogLabel(auth), privacy: .public)")
     func keyOffers(for materials: [SSHKeyMaterial]) -> [NIOSSHUserAuthenticationOffer] {
         materials.flatMap { material -> [NIOSSHUserAuthenticationOffer] in
             let privateKeys: [NIOSSHPrivateKey]
@@ -1059,6 +1059,19 @@ private func makeAuthDelegate(for host: SSHHost, auth: SSHAuthentication) -> NIO
         return KeysThenPasswordAuthDelegate(keyOffers: offers, passwordOffer: passwordOffer)
     case .none:
         return NoAuthDelegate()
+    }
+}
+
+private func authLogLabel(_ auth: SSHAuthentication) -> String {
+    switch auth {
+    case .none:
+        return "none"
+    case .password:
+        return "password"
+    case .keys(let materials):
+        return "keys[\(materials.count)]"
+    case .keysThenPassword(let keys, _):
+        return "keysThenPassword[\(keys.count)]"
     }
 }
 
