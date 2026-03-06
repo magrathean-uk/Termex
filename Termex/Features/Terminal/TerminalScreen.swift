@@ -18,6 +18,7 @@ struct TerminalScreen: View {
     @ObservedObject private var viewModel: TerminalSessionViewModel
     @State private var showingForwards = false
     @State private var showingSnippets = false
+    @State private var showingConnectionReport = false
 
     init(server: ServerProfile) {
         _viewModel = ObservedObject(wrappedValue: SessionStore.shared.viewModel(for: server))
@@ -46,6 +47,13 @@ struct TerminalScreen: View {
                     }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingConnectionReport = true
+                    } label: {
+                        Image(systemName: "info.circle")
+                    }
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     if viewModel.isConnected {
                         Button(role: .destructive) {
@@ -71,6 +79,9 @@ struct TerminalScreen: View {
                     viewModel.sendSnippet(command)
                 }
             }
+            .sheet(isPresented: $showingConnectionReport) {
+                ConnectionReportView(report: viewModel.connectionReport)
+            }
             .background(KnownHostsPromptPresenter(coordinator: .shared))
             // Keyboard shortcuts
             .keyboardShortcut(.escape, modifiers: [])
@@ -95,6 +106,8 @@ final class TerminalSessionViewModel: ObservableObject {
     @Published var passphraseEntry: String = ""
     @Published private(set) var isConnected: Bool = false
     @Published var showReconnectPrompt: Bool = false
+    @Published private(set) var connectionReport: ConnectionReport
+    @Published private(set) var sessionBadge: SessionBadge?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var userInitiatedDisconnect = false
     private var appInBackground = false
@@ -123,6 +136,7 @@ final class TerminalSessionViewModel: ObservableObject {
 
     init(server: ServerProfile) {
         self.server = server
+        self.connectionReport = ConnectionReport(serverName: server.displayName)
     }
     
     deinit {
@@ -144,6 +158,13 @@ final class TerminalSessionViewModel: ObservableObject {
         connect(using: modelContext)
     }
 
+    func markForRestoration() {
+        if !isConnected && outputTask == nil {
+            sessionBadge = .restoring
+            statusText = "Restoring session..."
+        }
+    }
+
     func connect(using modelContext: ModelContext) {
         guard outputTask == nil else { return }
 
@@ -160,6 +181,7 @@ final class TerminalSessionViewModel: ObservableObject {
         connectionError = nil
         errorMessage = nil
         forwardError = nil
+        sessionBadge = outputTask == nil && sessionBadge == .restoring ? .restoring : nil
         let passwordOverride = overridePassword
         overridePassword = nil
         statusText = "Connecting..."
@@ -196,6 +218,11 @@ final class TerminalSessionViewModel: ObservableObject {
 
             do {
                 let config = try resolveConfig(for: serverSnapshot)
+                let connectionReport = buildConnectionReport(
+                    server: serverSnapshot,
+                    config: config,
+                    keepAliveInterval: interval
+                )
                 let authOutcome = try await resolveAuthentication(
                     server: serverSnapshot,
                     config: config,
@@ -247,6 +274,10 @@ final class TerminalSessionViewModel: ObservableObject {
                     self.cachedAgentProvider = agentProvider
                     self.forwardAgentEnabled = forwardAgent
                     self.keepAliveInterval = interval
+                    self.connectionReport = connectionReport
+                    self.connectionReport.effectiveHost = "\(host.username)@\(host.hostname):\(host.port)"
+                    self.connectionReport.authSummary = authSummary(auth)
+                    self.connectionReport.proxySummary = proxyHops.isEmpty ? "Direct" : proxyHops.map { "\($0.host.username)@\($0.host.hostname):\($0.host.port)" }.joined(separator: " -> ")
                 }
 
                 let session = try await SSHClient.shared.openShell(
@@ -259,9 +290,12 @@ final class TerminalSessionViewModel: ObservableObject {
                 )
                 try Task.checkCancellation()
                 await MainActor.run {
+                    let resumedConnection = self.sessionBadge == .restoring || self.shouldAutoReconnectOnResume
                     self.session = session
-                    self.statusText = nil
                     self.isConnected = true
+                    self.sessionBadge = resumedConnection ? .reconnected : .connected
+                    self.connectionReport.lastStatus = "Connected"
+                    self.statusText = resumedConnection ? "Session restored." : nil
                     // Display SSH banner message if the server sent one
                     if let banner = session.bannerMessage, !banner.isEmpty {
                         let bannerBytes = Array(banner.utf8)
@@ -271,6 +305,9 @@ final class TerminalSessionViewModel: ObservableObject {
                     self.backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TermexSSH") {
                         UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
                         self.backgroundTaskID = .invalid
+                    }
+                    if resumedConnection {
+                        self.clearTransientStatus(after: 2.5)
                     }
                 }
 
@@ -297,6 +334,8 @@ final class TerminalSessionViewModel: ObservableObject {
                             if self.appInBackground {
                                 self.shouldAutoReconnectOnResume = true
                                 self.statusText = "Session paused in background. Reconnecting when the app becomes active..."
+                                self.sessionBadge = .paused
+                                self.connectionReport.lastStatus = "Paused in background"
                             }
                             let msg: String
                             if self.appInBackground {
@@ -316,12 +355,18 @@ final class TerminalSessionViewModel: ObservableObject {
                     self.connectionError = sshError
                     self.errorMessage = nil
                     self.statusText = nil
+                    self.sessionBadge = .error
+                    self.connectionReport.lastStatus = "Failed"
+                    self.connectionReport.lastError = SSHDiagnostic.from(sshError).summary
                 }
             } catch {
                 await MainActor.run {
                     self.connectionError = error
                     self.errorMessage = nil
                     self.statusText = nil
+                    self.sessionBadge = .error
+                    self.connectionReport.lastStatus = "Failed"
+                    self.connectionReport.lastError = SSHDiagnostic.from(error).summary
                 }
             }
         }
@@ -334,6 +379,8 @@ final class TerminalSessionViewModel: ObservableObject {
         isConnected = false
         statusText = nil
         showReconnectPrompt = false
+        sessionBadge = nil
+        connectionReport.lastStatus = "Disconnected"
         connectionError = nil
         errorMessage = nil
         if backgroundTaskID != .invalid {
@@ -389,6 +436,7 @@ final class TerminalSessionViewModel: ObservableObject {
         appInBackground = true
         guard !isDemoModeEnabled, isConnected || outputTask != nil else { return }
         shouldAutoReconnectOnResume = true
+        sessionBadge = .paused
     }
 
     func applicationDidBecomeActive(using modelContext: ModelContext) {
@@ -399,6 +447,7 @@ final class TerminalSessionViewModel: ObservableObject {
             statusText = nil
             shouldAutoReconnectOnResume = false
             backgroundDisconnectMessagePending = false
+            sessionBadge = .connected
             return
         }
 
@@ -411,6 +460,7 @@ final class TerminalSessionViewModel: ObservableObject {
             backgroundDisconnectMessagePending = false
         }
         statusText = "Resuming session..."
+        sessionBadge = .restoring
         connect(using: modelContext)
     }
 
@@ -655,11 +705,59 @@ final class TerminalSessionViewModel: ObservableObject {
         let bytes = Array(text.utf8)
         terminalController.feed(bytes: bytes[bytes.startIndex...])
     }
+
+    private func clearTransientStatus(after delay: TimeInterval) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, self.sessionBadge == .reconnected else { return }
+            self.statusText = nil
+        }
+    }
 }
 
 struct PassphrasePrompt: Sendable {
     let keychainID: String
     let message: String
+}
+
+enum SessionBadge: Equatable {
+    case connected
+    case paused
+    case restoring
+    case reconnected
+    case error
+
+    var label: String {
+        switch self {
+        case .connected: return "Live"
+        case .paused: return "Paused"
+        case .restoring: return "Restoring"
+        case .reconnected: return "Reconnected"
+        case .error: return "Issue"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .connected: return .green
+        case .paused: return .orange
+        case .restoring: return .yellow
+        case .reconnected: return .cyan
+        case .error: return .red
+        }
+    }
+}
+
+struct ConnectionReport {
+    var serverName: String
+    var effectiveHost: String = "Not connected yet"
+    var authSummary: String = "Unknown"
+    var proxySummary: String = "Direct"
+    var configSummary: String = "No SSH config override"
+    var identitySummary: String = "No explicit identity files"
+    var keepAliveSummary: String = "Disabled"
+    var lastStatus: String = "Idle"
+    var lastError: String?
 }
 
 struct ForwardSession: Identifiable {
@@ -679,6 +777,94 @@ struct ForwardSession: Identifiable {
 enum ForwardSource: String {
     case config
     case manual
+}
+
+private func buildConnectionReport(
+    server: ServerSnapshot,
+    config: ResolvedHostConfig?,
+    keepAliveInterval: TimeInterval?
+) -> ConnectionReport {
+    let effectiveHost = "\(config?.user ?? server.username)@\(config?.hostName ?? server.hostname):\(config?.port ?? server.port)"
+    let proxySummary = config?.proxyJump.isEmpty == false ? config?.proxyJump.joined(separator: " -> ") ?? "Direct" : "Direct"
+    let configSummary = config.map {
+        "alias=\($0.hostAlias), identitiesOnly=\($0.identitiesOnly.map { $0 ? "yes" : "no" } ?? "default"), forwardAgent=\($0.forwardAgent.map { $0 ? "yes" : "no" } ?? "default")"
+    } ?? "No SSH config override"
+    let identitySummary = config?.identityFiles.isEmpty == false ? config?.identityFiles.joined(separator: ", ") ?? "No explicit identity files" : "No explicit identity files"
+    let keepAliveSummary = keepAliveInterval.map { "Every \(Int($0))s" } ?? "Disabled"
+
+    return ConnectionReport(
+        serverName: server.displayName,
+        effectiveHost: effectiveHost,
+        authSummary: "Resolving…",
+        proxySummary: proxySummary,
+        configSummary: configSummary,
+        identitySummary: identitySummary,
+        keepAliveSummary: keepAliveSummary,
+        lastStatus: "Preparing connection",
+        lastError: nil
+    )
+}
+
+private func authSummary(_ auth: SSHAuthentication) -> String {
+    switch auth {
+    case .none:
+        return "None"
+    case .password:
+        return "Password"
+    case .keys(let materials):
+        return "Keys (\(materials.count))"
+    case .keysThenPassword(let keys, _):
+        return "Keys then password (\(keys.count) keys)"
+    }
+}
+
+private struct ConnectionReportView: View {
+    let report: ConnectionReport
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Session") {
+                    row("Server", report.serverName)
+                    row("Status", report.lastStatus)
+                    row("Effective Host", report.effectiveHost)
+                    row("Authentication", report.authSummary)
+                    row("Proxy", report.proxySummary)
+                    row("Keep-Alive", report.keepAliveSummary)
+                }
+
+                Section("Config") {
+                    row("Resolved Config", report.configSummary)
+                    row("Identity Files", report.identitySummary)
+                }
+
+                if let lastError = report.lastError {
+                    Section("Last Error") {
+                        Text(lastError)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .navigationTitle("Connection Report")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 2)
+    }
 }
 
 private func makeAgentProvider(

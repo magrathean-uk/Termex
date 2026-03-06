@@ -25,12 +25,23 @@ struct TerminalSurfaceView: View {
 
                 if let status = viewModel.statusText {
                     VStack {
-                        Text(status)
-                            .font(.footnote)
-                            .padding(8)
-                            .background(Color.black.opacity(0.6))
-                            .foregroundStyle(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        HStack(spacing: 8) {
+                            if let badge = viewModel.sessionBadge {
+                                Text(badge.label)
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(badge.color.opacity(0.2))
+                                    .foregroundStyle(badge.color)
+                                    .clipShape(Capsule())
+                            }
+                            Text(status)
+                                .font(.footnote)
+                                .padding(8)
+                                .background(Color.black.opacity(0.6))
+                                .foregroundStyle(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
                         Spacer()
                     }
                     .padding()
