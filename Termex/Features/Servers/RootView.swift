@@ -8,6 +8,7 @@ struct RootView: View {
     }
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(SubscriptionManager.self) private var subscriptionManager
 
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
@@ -250,6 +251,18 @@ struct RootView: View {
             didAutoOpenOnboardingServer = true
             path.append(Route.server(serverID))
             onAutoOpenConsumed?()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                sessionStore.applicationDidEnterBackground()
+            case .active:
+                sessionStore.applicationDidBecomeActive(using: modelContext)
+            case .inactive:
+                break
+            @unknown default:
+                break
+            }
         }
         .background(KnownHostsPromptPresenter(coordinator: .shared))
     }

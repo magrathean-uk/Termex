@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SwiftData
 import SwiftUI
 
 /// Manages long-lived terminal sessions so they survive navigation stack pushes/pops.
@@ -45,5 +46,17 @@ final class SessionStore: ObservableObject {
 
     func isConnected(serverID: UUID) -> Bool {
         connectedServerIDs.contains(serverID)
+    }
+
+    func applicationDidEnterBackground() {
+        for viewModel in viewModels.values {
+            viewModel.applicationDidEnterBackground()
+        }
+    }
+
+    func applicationDidBecomeActive(using modelContext: ModelContext) {
+        for viewModel in viewModels.values {
+            viewModel.applicationDidBecomeActive(using: modelContext)
+        }
     }
 }

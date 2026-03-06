@@ -97,6 +97,9 @@ final class TerminalSessionViewModel: ObservableObject {
     @Published var showReconnectPrompt: Bool = false
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var userInitiatedDisconnect = false
+    private var appInBackground = false
+    private var shouldAutoReconnectOnResume = false
+    private var backgroundDisconnectMessagePending = false
 
     private var session: SSHShellSession?
     private var outputTask: Task<Void, Never>?
@@ -151,6 +154,8 @@ final class TerminalSessionViewModel: ObservableObject {
         }
 
         userInitiatedDisconnect = false
+        shouldAutoReconnectOnResume = false
+        backgroundDisconnectMessagePending = false
         showReconnectPrompt = false
         connectionError = nil
         errorMessage = nil
@@ -287,8 +292,18 @@ final class TerminalSessionViewModel: ObservableObject {
                     await MainActor.run {
                         if !self.userInitiatedDisconnect {
                             self.isConnected = false
-                            self.showReconnectPrompt = true
-                            let msg = "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+                            self.showReconnectPrompt = !self.appInBackground
+                            self.backgroundDisconnectMessagePending = self.appInBackground
+                            if self.appInBackground {
+                                self.shouldAutoReconnectOnResume = true
+                                self.statusText = "Session paused in background. Reconnecting when the app becomes active..."
+                            }
+                            let msg: String
+                            if self.appInBackground {
+                                msg = "\r\n\u{1b}[33m[Connection paused while app was in background]\u{1b}[0m\r\n"
+                            } else {
+                                msg = "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+                            }
                             let bytes = Array(msg.utf8)
                             self.terminalController.feed(bytes: bytes[bytes.startIndex...])
                         }
@@ -314,6 +329,8 @@ final class TerminalSessionViewModel: ObservableObject {
 
     func disconnect() {
         userInitiatedDisconnect = true
+        shouldAutoReconnectOnResume = false
+        backgroundDisconnectMessagePending = false
         isConnected = false
         statusText = nil
         showReconnectPrompt = false
@@ -366,6 +383,35 @@ final class TerminalSessionViewModel: ObservableObject {
         Task {
             try? await session.send(payload)
         }
+    }
+
+    func applicationDidEnterBackground() {
+        appInBackground = true
+        guard !isDemoModeEnabled, isConnected || outputTask != nil else { return }
+        shouldAutoReconnectOnResume = true
+    }
+
+    func applicationDidBecomeActive(using modelContext: ModelContext) {
+        appInBackground = false
+        guard !isDemoModeEnabled, !userInitiatedDisconnect else { return }
+
+        if isConnected {
+            statusText = nil
+            shouldAutoReconnectOnResume = false
+            backgroundDisconnectMessagePending = false
+            return
+        }
+
+        guard shouldAutoReconnectOnResume, outputTask == nil else { return }
+
+        if backgroundDisconnectMessagePending {
+            let resumeMsg = "\u{1b}[36m[Attempting to resume SSH session]\u{1b}[0m\r\n"
+            let bytes = Array(resumeMsg.utf8)
+            terminalController.feed(bytes: bytes[bytes.startIndex...])
+            backgroundDisconnectMessagePending = false
+        }
+        statusText = "Resuming session..."
+        connect(using: modelContext)
     }
 
     func resize(_ columns: Int, _ rows: Int) {
