@@ -9,6 +9,8 @@ public final class SSHShellSession: @unchecked Sendable {
     private var isClosed = false
 
     public let output: AsyncStream<[UInt8]>
+    /// SSH server banner message received during authentication (if any)
+    public var bannerMessage: String?
 
     init(channel: Channel, output: AsyncStream<[UInt8]>, continuation: AsyncStream<[UInt8]>.Continuation) {
         self.channel = channel

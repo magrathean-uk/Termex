@@ -40,8 +40,8 @@ final class AppSettings: ObservableObject {
         self.terminalFontSize =
             UserDefaults.standard.object(forKey: "terminalFontSize") as? Double ?? 14.0
         self.terminalFontName = UserDefaults.standard.string(forKey: "terminalFontName") ?? "Menlo"
-        let schemeRaw = UserDefaults.standard.string(forKey: "terminalColorScheme") ?? TerminalColorScheme.greenOnBlack.rawValue
-        self.terminalColorScheme = TerminalColorScheme(rawValue: schemeRaw) ?? .greenOnBlack
+        let schemeRaw = UserDefaults.standard.string(forKey: "terminalColorScheme") ?? TerminalColorScheme.whiteOnBlack.rawValue
+        self.terminalColorScheme = TerminalColorScheme(rawValue: schemeRaw) ?? .whiteOnBlack
         self.keepAliveEnabled = UserDefaults.standard.object(forKey: "keepAliveEnabled") as? Bool ?? true
         self.keepAliveInterval = UserDefaults.standard.object(forKey: "keepAliveInterval") as? Int ?? 30
         self.extraKeyIDs = UserDefaults.standard.stringArray(forKey: "extraKeyIDs") ?? ExtraKey.defaultKeys.map(\.rawValue)
@@ -50,7 +50,7 @@ final class AppSettings: ObservableObject {
     func resetToDefaults() {
         terminalFontSize = 14.0
         terminalFontName = "Menlo"
-        terminalColorScheme = .greenOnBlack
+        terminalColorScheme = .whiteOnBlack
         keepAliveEnabled = true
         keepAliveInterval = 30
         extraKeyIDs = ExtraKey.defaultKeys.map(\.rawValue)

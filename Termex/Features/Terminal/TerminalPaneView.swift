@@ -44,7 +44,9 @@ struct TerminalPaneView: View {
             .frame(height: 26)
             .background(Color(white: 0.08))
 
-            TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
+            TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, onReconnect: {
+                viewModel.connect(using: modelContext)
+            })
         }
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(

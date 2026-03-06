@@ -1245,34 +1245,9 @@ struct OnboardingView: View {
             return onboardingError.errorDescription ?? "Connection setup is incomplete."
         }
 
-        let description = error.localizedDescription.lowercased()
-        if description.contains("timed out") || description.contains("timeout") {
-            return "Connection timed out. Verify hostname, port, and network reachability."
-        }
-        if description.contains("connection lost") {
-            return "Connection dropped during setup. Check server availability and try again."
-        }
-        if description.contains("host key validator unavailable") {
-            return "Host key validation is not ready yet. Wait a moment and try again."
-        }
-        if description.contains("live ssh is disabled") || description.contains("connections are disabled") {
-            return "Live SSH connections are disabled in Demo Mode."
-        }
-        if description.contains("permission denied") || description.contains("authentication") {
-            return "Authentication failed. Check username, password, selected keys, and certificates."
-        }
-        if description.contains("refused") {
-            return "Connection refused. Verify the SSH port and that sshd is running."
-        }
-        if description.contains("timed out") {
-            return "Connection timed out. Verify hostname, port, and network path."
-        }
-        if description.contains("name or service not known") || description.contains("dns") {
-            return "Host lookup failed. Check the server hostname."
-        }
-
         let serverName = draft.name.ifEmpty(draft.hostname)
-        return "Couldn't connect to \(serverName): \(error.localizedDescription)"
+        let diagnostic = SSHDiagnostic.from(error)
+        return "Couldn't connect to \(serverName). \(diagnostic.summary) \(diagnostic.suggestion)"
     }
 
     private func loadConfigHosts() {

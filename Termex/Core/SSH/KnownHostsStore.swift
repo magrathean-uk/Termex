@@ -64,6 +64,17 @@ actor KnownHostsStore {
         try? context.save()
     }
 
+    func removeEntry(hostname: String, port: Int, container: ModelContainer) throws {
+        let context = ModelContext(container)
+        let descriptor = FetchDescriptor<KnownHostRecord>(
+            predicate: #Predicate { $0.hostname == hostname && $0.port == port }
+        )
+        if let existing = (try? context.fetch(descriptor))?.first {
+            context.delete(existing)
+            try context.save()
+        }
+    }
+
     // MARK: - Private Helpers
 
     private func fingerprintDetails(for key: NIOSSHPublicKey) -> (String, String) {

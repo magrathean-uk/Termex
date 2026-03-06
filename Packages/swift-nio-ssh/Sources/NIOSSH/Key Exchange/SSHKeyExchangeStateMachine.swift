@@ -251,8 +251,16 @@ struct SSHKeyExchangeStateMachine {
         case .keyExchangeInitSent(exchange: var exchanger, negotiated: let negotiated):
             switch self.role {
             case .client:
-                guard message.hostKey.keyPrefix.elementsEqual(negotiated.negotiatedHostKeyAlgorithm.utf8) else {
-                    throw NIOSSHError.invalidHostKeyForKeyExchange(expected: negotiated.negotiatedHostKeyAlgorithm,
+                // Per RFC 8332, rsa-sha2-256 and rsa-sha2-512 are signature algorithms
+                // that reuse the same "ssh-rsa" key format. The host key blob always
+                // starts with "ssh-rsa" regardless of which RSA signature variant was
+                // negotiated, so we must treat them as equivalent during validation.
+                let negotiatedAlg = negotiated.negotiatedHostKeyAlgorithm
+                let keyPrefix = String(message.hostKey.keyPrefix)
+                let isRSAFamily = (keyPrefix == "ssh-rsa") &&
+                    (negotiatedAlg == "rsa-sha2-256" || negotiatedAlg == "rsa-sha2-512" || negotiatedAlg == "ssh-rsa")
+                guard isRSAFamily || message.hostKey.keyPrefix.elementsEqual(negotiatedAlg.utf8) else {
+                    throw NIOSSHError.invalidHostKeyForKeyExchange(expected: negotiatedAlg,
                                                                    got: message.hostKey.keyPrefix)
                 }
 

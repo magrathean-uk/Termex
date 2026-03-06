@@ -36,6 +36,7 @@ struct TermexApp: App {
             container = nil
             initError = "Failed to initialize database: \(error.localizedDescription)"
         }
+        LocalNetworkPermissionTrigger.requestIfNeeded()
     }
 
     var body: some Scene {

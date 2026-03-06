@@ -24,7 +24,9 @@ struct TerminalScreen: View {
     }
 
     var body: some View {
-        TerminalSurfaceView(viewModel: viewModel)
+        TerminalSurfaceView(viewModel: viewModel, onReconnect: {
+                viewModel.connect(using: modelContext)
+            })
             .navigationTitle(viewModel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -85,13 +87,16 @@ final class TerminalSessionViewModel: ObservableObject {
     let terminalController = TerminalController()
 
     @Published var errorMessage: String?
+    @Published var connectionError: Error?
     @Published private(set) var statusText: String?
     @Published private(set) var activeForwards: [ForwardSession] = []
     @Published var forwardError: String?
     @Published var passphrasePrompt: PassphrasePrompt?
     @Published var passphraseEntry: String = ""
     @Published private(set) var isConnected: Bool = false
+    @Published var showReconnectPrompt: Bool = false
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var userInitiatedDisconnect = false
 
     private var session: SSHShellSession?
     private var outputTask: Task<Void, Never>?
@@ -110,6 +115,8 @@ final class TerminalSessionViewModel: ObservableObject {
     private var demoIgnoreNextLineFeed = false
     private let demoPrompt = "$ "
     private let demoSupportedCommands: Set<String> = ["help", "status", "version"]
+    /// One-shot password override for retry-with-password auto-fix
+    private var overridePassword: String?
 
     init(server: ServerProfile) {
         self.server = server
@@ -128,6 +135,12 @@ final class TerminalSessionViewModel: ObservableObject {
         server.displayName
     }
 
+    /// Retry connection with a user-supplied password (auth failure auto-fix)
+    func connectWithPassword(_ password: String, using modelContext: ModelContext) {
+        overridePassword = password
+        connect(using: modelContext)
+    }
+
     func connect(using modelContext: ModelContext) {
         guard outputTask == nil else { return }
 
@@ -137,6 +150,13 @@ final class TerminalSessionViewModel: ObservableObject {
             return
         }
 
+        userInitiatedDisconnect = false
+        showReconnectPrompt = false
+        connectionError = nil
+        errorMessage = nil
+        forwardError = nil
+        let passwordOverride = overridePassword
+        overridePassword = nil
         statusText = "Connecting..."
         let serverSnapshot = ServerSnapshot(server: server)
         let container = modelContext.container
@@ -144,7 +164,7 @@ final class TerminalSessionViewModel: ObservableObject {
         let interval = settings.keepAliveEnabled ? TimeInterval(settings.keepAliveInterval) : nil
         let selfBox = WeakBox(self)
 
-        outputTask = Task.detached(priority: .userInitiated) { [serverSnapshot, container, interval, selfBox] in
+        outputTask = Task.detached(priority: .userInitiated) { [serverSnapshot, container, interval, selfBox, passwordOverride] in
             guard let self = selfBox.value else { return }
             defer {
                 Task { @MainActor in
@@ -175,7 +195,8 @@ final class TerminalSessionViewModel: ObservableObject {
                     server: serverSnapshot,
                     config: config,
                     context: context,
-                    keyResolver: keyResolver
+                    keyResolver: keyResolver,
+                    passwordOverride: passwordOverride
                 )
                 let proxyOutcome = try await resolveProxyHops(
                     from: config,
@@ -236,6 +257,11 @@ final class TerminalSessionViewModel: ObservableObject {
                     self.session = session
                     self.statusText = nil
                     self.isConnected = true
+                    // Display SSH banner message if the server sent one
+                    if let banner = session.bannerMessage, !banner.isEmpty {
+                        let bannerBytes = Array(banner.utf8)
+                        self.terminalController.feed(bytes: bannerBytes[bannerBytes.startIndex...])
+                    }
                     // Extend background execution so the SSH keepalive can fire
                     self.backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TermexSSH") {
                         UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
@@ -255,11 +281,31 @@ final class TerminalSessionViewModel: ObservableObject {
                         }
                     }
                 }
+
+                // Output stream ended — if this wasn't user-initiated, show reconnect option
+                if !Task.isCancelled {
+                    await MainActor.run {
+                        if !self.userInitiatedDisconnect {
+                            self.isConnected = false
+                            self.showReconnectPrompt = true
+                            let msg = "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+                            let bytes = Array(msg.utf8)
+                            self.terminalController.feed(bytes: bytes[bytes.startIndex...])
+                        }
+                    }
+                }
             } catch is CancellationError {
                 return
+            } catch let sshError as NIOSSHError {
+                await MainActor.run {
+                    self.connectionError = sshError
+                    self.errorMessage = nil
+                    self.statusText = nil
+                }
             } catch {
                 await MainActor.run {
-                    self.errorMessage = error.localizedDescription
+                    self.connectionError = error
+                    self.errorMessage = nil
                     self.statusText = nil
                 }
             }
@@ -267,7 +313,12 @@ final class TerminalSessionViewModel: ObservableObject {
     }
 
     func disconnect() {
+        userInitiatedDisconnect = true
         isConnected = false
+        statusText = nil
+        showReconnectPrompt = false
+        connectionError = nil
+        errorMessage = nil
         if backgroundTaskID != .invalid {
             UIApplication.shared.endBackgroundTask(backgroundTaskID)
             backgroundTaskID = .invalid
@@ -280,30 +331,27 @@ final class TerminalSessionViewModel: ObservableObject {
             return
         }
         
-        // Ensure session is closed before disconnecting
+        // Chain cleanup sequentially to avoid races between session close,
+        // forward teardown, and SSH channel release.
+        let currentSession = session
+        session = nil
+        let host = cachedHost ?? SSHHost(
+            hostname: server.hostname,
+            port: server.port,
+            username: server.username
+        )
+        let proxyHops = cachedProxyHops
+        let forwardAgent = forwardAgentEnabled
+        
         Task {
-            if let currentSession = session {
+            if let currentSession {
                 await currentSession.close()
-                session = nil
             }
-        }
-        
-        // Stop all port forwards
-        Task {
-            await stopAllForwards()
-        }
-        
-        // Disconnect from SSH client
-        Task {
-            let host = cachedHost ?? SSHHost(
-                hostname: server.hostname,
-                port: server.port,
-                username: server.username
-            )
+            await self.stopAllForwards()
             await SSHClient.shared.disconnect(
                 host: host,
-                proxyHops: cachedProxyHops,
-                forwardAgent: forwardAgentEnabled
+                proxyHops: proxyHops,
+                forwardAgent: forwardAgent
             )
         }
     }
@@ -413,7 +461,8 @@ final class TerminalSessionViewModel: ObservableObject {
             )
             activeForwards.append(ForwardSession(handle: handle, forward: forward, source: source))
         } catch {
-            forwardError = error.localizedDescription
+            let diagnostic = SSHDiagnostic.from(error)
+            forwardError = "\(diagnostic.summary) \(diagnostic.suggestion)"
         }
     }
 
@@ -793,9 +842,10 @@ private func resolveAuthentication(
     server: ServerSnapshot,
     config: ResolvedHostConfig?,
     context: ModelContext,
-    keyResolver: KeyMaterialResolver
+    keyResolver: KeyMaterialResolver,
+    passwordOverride: String? = nil
 ) async throws -> AuthResolutionOutcome {
-    let password = loadPassword(from: server)
+    let password = passwordOverride ?? loadPassword(from: server)
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
     let certificates =

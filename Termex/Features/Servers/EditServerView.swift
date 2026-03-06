@@ -25,6 +25,7 @@ struct EditServerView: View {
     @State private var identitiesOnly: Bool
     @State private var portForwards: [PortForwardConfig]
     @State private var selectedJumpHostID: UUID?
+    @State private var showingKeyImport = false
 
     init(server: ServerProfile?) {
         self.server = server
@@ -113,8 +114,11 @@ struct EditServerView: View {
                     if authMode != .password {
                         Toggle("IdentitiesOnly", isOn: $identitiesOnly)
                         if keys.isEmpty {
-                            Text("No keys imported yet.")
-                                .foregroundStyle(.secondary)
+                            Button {
+                                showingKeyImport = true
+                            } label: {
+                                Label("Import a Key", systemImage: "square.and.arrow.down")
+                            }
                         } else {
                             ForEach(keys) { key in
                                 Button {
@@ -135,6 +139,12 @@ struct EditServerView: View {
                                         }
                                     }
                                 }
+                            }
+                            Button {
+                                showingKeyImport = true
+                            } label: {
+                                Label("Import Another Key", systemImage: "square.and.arrow.down")
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -236,6 +246,11 @@ struct EditServerView: View {
             }
             .onAppear {
                 loadConfigHosts()
+            }
+            .sheet(isPresented: $showingKeyImport) {
+                NavigationStack {
+                    KeyImportView()
+                }
             }
         }
     }

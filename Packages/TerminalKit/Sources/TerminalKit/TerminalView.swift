@@ -5,10 +5,13 @@ import UIKit
 
 public final class TerminalController: ObservableObject {
     fileprivate weak var terminalView: TerminalView?
+    private var transcript = Data()
+    private let maxTranscriptBytes = 512 * 1024
 
     public init() {}
 
     public func feed(bytes: ArraySlice<UInt8>) {
+        appendToTranscript(bytes)
         terminalView?.feed(byteArray: bytes)
     }
 
@@ -20,6 +23,24 @@ public final class TerminalController: ObservableObject {
     public func updateFont(name: String, size: CGFloat) {
         if let font = UIFont(name: name, size: size) {
             terminalView?.font = font
+        }
+    }
+
+    fileprivate func attach(to view: TerminalView) {
+        terminalView = view
+        guard !transcript.isEmpty else { return }
+        let bytes = Array(transcript)
+        view.feed(byteArray: bytes[bytes.startIndex...])
+    }
+
+    public func reset() {
+        transcript.removeAll(keepingCapacity: true)
+    }
+
+    private func appendToTranscript(_ bytes: ArraySlice<UInt8>) {
+        transcript.append(contentsOf: bytes)
+        if transcript.count > maxTranscriptBytes {
+            transcript.removeFirst(transcript.count - maxTranscriptBytes)
         }
     }
 }
@@ -62,7 +83,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         if let font = UIFont(name: fontName, size: fontSize) {
             view.font = font
         }
-        controller.terminalView = view
+        controller.attach(to: view)
         return view
     }
 
@@ -72,7 +93,9 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         }
         uiView.backgroundColor = backgroundColor
         uiView.nativeForegroundColor = foregroundColor
-        controller.terminalView = uiView
+        if controller.terminalView !== uiView {
+            controller.attach(to: uiView)
+        }
     }
 
     public func makeCoordinator() -> Coordinator {

@@ -66,6 +66,17 @@ final class SubscriptionManager {
 
     private init() {
         isDemoMode = Self.isDemoModeEnabled()
+
+        // Read cached subscription status synchronously so ContentGate
+        // never briefly shows the paywall on launch.
+        if let cachedActive = Self.readCachedStatus(
+            primaryKey: "com.magrathean.TermexApp.subscriptionStatus",
+            legacyKey: "com.magrathean.Termex.subscriptionStatus"
+        ) {
+            isSubscribed = cachedActive
+            status = cachedActive ? .active(renewalDate: nil) : .inactive
+        }
+
         syncSSHConnectionPolicy()
 
         // Start listening for transactions immediately
@@ -73,14 +84,6 @@ final class SubscriptionManager {
 
         Task { [weak self] in
             guard let self else { return }
-            if let cachedActive = Self.readCachedStatus(
-                primaryKey: cachedStatusKey,
-                legacyKey: legacyCachedStatusKey
-            ) {
-                self.isSubscribed = cachedActive
-                self.status = cachedActive ? .active(renewalDate: nil) : .inactive
-            }
-
             await self.updateSubscriptionStatus()
             await self.loadProducts()
         }

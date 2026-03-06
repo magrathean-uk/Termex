@@ -152,15 +152,21 @@ private struct RSAPublicKey<Algorithm: RSAAlgorithm>: NIOSSHPublicKeyProtocol, S
     }
 
     func isValidSignature<D: DataProtocol>(_ signature: NIOSSHSignatureProtocol, for data: D) -> Bool {
-        guard let signature = signature as? RSASignature<Algorithm> else {
-            return false
+        // Per RFC 8332, an ssh-rsa key can verify rsa-sha2-256 and rsa-sha2-512
+        // signatures. Try all RSA algorithm variants, not just our own.
+        if let sig = signature as? RSASignature<Algorithm> {
+            return rsaVerify(data: Data(data), signature: sig.rawRepresentation, material: material, algorithm: Algorithm.self)
         }
-        return rsaVerify(
-            data: Data(data),
-            signature: signature.rawRepresentation,
-            material: material,
-            algorithm: Algorithm.self
-        )
+        if let sig = signature as? RSASignature<RSASHA256Algorithm> {
+            return rsaVerify(data: Data(data), signature: sig.rawRepresentation, material: material, algorithm: RSASHA256Algorithm.self)
+        }
+        if let sig = signature as? RSASignature<RSASHA512Algorithm> {
+            return rsaVerify(data: Data(data), signature: sig.rawRepresentation, material: material, algorithm: RSASHA512Algorithm.self)
+        }
+        if let sig = signature as? RSASignature<RSASHA1Algorithm> {
+            return rsaVerify(data: Data(data), signature: sig.rawRepresentation, material: material, algorithm: RSASHA1Algorithm.self)
+        }
+        return false
     }
 
     func write(to buffer: inout ByteBuffer) -> Int {

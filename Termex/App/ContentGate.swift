@@ -41,28 +41,31 @@ struct ContentGate: View {
                     .environment(subscriptionManager)
                     .interactiveDismissDisabled(true)
                 }
-            } else if subscriptionManager.hasAccess {
-                // Active subscription
+            } else {
                 RootView(
                     autoOpenServerID: onboardingTerminalServerID,
                     onAutoOpenConsumed: {
                         onboardingTerminalServerID = nil
                     }
                 )
-            } else {
-                // Lapsed subscription: show paywall
-                PaywallView(
-                    onSubscribed: {
-                        // Already onboarded, just need subscription.
-                    },
-                    onDemoMode: {
-                        enterDemoMode()
-                    }
-                )
-                .environment(subscriptionManager)
+                .fullScreenCover(isPresented: $showPaywall) {
+                    PaywallView(
+                        onSubscribed: { showPaywall = false },
+                        onDemoMode: { enterDemoMode() }
+                    )
+                    .environment(subscriptionManager)
+                    .interactiveDismissDisabled(true)
+                }
             }
         }
         .animation(.easeInOut, value: subscriptionManager.hasAccess)
+        .onChange(of: subscriptionManager.hasAccess) { _, hasAccess in
+            if !hasAccess {
+                showPaywall = true
+            } else {
+                showPaywall = false
+            }
+        }
         .onAppear {
             if subscriptionManager.isDemoMode {
                 seedDemoData()

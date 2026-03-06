@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import TerminalKit
 
 struct TerminalSurfaceView: View {
@@ -6,6 +7,7 @@ struct TerminalSurfaceView: View {
     @ObservedObject private var settings = AppSettings.shared
     @State private var ctrlActive = false
     var showExtraKeys: Bool = true
+    var onReconnect: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,6 +34,24 @@ struct TerminalSurfaceView: View {
                         Spacer()
                     }
                     .padding()
+                }
+
+                if viewModel.showReconnectPrompt {
+                    VStack {
+                        Spacer()
+                        Button {
+                            viewModel.showReconnectPrompt = false
+                            onReconnect?()
+                        } label: {
+                            Label("Reconnect", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(.ultraThinMaterial)
+                                .clipShape(Capsule())
+                        }
+                        .padding(.bottom, 8)
+                    }
                 }
             }
 
@@ -66,23 +86,37 @@ struct TerminalSurfaceView: View {
 
 struct TerminalAlertsModifier: ViewModifier {
     @ObservedObject var viewModel: TerminalSessionViewModel
+    @Environment(\.modelContext) private var modelContext
     var onReconnect: (() -> Void)?
 
     func body(content: Content) -> some View {
         content
+            // Rich SSH error sheet
+            .sheet(
+                isPresented: Binding(
+                    get: { viewModel.connectionError != nil },
+                    set: { if !$0 { viewModel.connectionError = nil } }
+                )
+            ) {
+                if let error = viewModel.connectionError {
+                    SSHErrorView(
+                        diagnostic: SSHDiagnostic.from(error),
+                        onReconnect: onReconnect,
+                        onAutoFix: { fix in
+                            handleAutoFix(fix)
+                        },
+                        onDismiss: { viewModel.connectionError = nil }
+                    )
+                }
+            }
+            // Legacy plain-text error (forwarding errors, etc.)
             .alert(
-                "Connection Error",
+                "Error",
                 isPresented: Binding(
                     get: { viewModel.errorMessage != nil },
                     set: { if !$0 { viewModel.errorMessage = nil } }
                 )
             ) {
-                if let reconnect = onReconnect {
-                    Button("Reconnect") {
-                        viewModel.errorMessage = nil
-                        reconnect()
-                    }
-                }
                 Button("Dismiss", role: .cancel) {
                     viewModel.errorMessage = nil
                 }
@@ -108,6 +142,26 @@ struct TerminalAlertsModifier: ViewModifier {
                 Text(viewModel.passphrasePrompt?.message ?? "Enter passphrase to unlock key.")
             }
     }
+
+    private func handleAutoFix(_ fix: SSHDiagnostic.AutoFix) {
+        switch fix {
+        case .updateHostKey(let hostname, let port):
+            Task {
+                try? await KnownHostsStore.shared.removeEntry(
+                    hostname: hostname,
+                    port: port,
+                    container: modelContext.container
+                )
+                await MainActor.run {
+                    viewModel.connectionError = nil
+                    onReconnect?()
+                }
+            }
+        case .retryWithPassword(let password):
+            viewModel.connectionError = nil
+            viewModel.connectWithPassword(password, using: modelContext)
+        }
+    }
 }
 
 extension View {
@@ -115,3 +169,4 @@ extension View {
         modifier(TerminalAlertsModifier(viewModel: viewModel, onReconnect: onReconnect))
     }
 }
+

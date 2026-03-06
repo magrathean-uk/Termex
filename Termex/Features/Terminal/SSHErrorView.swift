@@ -1,0 +1,600 @@
+import NIOCore
+import SwiftUI
+import SSHCore
+@preconcurrency import NIOSSH
+
+// MARK: - Structured SSH Error
+
+struct SSHDiagnostic {
+    let title: String
+    let summary: String        // one-liner shown in bold
+    let detail: String         // paragraph explaining what this error means
+    let suggestion: String     // what the user should try
+    let rawMessage: String     // technical string for "Copy details"
+    var isAuthFailure: Bool = false
+    /// Actionable auto-fix the user can trigger from the error sheet
+    var autoFix: AutoFix? = nil
+
+    enum AutoFix: Equatable {
+        /// Remove stale known-host entry and reconnect
+        case updateHostKey(hostname: String, port: Int)
+        /// Prompt the user for a password and retry authentication
+        case retryWithPassword(password: String)
+    }
+
+    // MARK: Factory
+
+    static func from(_ error: Error) -> SSHDiagnostic {
+        if let e = error as? NIOSSHError {
+            return fromNIOSSH(e)
+        }
+        if let e = error as? ChannelError {
+            return fromChannel(e)
+        }
+        if let e = error as? KnownHostsError {
+            return fromKnownHosts(e)
+        }
+        if let e = error as? SSHCoreError {
+            return fromSSHCore(e)
+        }
+        // POSIX errors (connection refused, timeout, etc.)
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain {
+            return fromPOSIX(nsError)
+        }
+        return SSHDiagnostic(
+            title: "Connection Error",
+            summary: "An unexpected error occurred.",
+            detail: "The SSH connection failed with an unrecognised error.",
+            suggestion: "Check your server address and credentials, then try again.",
+            rawMessage: error.localizedDescription
+        )
+    }
+
+    // MARK: NIOSSHError
+
+    private static func fromNIOSSH(_ e: NIOSSHError) -> SSHDiagnostic {
+        let raw = e.description
+        switch e.type {
+        case .keyExchangeNegotiationFailure:
+            return .init(
+                title: "Algorithm Mismatch",
+                summary: "No common cipher or key exchange algorithm.",
+                detail: """
+                The client and server could not agree on a common key exchange, cipher, or MAC algorithm.
+
+                Termex supports:
+                • Ciphers: aes128-gcm@openssh.com, aes256-gcm@openssh.com
+                • Key exchange: curve25519-sha256, ecdh-sha2-nistp256/384/521
+
+                Your server may require chacha20-poly1305, aes128-ctr, or other algorithms not yet supported.
+                """,
+                suggestion: "If you control the server, add 'Ciphers aes128-gcm@openssh.com,aes256-gcm@openssh.com' to sshd_config and restart sshd.",
+                rawMessage: raw
+            )
+        case .invalidExchangeHashSignature:
+            return .init(
+                title: "Handshake Failed",
+                summary: "Invalid exchange hash signature.",
+                detail: "The server sent a signature during key exchange that could not be verified. This can indicate a misconfigured server, a man-in-the-middle attack, or a bug in the server's SSH implementation.",
+                suggestion: "Verify the server's host key is trusted. If the key changed recently, remove the old entry in Known Hosts and reconnect.",
+                rawMessage: raw
+            )
+        case .invalidUserAuthSignature:
+            return .init(
+                title: "Auth Signature Invalid",
+                summary: "Your key's signature was rejected.",
+                detail: "The server rejected the cryptographic signature produced by your private key during public-key authentication.",
+                suggestion: "Ensure the correct private key is selected and that the matching public key is in ~/.ssh/authorized_keys on the server.",
+                rawMessage: raw,
+                isAuthFailure: true
+            )
+        case .channelSetupRejected:
+            return .init(
+                title: "Session Rejected",
+                summary: "The server rejected the session channel.",
+                detail: "After authentication succeeded, the server refused to open a shell channel. This can happen if the account has shell access disabled, or if the server hit its MaxSessions limit.",
+                suggestion: "Verify the user account has shell access on the server (check /etc/passwd and sshd_config AllowUsers/DenyUsers).",
+                rawMessage: raw
+            )
+        case .tcpShutdown:
+            return .init(
+                title: "Connection Closed",
+                summary: "The server closed the connection.",
+                detail: "The TCP connection was shut down by the remote server without a clean SSH disconnect. This is often caused by the server restarting its SSH daemon, an idle timeout, or a firewall dropping the connection.",
+                suggestion: "Check if the server is still online and if any idle-timeout settings are configured. Re-connect to continue.",
+                rawMessage: raw
+            )
+        case .protocolViolation:
+            return .init(
+                title: "Protocol Violation",
+                summary: "The server sent an unexpected message.",
+                detail: "The remote server sent a message that violates the SSH protocol specification. This can happen with non-standard SSH servers or when connecting to a service that is not SSH on the given port.",
+                suggestion: "Confirm you are connecting to an SSH service (not HTTP or another protocol) on the correct port.",
+                rawMessage: raw
+            )
+        case .invalidSSHMessage:
+            return .init(
+                title: "Invalid Message",
+                summary: "Received a malformed SSH message.",
+                detail: "A packet received from the server could not be parsed as a valid SSH message.",
+                suggestion: "The server may be sending garbage data. Try a different port or check if the host is actually running SSH.",
+                rawMessage: raw
+            )
+        case .unsupportedVersion:
+            return .init(
+                title: "Unsupported SSH Version",
+                summary: "The server uses an unsupported SSH version.",
+                detail: "The server advertised an SSH protocol version that is not supported. Only SSH-2 is supported.",
+                suggestion: "Upgrade the server's OpenSSH to a version that supports SSH-2.",
+                rawMessage: raw
+            )
+        case .invalidHostKeyForKeyExchange:
+            return .init(
+                title: "Host Key Type Mismatch",
+                summary: "Host key type doesn't match key exchange.",
+                detail: "The server provided a host key whose type does not match the algorithm negotiated during key exchange.",
+                suggestion: "This may indicate a server misconfiguration. Try removing the known host entry and reconnecting.",
+                rawMessage: raw
+            )
+        case .unknownPublicKey:
+            return .init(
+                title: "Unknown Key Type",
+                summary: "The server uses an unrecognised public key type.",
+                detail: "The server's host key is of an algorithm that this client does not recognise.",
+                suggestion: "The server may be using a very old or non-standard key algorithm. Check the server's HostKey settings in sshd_config.",
+                rawMessage: raw
+            )
+        case .invalidCertificate:
+            return .init(
+                title: "Invalid Certificate",
+                summary: "The server's certificate is invalid.",
+                detail: "Certificate validation failed for the server's presented certificate.",
+                suggestion: "Check that the certificate authority and certificate on the server are correctly configured.",
+                rawMessage: raw
+            )
+        case .weakSharedSecret:
+            return .init(
+                title: "Weak Key Exchange",
+                summary: "Key exchange produced a weak shared secret.",
+                detail: "The Diffie-Hellman key exchange resulted in a secret that is too weak to be secure. The connection was aborted to protect your security.",
+                suggestion: "This is usually a server-side issue. Ask your server administrator to disable weak DH groups (add 'KexAlgorithms curve25519-sha256' to sshd_config).",
+                rawMessage: raw
+            )
+        case .flowControlViolation:
+            return .init(
+                title: "Flow Control Error",
+                summary: "SSH flow control was violated.",
+                detail: "The remote peer sent more data than the negotiated window size allowed.",
+                suggestion: "This is a server-side bug. Try reconnecting or report the issue to the server administrator.",
+                rawMessage: raw
+            )
+        case .globalRequestRefused:
+            return .init(
+                title: "Request Refused",
+                summary: "A global SSH request was refused.",
+                detail: "The server refused a global SSH request (such as a keepalive or port-forward request).",
+                suggestion: "If this occurred during port forwarding, check that GatewayPorts and AllowTcpForwarding are enabled on the server.",
+                rawMessage: raw
+            )
+        default:
+            return .init(
+                title: "SSH Error",
+                summary: "An SSH protocol error occurred.",
+                detail: "Error type: \(e.type)",
+                suggestion: "Check the server is reachable and try again.",
+                rawMessage: raw
+            )
+        }
+    }
+
+    // MARK: NIOCore ChannelError
+
+    private static func fromChannel(_ e: ChannelError) -> SSHDiagnostic {
+        switch e {
+        case .connectTimeout:
+            return .init(
+                title: "Connection Timed Out",
+                summary: "Could not reach the server in time.",
+                detail: "The TCP connection attempt did not complete within the timeout period. The server may be offline, the address may be wrong, or a firewall is silently dropping packets.",
+                suggestion: "Verify the hostname and port, check that the server is online, and ensure no firewall is blocking port 22 (or your custom SSH port).",
+                rawMessage: "ChannelError.connectTimeout"
+            )
+        case .eof:
+            return .init(
+                title: "Connection Closed",
+                summary: "The server closed the connection.",
+                detail: "The remote peer closed its end of the connection (EOF). This can happen if the server terminates the session, an idle timeout fires, or the server process crashes.",
+                suggestion: "Try reconnecting. If it keeps happening, check /var/log/auth.log on the server for clues.",
+                rawMessage: "ChannelError.eof"
+            )
+        case .ioOnClosedChannel:
+            return .init(
+                title: "Channel Closed",
+                summary: "I/O attempted on a closed channel.",
+                detail: "An SSH operation was attempted on a channel that was already closed. This usually means the connection dropped while an operation was in progress.",
+                suggestion: "Reconnect to the server.",
+                rawMessage: "ChannelError.ioOnClosedChannel"
+            )
+        case .outputClosed:
+            return .init(
+                title: "Output Closed",
+                summary: "The connection output was closed.",
+                detail: "The output side of the connection was closed, preventing further data from being sent.",
+                suggestion: "Reconnect to the server.",
+                rawMessage: "ChannelError.outputClosed"
+            )
+        case .inputClosed:
+            return .init(
+                title: "Input Closed",
+                summary: "The connection input was closed.",
+                detail: "The input side of the connection was closed by the remote peer.",
+                suggestion: "Reconnect to the server.",
+                rawMessage: "ChannelError.inputClosed"
+            )
+        case .connectPending:
+            return .init(
+                title: "Already Connecting",
+                summary: "A connection attempt is already in progress.",
+                detail: "A connection to this server is already being established.",
+                suggestion: "Wait for the current connection attempt to complete or timeout.",
+                rawMessage: "ChannelError.connectPending"
+            )
+        default:
+            return .init(
+                title: "Network Error",
+                summary: "A network channel error occurred.",
+                detail: String(describing: e),
+                suggestion: "Check your network connection and try again.",
+                rawMessage: String(describing: e)
+            )
+        }
+    }
+
+    // MARK: KnownHostsError
+
+    private static func fromKnownHosts(_ e: KnownHostsError) -> SSHDiagnostic {
+        switch e {
+        case .keyMismatch(let hostname, let port, let expected, let received):
+            return .init(
+                title: "⚠️ Host Key Changed",
+                summary: "The server's identity has changed.",
+                detail: """
+                The host key for \(hostname):\(port) no longer matches what was previously trusted.
+
+                Expected: \(expected)
+                Received: \(received)
+
+                This could indicate a legitimate server rebuild — or a man-in-the-middle attack. Do not proceed unless you are certain the server changed its key intentionally.
+                """,
+                suggestion: "If you rebuilt or reinstalled the server, tap \"Update & Reconnect\" to accept the new key.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                autoFix: .updateHostKey(hostname: hostname, port: port)
+            )
+        case .trustDenied(let hostname, let port):
+            return .init(
+                title: "Host Not Trusted",
+                summary: "Connection refused — host key not accepted.",
+                detail: "You chose not to trust the host key presented by \(hostname):\(port). The connection was aborted.",
+                suggestion: "Tap the server again and approve the host key when prompted to establish a trusted connection.",
+                rawMessage: e.errorDescription ?? String(describing: e)
+            )
+        }
+    }
+
+    // MARK: SSHCoreError
+
+    private static func fromSSHCore(_ e: SSHCoreError) -> SSHDiagnostic {
+        switch e {
+        case .timeout:
+            return .init(
+                title: "Operation Timed Out",
+                summary: "The SSH operation timed out.",
+                detail: "The connection or authentication took longer than the allowed timeout. This can happen on high-latency networks or when the server is under heavy load.",
+                suggestion: "Try increasing the connection timeout in server settings, or check your network connection quality.",
+                rawMessage: "SSHCoreError.timeout"
+            )
+        case .connectionLost:
+            return .init(
+                title: "Connection Lost",
+                summary: "The SSH connection was lost.",
+                detail: "The SSH session dropped unexpectedly. This can be caused by network instability, a server-side idle timeout, or the server restarting.",
+                suggestion: "Enable Keep-Alive in server settings to prevent idle timeouts. Tap Reconnect to try again.",
+                rawMessage: "SSHCoreError.connectionLost"
+            )
+        case .authenticationFailed:
+            return .init(
+                title: "Authentication Failed",
+                summary: "The server rejected your credentials.",
+                detail: "All offered authentication methods (password, keys) were rejected by the server. The server disconnected after exhausting authentication attempts.",
+                suggestion: "Enter a password below to try again, or verify that your public key is in ~/.ssh/authorized_keys on the server.",
+                rawMessage: "SSHCoreError.authenticationFailed",
+                isAuthFailure: true,
+                autoFix: .retryWithPassword(password: "")
+            )
+        case .hostKeyValidationUnavailable:
+            return .init(
+                title: "Not Ready",
+                summary: "Host key validator not yet initialised.",
+                detail: "The app's host key validation system has not finished starting up. This can happen if you connect immediately after launching the app.",
+                suggestion: "Wait a moment and try connecting again.",
+                rawMessage: "SSHCoreError.hostKeyValidationUnavailable"
+            )
+        case .connectionsDisabled:
+            return .init(
+                title: "Demo Mode Active",
+                summary: "Live SSH is disabled in Demo Mode.",
+                detail: "The app is running in Demo Mode, which disables all live network connections.",
+                suggestion: "Subscribe or sign in to enable live SSH connections.",
+                rawMessage: "SSHCoreError.connectionsDisabled"
+            )
+        case .invalidChannel:
+            return .init(
+                title: "Invalid Channel",
+                summary: "SSH channel type mismatch.",
+                detail: "An internal error occurred while opening the session channel.",
+                suggestion: "Try reconnecting. If this persists, please report it.",
+                rawMessage: "SSHCoreError.invalidChannel"
+            )
+        case .unsupportedFeature:
+            return .init(
+                title: "Not Supported",
+                summary: "This SSH feature is not supported.",
+                detail: "The requested SSH feature is not implemented in this version of the app.",
+                suggestion: "Check for app updates.",
+                rawMessage: "SSHCoreError.unsupportedFeature"
+            )
+        }
+    }
+
+    // MARK: POSIX
+
+    private static func fromPOSIX(_ e: NSError) -> SSHDiagnostic {
+        switch Int32(e.code) {
+        case ECONNREFUSED:
+            return .init(
+                title: "Connection Refused",
+                summary: "The server refused the connection.",
+                detail: "Port \(e.userInfo[NSLocalizedDescriptionKey] as? String ?? "unknown") is closed or no SSH service is listening. The most common cause is that the SSH daemon (sshd) is not running, or you are connecting to the wrong port.",
+                suggestion: "Verify the port number in server settings. Check that sshd is running: 'sudo systemctl status ssh' or 'sudo service ssh status' on the server.",
+                rawMessage: "POSIX ECONNREFUSED (\(e.code))"
+            )
+        case ETIMEDOUT:
+            return .init(
+                title: "Connection Timed Out",
+                summary: "No response from the server.",
+                detail: "The connection attempt timed out. The server may be unreachable, offline, or a firewall is silently dropping the packets.",
+                suggestion: "Check that the hostname/IP and port are correct. Ensure port 22 (or your SSH port) is open in the server's firewall.",
+                rawMessage: "POSIX ETIMEDOUT (\(e.code))"
+            )
+        case ENETUNREACH, EHOSTUNREACH:
+            return .init(
+                title: "Host Unreachable",
+                summary: "Cannot reach the server.",
+                detail: "The network route to the server does not exist. You may be offline, on a different network, or the server's IP address may have changed.",
+                suggestion: "Check your internet connection. If using a private IP, ensure you are on the same network or VPN.",
+                rawMessage: "POSIX ENETUNREACH/EHOSTUNREACH (\(e.code))"
+            )
+        case ENOTCONN:
+            return .init(
+                title: "Not Connected",
+                summary: "No active connection.",
+                detail: "An operation was attempted on a socket that is not connected.",
+                suggestion: "Reconnect to the server.",
+                rawMessage: "POSIX ENOTCONN (\(e.code))"
+            )
+        case ECONNRESET:
+            return .init(
+                title: "Connection Reset",
+                summary: "The server reset the connection.",
+                detail: "The server forcibly closed the connection (TCP RST). This can happen if sshd crashes, the server reboots, or the connection is terminated by a firewall rule.",
+                suggestion: "Check the server is still running. If using a firewall like fail2ban, verify your IP is not blocked.",
+                rawMessage: "POSIX ECONNRESET (\(e.code))"
+            )
+        default:
+            return .init(
+                title: "Network Error",
+                summary: "A system network error occurred.",
+                detail: e.localizedDescription,
+                suggestion: "Check your network connection and server availability.",
+                rawMessage: "POSIX error \(e.code): \(e.localizedDescription)"
+            )
+        }
+    }
+}
+
+// MARK: - Rich Error Sheet View
+
+struct SSHErrorView: View {
+    let diagnostic: SSHDiagnostic
+    let onReconnect: (() -> Void)?
+    let onAutoFix: ((SSHDiagnostic.AutoFix) -> Void)?
+    let onDismiss: () -> Void
+
+    @State private var copied = false
+    @State private var enteredPassword = ""
+
+    init(
+        diagnostic: SSHDiagnostic,
+        onReconnect: (() -> Void)? = nil,
+        onAutoFix: ((SSHDiagnostic.AutoFix) -> Void)? = nil,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.diagnostic = diagnostic
+        self.onReconnect = onReconnect
+        self.onAutoFix = onAutoFix
+        self.onDismiss = onDismiss
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Icon + summary
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: iconName)
+                            .font(.system(size: 32))
+                            .foregroundStyle(iconColor)
+                            .frame(width: 44)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(diagnostic.summary)
+                                .font(.headline)
+                            Text(diagnostic.title)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.top, 4)
+
+                    Divider()
+
+                    // What happened
+                    infoBlock(
+                        icon: "info.circle",
+                        heading: "What happened",
+                        body: diagnostic.detail
+                    )
+
+                    // What to do
+                    infoBlock(
+                        icon: "wrench.and.screwdriver",
+                        heading: "What to do",
+                        body: diagnostic.suggestion
+                    )
+
+                    Divider()
+
+                    // Auto-fix action button (e.g., Update & Reconnect for host key mismatch)
+                    if let fix = diagnostic.autoFix, let autoFix = onAutoFix {
+                        autoFixButton(fix: fix, action: autoFix)
+                    }
+
+                    // Raw / technical detail
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Technical detail", systemImage: "terminal")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(diagnostic.rawMessage)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+
+                    // Copy button
+                    Button {
+                        UIPasteboard.general.string = copyPayload
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+                    } label: {
+                        Label(copied ? "Copied!" : "Copy Details", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .animation(.default, value: copied)
+                }
+                .padding()
+            }
+            .navigationTitle("Connection Error")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Dismiss") { onDismiss() }
+                }
+                if diagnostic.autoFix == nil, let reconnect = onReconnect {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Reconnect") {
+                            onDismiss()
+                            reconnect()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var iconName: String {
+        if diagnostic.title.contains("⚠️") { return "exclamationmark.triangle.fill" }
+        if diagnostic.isAuthFailure { return "key.slash" }
+        switch diagnostic.title {
+        case _ where diagnostic.title.contains("Timed Out"), _ where diagnostic.title.contains("Timeout"):
+            return "clock.badge.xmark"
+        case _ where diagnostic.title.contains("Refused"):
+            return "network.slash"
+        case _ where diagnostic.title.contains("Algorithm"), _ where diagnostic.title.contains("Mismatch"):
+            return "lock.trianglebadge.exclamationmark"
+        case _ where diagnostic.title.contains("Closed"), _ where diagnostic.title.contains("Lost"):
+            return "wifi.slash"
+        default:
+            return "exclamationmark.circle.fill"
+        }
+    }
+
+    @ViewBuilder
+    private func autoFixButton(fix: SSHDiagnostic.AutoFix, action: @escaping (SSHDiagnostic.AutoFix) -> Void) -> some View {
+        switch fix {
+        case .updateHostKey:
+            Button {
+                onDismiss()
+                action(fix)
+            } label: {
+                Label("Update Key & Reconnect", systemImage: "arrow.triangle.2.circlepath")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+
+        case .retryWithPassword:
+            VStack(spacing: 12) {
+                SecureField("Password", text: $enteredPassword)
+                    .textFieldStyle(.roundedBorder)
+                    .textContentType(.password)
+
+                Button {
+                    let pw = enteredPassword
+                    onDismiss()
+                    action(.retryWithPassword(password: pw))
+                } label: {
+                    Label("Connect with Password", systemImage: "key.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(enteredPassword.isEmpty)
+            }
+        }
+    }
+
+    private var iconColor: Color {
+        if diagnostic.title.contains("⚠️") { return .orange }
+        if diagnostic.isAuthFailure { return .red }
+        switch diagnostic.title {
+        case _ where diagnostic.title.contains("Demo"): return .yellow
+        case _ where diagnostic.title.contains("Closed"), _ where diagnostic.title.contains("Lost"): return .orange
+        default: return .red
+        }
+    }
+
+    @ViewBuilder
+    private func infoBlock(icon: String, heading: String, body: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(heading, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+            Text(body)
+                .font(.subheadline)
+                .foregroundStyle(.primary.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var copyPayload: String {
+        """
+        Error: \(diagnostic.title)
+        Summary: \(diagnostic.summary)
+        Detail: \(diagnostic.detail)
+        Suggestion: \(diagnostic.suggestion)
+        Technical: \(diagnostic.rawMessage)
+        """
+    }
+}
