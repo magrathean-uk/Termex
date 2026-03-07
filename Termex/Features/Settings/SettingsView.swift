@@ -3,7 +3,7 @@ import SwiftData
 import SwiftUI
 import UIKit
 
-final class AppSettings: ObservableObject {
+final class AppSettings: ObservableObject, @unchecked Sendable {
     static let shared = AppSettings()
 
     @Published var terminalFontSize: Double {
@@ -25,7 +25,7 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(extraKeyIDs, forKey: "extraKeyIDs") }
     }
 
-    static let minFontSize: Double = 8.0
+    static let minFontSize: Double = 6.0
     static let maxFontSize: Double = 32.0
 
     static let availableFonts: [String] = [

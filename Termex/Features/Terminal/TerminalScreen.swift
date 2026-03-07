@@ -124,6 +124,8 @@ final class TerminalSessionViewModel: ObservableObject {
     private var forwardAgentEnabled = false
     private var keepAliveInterval: TimeInterval?
     private var passphraseContinuation: CheckedContinuation<String?, Never>?
+    /// Ordered passphrase cache — stored as (keychainID, passphrase) pairs to allow FIFO eviction
+    private var passphraseCacheKeys: [String] = []
     private var passphraseCache: [String: String] = [:]
     private let maxPassphraseCacheSize = 20
     private var didSeedDemoOutput = false
@@ -158,13 +160,6 @@ final class TerminalSessionViewModel: ObservableObject {
         connect(using: modelContext)
     }
 
-    func markForRestoration() {
-        if !isConnected && outputTask == nil {
-            sessionBadge = .restoring
-            statusText = "Restoring session..."
-        }
-    }
-
     func connect(using modelContext: ModelContext) {
         guard outputTask == nil else { return }
 
@@ -181,7 +176,7 @@ final class TerminalSessionViewModel: ObservableObject {
         connectionError = nil
         errorMessage = nil
         forwardError = nil
-        sessionBadge = outputTask == nil && sessionBadge == .restoring ? .restoring : nil
+        sessionBadge = nil
         let passwordOverride = overridePassword
         overridePassword = nil
         statusText = "Connecting..."
@@ -290,12 +285,12 @@ final class TerminalSessionViewModel: ObservableObject {
                 )
                 try Task.checkCancellation()
                 await MainActor.run {
-                    let resumedConnection = self.sessionBadge == .restoring || self.shouldAutoReconnectOnResume
+                    let resumedConnection = self.shouldAutoReconnectOnResume
                     self.session = session
                     self.isConnected = true
                     self.sessionBadge = resumedConnection ? .reconnected : .connected
                     self.connectionReport.lastStatus = "Connected"
-                    self.statusText = resumedConnection ? "Session restored." : nil
+                    self.statusText = resumedConnection ? "Reconnected." : nil
                     // Display SSH banner message if the server sent one
                     if let banner = session.bannerMessage, !banner.isEmpty {
                         let bannerBytes = Array(banner.utf8)
@@ -459,8 +454,7 @@ final class TerminalSessionViewModel: ObservableObject {
             terminalController.feed(bytes: bytes[bytes.startIndex...])
             backgroundDisconnectMessagePending = false
         }
-        statusText = "Resuming session..."
-        sessionBadge = .restoring
+        statusText = "Reconnecting..."
         connect(using: modelContext)
     }
 
@@ -625,16 +619,19 @@ final class TerminalSessionViewModel: ObservableObject {
 
     func submitPassphrase() {
         guard let prompt = passphrasePrompt else { return }
-        passphraseCache[prompt.keychainID] = passphraseEntry
-        
-        // Keep cache bounded to prevent memory growth
-        if passphraseCache.count > maxPassphraseCacheSize {
-            // Remove oldest entries (simple approach: remove first entries)
-            let keysToRemove = passphraseCache.keys.prefix(passphraseCache.count - maxPassphraseCacheSize + 1)
-            keysToRemove.forEach { passphraseCache.removeValue(forKey: $0) }
+        let keyID = prompt.keychainID
+        if passphraseCache[keyID] == nil {
+            passphraseCacheKeys.append(keyID)
         }
-        
-        KeyUnlockCache.shared.storePassphrase(passphraseEntry, for: prompt.keychainID)
+        passphraseCache[keyID] = passphraseEntry
+
+        // FIFO eviction — remove oldest entry when over capacity
+        while passphraseCache.count > maxPassphraseCacheSize, let oldest = passphraseCacheKeys.first {
+            passphraseCacheKeys.removeFirst()
+            passphraseCache.removeValue(forKey: oldest)
+        }
+
+        KeyUnlockCache.shared.storePassphrase(passphraseEntry, for: keyID)
         passphrasePrompt = nil
         passphraseContinuation?.resume(returning: passphraseEntry)
         passphraseContinuation = nil
@@ -645,9 +642,10 @@ final class TerminalSessionViewModel: ObservableObject {
         passphraseContinuation?.resume(returning: nil)
         passphraseContinuation = nil
     }
-    
+
     func clearPassphraseCache() {
         passphraseCache.removeAll()
+        passphraseCacheKeys.removeAll()
     }
 
     private var isDemoModeEnabled: Bool {
@@ -723,7 +721,6 @@ struct PassphrasePrompt: Sendable {
 enum SessionBadge: Equatable {
     case connected
     case paused
-    case restoring
     case reconnected
     case error
 
@@ -731,7 +728,6 @@ enum SessionBadge: Equatable {
         switch self {
         case .connected: return "Live"
         case .paused: return "Paused"
-        case .restoring: return "Restoring"
         case .reconnected: return "Reconnected"
         case .error: return "Issue"
         }
@@ -741,7 +737,6 @@ enum SessionBadge: Equatable {
         switch self {
         case .connected: return .green
         case .paused: return .orange
-        case .restoring: return .yellow
         case .reconnected: return .cyan
         case .error: return .red
         }

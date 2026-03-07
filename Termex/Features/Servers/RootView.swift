@@ -78,40 +78,6 @@ struct RootView: View {
                         }
                     }
                 }
-
-                let restorableSessions = servers.filter {
-                    sessionStore.hasRetainedSession(serverID: $0.id) && !sessionStore.isConnected(serverID: $0.id)
-                }
-                if !restorableSessions.isEmpty {
-                    Section("Restorable Sessions") {
-                        ForEach(restorableSessions) { server in
-                            NavigationLink {
-                                TerminalScreen(server: server)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(Color.orange)
-                                        .frame(width: 8, height: 8)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(server.displayName)
-                                            .font(.headline)
-                                        Text("Will reconnect when opened")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
-                                    SessionStore.shared.remove(serverID: server.id)
-                                } label: {
-                                    Label("Remove", systemImage: "xmark.circle")
-                                }
-                            }
-                        }
-                    }
-                }
-
                 Section("Workspace") {
                     NavigationLink("Multi-Terminal") {
                         TerminalWorkspaceView()
@@ -277,7 +243,6 @@ struct RootView: View {
             }
         }
         .onAppear {
-            sessionStore.restorePersistedSessions(from: servers, using: modelContext)
             guard !didAutoOpenOnboardingServer,
                 let serverID = autoOpenServerID
             else { return }

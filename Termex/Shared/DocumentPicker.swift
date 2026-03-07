@@ -45,8 +45,9 @@ struct DocumentPicker: UIViewControllerRepresentable {
 }
 
 // Helper to present document picker from UIKit
+@MainActor
 class DocumentPickerPresenter {
-    static func present(from view: UIView, contentTypes: [UTType], onPick: @escaping (URL) -> Void) {
+    static func present(from view: UIView, contentTypes: [UTType], onPick: @escaping @MainActor (URL) -> Void) {
         guard let viewController = view.findViewController() else {
             Log.picker.debug(" Could not find view controller")
             return
@@ -63,16 +64,18 @@ class DocumentPickerPresenter {
     }
 
     private class PickerDelegate: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
+        let onPick: @MainActor (URL) -> Void
 
-        init(onPick: @escaping (URL) -> Void) {
+        init(onPick: @escaping @MainActor (URL) -> Void) {
             self.onPick = onPick
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             Log.picker.debug(" didPickDocumentsAt \(urls)")
             if let url = urls.first {
-                onPick(url)
+                Task { @MainActor in
+                    self.onPick(url)
+                }
             }
         }
 
@@ -96,7 +99,7 @@ extension UIView {
 
 struct DocumentPickerButton: UIViewRepresentable {
     let contentTypes: [UTType]
-    let onPick: (URL) -> Void
+    let onPick: @MainActor (URL) -> Void
     @Binding var shouldPresent: Bool
 
     func makeUIView(context: Context) -> UIView {
@@ -107,7 +110,7 @@ struct DocumentPickerButton: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         if shouldPresent {
-            DispatchQueue.main.async {
+            Task { @MainActor in
                 shouldPresent = false
                 DocumentPickerPresenter.present(from: uiView, contentTypes: contentTypes, onPick: onPick)
             }

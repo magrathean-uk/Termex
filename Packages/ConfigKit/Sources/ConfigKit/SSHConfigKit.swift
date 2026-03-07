@@ -3,7 +3,7 @@ import SshConfig
 
 // MARK: - Public API
 
-public struct ResolvedHostConfig: Identifiable, Codable, Equatable {
+public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var hostAlias: String
     public var hostName: String

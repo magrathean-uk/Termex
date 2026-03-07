@@ -5,9 +5,10 @@ import Network
 /// Without this, the first SSH connection to a LAN host fails while the permission
 /// dialog is shown, requiring the user to retry manually.
 enum LocalNetworkPermissionTrigger {
-    private static var browser: NWBrowser?
+    @MainActor private static var browser: NWBrowser?
 
     /// Call once at app launch. Harmless if permission was already granted.
+    @MainActor
     static func requestIfNeeded() {
         let params = NWParameters()
         params.includePeerToPeer = true
