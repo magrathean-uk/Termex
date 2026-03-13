@@ -233,6 +233,28 @@ struct KeyMaterialResolver {
         }
     }
 
+    /// Loads key materials by reading key files directly from the filesystem.
+    /// Used when SSH config specifies IdentityFile paths that don't match any imported key
+    /// by name, which is common when keys live in ~/.ssh but haven't been imported into the app.
+    func loadFilesystemKeyMaterials(from paths: [String]) async -> [SSHKeyMaterial] {
+        var materials: [SSHKeyMaterial] = []
+        for path in paths {
+            let expandedPath = (path as NSString).expandingTildeInPath
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: expandedPath)) else { continue }
+            let filename = URL(fileURLWithPath: expandedPath).lastPathComponent
+            let prompt = KeyPrompt(keychainID: "fs:\(expandedPath)", displayName: filename)
+            let (privateKeys, _) = await resolvePrivateKeys(from: data, prompt: prompt, storedPassphrase: nil)
+            if !privateKeys.isEmpty {
+                materials.append(contentsOf: privateKeys.map { SSHKeyMaterial(privateKey: $0) })
+            } else {
+                // Parsing failed (e.g. encrypted key where passphrase prompt was dismissed).
+                // Add as deferred raw-data material so the auth layer can retry with a prompt.
+                materials.append(SSHKeyMaterial(keyData: data, passphrase: nil))
+            }
+        }
+        return materials
+    }
+
     private func certifiedKey(from record: CertificateRecord) -> NIOSSHCertifiedPublicKey? {
         let encoded = record.publicKeyData.base64EncodedString()
         let line = ([record.certType, encoded, record.comment].compactMap { $0 }).joined(separator: " ")
@@ -290,7 +312,12 @@ func resolveAuthentication(
         preferredKeyIDs: preferredIDs,
         preferredCertificateIDs: preferredCertificateIDs
     )
-    let keyMaterials = keyResult.materials
+    // Augment with keys read directly from the filesystem for any IdentityFile paths in SSH
+    // config that weren't matched to an imported key by name. This handles the common case
+    // where a key lives in ~/.ssh but hasn't been explicitly imported into the app.
+    let fsPaths = unmatchedIdentityFilePaths(config: config, records: records)
+    let fsMaterials = await keyResolver.loadFilesystemKeyMaterials(from: fsPaths)
+    let keyMaterials = keyResult.materials + fsMaterials
     let unlockFailures = keyResult.unlockFailures
     let unlockFailureName = unlockFailures.first?.displayName
 
@@ -414,9 +441,12 @@ func resolveProxyHops(
             preferredCertificateIDs: []
         )
         failures.append(contentsOf: keyResult.unlockFailures)
+        let hopFsPaths = unmatchedIdentityFilePaths(config: configHost, records: configRecords)
+        let hopFsMaterials = await keyResolver.loadFilesystemKeyMaterials(from: hopFsPaths)
+        let hopMaterials = keyResult.materials + hopFsMaterials
 
-        if !keyResult.materials.isEmpty {
-            let auth: SSHAuthentication = .keys(keyResult.materials)
+        if !hopMaterials.isEmpty {
+            let auth: SSHAuthentication = .keys(hopMaterials)
             let host = SSHHost(hostname: hostname, port: port, username: username)
             let forwardAgent = configHost?.forwardAgent ?? false
             hops.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: forwardAgent))
@@ -460,6 +490,17 @@ func preferredKeyIDs(
         basenames.contains(record.name) || basenames.contains(record.displayName)
     }
     return matched.map { $0.keychainID }
+}
+
+/// Returns IdentityFile paths from SSH config that don't have a matching imported key record
+/// (matched by filename). These paths are candidates for direct filesystem loading.
+func unmatchedIdentityFilePaths(config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
+    guard let config, !config.identityFiles.isEmpty else { return [] }
+    let importedBasenames = Set(records.flatMap { [$0.name, $0.displayName] })
+    return config.identityFiles.filter { path in
+        let basename = URL(fileURLWithPath: path).lastPathComponent
+        return !importedBasenames.contains(basename)
+    }
 }
 
 func parseProxyJumpToken(_ token: String) -> (user: String?, host: String, port: Int?) {
