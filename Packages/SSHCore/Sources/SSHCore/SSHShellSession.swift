@@ -19,12 +19,11 @@ public final class SSHShellSession: @unchecked Sendable {
     }
     
     deinit {
-        // Ensure AsyncStream continuation is always finished to prevent resource leaks
-        closeLock.lock()
-        if !isClosed {
-            outputContinuation.finish()
+        closeLock.withLock {
+            if !isClosed {
+                outputContinuation.finish()
+            }
         }
-        closeLock.unlock()
     }
 
     public func send(_ data: Data) async throws {
@@ -38,12 +37,12 @@ public final class SSHShellSession: @unchecked Sendable {
         try await send(data)
     }
 
-    public func resize(columns: Int, rows: Int) {
+    public func resize(columns: Int, rows: Int, pixelWidth: Int = 0, pixelHeight: Int = 0) {
         let request = SSHChannelRequestEvent.WindowChangeRequest(
             terminalCharacterWidth: columns,
             terminalRowHeight: rows,
-            terminalPixelWidth: 0,
-            terminalPixelHeight: 0
+            terminalPixelWidth: pixelWidth,
+            terminalPixelHeight: pixelHeight
         )
         channel.eventLoop.execute {
             self.channel.triggerUserOutboundEvent(request, promise: nil)
@@ -51,15 +50,13 @@ public final class SSHShellSession: @unchecked Sendable {
     }
 
     public func close() async {
-        closeLock.lock()
-        guard !isClosed else {
-            closeLock.unlock()
-            return
+        let shouldClose = closeLock.withLock {
+            guard !isClosed else { return false }
+            isClosed = true
+            return true
         }
-        isClosed = true
+        guard shouldClose else { return }
         outputContinuation.finish()
-        closeLock.unlock()
-        
         try? await channel.close(mode: .all).get()
     }
 }

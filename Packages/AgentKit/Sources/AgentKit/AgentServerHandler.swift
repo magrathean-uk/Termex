@@ -34,52 +34,36 @@ public final class AgentServerHandler: ChannelInboundHandler {
     private func handleMessage(_ payload: Data, context: ChannelHandlerContext) {
         var reader = AgentWireReader(payload)
         guard let typeByte = reader.readByte(), let messageType = AgentMessageType(rawValue: typeByte) else {
-            writeFailure(context: context)
+            Self.writeFailure(context: context)
             return
         }
 
         switch messageType {
         case .requestIdentities:
-            Task {
-                do {
-                    let identities = try await provider.listIdentities()
-                    let response = encodeIdentities(identities)
-                    writeResponse(response, context: context)
-                } catch {
-                    writeFailure(context: context)
-                }
-            }
+            Self.requestIdentitiesAsync(provider: provider, channel: context.channel)
         case .signRequest:
             guard let keyBlob = reader.readString(),
                   let data = reader.readString(),
                   let flags = reader.readUInt32() else {
-                writeFailure(context: context)
+                Self.writeFailure(context: context)
                 return
             }
-            Task {
-                do {
-                    let signature = try await provider.sign(publicKey: keyBlob, data: data, flags: flags)
-                    let response = encodeSignature(signature)
-                    writeResponse(response, context: context)
-                } catch {
-                    writeFailure(context: context)
-                }
-            }
+            Self.signAsync(provider: provider, keyBlob: keyBlob, data: data, flags: flags, channel: context.channel)
         case .extensionRequest:
             guard let nameData = reader.readString(),
                   let name = String(data: nameData, encoding: .utf8) else {
-                writeFailure(context: context)
+                Self.writeFailure(context: context)
                 return
             }
             handleExtension(name: name, reader: &reader, context: context)
         default:
-            writeFailure(context: context)
+            Self.writeFailure(context: context)
         }
     }
 
     private func handleExtension(name: String, reader: inout AgentWireReader, context: ChannelHandlerContext) {
         guard let extensionType = AgentExtension(rawValue: name) else {
-            writeFailure(context: context)
+            Self.writeFailure(context: context)
             return
         }
 
@@ -89,7 +73,7 @@ public final class AgentServerHandler: ChannelInboundHandler {
                   let sessionId = reader.readString(),
                   let signatureBlob = reader.readString(),
                   let isForwarding = reader.readBool() else {
-                writeFailure(context: context)
+                Self.writeFailure(context: context)
                 return
             }
 
@@ -100,9 +84,9 @@ public final class AgentServerHandler: ChannelInboundHandler {
                     signatureBlob: signatureBlob,
                     isForwarding: isForwarding
                 )
-                writeSuccess(context: context)
+                Self.writeSuccess(context: context)
             } catch {
-                writeFailure(context: context)
+                Self.writeFailure(context: context)
             }
         }
     }
@@ -140,7 +124,37 @@ public final class AgentServerHandler: ChannelInboundHandler {
         return hostKey.verify(signature: signature, data: sessionId)
     }
 
-    private func encodeIdentities(_ identities: [AgentIdentity]) -> Data {
+    private static func requestIdentitiesAsync(provider: AgentIdentityProvider, channel: any Channel) {
+        Task {
+            do {
+                let identities = try await provider.listIdentities()
+                let response = encodeIdentities(identities)
+                writeResponse(response, to: channel)
+            } catch {
+                writeFailure(to: channel)
+            }
+        }
+    }
+
+    private static func signAsync(
+        provider: AgentIdentityProvider,
+        keyBlob: Data,
+        data: Data,
+        flags: UInt32,
+        channel: any Channel
+    ) {
+        Task {
+            do {
+                let signature = try await provider.sign(publicKey: keyBlob, data: data, flags: flags)
+                let response = encodeSignature(signature)
+                writeResponse(response, to: channel)
+            } catch {
+                writeFailure(to: channel)
+            }
+        }
+    }
+
+    private static func encodeIdentities(_ identities: [AgentIdentity]) -> Data {
         var writer = AgentWireWriter()
         writer.writeByte(AgentMessageType.identitiesAnswer.rawValue)
         writer.writeUInt32(UInt32(identities.count))
@@ -151,30 +165,43 @@ public final class AgentServerHandler: ChannelInboundHandler {
         return writer.data
     }
 
-    private func encodeSignature(_ signature: Data) -> Data {
+    private static func encodeSignature(_ signature: Data) -> Data {
         var writer = AgentWireWriter()
         writer.writeByte(AgentMessageType.signResponse.rawValue)
         writer.writeString(signature)
         return writer.data
     }
 
-    private func writeSuccess(context: ChannelHandlerContext) {
+    private static func writeSuccess(context: ChannelHandlerContext) {
         var writer = AgentWireWriter()
         writer.writeByte(AgentMessageType.success.rawValue)
         writeResponse(writer.data, context: context)
     }
 
-    private func writeFailure(context: ChannelHandlerContext) {
+    private static func writeFailure(context: ChannelHandlerContext) {
         var writer = AgentWireWriter()
         writer.writeByte(AgentMessageType.failure.rawValue)
         writeResponse(writer.data, context: context)
     }
 
-    private func writeResponse(_ payload: Data, context: ChannelHandlerContext) {
+    private static func writeFailure(to channel: any Channel) {
+        var writer = AgentWireWriter()
+        writer.writeByte(AgentMessageType.failure.rawValue)
+        writeResponse(writer.data, to: channel)
+    }
+
+    private static func writeResponse(_ payload: Data, context: ChannelHandlerContext) {
         var buffer = context.channel.allocator.buffer(capacity: payload.count + 4)
         buffer.writeInteger(UInt32(payload.count))
         buffer.writeBytes(payload)
-        context.writeAndFlush(wrapOutboundOut(buffer), promise: nil)
+        context.writeAndFlush(NIOAny(buffer), promise: nil)
+    }
+
+    private static func writeResponse(_ payload: Data, to channel: any Channel) {
+        var buffer = channel.allocator.buffer(capacity: payload.count + 4)
+        buffer.writeInteger(UInt32(payload.count))
+        buffer.writeBytes(payload)
+        channel.writeAndFlush(buffer, promise: nil)
     }
 }
 

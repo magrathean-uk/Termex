@@ -1,8 +1,9 @@
+import Combine
 import SSHCore
 import SwiftUI
 
 struct ForwardsView: View {
-    @ObservedObject var viewModel: TerminalSessionViewModel
+    var viewModel: TerminalSessionViewModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var kind: SSHForwardKind = .local
@@ -21,10 +22,13 @@ struct ForwardsView: View {
                     } else {
                         ForEach(viewModel.activeForwards) { session in
                             HStack {
+                                Circle()
+                                    .fill(statusColor(for: session.status))
+                                    .frame(width: 8, height: 8)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(format(session.forward))
                                         .font(.headline)
-                                    Text(session.source.rawValue.capitalized)
+                                    Text("\(session.source.rawValue.capitalized) • \(session.status.rawValue.capitalized)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -36,6 +40,16 @@ struct ForwardsView: View {
                                 }
                             }
                         }
+                    }
+                }
+                .onAppear {
+                    Task {
+                        await viewModel.updateForwardStatus()
+                    }
+                }
+                .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
+                    Task {
+                        await viewModel.updateForwardStatus()
                     }
                 }
 
@@ -83,18 +97,19 @@ struct ForwardsView: View {
     }
 
     private func startManualForward() {
-        guard let bindPortValue = Int(bindPort) else {
-            viewModel.forwardError = "Bind port is required."
+        guard let bindPortValue = Int(bindPort), bindPortValue > 0, bindPortValue < 65536 else {
+            viewModel.forwardError = "Valid bind port (1-65535) is required."
             return
         }
 
-        var forward = SSHForward(kind: kind, bindAddress: bindAddress, bindPort: bindPortValue)
+        var forward = SSHForward(kind: kind, bindAddress: bindAddress.trimmingCharacters(in: .whitespaces), bindPort: bindPortValue)
         if kind != .dynamic {
-            guard !targetHost.isEmpty, let targetPortValue = Int(targetPort) else {
-                viewModel.forwardError = "Target host and port are required."
+            let host = targetHost.trimmingCharacters(in: .whitespaces)
+            guard !host.isEmpty, let targetPortValue = Int(targetPort), targetPortValue > 0, targetPortValue < 65536 else {
+                viewModel.forwardError = "Valid target host and port (1-65535) are required."
                 return
             }
-            forward.targetHost = targetHost
+            forward.targetHost = host
             forward.targetPort = targetPortValue
         }
 
@@ -113,6 +128,14 @@ struct ForwardsView: View {
                 "R \(forward.bindAddress):\(forward.bindPort) -> \(forward.targetHost ?? "?"):\(forward.targetPort ?? 0)"
         case .dynamic:
             return "D \(forward.bindAddress):\(forward.bindPort)"
+        }
+    }
+
+    private func statusColor(for status: ForwardSession.Status) -> Color {
+        switch status {
+        case .active: return .green
+        case .inactive: return .gray
+        case .error: return .red
         }
     }
 }

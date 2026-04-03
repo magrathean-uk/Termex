@@ -1,24 +1,36 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 import PackageDescription
+
+var packageDependencies: [Package.Dependency] = []
+var terminalKitTargetDependencies: [Target.Dependency] = []
+
+#if !os(Linux)
+packageDependencies.append(
+    .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.9.0")
+)
+terminalKitTargetDependencies.append(
+    .product(name: "SwiftTerm", package: "SwiftTerm")
+)
+#endif
 
 let package = Package(
     name: "TerminalKit",
     platforms: [
-        .iOS(.v16),
-        .macOS(.v13)
+        .iOS(.v17),
+        .macOS(.v14)
     ],
     products: [
         .library(name: "TerminalKit", targets: ["TerminalKit"])
     ],
-    dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm", revision: "7f7541ae0c0ab9835b964f0d4c913bc3ce68833b")
-    ],
+    dependencies: packageDependencies,
     targets: [
         .target(
             name: "TerminalKit",
-            dependencies: [
-                .product(name: "SwiftTerm", package: "SwiftTerm")
-            ]
+            dependencies: terminalKitTargetDependencies
+        ),
+        .testTarget(
+            name: "TerminalKitTests",
+            dependencies: ["TerminalKit"]
         )
     ]
 )

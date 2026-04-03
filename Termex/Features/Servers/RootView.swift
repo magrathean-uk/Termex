@@ -13,7 +13,7 @@ struct RootView: View {
 
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
-    @ObservedObject private var sessionStore: SessionStore = .shared
+    private var sessionStore: SessionStore = .shared
     @State private var showingAddServer = false
     @State private var showingAddWorkplace = false
     @State private var serverToEdit: ServerProfile?
@@ -267,12 +267,24 @@ struct RootView: View {
     }
 
     private func deleteServer(_ server: ServerProfile) {
-        SessionStore.shared.remove(serverID: server.id)
-        if let id = server.passwordKeychainID {
-            LocalSecureStore.delete(id: id)
-        }
-        modelContext.delete(server)
         do {
+            let allServers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
+            let workplaces = try modelContext.fetch(FetchDescriptor<Workplace>())
+
+            SessionStore.shared.remove(serverID: server.id)
+            if let id = server.passwordKeychainID {
+                LocalSecureStore.delete(id: id)
+            }
+
+            for candidate in allServers where candidate.id != server.id {
+                _ = candidate.clearJumpHost(matching: server.id)
+            }
+
+            for workplace in workplaces {
+                _ = workplace.removeServerID(server.id)
+            }
+
+            modelContext.delete(server)
             try modelContext.save()
         } catch {
             Log.general.error("Failed to delete server: \(error.localizedDescription, privacy: .private)")

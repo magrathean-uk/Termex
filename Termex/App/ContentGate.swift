@@ -10,6 +10,7 @@ struct ContentGate: View {
     @State private var showPaywall = false
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
+    @State private var didRunStartupMaintenance = false
 
     var body: some View {
         Group {
@@ -67,9 +68,21 @@ struct ContentGate: View {
             }
         }
         .onAppear {
+            if !didRunStartupMaintenance {
+                runStartupMaintenanceIfNeeded()
+                didRunStartupMaintenance = true
+            }
             if subscriptionManager.isDemoMode {
                 seedDemoData()
             }
+        }
+    }
+
+    private func runStartupMaintenanceIfNeeded() {
+        do {
+            _ = try AppDataMaintenance.repairDanglingReferences(in: modelContext)
+        } catch {
+            Log.general.error("Failed to repair app data at launch: \(error.localizedDescription, privacy: .private)")
         }
     }
 

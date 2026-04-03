@@ -58,8 +58,8 @@ public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-public struct SSHForwardSpec: Identifiable, Codable, Equatable {
-    public enum Kind: String, Codable {
+public struct SSHForwardSpec: Identifiable, Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
         case local
         case remote
         case dynamic

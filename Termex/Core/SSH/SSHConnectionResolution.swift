@@ -73,6 +73,8 @@ enum AuthResolutionError: LocalizedError {
     case missingKeys
     case keyUnlockFailed(String)
     case missingProxyJumpCredentials(String)
+    case jumpHostNotFound(String)
+    case jumpHostCycle(String)
 
     var errorDescription: String? {
         switch self {
@@ -84,6 +86,10 @@ enum AuthResolutionError: LocalizedError {
             return "Failed to unlock \(name)."
         case .missingProxyJumpCredentials(let host):
             return "No saved credentials for proxy jump host \(host). Add it as a server profile or specify IdentityFile in SSH config."
+        case .jumpHostNotFound(let serverName):
+            return "The saved jump host for \(serverName) no longer exists. Edit the server and choose a new jump host."
+        case .jumpHostCycle(let serverName):
+            return "Jump-host cycle detected while resolving \(serverName). Clear the loop in server settings before reconnecting."
         }
     }
 }
@@ -370,32 +376,51 @@ func resolveProxyHops(
     from config: ResolvedHostConfig?,
     server: ServerSnapshot,
     context: ModelContext,
-    keyResolver: KeyMaterialResolver
+    keyResolver: KeyMaterialResolver,
+    visited: Set<UUID> = []
 ) async throws -> (hops: [SSHProxyHop], unlockFailures: [KeyUnlockFailure]) {
     var hops: [SSHProxyHop] = []
     var failures: [KeyUnlockFailure] = []
+    var visited = visited
+    visited.insert(server.id)
 
     if let jumpHostID = server.jumpHostID {
-        let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == jumpHostID })
-        if let jumpServer = try? context.fetch(descriptor).first {
-            let jumpSnapshot = ServerSnapshot(server: jumpServer)
-            let jumpConfig = try? resolveConfig(for: jumpSnapshot)
-            let jumpHost = SSHHost(
-                hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
-                port: jumpConfig?.port ?? jumpSnapshot.port,
-                username: jumpConfig?.user ?? jumpSnapshot.username
-            )
-
-            let jumpOutcome = try await resolveAuthentication(
-                server: jumpSnapshot,
-                config: jumpConfig,
-                context: context,
-                keyResolver: keyResolver
-            )
-            failures.append(contentsOf: jumpOutcome.unlockFailures)
-            let forwardAgent = jumpConfig?.forwardAgent ?? false
-            hops.append(SSHProxyHop(host: jumpHost, authentication: jumpOutcome.auth, forwardAgent: forwardAgent))
+        if visited.contains(jumpHostID) {
+            throw AuthResolutionError.jumpHostCycle(server.displayName)
         }
+
+        let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == jumpHostID })
+        guard let jumpServer = try? context.fetch(descriptor).first else {
+            throw AuthResolutionError.jumpHostNotFound(server.displayName)
+        }
+
+        let jumpSnapshot = ServerSnapshot(server: jumpServer)
+        let jumpConfig = try? resolveConfig(for: jumpSnapshot)
+        let jumpProxyOutcome = try await resolveProxyHops(
+            from: jumpConfig,
+            server: jumpSnapshot,
+            context: context,
+            keyResolver: keyResolver,
+            visited: visited
+        )
+        failures.append(contentsOf: jumpProxyOutcome.unlockFailures)
+        hops.append(contentsOf: jumpProxyOutcome.hops)
+
+        let jumpHost = SSHHost(
+            hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
+            port: jumpConfig?.port ?? jumpSnapshot.port,
+            username: jumpConfig?.user ?? jumpSnapshot.username
+        )
+
+        let jumpOutcome = try await resolveAuthentication(
+            server: jumpSnapshot,
+            config: jumpConfig,
+            context: context,
+            keyResolver: keyResolver
+        )
+        failures.append(contentsOf: jumpOutcome.unlockFailures)
+        let forwardAgent = jumpConfig?.forwardAgent ?? false
+        hops.append(SSHProxyHop(host: jumpHost, authentication: jumpOutcome.auth, forwardAgent: forwardAgent))
     }
 
     guard let config, !config.proxyJump.isEmpty else { return (hops, failures) }

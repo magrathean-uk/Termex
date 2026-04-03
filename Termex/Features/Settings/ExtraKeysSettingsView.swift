@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ExtraKeysSettingsView: View {
-    @ObservedObject private var settings = AppSettings.shared
+    private var settings = AppSettings.shared
     @State private var enabledIDs: Set<String> = []
     @State private var orderedKeys: [ExtraKey] = []
 

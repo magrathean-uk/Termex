@@ -1,13 +1,12 @@
-import Combine
 import Foundation
 import os
 import SwiftUI
 
-@MainActor
-final class KnownHostsPromptCoordinator: ObservableObject {
+@MainActor @Observable
+final class KnownHostsPromptCoordinator {
     static let shared = KnownHostsPromptCoordinator()
 
-    @Published var pendingRequest: KnownHostPromptRequest?
+    var pendingRequest: KnownHostPromptRequest?
     private var queue: [KnownHostPromptRequest] = []
 
     private init() {}
@@ -71,7 +70,7 @@ final class KnownHostsPromptCoordinator: ObservableObject {
             return
         }
         pendingRequest = queue.removeFirst()
-        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(self.pendingRequest!.id)")
+        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(self.pendingRequest?.id.uuidString ?? "nil")")
     }
 
     private func cancel(requestID: UUID) {
@@ -116,7 +115,7 @@ final class KnownHostPromptRequest: Identifiable {
 }
 
 struct KnownHostsPromptPresenter: View {
-    @ObservedObject var coordinator: KnownHostsPromptCoordinator
+    @Bindable var coordinator: KnownHostsPromptCoordinator
 
     var body: some View {
         EmptyView()

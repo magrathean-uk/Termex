@@ -1,28 +1,125 @@
-import Combine
 import SwiftData
 import SwiftUI
 import UIKit
 
-final class AppSettings: ObservableObject, @unchecked Sendable {
+enum PassphraseLifetime: String, CaseIterable, Identifiable {
+    case session
+    case fiveMinutes
+    case fifteenMinutes
+    case never
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .session: return "Until App Background"
+        case .fiveMinutes: return "5 Minutes"
+        case .fifteenMinutes: return "15 Minutes"
+        case .never: return "Until Manual Clear"
+        }
+    }
+
+    var cacheLifetime: TimeInterval? {
+        switch self {
+        case .session: return nil
+        case .fiveMinutes: return 5 * 60
+        case .fifteenMinutes: return 15 * 60
+        case .never: return nil
+        }
+    }
+}
+
+enum IdleTimeout: String, CaseIterable, Identifiable {
+    case off
+    case fiveMinutes
+    case fifteenMinutes
+    case thirtyMinutes
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .fiveMinutes: return "5 Minutes"
+        case .fifteenMinutes: return "15 Minutes"
+        case .thirtyMinutes: return "30 Minutes"
+        }
+    }
+
+    var interval: TimeInterval? {
+        switch self {
+        case .off: return nil
+        case .fiveMinutes: return 5 * 60
+        case .fifteenMinutes: return 15 * 60
+        case .thirtyMinutes: return 30 * 60
+        }
+    }
+}
+
+enum BellMode: String, CaseIterable, Identifiable {
+    case off
+    case haptic
+    case sound
+    case both
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .haptic: return "Haptic"
+        case .sound: return "Sound"
+        case .both: return "Haptic + Sound"
+        }
+    }
+}
+
+@MainActor @Observable
+final class AppSettings {
     static let shared = AppSettings()
 
-    @Published var terminalFontSize: Double {
-        didSet { UserDefaults.standard.set(terminalFontSize, forKey: "terminalFontSize") }
+    private enum Keys {
+        static let terminalFontSize = "terminalFontSize"
+        static let terminalFontName = "terminalFontName"
+        static let terminalColorScheme = "terminalColorScheme"
+        static let keepAliveEnabled = "keepAliveEnabled"
+        static let keepAliveInterval = "keepAliveInterval"
+        static let connectionTimeout = "connectionTimeout"
+        static let extraKeyIDs = "extraKeyIDs"
+        static let passphraseLifetime = "passphraseLifetime"
+        static let idleTimeout = "idleTimeout"
+        static let bellMode = "bellMode"
     }
-    @Published var terminalFontName: String {
-        didSet { UserDefaults.standard.set(terminalFontName, forKey: "terminalFontName") }
+
+    var terminalFontSize: Double {
+        didSet { UserDefaults.standard.set(terminalFontSize, forKey: Keys.terminalFontSize) }
     }
-    @Published var terminalColorScheme: TerminalColorScheme {
-        didSet { UserDefaults.standard.set(terminalColorScheme.rawValue, forKey: "terminalColorScheme") }
+    var terminalFontName: String {
+        didSet { UserDefaults.standard.set(terminalFontName, forKey: Keys.terminalFontName) }
     }
-    @Published var keepAliveEnabled: Bool {
-        didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: "keepAliveEnabled") }
+    var terminalColorScheme: TerminalColorScheme {
+        didSet { UserDefaults.standard.set(terminalColorScheme.rawValue, forKey: Keys.terminalColorScheme) }
     }
-    @Published var keepAliveInterval: Int {
-        didSet { UserDefaults.standard.set(keepAliveInterval, forKey: "keepAliveInterval") }
+    var keepAliveEnabled: Bool {
+        didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: Keys.keepAliveEnabled) }
     }
-    @Published var extraKeyIDs: [String] {
-        didSet { UserDefaults.standard.set(extraKeyIDs, forKey: "extraKeyIDs") }
+    var keepAliveInterval: Int {
+        didSet { UserDefaults.standard.set(keepAliveInterval, forKey: Keys.keepAliveInterval) }
+    }
+    var connectionTimeout: Int {
+        didSet { UserDefaults.standard.set(connectionTimeout, forKey: Keys.connectionTimeout) }
+    }
+    var extraKeyIDs: [String] {
+        didSet { UserDefaults.standard.set(extraKeyIDs, forKey: Keys.extraKeyIDs) }
+    }
+    var passphraseLifetime: PassphraseLifetime {
+        didSet { UserDefaults.standard.set(passphraseLifetime.rawValue, forKey: Keys.passphraseLifetime) }
+    }
+    var idleTimeout: IdleTimeout {
+        didSet { UserDefaults.standard.set(idleTimeout.rawValue, forKey: Keys.idleTimeout) }
+    }
+    var bellMode: BellMode {
+        didSet { UserDefaults.standard.set(bellMode.rawValue, forKey: Keys.bellMode) }
     }
 
     static let minFontSize: Double = 6.0
@@ -37,14 +134,21 @@ final class AppSettings: ObservableObject, @unchecked Sendable {
     ]
 
     private init() {
-        self.terminalFontSize =
-            UserDefaults.standard.object(forKey: "terminalFontSize") as? Double ?? 14.0
-        self.terminalFontName = UserDefaults.standard.string(forKey: "terminalFontName") ?? "Menlo"
-        let schemeRaw = UserDefaults.standard.string(forKey: "terminalColorScheme") ?? TerminalColorScheme.whiteOnBlack.rawValue
+        let defaults = UserDefaults.standard
+        self.terminalFontSize = defaults.object(forKey: Keys.terminalFontSize) as? Double ?? 14.0
+        self.terminalFontName = defaults.string(forKey: Keys.terminalFontName) ?? "Menlo"
+        let schemeRaw = defaults.string(forKey: Keys.terminalColorScheme) ?? TerminalColorScheme.whiteOnBlack.rawValue
         self.terminalColorScheme = TerminalColorScheme(rawValue: schemeRaw) ?? .whiteOnBlack
-        self.keepAliveEnabled = UserDefaults.standard.object(forKey: "keepAliveEnabled") as? Bool ?? true
-        self.keepAliveInterval = UserDefaults.standard.object(forKey: "keepAliveInterval") as? Int ?? 30
-        self.extraKeyIDs = UserDefaults.standard.stringArray(forKey: "extraKeyIDs") ?? ExtraKey.defaultKeys.map(\.rawValue)
+        self.keepAliveEnabled = defaults.object(forKey: Keys.keepAliveEnabled) as? Bool ?? true
+        self.keepAliveInterval = defaults.object(forKey: Keys.keepAliveInterval) as? Int ?? 30
+        self.connectionTimeout = defaults.object(forKey: Keys.connectionTimeout) as? Int ?? 15
+        self.extraKeyIDs = defaults.stringArray(forKey: Keys.extraKeyIDs) ?? ExtraKey.defaultKeys.map(\.rawValue)
+        let passphraseRaw = defaults.string(forKey: Keys.passphraseLifetime) ?? PassphraseLifetime.fiveMinutes.rawValue
+        self.passphraseLifetime = PassphraseLifetime(rawValue: passphraseRaw) ?? .fiveMinutes
+        let idleTimeoutRaw = defaults.string(forKey: Keys.idleTimeout) ?? IdleTimeout.off.rawValue
+        self.idleTimeout = IdleTimeout(rawValue: idleTimeoutRaw) ?? .off
+        let bellModeRaw = defaults.string(forKey: Keys.bellMode) ?? BellMode.haptic.rawValue
+        self.bellMode = BellMode(rawValue: bellModeRaw) ?? .haptic
     }
 
     func resetToDefaults() {
@@ -53,7 +157,11 @@ final class AppSettings: ObservableObject, @unchecked Sendable {
         terminalColorScheme = .whiteOnBlack
         keepAliveEnabled = true
         keepAliveInterval = 30
+        connectionTimeout = 15
         extraKeyIDs = ExtraKey.defaultKeys.map(\.rawValue)
+        passphraseLifetime = .fiveMinutes
+        idleTimeout = .off
+        bellMode = .haptic
     }
 }
 
@@ -86,7 +194,7 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
-    @ObservedObject private var settings = AppSettings.shared
+    @Bindable private var settings = AppSettings.shared
     @Environment(\.modelContext) private var modelContext
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @State private var fontSize: Double
@@ -151,17 +259,42 @@ struct SettingsView: View {
                 NavigationLink("Extra Keys") {
                     ExtraKeysSettingsView()
                 }
+
+                Picker("Bell", selection: $settings.bellMode) {
+                    ForEach(BellMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
             }
 
             Section("Connection") {
                 Toggle("Keep-Alive", isOn: $settings.keepAliveEnabled)
 
                 if settings.keepAliveEnabled {
-                    Picker("Interval", selection: $settings.keepAliveInterval) {
+                    Picker("Keep-Alive Interval", selection: $settings.keepAliveInterval) {
                         Text("15 seconds").tag(15)
                         Text("30 seconds").tag(30)
                         Text("60 seconds").tag(60)
                         Text("120 seconds").tag(120)
+                    }
+                }
+
+                Picker("Connection Timeout", selection: $settings.connectionTimeout) {
+                    Text("10 seconds").tag(10)
+                    Text("15 seconds").tag(15)
+                    Text("30 seconds").tag(30)
+                    Text("60 seconds").tag(60)
+                }
+
+                Picker("Passphrase Cache", selection: $settings.passphraseLifetime) {
+                    ForEach(PassphraseLifetime.allCases) { lifetime in
+                        Text(lifetime.displayName).tag(lifetime)
+                    }
+                }
+
+                Picker("Idle Session Timeout", selection: $settings.idleTimeout) {
+                    ForEach(IdleTimeout.allCases) { timeout in
+                        Text(timeout.displayName).tag(timeout)
                     }
                 }
             }
@@ -194,15 +327,15 @@ struct SettingsView: View {
             }
 
             Section("Legal & Support") {
-                Link(
-                    "Contact Developer",
-                    destination: URL(string: "mailto:contact+termex@magrathean.uk")!)
-                Link(
-                    "Terms of Service",
-                    destination: URL(string: "https://magrathean.uk/apps/termex/terms")!)
-                Link(
-                    "Privacy Policy",
-                    destination: URL(string: "https://magrathean.uk/apps/termex/privacy")!)
+                if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {
+                    Link("Contact Developer", destination: contactURL)
+                }
+                if let termsURL = URL(string: "https://magrathean.uk/apps/termex/terms") {
+                    Link("Terms of Service", destination: termsURL)
+                }
+                if let privacyURL = URL(string: "https://magrathean.uk/apps/termex/privacy") {
+                    Link("Privacy Policy", destination: privacyURL)
+                }
             }
 
             Section("About") {
@@ -276,6 +409,7 @@ struct SettingsView: View {
             // Disable demo mode first to prevent demo-data reseeding while the UI transitions.
             subscriptionManager.isDemoMode = false
             KeyUnlockCache.shared.clearAll()
+            SessionStore.shared.removeAll()
 
             let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
             let keys = try modelContext.fetch(FetchDescriptor<KeyRecord>())

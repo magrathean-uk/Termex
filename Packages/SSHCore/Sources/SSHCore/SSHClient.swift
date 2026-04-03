@@ -49,7 +49,7 @@ public actor SSHClient {
         }
         
         // Now shutdown the event loop group
-        try group.syncShutdownGracefully()
+        try await group.shutdownGracefully()
     }
 
     public func openShell(
@@ -59,7 +59,9 @@ public actor SSHClient {
         forwardAgent: Bool = false,
         agentProvider: AgentIdentityProvider? = nil,
         timeout: TimeInterval = 30,
-        keepAliveInterval: TimeInterval? = nil
+        keepAliveInterval: TimeInterval? = nil,
+        initialColumns: Int = 80,
+        initialRows: Int = 24
     ) async throws -> SSHShellSession {
         let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
         var didRetry = false
@@ -76,7 +78,7 @@ public actor SSHClient {
             )
             retainConnection(key)
             do {
-                let session = try await openShellSession(on: connection, host: host, timeout: timeout)
+                let session = try await openShellSession(on: connection, host: host, timeout: timeout, initialColumns: initialColumns, initialRows: initialRows)
                 session.bannerMessage = connection.bannerMessage
                 return session
             } catch {
@@ -173,6 +175,15 @@ public actor SSHClient {
             await connection.forwardManager.stopForward(handle)
         }
         await releaseConnection(releaseKey)
+    }
+
+    public func isForwardActive(on host: SSHHost, handle: SSHForwardHandle) async -> Bool {
+        // Find the key used for this handle
+        // (Wait, we need to know WHICH connection it's on)
+        // Let's use forwardLeases map.
+        guard let key = forwardLeases[handle] else { return false }
+        guard let connection = connections[key] else { return false }
+        return await connection.forwardManager.isForwardActive(handle)
     }
 
     // MARK: - Connection Management
@@ -415,7 +426,9 @@ public actor SSHClient {
     private func openShellSession(
         on connection: SSHConnection,
         host: SSHHost,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        initialColumns: Int = 80,
+        initialRows: Int = 24
     ) async throws -> SSHShellSession {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
@@ -424,9 +437,9 @@ public actor SSHClient {
         return try await withTimeout(seconds: timeout) {
             try await withCheckedThrowingContinuation { continuation in
                 let resumeLock = NSLock()
-                var didResume = false
+                nonisolated(unsafe) var didResume = false
 
-                func resumeOnce(_ result: Result<SSHShellSession, Error>) {
+                @Sendable func resumeOnce(_ result: Result<SSHShellSession, Error>) {
                     resumeLock.lock()
                     defer { resumeLock.unlock() }
                     guard !didResume else { return }
@@ -437,12 +450,10 @@ public actor SSHClient {
                 channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
                     let promise = channel.eventLoop.makePromise(of: Channel.self)
                     
-                    // Track the continuation to ensure cleanup on error
-                    var outputContinuation: AsyncStream<[UInt8]>.Continuation?
+                    nonisolated(unsafe) var outputContinuation: AsyncStream<[UInt8]>.Continuation?
                     
                     sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
                         guard case .session = channelType else {
-                            // Ensure continuation is finished if already created
                             outputContinuation?.finish()
                             return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
                         }
@@ -451,22 +462,25 @@ public actor SSHClient {
                             outputContinuation = continuation
                         }
 
+                        guard let continuation = outputContinuation else {
+                            return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                        }
+
                         let handler = ShellChannelHandler(
-                            output: outputContinuation!,
+                            output: continuation,
                             terminal: host.terminal,
-                            initialColumns: 80,
-                            initialRows: 24
+                            initialColumns: initialColumns,
+                            initialRows: initialRows
                         )
 
                         return childChannel.pipeline.addHandler(handler).map {
                             let session = SSHShellSession(
                                 channel: childChannel,
                                 output: outputStream,
-                                continuation: outputContinuation!
+                                continuation: continuation
                             )
                             resumeOnce(.success(session))
                         }.flatMapError { error in
-                            // Ensure continuation is finished on pipeline error
                             outputContinuation?.finish()
                             return childChannel.eventLoop.makeFailedFuture(error)
                         }
@@ -496,7 +510,13 @@ public actor SSHClient {
             return nil
         }
 
-        let staleThreshold: TimeInterval = 60
+        let staleThreshold: TimeInterval
+        if let interval = keepAliveInterval {
+            staleThreshold = max(interval * 2.5, 10.0) // Allow 2 missed keep-alives + ping latency
+        } else {
+            staleThreshold = 60
+        }
+
         if Date().timeIntervalSince(existing.lastActivity) > staleThreshold {
             connections.removeValue(forKey: key)
             await existing.close()
@@ -573,7 +593,7 @@ public actor SSHClient {
         return false
     }
 
-    private func withTimeout<T>(seconds: TimeInterval, operation: @escaping () async throws -> T) async throws -> T {
+    private func withTimeout<T: Sendable>(seconds: TimeInterval, operation: @Sendable @escaping () async throws -> T) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask {
                 try await operation()
@@ -618,7 +638,8 @@ private struct ConnectionKey: Hashable {
     }
 }
 
-final class SSHConnection {
+// Managed exclusively by SSHClient actor; NIO EventLoop guarantees single-threaded callback access
+final class SSHConnection: @unchecked Sendable {
     let host: SSHHost
     let group: EventLoopGroup
     var channel: Channel?
@@ -632,6 +653,7 @@ final class SSHConnection {
     private let agentProvider: AgentIdentityProvider?
     private let forwardAgent: Bool
     private var keepAliveTask: RepeatedTask?
+    private var keepAliveMissCount: Int = 0
 
     init(
         host: SSHHost,
@@ -645,6 +667,14 @@ final class SSHConnection {
         self.parent = parent
         self.forwardAgent = forwardAgent
         self.agentProvider = agentProvider
+    }
+
+    deinit {
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+        if channel?.isActive == true {
+            log.warning("SSHConnection deallocated with active channel to \(self.host.hostname):\(self.host.port) — possible leak")
+        }
     }
 
     var isActive: Bool {
@@ -668,17 +698,31 @@ final class SSHConnection {
 
     private func startKeepAlive(interval: TimeInterval) {
         stopKeepAlive()
+        keepAliveMissCount = 0
         guard let channel else { return }
         let clampedInterval = max(1, interval)
         let delay = TimeAmount.nanoseconds(Int64(clampedInterval * 1_000_000_000))
         keepAliveTask = channel.eventLoop.scheduleRepeatedTask(initialDelay: delay, delay: delay) { [weak self] task in
-            guard channel.isActive else {
+            guard let self = self, channel.isActive else {
                 task.cancel()
                 return
             }
-            self?.lastActivity = Date()
             channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
-                handler.sendKeepAlive()
+                handler.sendKeepAlive().whenComplete { result in
+                    switch result {
+                    case .success:
+                        self.keepAliveMissCount = 0
+                        self.lastActivity = Date()
+                    case .failure(let error):
+                        self.keepAliveMissCount += 1
+                        log.warning("SSH: Keep-alive missed (\(self.keepAliveMissCount)/3) for \(self.host.hostname): \(error)")
+                        if self.keepAliveMissCount >= 3 {
+                            log.error("SSH: Connection to \(self.host.hostname) declared dead after 3 missed keep-alives.")
+                            task.cancel()
+                            channel.close(mode: .all, promise: nil)
+                        }
+                    }
+                }
             }
         }
     }
@@ -852,7 +896,8 @@ public enum SSHCoreError: LocalizedError {
     }
 }
 
-private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationDelegate {
+// NIO EventLoop guarantees single-threaded callback access for auth delegates
+private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let host: SSHHost
     private let validator: SSHHostKeyValidating?
 
@@ -895,7 +940,8 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
     }
 }
 
-private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
+// NIO EventLoop guarantees single-threaded callback access
+private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
     private let offer: NIOSSHUserAuthenticationOffer
     private var passwordTried = false
 
@@ -927,7 +973,8 @@ private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate
     }
 }
 
-private final class KeyAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
+// NIO EventLoop guarantees single-threaded callback access
+private final class KeyAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
     private let offers: [NIOSSHUserAuthenticationOffer]
     private var index = 0
 
@@ -952,7 +999,8 @@ private final class KeyAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
     }
 }
 
-private final class KeysThenPasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
+// NIO EventLoop guarantees single-threaded callback access
+private final class KeysThenPasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
     private let keyOffers: [NIOSSHUserAuthenticationOffer]
     private let passwordOffer: NIOSSHUserAuthenticationOffer
     private var keyIndex = 0
@@ -984,7 +1032,8 @@ private final class KeysThenPasswordAuthDelegate: NIOSSHClientUserAuthentication
     }
 }
 
-private final class NoAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
+// NIO EventLoop guarantees single-threaded callback access
+private final class NoAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
     func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
@@ -1081,8 +1130,8 @@ private final class AuthPromiseBox: @unchecked Sendable {
     var bannerMessage: String?
 }
 
-/// Handler that waits for UserAuthSuccessEvent to signal authentication completion
-private final class AuthCompletionHandler: ChannelInboundHandler {
+// NIO EventLoop guarantees single-threaded access for channel handlers
+private final class AuthCompletionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = Any
 
     private let promise: EventLoopPromise<Void>
@@ -1110,7 +1159,7 @@ private final class AuthCompletionHandler: ChannelInboundHandler {
             guard !completed else { return }
             completed = true
             promise.succeed(())
-            context.pipeline.removeHandler(context: context, promise: nil)
+            _ = context.pipeline.syncOperations.removeHandler(context: context)
         } else if let banner = event as? NIOUserAuthBannerEvent {
             authBox.bannerMessage = banner.message
         }
@@ -1141,7 +1190,8 @@ private final class AuthCompletionHandler: ChannelInboundHandler {
     }
 }
 
-private final class ShellChannelHandler: ChannelInboundHandler {
+// NIO EventLoop guarantees single-threaded access for channel handlers
+private final class ShellChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
 
     private let output: AsyncStream<[UInt8]>.Continuation

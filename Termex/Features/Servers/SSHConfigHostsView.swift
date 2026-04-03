@@ -1,13 +1,12 @@
 import SwiftUI
-import Combine
 import ConfigKit
 import UniformTypeIdentifiers
 
-@MainActor
-final class SSHConfigHostsViewModel: ObservableObject {
-    @Published var hosts: [ResolvedHostConfig] = []
-    @Published var errorMessage: String?
-    @Published var locationDescription: String?
+@MainActor @Observable
+final class SSHConfigHostsViewModel {
+    var hosts: [ResolvedHostConfig] = []
+    var errorMessage: String?
+    var locationDescription: String?
 
     func refresh() {
         errorMessage = nil
@@ -49,7 +48,7 @@ final class SSHConfigHostsViewModel: ObservableObject {
 }
 
 struct SSHConfigHostsView: View {
-    @StateObject private var viewModel = SSHConfigHostsViewModel()
+    @State private var viewModel = SSHConfigHostsViewModel()
     @State private var showingImporter = false
 
     var body: some View {

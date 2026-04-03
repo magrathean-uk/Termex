@@ -146,6 +146,20 @@ actor SSHForwardManager {
             _ = try? await connection.cancelTCPForwardRequest(host: key.host, port: key.port)
         }
     }
+
+    func isForwardActive(_ handle: SSHForwardHandle) -> Bool {
+        if let server = localServers[handle.id] {
+            return server.isRunning
+        }
+        if let server = dynamicServers[handle.id] {
+            return server.isRunning
+        }
+        if remoteForwards[handle.id] != nil {
+            // For remote forwards, we check if the connection is still active.
+            return connection.isActive
+        }
+        return false
+    }
 }
 
 // MARK: - Forward Helpers
@@ -170,19 +184,20 @@ enum SSHForwardError: LocalizedError {
     }
 }
 
-final class PortForwardingServer {
+// Server lifecycle is managed by SSHClient actor; single-owner access pattern
+final class PortForwardingServer: @unchecked Sendable {
     private var serverChannel: Channel?
     private let serverLoop: EventLoop
     private let group: EventLoopGroup
     private let bindHost: String
     private let bindPort: Int
-    private let childInitializer: (Channel) -> EventLoopFuture<Void>
+    private let childInitializer: @Sendable (Channel) -> EventLoopFuture<Void>
 
     init(
         group: EventLoopGroup,
         bindHost: String,
         bindPort: Int,
-        childInitializer: @escaping (Channel) -> EventLoopFuture<Void>
+        childInitializer: @Sendable @escaping (Channel) -> EventLoopFuture<Void>
     ) {
         self.serverLoop = group.next()
         self.group = group
@@ -208,9 +223,14 @@ final class PortForwardingServer {
         _ = try? await server.close().get()
         serverChannel = nil
     }
+
+    var isRunning: Bool {
+        serverChannel?.isActive ?? false
+    }
 }
 
-final class SSHWrapperHandler: ChannelDuplexHandler {
+// NIO EventLoop guarantees single-threaded access for channel handlers
+final class SSHWrapperHandler: ChannelDuplexHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
     typealias InboundOut = ByteBuffer
     typealias OutboundIn = ByteBuffer
@@ -232,8 +252,9 @@ final class SSHWrapperHandler: ChannelDuplexHandler {
     }
 }
 
+// NIO EventLoop guarantees single-threaded access for channel handlers
 final class GlueHandler {
-    private var partner: GlueHandler?
+    private weak var partner: GlueHandler?
     private var context: ChannelHandlerContext?
     private var pendingRead: Bool = false
 
@@ -275,7 +296,7 @@ final class GlueHandler {
     }
 }
 
-extension GlueHandler: ChannelDuplexHandler {
+extension GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     typealias InboundIn = NIOAny
     typealias OutboundIn = NIOAny
     typealias OutboundOut = NIOAny
@@ -329,7 +350,8 @@ extension GlueHandler: ChannelDuplexHandler {
     }
 }
 
-final class SOCKS5Handler: ChannelDuplexHandler {
+// NIO EventLoop guarantees single-threaded access for channel handlers
+final class SOCKS5Handler: ChannelDuplexHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias InboundOut = ByteBuffer
     typealias OutboundIn = ByteBuffer
@@ -391,16 +413,18 @@ final class SOCKS5Handler: ChannelDuplexHandler {
             }
 
             let originator = context.channel.remoteAddress
+            // NIO futures execute on the same EventLoop — context capture is safe
+            nonisolated(unsafe) let ctx = context
             openDirectTCPIP(targetHost, Int(port), originator).flatMap { outbound in
                 let (local, remote) = GlueHandler.matchedPair()
                 return outbound.pipeline.addHandlers([SSHWrapperHandler(), remote]).flatMap {
-                    context.channel.pipeline.addHandler(local)
+                    ctx.channel.pipeline.addHandler(local)
                 }.map {
-                    self.sendSuccess(context: context)
+                    self.sendSuccess(context: ctx)
                     self.state = .proxy(outbound)
                 }
             }.whenFailure { _ in
-                self.sendFailure(context: context, reply: 0x01)
+                self.sendFailure(context: ctx, reply: 0x01)
             }
         case .proxy:
             context.fireChannelRead(wrapInboundOut(buffer))

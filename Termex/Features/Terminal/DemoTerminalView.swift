@@ -3,9 +3,10 @@ import TerminalKit
 
 struct DemoTerminalView: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var settings = AppSettings.shared
-    @StateObject private var terminalController = TerminalController()
+    private var settings = AppSettings.shared
+    @State private var terminalController = TerminalController()
     @State private var ctrlActive = false
+    @State private var altActive = false
     @State private var didSeed = false
     @State private var currentCommand = ""
     @State private var ignoreNextLineFeed = false
@@ -39,7 +40,7 @@ struct DemoTerminalView: View {
                 .padding()
             }
 
-            ExtraKeysView(ctrlActive: $ctrlActive) { key in
+            ExtraKeysView(ctrlActive: $ctrlActive, altActive: $altActive) { key in
                 handleExtraKey(key)
             }
         }
@@ -54,6 +55,9 @@ struct DemoTerminalView: View {
         }
         .onAppear {
             seedDemoOutputIfNeeded()
+        }
+        .onDisappear {
+            terminalController.reset()
         }
     }
 
@@ -104,10 +108,19 @@ struct DemoTerminalView: View {
             return
         }
 
+        if key == .alt {
+            altActive.toggle()
+            return
+        }
+
         let bytes: [UInt8]
         if ctrlActive, let ctrlByte = key.ctrlModifiedByte {
             bytes = [ctrlByte]
             ctrlActive = false
+            altActive = false
+        } else if altActive {
+            bytes = [0x1B] + key.escapeSequence
+            altActive = false
         } else {
             bytes = key.escapeSequence
         }

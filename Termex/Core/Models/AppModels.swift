@@ -1,6 +1,10 @@
 import Foundation
 import SwiftData
 
+// Shared coders avoid repeated allocation in computed properties
+private let sharedJSONEncoder = JSONEncoder()
+private let sharedJSONDecoder = JSONDecoder()
+
 enum PortForwardType: String, Codable, CaseIterable, Identifiable {
     case local
     case remote
@@ -108,31 +112,79 @@ final class ServerProfile {
     var preferredKeyIDs: [String] {
         get {
             guard let data = preferredKeyIDsData else { return [] }
-            return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([String].self, from: data)) ?? []
         }
         set {
-            preferredKeyIDsData = try? JSONEncoder().encode(newValue)
+            preferredKeyIDsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 
     var preferredCertificateIDs: [UUID] {
         get {
             guard let data = preferredCertificateIDsData else { return [] }
-            return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([UUID].self, from: data)) ?? []
         }
         set {
-            preferredCertificateIDsData = try? JSONEncoder().encode(newValue)
+            preferredCertificateIDsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 
     var portForwards: [PortForwardConfig] {
         get {
             guard let data = portForwardsData else { return [] }
-            return (try? JSONDecoder().decode([PortForwardConfig].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([PortForwardConfig].self, from: data)) ?? []
         }
         set {
-            portForwardsData = try? JSONEncoder().encode(newValue)
+            portForwardsData = try? sharedJSONEncoder.encode(newValue)
         }
+    }
+
+
+    @discardableResult
+    func removeStaleKeyID(_ keyID: String) -> Bool {
+        let existing = preferredKeyIDs
+        let filtered = existing.filter { $0 != keyID }
+        guard filtered.count != existing.count else { return false }
+        preferredKeyIDs = filtered
+        return true
+    }
+
+    @discardableResult
+    func retainOnlyPreferredKeyIDs(_ validIDs: Set<String>) -> Int {
+        let existing = preferredKeyIDs
+        let filtered = existing.filter { validIDs.contains($0) }
+        let removed = existing.count - filtered.count
+        if removed > 0 {
+            preferredKeyIDs = filtered
+        }
+        return removed
+    }
+
+    @discardableResult
+    func removePreferredCertificateID(_ certificateID: UUID) -> Bool {
+        let existing = preferredCertificateIDs
+        let filtered = existing.filter { $0 != certificateID }
+        guard filtered.count != existing.count else { return false }
+        preferredCertificateIDs = filtered
+        return true
+    }
+
+    @discardableResult
+    func retainOnlyPreferredCertificateIDs(_ validIDs: Set<UUID>) -> Int {
+        let existing = preferredCertificateIDs
+        let filtered = existing.filter { validIDs.contains($0) }
+        let removed = existing.count - filtered.count
+        if removed > 0 {
+            preferredCertificateIDs = filtered
+        }
+        return removed
+    }
+
+    @discardableResult
+    func clearJumpHost(matching serverID: UUID) -> Bool {
+        guard jumpHostID == serverID else { return false }
+        jumpHostID = nil
+        return true
     }
 }
 
@@ -185,10 +237,10 @@ final class KeyRecord {
     var certificateIDs: [UUID] {
         get {
             guard let data = certificateIDsData else { return [] }
-            return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([UUID].self, from: data)) ?? []
         }
         set {
-            certificateIDsData = try? JSONEncoder().encode(newValue)
+            certificateIDsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 }
@@ -237,10 +289,10 @@ final class CertificateRecord {
     var principals: [String] {
         get {
             guard let data = principalsData else { return [] }
-            return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([String].self, from: data)) ?? []
         }
         set {
-            principalsData = try? JSONEncoder().encode(newValue)
+            principalsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 }
@@ -289,11 +341,32 @@ final class Workplace {
 
     var serverIDs: [UUID] {
         get {
-            (try? JSONDecoder().decode([UUID].self, from: serverIDsData)) ?? []
+            (try? sharedJSONDecoder.decode([UUID].self, from: serverIDsData)) ?? []
         }
         set {
-            serverIDsData = (try? JSONEncoder().encode(newValue)) ?? Data()
+            serverIDsData = (try? sharedJSONEncoder.encode(newValue)) ?? Data()
         }
+    }
+
+
+    @discardableResult
+    func removeServerID(_ serverID: UUID) -> Bool {
+        let existing = serverIDs
+        let filtered = existing.filter { $0 != serverID }
+        guard filtered.count != existing.count else { return false }
+        serverIDs = filtered
+        return true
+    }
+
+    @discardableResult
+    func retainOnlyServerIDs(_ validIDs: Set<UUID>) -> Int {
+        let existing = serverIDs
+        let filtered = existing.filter { validIDs.contains($0) }
+        let removed = existing.count - filtered.count
+        if removed > 0 {
+            serverIDs = filtered
+        }
+        return removed
     }
 }
 

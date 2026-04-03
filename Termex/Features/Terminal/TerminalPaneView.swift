@@ -3,7 +3,7 @@ import SwiftData
 
 struct TerminalPaneView: View {
     @Environment(\.modelContext) private var modelContext
-    @ObservedObject private var viewModel: TerminalSessionViewModel
+    private var viewModel: TerminalSessionViewModel
 
     let server: ServerProfile
     let onClose: () -> Void
@@ -11,7 +11,13 @@ struct TerminalPaneView: View {
     init(server: ServerProfile, onClose: @escaping () -> Void) {
         self.server = server
         self.onClose = onClose
-        self.viewModel = SessionStore.shared.viewModel(for: server)
+        if let vm = SessionStore.shared.viewModel(for: server) {
+            self.viewModel = vm
+        } else {
+            let vm = TerminalSessionViewModel(server: server)
+            vm.errorMessage = "Session limit reached (\(SessionStore.maxSessions)). Close an existing session first."
+            self.viewModel = vm
+        }
     }
 
     var body: some View {
@@ -54,6 +60,10 @@ struct TerminalPaneView: View {
         )
         .onAppear {
             viewModel.connect(using: modelContext)
+        }
+        .onChange(of: NetworkMonitor.shared.isConnected) { wasConnected, isConnected in
+            guard isConnected, !wasConnected else { return }
+            viewModel.networkDidRestore(using: modelContext)
         }
         .terminalAlerts(viewModel)
     }

@@ -1,13 +1,20 @@
 import Foundation
 import Security
+import os
 
 /// Keychain-backed storage for sensitive data (migrates legacy local files).
 enum LocalSecureStore {
     private static let service = "com.magrathean.Termex.securestore"
+    private static let logger = Logger(subsystem: "com.magrathean.Termex", category: "SecureStore")
 
     private static var legacyStoreDirectory: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return appSupport.appendingPathComponent("SecureStore", isDirectory: true)
+        let searchPaths = [
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        ]
+        let baseDirectory = searchPaths.compactMap { $0 }.first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return baseDirectory.appendingPathComponent("SecureStore", isDirectory: true)
     }
 
     private static func legacyFileURL(for id: String) -> URL {
@@ -30,6 +37,7 @@ enum LocalSecureStore {
         query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
+            logger.error("Keychain save failed for '\(id)': OSStatus \(status)")
             throw LocalStoreError.saveFailed(status)
         }
     }
@@ -50,8 +58,22 @@ enum LocalSecureStore {
         if status == errSecSuccess {
             return item as? Data
         }
-        if status != errSecItemNotFound {
-            return nil
+        if status == errSecItemNotFound {
+            // Not an error — item simply doesn't exist yet
+        } else {
+            // Unexpected Keychain error — log for diagnostics
+            let description: String
+            switch status {
+            case errSecInteractionNotAllowed:
+                description = "Device locked — Keychain access denied"
+            case errSecAuthFailed:
+                description = "Keychain authentication failed"
+            case errSecDuplicateItem:
+                description = "Duplicate Keychain item"
+            default:
+                description = "Unknown error"
+            }
+            logger.error("Keychain read failed for '\(id)': \(description) (OSStatus \(status))")
         }
 
         // Legacy migration: if file exists, move it into Keychain.
@@ -70,7 +92,10 @@ enum LocalSecureStore {
     /// Delete data from secure storage
     static func delete(id: String) {
         let query = keychainQuery(for: id)
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound {
+            logger.warning("Keychain delete for '\(id)' returned OSStatus \(status)")
+        }
         let legacyURL = legacyFileURL(for: id)
         try? FileManager.default.removeItem(at: legacyURL)
     }
@@ -85,7 +110,21 @@ enum LocalSecureStore {
         try? FileManager.default.removeItem(at: legacyStoreDirectory)
     }
 
-    enum LocalStoreError: Error {
+    enum LocalStoreError: Error, LocalizedError {
         case saveFailed(OSStatus)
+
+        var errorDescription: String? {
+            switch self {
+            case .saveFailed(let status):
+                switch status {
+                case errSecInteractionNotAllowed:
+                    return "Cannot access secure storage — device is locked"
+                case errSecAuthFailed:
+                    return "Keychain authentication failed"
+                default:
+                    return "Failed to save to secure storage (code \(status))"
+                }
+            }
+        }
     }
 }
