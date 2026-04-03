@@ -172,8 +172,8 @@ struct OnboardingView: View {
     private var backgroundLayer: some View {
         LinearGradient(
             colors: [
-                Color(uiColor: .systemBackground),
-                Color(uiColor: .secondarySystemBackground).opacity(0.38),
+                Color(.systemBackground),
+                Color(.secondarySystemBackground).opacity(0.38),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -262,12 +262,12 @@ struct OnboardingView: View {
             }
             .padding(16)
             .background(
-                Color(uiColor: .secondarySystemBackground),
+                Color(.secondarySystemBackground),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color(uiColor: .separator), lineWidth: 1)
+                    .strokeBorder(Color(.separator), lineWidth: 1)
             )
             .frame(maxWidth: .infinity)
         }
@@ -381,12 +381,12 @@ struct OnboardingView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 10)
                                 .background(
-                                    Color(uiColor: .systemBackground),
+                                    Color(.systemBackground),
                                     in: RoundedRectangle(cornerRadius: 12)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 12)
-                                        .stroke(Color(uiColor: .separator), lineWidth: 1)
+                                        .stroke(Color(.separator), lineWidth: 1)
                                 )
                         }
                     }
@@ -626,12 +626,12 @@ struct OnboardingView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                             .background(
-                                Color(uiColor: .systemBackground),
+                                Color(.systemBackground),
                                 in: RoundedRectangle(cornerRadius: 12)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12)
-                                    .stroke(Color(uiColor: .separator), lineWidth: 1)
+                                    .stroke(Color(.separator), lineWidth: 1)
                             )
                     }
                 }
@@ -747,12 +747,12 @@ struct OnboardingView: View {
                             }
                             .padding(12)
                             .background(
-                                Color(uiColor: .systemBackground),
+                                Color(.systemBackground),
                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(Color(uiColor: .separator), lineWidth: 1)
+                                    .stroke(Color(.separator), lineWidth: 1)
                             )
                         }
                     }
@@ -1552,10 +1552,10 @@ private struct OnboardingField: View {
                 .textContentType(.none)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color(uiColor: .separator), lineWidth: 1)
+                        .stroke(Color(.separator), lineWidth: 1)
                 )
         }
     }
@@ -1576,12 +1576,12 @@ private struct OnboardingSection<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(
-            Color(uiColor: .secondarySystemBackground),
+            Color(.secondarySystemBackground),
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator), lineWidth: 1)
+                .strokeBorder(Color(.separator), lineWidth: 1)
         )
         .opacity(isVisible ? 1 : 0.001)
         .offset(y: isVisible ? 0 : 10)
@@ -1646,12 +1646,12 @@ private struct FeatureRow: View {
                 .foregroundStyle(.primary)
                 .frame(width: 32, height: 32)
                 .background(
-                    Color(uiColor: .systemBackground),
+                    Color(.systemBackground),
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color(uiColor: .separator), lineWidth: 1)
+                        .stroke(Color(.separator), lineWidth: 1)
                 )
 
             VStack(alignment: .leading, spacing: 2) {
@@ -1699,11 +1699,11 @@ private struct JumpHostModeCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isSelected ? selectedBackground : Color(uiColor: .systemBackground))
+                    .fill(isSelected ? selectedBackground : Color(.systemBackground))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(isSelected ? selectedBorder : Color(uiColor: .separator), lineWidth: 1)
+                    .stroke(isSelected ? selectedBorder : Color(.separator), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)

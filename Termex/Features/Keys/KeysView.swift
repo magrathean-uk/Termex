@@ -278,7 +278,7 @@ struct KeyImportView: View {
 
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
             let keyType = publicInfo.type
-            Log.keyImport.debug(" fingerprint = \(fingerprint ?? "nil")")
+            Log.keyImport.debug(" fingerprint = \(fingerprint)")
 
             try LocalSecureStore.saveSensitive(id: keychainID, data: keyData)
             Log.keyImport.debug(" saved to keychain")

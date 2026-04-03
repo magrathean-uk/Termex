@@ -214,7 +214,7 @@ private struct WorkspaceLayout {
     let cellHeight: CGFloat
     let maxPanes: Int
 
-    init(size: CGSize, maxPanes: Int, topInset: CGFloat = 0) {
+    @MainActor init(size: CGSize, maxPanes: Int, topInset: CGFloat = 0) {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let isLandscape = size.width > size.height
         let columnCount = isPad ? 2 : (isLandscape ? 2 : 1)

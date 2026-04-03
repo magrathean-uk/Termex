@@ -70,7 +70,7 @@ final class KnownHostsPromptCoordinator {
             return
         }
         pendingRequest = queue.removeFirst()
-        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(self.pendingRequest!.id)")
+        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(self.pendingRequest?.id.uuidString ?? "nil")")
     }
 
     private func cancel(requestID: UUID) {

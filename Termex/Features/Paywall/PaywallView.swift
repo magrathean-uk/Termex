@@ -1,6 +1,5 @@
 import StoreKit
 import SwiftUI
-import UIKit
 import Foundation
 
 /// Subscription paywall screen
@@ -169,7 +168,7 @@ struct PaywallView: View {
             .foregroundStyle(.secondary)
             .padding(.bottom, 16)
         }
-        .background(Color(uiColor: .systemBackground))
+        .background(Color(.systemBackground))
         .alert(
             "Error",
             isPresented: .init(

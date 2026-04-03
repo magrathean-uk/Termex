@@ -1,6 +1,10 @@
 import Foundation
 import SwiftData
 
+// Shared coders avoid repeated allocation in computed properties
+private let sharedJSONEncoder = JSONEncoder()
+private let sharedJSONDecoder = JSONDecoder()
+
 enum PortForwardType: String, Codable, CaseIterable, Identifiable {
     case local
     case remote
@@ -108,30 +112,30 @@ final class ServerProfile {
     var preferredKeyIDs: [String] {
         get {
             guard let data = preferredKeyIDsData else { return [] }
-            return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([String].self, from: data)) ?? []
         }
         set {
-            preferredKeyIDsData = try? JSONEncoder().encode(newValue)
+            preferredKeyIDsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 
     var preferredCertificateIDs: [UUID] {
         get {
             guard let data = preferredCertificateIDsData else { return [] }
-            return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([UUID].self, from: data)) ?? []
         }
         set {
-            preferredCertificateIDsData = try? JSONEncoder().encode(newValue)
+            preferredCertificateIDsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 
     var portForwards: [PortForwardConfig] {
         get {
             guard let data = portForwardsData else { return [] }
-            return (try? JSONDecoder().decode([PortForwardConfig].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([PortForwardConfig].self, from: data)) ?? []
         }
         set {
-            portForwardsData = try? JSONEncoder().encode(newValue)
+            portForwardsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 
@@ -233,10 +237,10 @@ final class KeyRecord {
     var certificateIDs: [UUID] {
         get {
             guard let data = certificateIDsData else { return [] }
-            return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([UUID].self, from: data)) ?? []
         }
         set {
-            certificateIDsData = try? JSONEncoder().encode(newValue)
+            certificateIDsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 }
@@ -285,10 +289,10 @@ final class CertificateRecord {
     var principals: [String] {
         get {
             guard let data = principalsData else { return [] }
-            return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+            return (try? sharedJSONDecoder.decode([String].self, from: data)) ?? []
         }
         set {
-            principalsData = try? JSONEncoder().encode(newValue)
+            principalsData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 }
@@ -337,10 +341,10 @@ final class Workplace {
 
     var serverIDs: [UUID] {
         get {
-            (try? JSONDecoder().decode([UUID].self, from: serverIDsData)) ?? []
+            (try? sharedJSONDecoder.decode([UUID].self, from: serverIDsData)) ?? []
         }
         set {
-            serverIDsData = (try? JSONEncoder().encode(newValue)) ?? Data()
+            serverIDsData = (try? sharedJSONEncoder.encode(newValue)) ?? Data()
         }
     }
 

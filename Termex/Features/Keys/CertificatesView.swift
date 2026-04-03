@@ -204,7 +204,7 @@ struct CertificateImportView: View {
                 trimmedName.isEmpty
                 ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
-            Log.certImport.debug(" fingerprint = \(fingerprint ?? "nil")")
+            Log.certImport.debug(" fingerprint = \(fingerprint)")
             record = CertificateRecord(
                 name: name,
                 certType: parsed.type,

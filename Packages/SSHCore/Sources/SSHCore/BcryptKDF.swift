@@ -51,6 +51,6 @@ private func termex_sha512(
     let data = Data(bytes: input, count: Int(inputLength))
     let digest = SHA512.hash(data: data)
     digest.withUnsafeBytes { digestBuffer in
-        output.assign(from: digestBuffer.bindMemory(to: UInt8.self).baseAddress!, count: digestBuffer.count)
+        output.update(from: digestBuffer.bindMemory(to: UInt8.self).baseAddress!, count: digestBuffer.count)
     }
 }

@@ -142,8 +142,8 @@ private struct RSAPublicKey<Algorithm: RSAAlgorithm>: NIOSSHPublicKeyProtocol, S
 
     var rawRepresentation: Data {
         var buffer = ByteBuffer()
-        buffer.writeMPInt(material.publicExponent)
-        buffer.writeMPInt(material.modulus)
+        _ = buffer.writeMPInt(material.publicExponent)
+        _ = buffer.writeMPInt(material.modulus)
         return buffer.readData(length: buffer.readableBytes) ?? Data()
     }
 
