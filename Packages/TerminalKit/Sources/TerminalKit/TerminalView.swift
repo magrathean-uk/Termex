@@ -275,13 +275,16 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     }
 
     public func makeUIView(context: Context) -> TerminalView {
-        controller.makeOrReuseView(
+        let view = controller.makeOrReuseView(
             delegate: context.coordinator,
             fontName: fontName,
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor
         )
+        // Disable SwiftTerm's built-in accessory bar — Termex provides its own ExtraKeysView
+        view.inputAccessoryView = nil
+        return view
     }
 
     public func updateUIView(_ uiView: TerminalView, context: Context) {
