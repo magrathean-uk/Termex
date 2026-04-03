@@ -1,14 +1,13 @@
-import Combine
 import os
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor
-final class CertificateImportViewModel: ObservableObject {
-    @Published var name: String = ""
-    @Published var certText: String = ""
-    @Published var errorMessage: String?
+@MainActor @Observable
+final class CertificateImportViewModel {
+    var name: String = ""
+    var certText: String = ""
+    var errorMessage: String?
 
     func loadFile(url: URL) {
         Log.certImport.debug(" loadFile called for \(url.lastPathComponent)")
@@ -111,16 +110,20 @@ struct CertificatesView: View {
     }
 
     private func delete(_ cert: CertificateRecord) {
-        // Remove cert reference from any keys
-        for key in keys {
-            if key.certificateIDs.contains(cert.id) {
-                var ids = key.certificateIDs
-                ids.removeAll { $0 == cert.id }
-                key.certificateIDs = ids
-            }
-        }
-        modelContext.delete(cert)
         do {
+            let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
+            // Remove cert reference from any keys
+            for key in keys {
+                if key.certificateIDs.contains(cert.id) {
+                    var ids = key.certificateIDs
+                    ids.removeAll { $0 == cert.id }
+                    key.certificateIDs = ids
+                }
+            }
+            for server in servers {
+                _ = server.removePreferredCertificateID(cert.id)
+            }
+            modelContext.delete(cert)
             try modelContext.save()
         } catch {
             Log.general.error("Failed to delete certificate: \(error.localizedDescription, privacy: .private)")
@@ -136,10 +139,11 @@ struct CertificateImportView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
-    @StateObject private var viewModel = CertificateImportViewModel()
+    @State private var viewModel = CertificateImportViewModel()
     @State private var showingFileImporter = false
 
     var body: some View {
+        @Bindable var viewModel = viewModel
         Form {
             Section("Certificate") {
                 TextField("Name", text: $viewModel.name)

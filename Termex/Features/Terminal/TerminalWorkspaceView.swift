@@ -154,6 +154,7 @@ struct TerminalWorkspaceView: View {
                     TerminalPaneView(server: server) {
                         remove(server)
                     }
+                    .id(server.id)
                     .frame(height: layout.cellHeight)
                 } else {
                     AddPaneTile {

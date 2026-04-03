@@ -38,12 +38,12 @@ public final class SSHShellSession: @unchecked Sendable {
         try await send(data)
     }
 
-    public func resize(columns: Int, rows: Int) {
+    public func resize(columns: Int, rows: Int, pixelWidth: Int = 0, pixelHeight: Int = 0) {
         let request = SSHChannelRequestEvent.WindowChangeRequest(
             terminalCharacterWidth: columns,
             terminalRowHeight: rows,
-            terminalPixelWidth: 0,
-            terminalPixelHeight: 0
+            terminalPixelWidth: pixelWidth,
+            terminalPixelHeight: pixelHeight
         )
         channel.eventLoop.execute {
             self.channel.triggerUserOutboundEvent(request, promise: nil)

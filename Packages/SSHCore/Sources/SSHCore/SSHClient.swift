@@ -59,7 +59,9 @@ public actor SSHClient {
         forwardAgent: Bool = false,
         agentProvider: AgentIdentityProvider? = nil,
         timeout: TimeInterval = 30,
-        keepAliveInterval: TimeInterval? = nil
+        keepAliveInterval: TimeInterval? = nil,
+        initialColumns: Int = 80,
+        initialRows: Int = 24
     ) async throws -> SSHShellSession {
         let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
         var didRetry = false
@@ -76,7 +78,7 @@ public actor SSHClient {
             )
             retainConnection(key)
             do {
-                let session = try await openShellSession(on: connection, host: host, timeout: timeout)
+                let session = try await openShellSession(on: connection, host: host, timeout: timeout, initialColumns: initialColumns, initialRows: initialRows)
                 session.bannerMessage = connection.bannerMessage
                 return session
             } catch {
@@ -173,6 +175,15 @@ public actor SSHClient {
             await connection.forwardManager.stopForward(handle)
         }
         await releaseConnection(releaseKey)
+    }
+
+    public func isForwardActive(on host: SSHHost, handle: SSHForwardHandle) async -> Bool {
+        // Find the key used for this handle
+        // (Wait, we need to know WHICH connection it's on)
+        // Let's use forwardLeases map.
+        guard let key = forwardLeases[handle] else { return false }
+        guard let connection = connections[key] else { return false }
+        return await connection.forwardManager.isForwardActive(handle)
     }
 
     // MARK: - Connection Management
@@ -415,7 +426,9 @@ public actor SSHClient {
     private func openShellSession(
         on connection: SSHConnection,
         host: SSHHost,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        initialColumns: Int = 80,
+        initialRows: Int = 24
     ) async throws -> SSHShellSession {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
@@ -454,8 +467,8 @@ public actor SSHClient {
                         let handler = ShellChannelHandler(
                             output: outputContinuation!,
                             terminal: host.terminal,
-                            initialColumns: 80,
-                            initialRows: 24
+                            initialColumns: initialColumns,
+                            initialRows: initialRows
                         )
 
                         return childChannel.pipeline.addHandler(handler).map {
@@ -496,7 +509,13 @@ public actor SSHClient {
             return nil
         }
 
-        let staleThreshold: TimeInterval = 60
+        let staleThreshold: TimeInterval
+        if let interval = keepAliveInterval {
+            staleThreshold = max(interval * 2.5, 10.0) // Allow 2 missed keep-alives + ping latency
+        } else {
+            staleThreshold = 60
+        }
+
         if Date().timeIntervalSince(existing.lastActivity) > staleThreshold {
             connections.removeValue(forKey: key)
             await existing.close()
@@ -632,6 +651,7 @@ final class SSHConnection {
     private let agentProvider: AgentIdentityProvider?
     private let forwardAgent: Bool
     private var keepAliveTask: RepeatedTask?
+    private var keepAliveMissCount: Int = 0
 
     init(
         host: SSHHost,
@@ -645,6 +665,14 @@ final class SSHConnection {
         self.parent = parent
         self.forwardAgent = forwardAgent
         self.agentProvider = agentProvider
+    }
+
+    deinit {
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+        if channel?.isActive == true {
+            log.warning("SSHConnection deallocated with active channel to \(self.host.hostname):\(self.host.port) — possible leak")
+        }
     }
 
     var isActive: Bool {
@@ -668,17 +696,31 @@ final class SSHConnection {
 
     private func startKeepAlive(interval: TimeInterval) {
         stopKeepAlive()
+        keepAliveMissCount = 0
         guard let channel else { return }
         let clampedInterval = max(1, interval)
         let delay = TimeAmount.nanoseconds(Int64(clampedInterval * 1_000_000_000))
         keepAliveTask = channel.eventLoop.scheduleRepeatedTask(initialDelay: delay, delay: delay) { [weak self] task in
-            guard channel.isActive else {
+            guard let self = self, channel.isActive else {
                 task.cancel()
                 return
             }
-            self?.lastActivity = Date()
             channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
-                handler.sendKeepAlive()
+                handler.sendKeepAlive().whenComplete { result in
+                    switch result {
+                    case .success:
+                        self.keepAliveMissCount = 0
+                        self.lastActivity = Date()
+                    case .failure(let error):
+                        self.keepAliveMissCount += 1
+                        log.warning("SSH: Keep-alive missed (\(self.keepAliveMissCount)/3) for \(self.host.hostname): \(error)")
+                        if self.keepAliveMissCount >= 3 {
+                            log.error("SSH: Connection to \(self.host.hostname) declared dead after 3 missed keep-alives.")
+                            task.cancel()
+                            channel.close(mode: .all, promise: nil)
+                        }
+                    }
+                }
             }
         }
     }

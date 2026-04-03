@@ -333,6 +333,24 @@ struct SSHDiagnostic {
                 rawMessage: e.errorDescription ?? String(describing: e),
                 isAuthFailure: true
             )
+        case .jumpHostNotFound(let serverName):
+            return .init(
+                title: "Jump Host Not Found",
+                summary: "The configured jump host does not exist.",
+                detail: "The connection references a jump host \"\(serverName)\" that is no longer saved in Termex.",
+                suggestion: "Edit this server's proxy/jump host setting and choose an existing server, or re-create the missing jump host.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: false
+            )
+        case .jumpHostCycle(let serverName):
+            return .init(
+                title: "Jump Host Cycle Detected",
+                summary: "The proxy chain forms a loop.",
+                detail: "Following the jump host chain leads back to \"\(serverName)\", creating an infinite loop that cannot be connected.",
+                suggestion: "Edit the jump host configuration to break the cycle. Each hop must eventually reach a server with no further jump host.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: false
+            )
         }
     }
 

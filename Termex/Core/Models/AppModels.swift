@@ -134,6 +134,54 @@ final class ServerProfile {
             portForwardsData = try? JSONEncoder().encode(newValue)
         }
     }
+
+
+    @discardableResult
+    func removeStaleKeyID(_ keyID: String) -> Bool {
+        let existing = preferredKeyIDs
+        let filtered = existing.filter { $0 != keyID }
+        guard filtered.count != existing.count else { return false }
+        preferredKeyIDs = filtered
+        return true
+    }
+
+    @discardableResult
+    func retainOnlyPreferredKeyIDs(_ validIDs: Set<String>) -> Int {
+        let existing = preferredKeyIDs
+        let filtered = existing.filter { validIDs.contains($0) }
+        let removed = existing.count - filtered.count
+        if removed > 0 {
+            preferredKeyIDs = filtered
+        }
+        return removed
+    }
+
+    @discardableResult
+    func removePreferredCertificateID(_ certificateID: UUID) -> Bool {
+        let existing = preferredCertificateIDs
+        let filtered = existing.filter { $0 != certificateID }
+        guard filtered.count != existing.count else { return false }
+        preferredCertificateIDs = filtered
+        return true
+    }
+
+    @discardableResult
+    func retainOnlyPreferredCertificateIDs(_ validIDs: Set<UUID>) -> Int {
+        let existing = preferredCertificateIDs
+        let filtered = existing.filter { validIDs.contains($0) }
+        let removed = existing.count - filtered.count
+        if removed > 0 {
+            preferredCertificateIDs = filtered
+        }
+        return removed
+    }
+
+    @discardableResult
+    func clearJumpHost(matching serverID: UUID) -> Bool {
+        guard jumpHostID == serverID else { return false }
+        jumpHostID = nil
+        return true
+    }
 }
 
 enum AuthMode: String, CaseIterable, Identifiable {
@@ -294,6 +342,27 @@ final class Workplace {
         set {
             serverIDsData = (try? JSONEncoder().encode(newValue)) ?? Data()
         }
+    }
+
+
+    @discardableResult
+    func removeServerID(_ serverID: UUID) -> Bool {
+        let existing = serverIDs
+        let filtered = existing.filter { $0 != serverID }
+        guard filtered.count != existing.count else { return false }
+        serverIDs = filtered
+        return true
+    }
+
+    @discardableResult
+    func retainOnlyServerIDs(_ validIDs: Set<UUID>) -> Int {
+        let existing = serverIDs
+        let filtered = existing.filter { validIDs.contains($0) }
+        let removed = existing.count - filtered.count
+        if removed > 0 {
+            serverIDs = filtered
+        }
+        return removed
     }
 }
 

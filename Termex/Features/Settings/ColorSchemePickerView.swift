@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct ColorSchemePickerView: View {
-    @ObservedObject private var settings = AppSettings.shared
+    private var settings = AppSettings.shared
 
     var body: some View {
         List {

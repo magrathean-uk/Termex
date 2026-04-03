@@ -1,4 +1,3 @@
-import Combine
 import os
 @preconcurrency import NIOSSH
 import SSHCore
@@ -6,14 +5,14 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor
-final class KeyImportViewModel: ObservableObject {
-    @Published var name: String = ""
-    @Published var keyText: String = ""
-    @Published var passphrase: String = ""
-    @Published var savePassphrase: Bool = false
-    @Published var isEncrypted: Bool = false
-    @Published var errorMessage: String?
+@MainActor @Observable
+final class KeyImportViewModel {
+    var name: String = ""
+    var keyText: String = ""
+    var passphrase: String = ""
+    var savePassphrase: Bool = false
+    var isEncrypted: Bool = false
+    var errorMessage: String?
 
     func checkEncryption() {
         let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,7 +58,7 @@ final class KeyImportViewModel: ObservableObject {
 struct KeysView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
-    @StateObject private var unlockCache = KeyUnlockCache.shared
+    private var unlockCache = KeyUnlockCache.shared
 
     var body: some View {
         List {
@@ -81,7 +80,7 @@ struct KeysView: View {
                         }
                         let state = encryptionState(for: key)
                         let isUnlocked =
-                            state == .unlocked || unlockCache.unlockedIDs.contains(key.keychainID)
+                            state == .unlocked || unlockCache.isMarkedUnlocked(key.keychainID)
                         let isEncrypted = state == .encrypted
                         if isUnlocked || isEncrypted || !key.certificateIDs.isEmpty {
                             HStack(spacing: 6) {
@@ -131,15 +130,20 @@ struct KeysView: View {
     }
 
     private func delete(at offsets: IndexSet) {
-        for index in offsets {
-            let key = keys[index]
-            LocalSecureStore.delete(id: key.keychainID)
-            if let passphraseID = key.passphraseKeychainID {
-                LocalSecureStore.delete(id: passphraseID)
-            }
-            modelContext.delete(key)
-        }
         do {
+            let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
+            for index in offsets {
+                let key = keys[index]
+                for server in servers {
+                    _ = server.removeStaleKeyID(key.keychainID)
+                }
+                LocalSecureStore.delete(id: key.keychainID)
+                if let passphraseID = key.passphraseKeychainID {
+                    LocalSecureStore.delete(id: passphraseID)
+                }
+                unlockCache.clear(id: key.keychainID)
+                modelContext.delete(key)
+            }
             try modelContext.save()
         } catch {
             Log.general.error("Failed to delete key: \(error.localizedDescription, privacy: .private)")
@@ -172,10 +176,11 @@ struct KeyImportView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
-    @StateObject private var viewModel = KeyImportViewModel()
+    @State private var viewModel = KeyImportViewModel()
     @State private var showingFileImporter = false
 
     var body: some View {
+        @Bindable var viewModel = viewModel
         Form {
             Section("Key") {
                 TextField("Name", text: $viewModel.name)
@@ -193,7 +198,7 @@ struct KeyImportView: View {
                 }
             }
 
-            if viewModel.isEncrypted {
+            if self.viewModel.isEncrypted {
                 Section("Passphrase") {
                     SecureField("Passphrase", text: $viewModel.passphrase)
                         .textContentType(.none)

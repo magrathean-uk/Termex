@@ -538,6 +538,12 @@ struct OnboardingView: View {
                                 }
                             }
                             .pickerStyle(.menu)
+
+                            if let existingJumpHostValidationMessage {
+                                Label(existingJumpHostValidationMessage, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                            }
                         }
 
                     case .custom:
@@ -936,6 +942,10 @@ struct OnboardingView: View {
             }
             guard selectedJumpHostID != nil else {
                 errorMessage = "Select a jump host server."
+                return false
+            }
+            if let existingJumpHostValidationMessage {
+                errorMessage = existingJumpHostValidationMessage
                 return false
             }
             return true
@@ -1370,6 +1380,14 @@ struct OnboardingView: View {
 
     private var availableJumpHosts: [ServerProfile] {
         allServers
+    }
+
+    private var existingJumpHostValidationMessage: String? {
+        guard jumpHostMode == .existing, selectedJumpHostID != nil else { return nil }
+        if ServerGraphValidator.createsCycle(serverID: nil, selectedJumpHostID: selectedJumpHostID, in: allServers) {
+            return "This jump host creates a connection loop."
+        }
+        return nil
     }
 
     private var jumpHostModeOptions: [JumpHostMode] {

@@ -230,6 +230,12 @@ struct EditServerView: View {
                             Text(host.displayName).tag(host.id as UUID?)
                         }
                     }
+
+                    if let jumpHostValidationMessage {
+                        Label(jumpHostValidationMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
                 }
 
                 if let errorMessage {
@@ -248,6 +254,7 @@ struct EditServerView: View {
                     Button("Save") {
                         save()
                     }
+                    .disabled(jumpHostValidationMessage != nil)
                 }
             }
             .onAppear {
@@ -293,6 +300,10 @@ struct EditServerView: View {
         }
         guard (1...65_535).contains(portValue) else {
             errorMessage = "Port must be between 1 and 65535."
+            return
+        }
+        if let jumpHostValidationMessage {
+            errorMessage = jumpHostValidationMessage
             return
         }
 
@@ -462,6 +473,14 @@ struct EditServerView: View {
     /// Servers available as jump hosts (excludes self to prevent circular reference)
     private var availableJumpHosts: [ServerProfile] {
         allServers.filter { $0.id != server?.id }
+    }
+
+    private var jumpHostValidationMessage: String? {
+        guard selectedJumpHostID != nil else { return nil }
+        if ServerGraphValidator.createsCycle(serverID: server?.id, selectedJumpHostID: selectedJumpHostID, in: allServers) {
+            return "This jump host creates a connection loop."
+        }
+        return nil
     }
 }
 

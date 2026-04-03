@@ -146,6 +146,20 @@ actor SSHForwardManager {
             _ = try? await connection.cancelTCPForwardRequest(host: key.host, port: key.port)
         }
     }
+
+    func isForwardActive(_ handle: SSHForwardHandle) -> Bool {
+        if let server = localServers[handle.id] {
+            return server.isRunning
+        }
+        if let server = dynamicServers[handle.id] {
+            return server.isRunning
+        }
+        if remoteForwards[handle.id] != nil {
+            // For remote forwards, we check if the connection is still active.
+            return connection.isActive
+        }
+        return false
+    }
 }
 
 // MARK: - Forward Helpers
@@ -208,6 +222,10 @@ final class PortForwardingServer {
         _ = try? await server.close().get()
         serverChannel = nil
     }
+
+    var isRunning: Bool {
+        serverChannel?.isActive ?? false
+    }
 }
 
 final class SSHWrapperHandler: ChannelDuplexHandler {
@@ -233,7 +251,7 @@ final class SSHWrapperHandler: ChannelDuplexHandler {
 }
 
 final class GlueHandler {
-    private var partner: GlueHandler?
+    private weak var partner: GlueHandler?
     private var context: ChannelHandlerContext?
     private var pendingRead: Bool = false
 

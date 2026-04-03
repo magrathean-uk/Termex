@@ -296,14 +296,33 @@ extension NIOSSHHandler {
     /// Sends a keep-alive request using the standard OpenSSH global request type.
     ///
     /// This function is **not** thread-safe: it may only be called from on the channel.
-    public func sendKeepAlive() {
+    ///
+    /// - returns: An `EventLoopFuture` that completes when the server responds (usually with a failure,
+    ///            which indicates the server is alive).
+    @discardableResult
+    public func sendKeepAlive() -> EventLoopFuture<Void> {
         let payload = ByteBuffer()
         let message = SSHMessage.GlobalRequestMessage(
-            wantReply: false,
+            wantReply: true,
             type: .unknown("keepalive@openssh.com", payload)
         )
-        self.pendingGlobalRequests.append((value: message, promise: nil))
+        guard let channel = self.channel else {
+            // We just need any EventLoop to return the failed future from.
+            // But if channel is nil, we can't get an EventLoop easily without a workaround.
+            fatalError("Cannot send keepAlive on an uninitialized NIOSSHHandler without a channel")
+        }
+        let promise = channel.eventLoop.makePromise(of: ByteBuffer?.self)
+        self.pendingGlobalRequests.append((value: message, promise: .unknown(promise)))
         self.sendGlobalRequestsIfPossible()
+        // We don't care if it fails (the server will reply with failure because it doesn't know the command).
+        // Any response means the server is alive.
+        return promise.futureResult.map { _ in }.flatMapError { error in
+            if let sshError = error as? NIOSSHError, sshError.type == .globalRequestRefused {
+                // This is the expected successful response for a keepalive!
+                return channel.eventLoop.makeSucceededFuture(())
+            }
+            return channel.eventLoop.makeFailedFuture(error)
+        }
     }
 
     private func dropAllPendingGlobalRequests(_ error: Error) {

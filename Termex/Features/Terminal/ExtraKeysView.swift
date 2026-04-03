@@ -1,10 +1,24 @@
 import SwiftUI
+import UIKit
 
-/// Floating accessory bar with extra terminal keys
+/// Floating accessory bar with extra terminal keys.
 struct ExtraKeysView: View {
     @Binding var ctrlActive: Bool
+    @Binding var altActive: Bool
     let onKey: (ExtraKey) -> Void
-    @ObservedObject private var settings = AppSettings.shared
+    private var settings = AppSettings.shared
+
+    private let hapticGenerator = UIImpactFeedbackGenerator(style: .light)
+
+    init(
+        ctrlActive: Binding<Bool>,
+        altActive: Binding<Bool>,
+        onKey: @escaping (ExtraKey) -> Void
+    ) {
+        self._ctrlActive = ctrlActive
+        self._altActive = altActive
+        self.onKey = onKey
+    }
 
     var activeKeys: [ExtraKey] {
         let ids = settings.extraKeyIDs
@@ -17,22 +31,47 @@ struct ExtraKeysView: View {
             HStack(spacing: 8) {
                 ForEach(activeKeys) { key in
                     Button {
+                        hapticGenerator.impactOccurred()
                         onKey(key)
                     } label: {
                         Text(key.label)
                             .font(.system(size: 14, weight: .medium, design: .monospaced))
                             .frame(minWidth: 44, minHeight: 36)
-                            .background(key == .ctrl && ctrlActive ? Color.accentColor : Color.clear)
+                            .background(activeBackground(for: key))
                             .background(.ultraThinMaterial)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(key.accessibilityName)
+                    .accessibilityHint(accessibilityHint(for: key))
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
         }
         .background(.bar)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Extra terminal keys")
+    }
+
+    @ViewBuilder
+    private func activeBackground(for key: ExtraKey) -> some View {
+        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
+            Color.accentColor
+        } else {
+            Color.clear
+        }
+    }
+
+    private func accessibilityHint(for key: ExtraKey) -> String {
+        switch key {
+        case .ctrl:
+            return "Double tap to toggle Control modifier"
+        case .alt:
+            return "Double tap to toggle Alt modifier"
+        default:
+            return "Double tap to send \(key.accessibilityName) to terminal"
+        }
     }
 }
 
@@ -40,6 +79,7 @@ enum ExtraKey: String, CaseIterable, Identifiable {
     case esc
     case tab
     case ctrl
+    case alt
     case up
     case down
     case left
@@ -51,16 +91,29 @@ enum ExtraKey: String, CaseIterable, Identifiable {
     case hash
     case pageUp
     case pageDown
+    case f1
+    case f2
+    case f3
+    case f4
+    case f5
+    case f6
+    case f7
+    case f8
+    case f9
+    case f10
+    case f11
+    case f12
 
     var id: String { rawValue }
 
-    static let defaultKeys: [ExtraKey] = [.esc, .tab, .ctrl, .up, .down, .left, .right, .pipe]
+    static let defaultKeys: [ExtraKey] = [.esc, .tab, .ctrl, .alt, .up, .down, .left, .right, .pipe]
 
     var label: String {
         switch self {
         case .esc: return "Esc"
         case .tab: return "Tab"
         case .ctrl: return "Ctrl"
+        case .alt: return "Alt"
         case .up: return "↑"
         case .down: return "↓"
         case .left: return "←"
@@ -72,15 +125,27 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .hash: return "#"
         case .pageUp: return "PgUp"
         case .pageDown: return "PgDn"
+        case .f1: return "F1"
+        case .f2: return "F2"
+        case .f3: return "F3"
+        case .f4: return "F4"
+        case .f5: return "F5"
+        case .f6: return "F6"
+        case .f7: return "F7"
+        case .f8: return "F8"
+        case .f9: return "F9"
+        case .f10: return "F10"
+        case .f11: return "F11"
+        case .f12: return "F12"
         }
     }
 
-    /// Escape sequence to send to terminal
+    /// Escape sequence to send to terminal.
     var escapeSequence: [UInt8] {
         switch self {
         case .esc: return [0x1B]
         case .tab: return [0x09]
-        case .ctrl: return [] // Modifier, handled separately
+        case .ctrl, .alt: return [] // Modifiers, handled separately
         case .up: return [0x1B, 0x5B, 0x41]    // ESC [ A
         case .down: return [0x1B, 0x5B, 0x42]  // ESC [ B
         case .right: return [0x1B, 0x5B, 0x43] // ESC [ C
@@ -92,10 +157,22 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .hash: return [0x23]
         case .pageUp: return [0x1B, 0x5B, 0x35, 0x7E]   // ESC [ 5 ~
         case .pageDown: return [0x1B, 0x5B, 0x36, 0x7E] // ESC [ 6 ~
+        case .f1: return [0x1B, 0x4F, 0x50]
+        case .f2: return [0x1B, 0x4F, 0x51]
+        case .f3: return [0x1B, 0x4F, 0x52]
+        case .f4: return [0x1B, 0x4F, 0x53]
+        case .f5: return [0x1B, 0x5B, 0x31, 0x35, 0x7E]
+        case .f6: return [0x1B, 0x5B, 0x31, 0x37, 0x7E]
+        case .f7: return [0x1B, 0x5B, 0x31, 0x38, 0x7E]
+        case .f8: return [0x1B, 0x5B, 0x31, 0x39, 0x7E]
+        case .f9: return [0x1B, 0x5B, 0x32, 0x30, 0x7E]
+        case .f10: return [0x1B, 0x5B, 0x32, 0x31, 0x7E]
+        case .f11: return [0x1B, 0x5B, 0x32, 0x33, 0x7E]
+        case .f12: return [0x1B, 0x5B, 0x32, 0x34, 0x7E]
         }
     }
 
-    /// Ctrl-modified byte (e.g., Ctrl+C = 0x03)
+    /// Ctrl-modified byte (e.g. Ctrl+C = 0x03).
     var ctrlModifiedByte: UInt8? {
         switch self {
         case .esc: return 0x1B
@@ -103,8 +180,40 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         default: return nil
         }
     }
+
+    var accessibilityName: String {
+        switch self {
+        case .esc: return "Escape"
+        case .tab: return "Tab"
+        case .ctrl: return "Control"
+        case .alt: return "Alt"
+        case .up: return "Arrow Up"
+        case .down: return "Arrow Down"
+        case .left: return "Arrow Left"
+        case .right: return "Arrow Right"
+        case .pipe: return "Pipe"
+        case .tilde: return "Tilde"
+        case .slash: return "Slash"
+        case .dash: return "Dash"
+        case .hash: return "Hash"
+        case .pageUp: return "Page Up"
+        case .pageDown: return "Page Down"
+        case .f1: return "Function 1"
+        case .f2: return "Function 2"
+        case .f3: return "Function 3"
+        case .f4: return "Function 4"
+        case .f5: return "Function 5"
+        case .f6: return "Function 6"
+        case .f7: return "Function 7"
+        case .f8: return "Function 8"
+        case .f9: return "Function 9"
+        case .f10: return "Function 10"
+        case .f11: return "Function 11"
+        case .f12: return "Function 12"
+        }
+    }
 }
 
 #Preview {
-    ExtraKeysView(ctrlActive: .constant(false)) { _ in }
+    ExtraKeysView(ctrlActive: .constant(false), altActive: .constant(false)) { _ in }
 }

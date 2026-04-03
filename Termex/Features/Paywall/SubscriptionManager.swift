@@ -44,11 +44,16 @@ final class SubscriptionManager {
 
     // MARK: - Private Properties
 
-    private let productID = "03"
     private let cachedStatusKey = "com.magrathean.TermexApp.subscriptionStatus"
     private let demoModeKey = "com.magrathean.TermexApp.demoMode"
     private let legacyCachedStatusKey = "com.magrathean.Termex.subscriptionStatus"
     private nonisolated(unsafe) var transactionListener: Task<Void, Never>?
+
+    private var productID: String {
+        let configuredID = Bundle.main.object(forInfoDictionaryKey: "TERMEX_SUBSCRIPTION_PRODUCT_ID") as? String
+        let trimmed = configuredID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "03" : trimmed
+    }
 
     // MARK: - Computed Properties
 
@@ -194,7 +199,7 @@ final class SubscriptionManager {
                     continue
                 }
 
-                if let offer = transaction.offer, offer.type == .introductory {
+                if #available(iOS 17.2, *), let offer = transaction.offer, offer.type == .introductory {
                     if case .inactive = nextStatus {
                         nextStatus = .trial(endDate: expirationDate)
                     }
