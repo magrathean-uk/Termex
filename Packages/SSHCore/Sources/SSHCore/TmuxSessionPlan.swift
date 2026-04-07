@@ -1,0 +1,161 @@
+import Foundation
+
+public struct TmuxSessionConfig: Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var username: String
+    public var hostname: String
+    public var workingDirectory: String?
+    public var startupCommand: String?
+
+    public init(
+        id: UUID,
+        name: String,
+        username: String,
+        hostname: String,
+        workingDirectory: String? = nil,
+        startupCommand: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.username = username
+        self.hostname = hostname
+        self.workingDirectory = workingDirectory
+        self.startupCommand = startupCommand
+    }
+}
+
+public enum TmuxSessionPlan {
+    public static let remotePathBootstrap = #"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"#
+    public static let attachSuccessMarker = "__TERMEX_TMUX_ATTACHED__"
+    public static let attachFailureMarker = "__TERMEX_TMUX_ATTACH_FAILED__"
+
+    public static func sessionName(for config: TmuxSessionConfig) -> String {
+        let endpointBase = "\(config.username)-\(config.hostname)-tmux"
+        let base = sanitizedSlug(from: endpointBase)
+        let suffix = String(config.id.uuidString.lowercased().prefix(8))
+        let trimmedBase = String(base.prefix(36))
+        return "\(trimmedBase)-\(suffix)"
+    }
+
+    public static func prepareScript(for config: TmuxSessionConfig) -> String {
+        let session = shellQuoted(sessionName(for: config))
+
+        return """
+        \(remotePathBootstrap)
+        \(workingDirectorySetup(for: config.workingDirectory))
+        if ! command -v tmux >/dev/null 2>&1; then
+            echo "ERROR: tmux is required on the remote host. Install tmux and reconnect."
+            exit 1
+        fi
+
+        if tmux has-session -t \(session) 2>/dev/null; then
+            pane_dead=$(tmux list-panes -t \(session) -F '#{pane_dead}' 2>/dev/null | head -n 1 || true)
+            if [ \"$pane_dead\" = \"1\" ]; then
+                tmux kill-session -t \(session) >/dev/null 2>&1 || true
+            fi
+        fi
+
+        if ! tmux has-session -t \(session) 2>/dev/null; then
+            tmux new-session -d -s \(session) -c \"$session_dir\" "${SHELL}"
+            tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
+        fi
+
+        echo READY:\(sessionName(for: config))
+        """
+    }
+
+    public static func attachCommand(for config: TmuxSessionConfig) -> String {
+        let session = shellQuoted(sessionName(for: config))
+        let startupBlock = startupCommandBlock(for: config)
+
+        return """
+        \(remotePathBootstrap)
+        \(workingDirectorySetup(for: config.workingDirectory))
+        if tmux has-session -t \(session) 2>/dev/null; then
+            pane_dead=$(tmux list-panes -t \(session) -F '#{pane_dead}' 2>/dev/null | head -n 1 || true)
+            if [ \"$pane_dead\" = \"1\" ]; then
+                tmux kill-session -t \(session) >/dev/null 2>&1 || true
+            fi
+        fi
+        if ! tmux has-session -t \(session) 2>/dev/null; then
+            tmux new-session -d -s \(session) -c \"$session_dir\" "${SHELL}"
+            tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
+        fi
+        \(startupBlock)
+        tmux set-hook -t \(session) client-attached "run-shell \"printf '%s' '\(attachSuccessMarker)' > #{client_tty}; tmux set-hook -u -t \(session) client-attached >/dev/null 2>&1 || true\"" >/dev/null 2>&1 || true
+        exec tmux attach-session -t \(session) || printf '\n%s\n' '\(attachFailureMarker)'
+        """
+    }
+
+    public static func requirementsSummary(for config: TmuxSessionConfig) -> String {
+        let workingDirectory = normalizedText(config.workingDirectory)
+        let directorySummary = workingDirectory.isEmpty ? "~" : workingDirectory
+        let startupSummary = normalizedText(config.startupCommand).isEmpty
+            ? ""
+            : " Startup command will run on first attach."
+        return "Remote prerequisites: tmux. New sessions start in \(directorySummary).\(startupSummary)"
+    }
+
+    private static func workingDirectorySetup(for requestedWorkingDirectory: String?) -> String {
+        let quotedDirectory = shellQuoted(normalizedText(requestedWorkingDirectory))
+        return """
+        requested_dir=\(quotedDirectory)
+        session_dir=\"$HOME\"
+        if [ -n \"$requested_dir\" ]; then
+            case \"$requested_dir\" in
+                \"~\")
+                    session_dir=\"$HOME\"
+                    ;;
+                \"~/*\")
+                    session_dir=\"$HOME/${requested_dir#~/}\"
+                    ;;
+                *)
+                    session_dir=\"$requested_dir\"
+                    ;;
+            esac
+        fi
+
+        if [ ! -d \"$session_dir\" ]; then
+            echo \"ERROR: Working directory does not exist: $session_dir\"
+            exit 1
+        fi
+        """
+    }
+
+    private static func startupCommandBlock(for config: TmuxSessionConfig) -> String {
+        let session = shellQuoted(sessionName(for: config))
+        let startup = shellQuoted(normalizedText(config.startupCommand))
+        return """
+        startup_command=\(startup)
+        startup_marker='@termexStartupCommand'
+
+        if [ -n \"$startup_command\" ]; then
+            startup_already_ran=$(tmux show-options -t \(session) -v \"$startup_marker\" 2>/dev/null || true)
+            if [ \"$startup_already_ran\" != \"$startup_command\" ]; then
+                tmux send-keys -t \(session) \"$startup_command\" C-m
+                tmux set-option -t \(session) \"$startup_marker\" \"$startup_command\" >/dev/null 2>&1 || true
+            fi
+        fi
+        """
+    }
+
+    private static func sanitizedSlug(from raw: String) -> String {
+        let lowercased = raw.lowercased()
+        let filtered = lowercased.unicodeScalars
+            .map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }
+            .joined()
+        let collapsed = filtered.replacingOccurrences(of: "-+", with: "-", options: .regularExpression)
+        let trimmed = collapsed.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return trimmed.isEmpty ? "termex" : trimmed
+    }
+
+    private static func shellQuoted(_ value: String) -> String {
+        guard !value.isEmpty else { return "''" }
+        return "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+
+    private static func normalizedText(_ value: String?) -> String {
+        value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+}

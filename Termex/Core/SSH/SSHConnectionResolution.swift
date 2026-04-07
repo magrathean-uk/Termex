@@ -17,6 +17,9 @@ struct ServerSnapshot: Sendable {
     let identitiesOnly: Bool
     let portForwards: [PortForwardConfig]
     let jumpHostID: UUID?
+    let usePersistentTmux: Bool
+    let tmuxWorkingDirectory: String?
+    let startupCommand: String?
 
     init(
         id: UUID,
@@ -30,7 +33,10 @@ struct ServerSnapshot: Sendable {
         preferredCertificateIDs: [UUID],
         identitiesOnly: Bool,
         portForwards: [PortForwardConfig],
-        jumpHostID: UUID?
+        jumpHostID: UUID?,
+        usePersistentTmux: Bool = false,
+        tmuxWorkingDirectory: String? = nil,
+        startupCommand: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -44,6 +50,9 @@ struct ServerSnapshot: Sendable {
         self.identitiesOnly = identitiesOnly
         self.portForwards = portForwards
         self.jumpHostID = jumpHostID
+        self.usePersistentTmux = usePersistentTmux
+        self.tmuxWorkingDirectory = tmuxWorkingDirectory
+        self.startupCommand = startupCommand
     }
 
     init(server: ServerProfile) {
@@ -59,7 +68,10 @@ struct ServerSnapshot: Sendable {
             preferredCertificateIDs: server.preferredCertificateIDs,
             identitiesOnly: server.identitiesOnly,
             portForwards: server.portForwards,
-            jumpHostID: server.jumpHostID
+            jumpHostID: server.jumpHostID,
+            usePersistentTmux: server.usePersistentTmux,
+            tmuxWorkingDirectory: server.tmuxWorkingDirectory,
+            startupCommand: server.startupCommand
         )
     }
 

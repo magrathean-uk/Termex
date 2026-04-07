@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import TerminalKit
 import UIKit
 
 enum PassphraseLifetime: String, CaseIterable, Identifiable {
@@ -74,6 +75,22 @@ enum BellMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum LinkHandlingMode: String, CaseIterable, Identifiable {
+    case off
+    case automatic
+    case confirmAll
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .automatic: return "Automatic"
+        case .confirmAll: return "Ask First"
+        }
+    }
+}
+
 @MainActor @Observable
 final class AppSettings {
     static let shared = AppSettings()
@@ -89,6 +106,8 @@ final class AppSettings {
         static let passphraseLifetime = "passphraseLifetime"
         static let idleTimeout = "idleTimeout"
         static let bellMode = "bellMode"
+        static let linkHandlingMode = "linkHandlingMode"
+        static let syncMode = SyncMode.defaultsKey
     }
 
     var terminalFontSize: Double {
@@ -121,17 +140,51 @@ final class AppSettings {
     var bellMode: BellMode {
         didSet { UserDefaults.standard.set(bellMode.rawValue, forKey: Keys.bellMode) }
     }
+    var linkHandlingMode: LinkHandlingMode {
+        didSet { UserDefaults.standard.set(linkHandlingMode.rawValue, forKey: Keys.linkHandlingMode) }
+    }
+    var syncMode: SyncMode {
+        didSet { UserDefaults.standard.set(syncMode.rawValue, forKey: Keys.syncMode) }
+    }
 
     static let minFontSize: Double = 6.0
     static let maxFontSize: Double = 32.0
 
-    static let availableFonts: [String] = [
+    private static let preferredNamedFonts = [
         "Menlo",
         "Courier",
         "Courier New",
         "SF Mono",
         "Monaco",
     ]
+
+    static var availableFonts: [String] {
+        let builtins = TerminalBuiltinFont.allCases.map(\.rawValue)
+        let namedFonts = preferredNamedFonts.filter { UIFont(name: $0, size: 14) != nil }
+        return builtins + namedFonts
+    }
+
+    static func fontDisplayName(for fontName: String) -> String {
+        if let builtin = TerminalBuiltinFont(rawValue: fontName) {
+            return builtin.displayName
+        }
+        return fontName
+    }
+
+    static func previewFont(named fontName: String, size: Double) -> Font {
+        let resolvedSize = CGFloat(size)
+        if let builtin = TerminalBuiltinFont(rawValue: fontName) {
+            switch builtin {
+            case .systemMonoRegular:
+                return .system(size: resolvedSize, weight: .regular, design: .monospaced)
+            case .systemMonoMedium:
+                return .system(size: resolvedSize, weight: .medium, design: .monospaced)
+            case .systemMonoSemibold:
+                return .system(size: resolvedSize, weight: .semibold, design: .monospaced)
+            }
+        }
+        return .custom(fontName, size: resolvedSize)
+    }
 
     private init() {
         let defaults = UserDefaults.standard
@@ -149,6 +202,10 @@ final class AppSettings {
         self.idleTimeout = IdleTimeout(rawValue: idleTimeoutRaw) ?? .off
         let bellModeRaw = defaults.string(forKey: Keys.bellMode) ?? BellMode.haptic.rawValue
         self.bellMode = BellMode(rawValue: bellModeRaw) ?? .haptic
+        let linkHandlingRaw = defaults.string(forKey: Keys.linkHandlingMode) ?? LinkHandlingMode.automatic.rawValue
+        self.linkHandlingMode = LinkHandlingMode(rawValue: linkHandlingRaw) ?? .automatic
+        let syncModeRaw = defaults.string(forKey: Keys.syncMode) ?? SyncMode.defaultMode.rawValue
+        self.syncMode = SyncMode(rawValue: syncModeRaw) ?? SyncMode.defaultMode
     }
 
     func resetToDefaults() {
@@ -162,34 +219,38 @@ final class AppSettings {
         passphraseLifetime = .fiveMinutes
         idleTimeout = .off
         bellMode = .haptic
+        linkHandlingMode = .automatic
+        syncMode = SyncMode.defaultMode
     }
 }
 
 enum TerminalColorScheme: String, CaseIterable, Identifiable {
-    case greenOnBlack
     case whiteOnBlack
-    case amberOnBlack
+    case blackOnWhite
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .greenOnBlack: return "Green on Black"
         case .whiteOnBlack: return "White on Black"
-        case .amberOnBlack: return "Amber on Black"
+        case .blackOnWhite: return "Black on White"
         }
     }
 
     var foregroundColor: UIColor {
         switch self {
-        case .greenOnBlack: return UIColor(red: 0.2, green: 0.9, blue: 0.4, alpha: 1.0)
         case .whiteOnBlack: return .white
-        case .amberOnBlack: return UIColor(red: 1.0, green: 0.75, blue: 0.0, alpha: 1.0)
+        case .blackOnWhite: return .black
         }
     }
 
     var backgroundColor: UIColor {
-        .black // Always dark for visibility
+        switch self {
+        case .whiteOnBlack:
+            return .black
+        case .blackOnWhite:
+            return .white
+        }
     }
 }
 
@@ -197,6 +258,7 @@ struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Environment(\.modelContext) private var modelContext
     @Environment(SubscriptionManager.self) private var subscriptionManager
+    @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
     @State private var wipeErrorMessage: String?
@@ -211,7 +273,7 @@ struct SettingsView: View {
             Section("Terminal") {
                 // Preview — always visible at top
                 Text("AaBbCc 123 ~!@#")
-                    .font(.custom(settings.terminalFontName, size: fontSize))
+                    .font(AppSettings.previewFont(named: settings.terminalFontName, size: fontSize))
                     .padding(8)
                     .frame(maxWidth: .infinity)
                     .background(Color(uiColor: settings.terminalColorScheme.backgroundColor))
@@ -246,8 +308,8 @@ struct SettingsView: View {
 
                 Picker("Font", selection: $settings.terminalFontName) {
                     ForEach(AppSettings.availableFonts, id: \.self) { font in
-                        Text(font)
-                            .font(.custom(font, size: 14))
+                        Text(AppSettings.fontDisplayName(for: font))
+                            .font(AppSettings.previewFont(named: font, size: 14))
                             .tag(font)
                     }
                 }
@@ -262,6 +324,12 @@ struct SettingsView: View {
 
                 Picker("Bell", selection: $settings.bellMode) {
                     ForEach(BellMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Picker("Links", selection: $settings.linkHandlingMode) {
+                    ForEach(LinkHandlingMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
@@ -299,6 +367,32 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Security") {
+                NavigationLink("App Lock") {
+                    AppLockSettingsView()
+                }
+            }
+
+            Section("Data") {
+                Picker("Sync Mode", selection: $settings.syncMode) {
+                    ForEach(SyncMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Text(settings.syncMode.detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Text("Change applies after relaunch.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                NavigationLink("Server Transfer") {
+                    ServerTransferView()
+                }
+            }
+
             Section("Subscription") {
                 switch subscriptionManager.status {
                 case .active:
@@ -323,6 +417,27 @@ struct SettingsView: View {
                     Task {
                         await subscriptionManager.restorePurchases()
                     }
+                }
+            }
+
+            Section("Diagnostics") {
+                NavigationLink {
+                    DiagnosticsView()
+                } label: {
+                    HStack {
+                        Text("Diagnostics")
+                        Spacer()
+                        if missingLocalSecretsCount > 0 {
+                            Text("\(missingLocalSecretsCount) credential issue\(missingLocalSecretsCount == 1 ? "" : "s")")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+
+                if missingLocalSecretsCount > 0 {
+                    Text("Some synced credentials need to be re-imported on this device before those servers or keys will work.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -449,6 +564,7 @@ struct SettingsView: View {
             UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
             UserDefaults.standard.set(false, forKey: SubscriptionManager.demoModeDefaultsKey)
             UserDefaults.standard.set(false, forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
+            AppLockCoordinator.shared.isEnabled = false
 
             Task {
                 await subscriptionManager.updateSubscriptionStatus()

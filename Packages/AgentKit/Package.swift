@@ -11,8 +11,8 @@ let package = Package(
         .library(name: "AgentKit", targets: ["AgentKit"])
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.92.0"),
-        .package(url: "https://github.com/apple/swift-crypto", from: "3.15.1")
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.97.1"),
+        .package(url: "https://github.com/apple/swift-crypto", from: "4.3.1")
     ],
     targets: [
         .target(

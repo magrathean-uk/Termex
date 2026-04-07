@@ -11,6 +11,9 @@ private let fontLogger = Logger(subsystem: "com.magrathean.Termex", category: "T
 
 /// Resolves a font name to a guaranteed monospace UIFont, walking a fallback chain.
 private func resolveMonospaceFont(name: String, size: CGFloat) -> UIFont {
+    if let builtin = TerminalBuiltinFont(rawValue: name) {
+        return builtin.resolve(size: size)
+    }
     if let font = UIFont(name: name, size: size) {
         return font
     }

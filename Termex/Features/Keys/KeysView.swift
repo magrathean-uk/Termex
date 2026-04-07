@@ -82,8 +82,12 @@ struct KeysView: View {
                         let isUnlocked =
                             state == .unlocked || unlockCache.isMarkedUnlocked(key.keychainID)
                         let isEncrypted = state == .encrypted
-                        if isUnlocked || isEncrypted || !key.certificateIDs.isEmpty {
+                        let localSecretIssue = localSecretIssue(for: key)
+                        if isUnlocked || isEncrypted || !key.certificateIDs.isEmpty || localSecretIssue != nil {
                             HStack(spacing: 6) {
+                                if let localSecretIssue {
+                                    StatusBadge(text: localSecretIssue.badgeText, color: .orange)
+                                }
                                 if isEncrypted {
                                     StatusBadge(text: "Encrypted", color: .orange)
                                 }
@@ -102,6 +106,11 @@ struct KeysView: View {
                             Text("Certificates: \(key.certificateIDs.count)")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                        }
+                        if let localSecretIssue {
+                            Text(localSecretIssue.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
                         }
                     }
                 }
@@ -156,6 +165,34 @@ struct KeysView: View {
         case unknown
     }
 
+    private enum LocalSecretIssue {
+        case missingKey
+        case missingPassphrase
+        case missingKeyAndPassphrase
+
+        var badgeText: String {
+            switch self {
+            case .missingKey:
+                return "Key Missing"
+            case .missingPassphrase:
+                return "PP Missing"
+            case .missingKeyAndPassphrase:
+                return "Needs Re-import"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .missingKey:
+                return "Private key is missing on this device."
+            case .missingPassphrase:
+                return "Saved passphrase is missing on this device."
+            case .missingKeyAndPassphrase:
+                return "Private key and saved passphrase are missing on this device."
+            }
+        }
+    }
+
     private func encryptionState(for key: KeyRecord) -> EncryptionState {
         guard let keyData = LocalSecureStore.read(id: key.keychainID) else {
             return .unknown
@@ -168,6 +205,24 @@ struct KeysView: View {
             return .unlocked
         } catch {
             return .unknown
+        }
+    }
+
+    private func localSecretIssue(for key: KeyRecord) -> LocalSecretIssue? {
+        let isKeyMissing = LocalSecureStore.presenceStatus(id: key.keychainID) == .missing
+        let isPassphraseMissing = key.passphraseKeychainID.map {
+            LocalSecureStore.presenceStatus(id: $0) == .missing
+        } ?? false
+
+        switch (isKeyMissing, isPassphraseMissing) {
+        case (true, true):
+            return .missingKeyAndPassphrase
+        case (true, false):
+            return .missingKey
+        case (false, true):
+            return .missingPassphrase
+        case (false, false):
+            return nil
         }
     }
 }

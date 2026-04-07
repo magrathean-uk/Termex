@@ -17,7 +17,7 @@ final class KnownHostsPromptCoordinator {
         fingerprint: String,
         keyType: String
     ) async -> Bool {
-        Log.ssh.debug(" requestDecision called for \(hostname):\(port)")
+        Log.sshDebug("requestDecision called for \(hostname):\(port)")
         let request = KnownHostPromptRequest(
             hostname: hostname,
             port: port,
@@ -25,23 +25,23 @@ final class KnownHostsPromptCoordinator {
             keyType: keyType
         )
         let requestID = request.id
-        Log.ssh.debug(" requestDecision - created request \(requestID)")
+        Log.sshDebug("requestDecision created request \(requestID)")
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { continuation in
-                Log.ssh.debug(" requestDecision - in continuation, setting up request")
+                Log.sshDebug("requestDecision setting up continuation")
                 request.continuation = continuation
                 if Task.isCancelled {
-                    Log.ssh.debug(" requestDecision - task was cancelled")
+                    Log.sshDebug("requestDecision task was cancelled")
                     request.continuation?.resume(returning: false)
                     request.continuation = nil
                     return
                 }
                 self.queue.append(request)
-                Log.ssh.debug(" requestDecision - added to queue, queue size: \(self.queue.count)")
+                Log.sshDebug("requestDecision added to queue size=\(self.queue.count)")
                 self.showNextIfNeeded()
             }
         }, onCancel: {
-            Log.ssh.debug(" requestDecision - onCancel called for \(requestID)")
+            Log.sshDebug("requestDecision onCancel for \(requestID)")
             Task { @MainActor in
                 KnownHostsPromptCoordinator.shared.cancel(requestID: requestID)
             }
@@ -49,9 +49,9 @@ final class KnownHostsPromptCoordinator {
     }
 
     func respond(to request: KnownHostPromptRequest, approved: Bool) {
-        Log.ssh.debug(" respond called, approved=\(approved), request.id=\(request.id)")
+        Log.sshDebug("respond called approved=\(approved) request=\(request.id)")
         // Use the captured request directly - SwiftUI may have already cleared pendingRequest
-        Log.ssh.debug(" respond - resuming continuation with approved=\(approved)")
+        Log.sshDebug("respond resuming continuation approved=\(approved)")
         request.continuation?.resume(returning: approved)
         request.continuation = nil
         // Clear pendingRequest if it's still the same request (may already be nil due to SwiftUI)
@@ -64,13 +64,13 @@ final class KnownHostsPromptCoordinator {
     // MARK: - Private Helpers
 
     private func showNextIfNeeded() {
-        Log.ssh.debug(" showNextIfNeeded - pendingRequest=\(self.pendingRequest != nil ? "set" : "nil"), queue.count=\(self.queue.count)")
+        Log.sshDebug("showNextIfNeeded pendingRequest=\(self.pendingRequest != nil ? "set" : "nil") queue=\(self.queue.count)")
         guard pendingRequest == nil, !queue.isEmpty else {
-            Log.ssh.debug(" showNextIfNeeded - nothing to do")
+            Log.sshDebug("showNextIfNeeded nothing to do")
             return
         }
         pendingRequest = queue.removeFirst()
-        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(self.pendingRequest?.id.uuidString ?? "nil")")
+        Log.sshDebug("showNextIfNeeded set pendingRequest=\(self.pendingRequest?.id.uuidString ?? "nil")")
     }
 
     private func cancel(requestID: UUID) {

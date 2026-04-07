@@ -4,7 +4,7 @@ import SwiftUI
 import os
 
 /// Manages long-lived terminal sessions so they survive navigation stack pushes/pops.
-/// Sessions are held in memory only — they are NOT persisted across app launches.
+/// Session objects stay in memory only, but persistent tmux resume targets are remembered across launches.
 @MainActor @Observable
 final class SessionStore {
     static let shared = SessionStore()
@@ -15,9 +15,12 @@ final class SessionStore {
     private(set) var connectedServerIDs: Set<UUID> = []
 
     private var viewModels: [UUID: TerminalSessionViewModel] = [:]
+    private var serverOrder: [UUID] = []
+    private var resumableServerIDs: [UUID]
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "SessionStore")
 
     private init() {
+        resumableServerIDs = SessionResumeStore.load()?.serverIDs ?? []
         UserDefaults.standard.removeObject(forKey: "retainedSessionServerIDs")
 
         NotificationCenter.default.addObserver(
@@ -40,6 +43,8 @@ final class SessionStore {
         } else {
             connectedServerIDs.remove(serverID)
         }
+        syncResumableSession(for: serverID)
+        persistResumableSessionIDs()
     }
 
     /// Returns the existing ViewModel for the server, or creates a new one.
@@ -54,6 +59,9 @@ final class SessionStore {
         }
         let vm = TerminalSessionViewModel(server: server)
         viewModels[server.id] = vm
+        if !serverOrder.contains(server.id) {
+            serverOrder.append(server.id)
+        }
         return vm
     }
 
@@ -62,6 +70,10 @@ final class SessionStore {
         viewModels[serverID]?.disconnect()
         viewModels.removeValue(forKey: serverID)
         connectedServerIDs.remove(serverID)
+        serverOrder.removeAll { $0 == serverID }
+        resumableServerIDs.removeAll { $0 == serverID }
+        RootRoutePersistence.clear()
+        persistResumableSessionIDs()
     }
 
     /// Disconnects and removes all sessions in the store.
@@ -71,6 +83,10 @@ final class SessionStore {
         }
         viewModels.removeAll()
         connectedServerIDs.removeAll()
+        serverOrder.removeAll()
+        resumableServerIDs.removeAll()
+        RootRoutePersistence.clear()
+        persistResumableSessionIDs()
     }
 
     func isConnected(serverID: UUID) -> Bool {
@@ -89,6 +105,37 @@ final class SessionStore {
         }
     }
 
+    func networkDidRestore(using modelContext: ModelContext) {
+        for viewModel in viewModels.values {
+            viewModel.networkDidRestore(using: modelContext)
+        }
+    }
+
+    func persistedResumeTarget(validServers: [ServerProfile]) -> ResumeTarget? {
+        guard let target = SessionResumeStore.load() else { return nil }
+        let validIDs = Set(validServers.filter(\.usePersistentTmux).map(\.id))
+        let filteredIDs = target.serverIDs.filter { validIDs.contains($0) }
+        let filteredPrimary = target.primaryServerID.flatMap { validIDs.contains($0) ? $0 : nil }
+
+        guard !filteredIDs.isEmpty else {
+            resumableServerIDs = []
+            SessionResumeStore.clear()
+            return nil
+        }
+
+        let normalized = ResumeTarget(
+            serverIDs: filteredIDs,
+            primaryServerID: filteredPrimary ?? filteredIDs.last,
+            expectsPersistentTmux: target.expectsPersistentTmux,
+            lastUpdatedAt: target.lastUpdatedAt
+        )
+        if normalized != target {
+            SessionResumeStore.save(normalized)
+        }
+        resumableServerIDs = normalized.serverIDs
+        return normalized
+    }
+
     /// On memory pressure, disconnect the least recently used idle sessions.
     private func handleMemoryWarning() {
         let disconnectedIDs = viewModels.filter { !$0.value.isConnected }.map(\.key)
@@ -96,5 +143,56 @@ final class SessionStore {
             logger.info("Evicting disconnected session \(id) due to memory pressure")
             viewModels.removeValue(forKey: id)
         }
+    }
+
+    private func persistResumableSessionIDs() {
+        guard !resumableServerIDs.isEmpty else {
+            SessionResumeStore.clear()
+            return
+        }
+
+        let primaryServerID = resumableServerIDs.last
+        if let existingTarget = SessionResumeStore.load(),
+           existingTarget.serverIDs == resumableServerIDs,
+           existingTarget.primaryServerID == primaryServerID,
+           existingTarget.expectsPersistentTmux {
+            return
+        }
+
+        SessionResumeStore.save(
+            ResumeTarget(
+                serverIDs: resumableServerIDs,
+                primaryServerID: primaryServerID,
+                expectsPersistentTmux: true,
+                lastUpdatedAt: Date()
+            )
+        )
+    }
+
+    private func syncResumableSession(for serverID: UUID) {
+        guard let viewModel = viewModels[serverID] else { return }
+
+        if viewModel.canResumePersistentTmux {
+            insertResumableServerID(serverID)
+            return
+        }
+
+        if !viewModel.server.usePersistentTmux {
+            resumableServerIDs.removeAll { $0 == serverID }
+        }
+    }
+
+    private func insertResumableServerID(_ serverID: UUID) {
+        guard !resumableServerIDs.contains(serverID) else { return }
+        guard let serverIndex = serverOrder.firstIndex(of: serverID) else {
+            resumableServerIDs.append(serverID)
+            return
+        }
+
+        let insertionIndex = resumableServerIDs.firstIndex { existingID in
+            guard let existingIndex = serverOrder.firstIndex(of: existingID) else { return false }
+            return existingIndex > serverIndex
+        } ?? resumableServerIDs.endIndex
+        resumableServerIDs.insert(serverID, at: insertionIndex)
     }
 }

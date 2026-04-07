@@ -30,6 +30,7 @@ struct TerminalScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .onAppear {
+                RootRoutePersistence.save(.server(viewModel.server.id))
                 viewModel.connect(using: modelContext)
             }
             .terminalAlerts(viewModel, onReconnect: {
@@ -44,7 +45,7 @@ struct TerminalScreen: View {
                 }
             }
             .sheet(isPresented: $showingConnectionReport) {
-                ConnectionReportView(report: viewModel.connectionReport)
+                ConnectionReportView(viewModel: viewModel)
             }
             .sheet(isPresented: $showingSearch) {
                 NavigationStack {
@@ -105,11 +106,19 @@ struct TerminalScreen: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
-                prepareTranscriptExport()
+                prepareDiagnosticsExport()
             } label: {
                 Image(systemName: "square.and.arrow.up")
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
+            .contextMenu {
+                Button("Share Diagnostics Bundle") {
+                    prepareDiagnosticsExport()
+                }
+                Button("Export Transcript Only") {
+                    prepareTranscriptExport()
+                }
+            }
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
@@ -164,6 +173,21 @@ struct TerminalScreen: View {
             exportURL = destination
         } catch {
             viewModel.errorMessage = "Failed to export transcript: \(error.localizedDescription)"
+        }
+    }
+
+    private func prepareDiagnosticsExport() {
+        do {
+            exportURL = try DiagnosticsArchiveBuilder.buildArchive(
+                for: DiagnosticsArchiveRequest(
+                    scopeName: viewModel.server.displayName,
+                    serverID: viewModel.server.id,
+                    connectionReport: viewModel.connectionReport,
+                    transcript: viewModel.terminalController.exportTranscript()
+                )
+            )
+        } catch {
+            viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
         }
     }
 

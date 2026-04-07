@@ -29,6 +29,9 @@ struct OnboardingServerDraft {
     var identitiesOnly: Bool
     var portForwards: [PortForwardConfig]
     var jumpHostID: UUID?
+    var usePersistentTmux: Bool = false
+    var tmuxWorkingDirectory: String? = nil
+    var startupCommand: String = ""
     var customJumpHost: OnboardingJumpHostDraft?
 }
 
@@ -61,6 +64,9 @@ struct OnboardingView: View {
 
     @State private var jumpHostMode: JumpHostMode = .direct
     @State private var selectedJumpHostID: UUID?
+    @State private var usePersistentTmux = false
+    @State private var tmuxWorkingDirectory = ""
+    @State private var startupCommand = ""
     @State private var jumpName = ""
     @State private var jumpHostname = ""
     @State private var jumpPort = "22"
@@ -764,6 +770,35 @@ struct OnboardingView: View {
                     }
                     .font(.subheadline.weight(.semibold))
                 }
+
+                OnboardingSection(title: "Terminal Behavior") {
+                    Toggle("Keep one persistent tmux session", isOn: $usePersistentTmux)
+                        .font(.subheadline.weight(.semibold))
+
+                    if usePersistentTmux {
+                        OnboardingField(
+                            title: "tmux directory (optional)",
+                            placeholder: "~/",
+                            text: $tmuxWorkingDirectory
+                        )
+                        Text("Termex will keep the remote tmux session alive and reconnect to it automatically.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    TextField("Startup command (optional)", text: $startupCommand)
+                        .textContentType(.none)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Text("Useful for setting aliases, shell settings, or attaching to an existing toolchain on connect.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("Tip: Leave empty to keep the default shell behavior.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             .padding(.bottom, 6)
         }
@@ -782,6 +817,21 @@ struct OnboardingView: View {
                     SummaryRow(label: "Selected Keys", value: "\(selectedKeyIDs.count)")
                     SummaryRow(label: "Selected Certificates", value: "\(selectedCertificateIDs.count)")
                     SummaryRow(label: "Port Forwards", value: "\(portForwards.count)")
+                    SummaryRow(label: "Persistent tmux", value: usePersistentTmux ? "Enabled" : "Disabled")
+                    if usePersistentTmux {
+                        SummaryRow(
+                            label: "tmux directory",
+                            value: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? "Default (~)"
+                                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+                        )
+                    }
+                    SummaryRow(
+                        label: "Startup command",
+                        value: startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? "No startup command"
+                            : startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
                     SummaryRow(label: "Jump Host", value: jumpHostSummary)
                     if jumpHostMode == .custom {
                         SummaryRow(label: "Jump Auth", value: jumpAuthSummary)
@@ -1095,6 +1145,11 @@ struct OnboardingView: View {
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
             jumpHostID: jumpHostMode == .existing ? selectedJumpHostID : nil,
+            usePersistentTmux: usePersistentTmux,
+            tmuxWorkingDirectory: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
+            startupCommand: startupCommand,
             customJumpHost: customJump
         )
     }
@@ -1266,13 +1321,15 @@ struct OnboardingView: View {
             identitiesOnly = configIdentitiesOnly
         }
 
-        let configForwards = (host.localForwards + host.remoteForwards + host.dynamicForwards)
-            .compactMap(mapPortForward)
+        let configForwards = SSHConfigImportSupport.portForwards(from: host)
         if !configForwards.isEmpty {
             portForwards = configForwards
         }
 
-        if let jumpID = resolveJumpHostID(from: host.proxyJump) {
+        if let jumpID = SSHConfigImportSupport.resolveJumpHostID(
+            from: host.proxyJump,
+            availableServers: availableJumpHosts
+        ) {
             jumpHostMode = .existing
             selectedJumpHostID = jumpID
         }
@@ -1280,53 +1337,6 @@ struct OnboardingView: View {
         if !host.identityFiles.isEmpty, authMode == .password {
             authMode = .key
         }
-    }
-
-    private func mapPortForward(_ forward: SSHForwardSpec) -> PortForwardConfig? {
-        switch forward.kind {
-        case .local:
-            guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
-                return nil
-            }
-            return PortForwardConfig(
-                type: .local,
-                bindAddress: forward.bindAddress,
-                bindPort: forward.bindPort,
-                targetAddress: targetHost,
-                targetPort: targetPort
-            )
-        case .remote:
-            guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
-                return nil
-            }
-            return PortForwardConfig(
-                type: .remote,
-                bindAddress: forward.bindAddress,
-                bindPort: forward.bindPort,
-                targetAddress: targetHost,
-                targetPort: targetPort
-            )
-        case .dynamic:
-            return PortForwardConfig(
-                type: .dynamic,
-                bindAddress: forward.bindAddress,
-                bindPort: forward.bindPort
-            )
-        }
-    }
-
-    private func resolveJumpHostID(from proxyJump: [String]) -> UUID? {
-        guard let firstHop = proxyJump.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !firstHop.isEmpty
-        else {
-            return nil
-        }
-        let needle = firstHop.lowercased()
-        return availableJumpHosts.first(where: {
-            $0.name.lowercased() == needle
-                || $0.displayName.lowercased() == needle
-                || $0.hostname.lowercased() == needle
-        })?.id
     }
 
     private func toggleKeySelection(_ id: String) {

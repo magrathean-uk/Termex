@@ -12,12 +12,18 @@ struct TerminalWorkspaceView: View {
     @State private var selectionError: String?
     /// Whether this workspace is backed by a saved Workplace (names won't be auto-saved as recent)
     private let isWorkplaceBacked: Bool
+    private let workplaceID: UUID?
 
     @AppStorage("recentWorkspaceServerIDs") private var recentWorkspaceServerIDsRaw: String = ""
 
-    init(initialServers: [ServerProfile] = [], workplaceBacked: Bool = false) {
+    init(
+        initialServers: [ServerProfile] = [],
+        workplaceBacked: Bool = false,
+        workplaceID: UUID? = nil
+    ) {
         _activeServers = State(initialValue: initialServers)
         self.isWorkplaceBacked = workplaceBacked
+        self.workplaceID = workplaceID
     }
 
     private var maxPanes: Int {
@@ -103,6 +109,9 @@ struct TerminalWorkspaceView: View {
             activeServers.removeAll { !ids.contains($0.id) }
         }
         .onChange(of: activeServers.map { $0.id }) { _, newIDs in
+            if !newIDs.isEmpty || isWorkplaceBacked {
+                saveCurrentRoute(for: newIDs)
+            }
             if !isWorkplaceBacked {
                 recentWorkspaceServerIDsRaw = newIDs.map { $0.uuidString }.joined(separator: ",")
             }
@@ -117,6 +126,10 @@ struct TerminalWorkspaceView: View {
                 if !restored.isEmpty {
                     activeServers = restored
                 }
+            }
+
+            if !activeServers.isEmpty || isWorkplaceBacked {
+                saveCurrentRoute(for: activeServers.map { $0.id })
             }
         }
     }
@@ -183,6 +196,14 @@ struct TerminalWorkspaceView: View {
     private func remove(_ server: ServerProfile) {
         if let index = activeServers.firstIndex(where: { $0.id == server.id }) {
             activeServers.remove(at: index)
+        }
+    }
+
+    private func saveCurrentRoute(for serverIDs: [UUID]) {
+        if isWorkplaceBacked, let workplaceID {
+            RootRoutePersistence.save(.workplace(workplaceID))
+        } else {
+            RootRoutePersistence.save(.workspace(serverIDs))
         }
     }
 

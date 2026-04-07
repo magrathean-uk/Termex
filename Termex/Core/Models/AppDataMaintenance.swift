@@ -11,6 +11,7 @@ struct AppDataMaintenanceResult {
     var removedJumpHostCycles = 0
     var removedWorkplaceServerReferences = 0
     var removedKeyCertificateReferences = 0
+    var missingLocalSecrets: [MissingLocalSecretReference] = []
 
     var didMutate: Bool {
         removedKeyReferences > 0
@@ -21,6 +22,10 @@ struct AppDataMaintenanceResult {
             || removedKeyCertificateReferences > 0
     }
 
+    var hasMissingLocalSecrets: Bool {
+        !missingLocalSecrets.isEmpty
+    }
+
     var summary: String {
         [
             removedKeyReferences > 0 ? "key refs=\(removedKeyReferences)" : nil,
@@ -29,9 +34,73 @@ struct AppDataMaintenanceResult {
             removedJumpHostCycles > 0 ? "jump cycles=\(removedJumpHostCycles)" : nil,
             removedWorkplaceServerReferences > 0 ? "workplace refs=\(removedWorkplaceServerReferences)" : nil,
             removedKeyCertificateReferences > 0 ? "key->cert refs=\(removedKeyCertificateReferences)" : nil,
+            hasMissingLocalSecrets ? "missing secrets=\(missingLocalSecrets.count)" : nil,
         ]
         .compactMap { $0 }
         .joined(separator: ", ")
+    }
+
+    var missingLocalSecretsSummary: String {
+        [
+            missingLocalSecretsCount(for: .serverPassword) > 0
+                ? "server passwords=\(missingLocalSecretsCount(for: .serverPassword))" : nil,
+            missingLocalSecretsCount(for: .privateKey) > 0
+                ? "private keys=\(missingLocalSecretsCount(for: .privateKey))" : nil,
+            missingLocalSecretsCount(for: .keyPassphrase) > 0
+                ? "key passphrases=\(missingLocalSecretsCount(for: .keyPassphrase))" : nil,
+        ]
+        .compactMap { $0 }
+        .joined(separator: ", ")
+    }
+
+    func missingLocalSecretsCount(for kind: MissingLocalSecretReference.Kind) -> Int {
+        missingLocalSecrets.reduce(into: 0) { count, issue in
+            if issue.kind == kind {
+                count += 1
+            }
+        }
+    }
+
+    func missingLocalSecretsMessage(maxNames: Int = 3) -> String {
+        guard hasMissingLocalSecrets else { return "" }
+
+        var names: [String] = []
+        for issue in missingLocalSecrets {
+            guard !names.contains(issue.recordName) else { continue }
+            names.append(issue.recordName)
+            if names.count == maxNames {
+                break
+            }
+        }
+        var message = "Termex found \(missingLocalSecrets.count) synced credential reference"
+        message += missingLocalSecrets.count == 1 ? "" : "s"
+        message += " without a matching local secret. Server records were kept, but you will need to re-enter passwords or passphrases, or re-import keys on this device before connecting."
+
+        if !names.isEmpty {
+            message += " Affected: \(names.joined(separator: ", "))."
+            if missingLocalSecrets.count > maxNames {
+                message += " +\(missingLocalSecrets.count - maxNames) more."
+            }
+        }
+
+        message += " This can happen when server metadata syncs through iCloud while secrets stay device-local."
+        return message
+    }
+}
+
+struct MissingLocalSecretReference: Hashable, Identifiable {
+    enum Kind: String, Hashable {
+        case serverPassword
+        case privateKey
+        case keyPassphrase
+    }
+
+    let kind: Kind
+    let recordID: UUID
+    let recordName: String
+
+    var id: String {
+        "\(kind.rawValue):\(recordID.uuidString)"
     }
 }
 
@@ -110,9 +179,49 @@ enum AppDataMaintenance {
             result.removedWorkplaceServerReferences += workplace.retainOnlyServerIDs(validServerIDs)
         }
 
+        for server in servers {
+            if let passwordKeychainID = server.passwordKeychainID,
+               LocalSecureStore.presenceStatus(id: passwordKeychainID) == .missing {
+                result.missingLocalSecrets.append(
+                    MissingLocalSecretReference(
+                        kind: .serverPassword,
+                        recordID: server.id,
+                        recordName: server.displayName
+                    )
+                )
+            }
+        }
+
+        for key in keys {
+            if LocalSecureStore.presenceStatus(id: key.keychainID) == .missing {
+                result.missingLocalSecrets.append(
+                    MissingLocalSecretReference(
+                        kind: .privateKey,
+                        recordID: key.id,
+                        recordName: key.displayName
+                    )
+                )
+            }
+
+            if let passphraseKeychainID = key.passphraseKeychainID,
+               LocalSecureStore.presenceStatus(id: passphraseKeychainID) == .missing {
+                result.missingLocalSecrets.append(
+                    MissingLocalSecretReference(
+                        kind: .keyPassphrase,
+                        recordID: key.id,
+                        recordName: key.displayName
+                    )
+                )
+            }
+        }
+
         if result.didMutate {
             try context.save()
             maintenanceLog.info("Repaired persisted app data: \(result.summary, privacy: .public)")
+        }
+
+        if result.hasMissingLocalSecrets {
+            maintenanceLog.warning("Detected device-local secret gaps: \(result.missingLocalSecretsSummary, privacy: .public)")
         }
 
         return result
