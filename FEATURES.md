@@ -1,167 +1,37 @@
-# Termex Feature List
+# Features
 
-## 1. Onboarding and First-Run Experience
+Termex 2 provides a reliability-first SSH workflow for iPhone and iPad.
 
-- Guided multi-step onboarding:
-  - Welcome
-  - Connection details
-  - Authentication mode
-  - Key/certificate selection
-  - Jump-host setup
-  - Port forwarding
-  - Review + connection test
-- Inline key and certificate import during onboarding
-- Existing jump-host selection or custom jump-host creation in onboarding
-- Friendly validation and error messages for missing/invalid input
-- Optional “Add Later” path that skips immediate server creation
-- Optional Demo Mode activation from onboarding welcome screen
-- Auto-open terminal after successful onboarding server creation
+## Reliability and session continuity
 
-## 2. SSH Connection Features
+- direct SSH sessions or persistent tmux-backed sessions per server
+- auto-reattach to persistent tmux sessions after reconnect or relaunch
+- route restore back into the last active server or workspace
+- connection reports, session events, and diagnostics export
 
-- SSH shell sessions via `SSHCore`
-- Authentication modes:
-  - Password
-  - Key
-  - Keys then password fallback (auto)
-- Multiple key identities support
-- SSH certificate-aware key material support
-- Proxy jump chain support (`SSHProxyHop`)
-- Connection keep-alive support
-- Host-key validation before trust
+## SSH and authentication
 
-## 3. Known Hosts Security
+- password, key, certificate, and auto authentication modes
+- inline key and certificate import during onboarding and server editing
+- jump-host support and `ssh_config` host import
+- known-host verification with trust prompts and mismatch protection
+- Keychain-backed storage for passwords, private keys, and passphrases
 
-- Stores trusted hosts in `KnownHostRecord`
-- First-connect trust prompt with host, port, key type, and fingerprint
-- Blocks connection if user denies trust
-- Detects host key mismatch and raises explicit security error
-- Known hosts list UI with delete/edit mode
+## Terminal workflows
 
-## 4. Key Management
+- single-server terminals and multi-terminal workspaces
+- local, remote, and dynamic port forwarding
+- extra-key presets, explicit URL handling, and terminal transcript export
+- black-on-white and white-on-black terminal themes
 
-- Import OpenSSH private keys via paste or file picker
-- Detect encrypted keys
-- Optional passphrase save to secure storage
-- Key parsing/validation before save
-- Fingerprint display
-- Key status badges (encrypted/unlocked/cert-attached/passphrase saved)
-- Delete keys with secure store cleanup
+## Server portability and discovery
 
-## 5. Certificate Management
+- encrypted Termex archive export/import
+- Shared Servers discovery via Bonjour on the local network
+- optional iCloud sync for syncable metadata
 
-- Import OpenSSH certificate text/file
-- Certificate metadata extraction when parseable:
-  - Type
-  - Fingerprint
-  - Principals
-  - Validity window
-  - Signer information (if present)
-- Auto-attach certificate to matching key fingerprint when possible
-- Certificate deletion with key-attachment cleanup
+## App security and polish
 
-## 6. Server Profiles
-
-- CRUD server profiles
-- Editable fields:
-  - Name, host, port, username
-  - Auth mode and credentials
-  - Preferred key IDs
-  - Preferred certificate IDs
-  - IdentitiesOnly
-  - Port forwards
-  - Jump host reference
-- Server listing with swipe edit/delete actions
-
-## 7. SSH Config Integration
-
-- Import and bookmark `ssh_config` file/location
-- Parse and display discovered host aliases
-- View host-level details:
-  - Host/user/port
-  - ForwardAgent
-  - IdentityFile values
-  - IdentitiesOnly
-  - ProxyJump
-- Apply selected config host values into onboarding/server forms
-
-## 8. Terminal Experience
-
-- Full terminal UI using SwiftTerm through `TerminalKit`
-- Input/output streaming from SSH shell
-- Terminal status overlays (connecting/demo states)
-- Connection error and passphrase alerts
-- Extra keys bar:
-  - Esc, Tab, Ctrl modifier, arrows, pipe
-- Keyboard shortcuts for snippets and forwarding sheets
-
-## 9. Port Forwarding
-
-- Forward types:
-  - Local
-  - Remote
-  - Dynamic (SOCKS-style)
-- Auto-start configured forwards for a session
-- Manual forward start/stop controls in `ForwardsView`
-- Active forward list with source labels (config/manual)
-
-## 10. Multi-Terminal Workspace
-
-- Workspace view with split panes
-- iPhone/iPad adaptive pane limits/layout
-- Add/remove active terminal panes
-- Workplace entities for grouping server IDs
-- Create/edit/delete workplaces
-
-## 11. Snippets
-
-- Create reusable command snippets
-- Snippet picker inside terminal
-- Insert snippet command directly into active session
-- Delete snippets from list
-
-## 12. Subscription and Access Control
-
-- StoreKit 2 yearly subscription flow
-- Product loading, purchase, restore
-- Entitlement/status caching
-- Access gate behavior:
-  - First launch onboarding
-  - Paywall for no-access users
-  - Root app for active users
-
-## 13. Demo Mode
-
-- Demo mode can be enabled from onboarding or paywall
-- Demo mode uses normal app flow (onboarding, servers, tools, terminal UI)
-- Live SSH networking disabled app-wide
-- Terminal runs in simulated behavior instead of real server connection
-- Demo seed data (server/workspace/snippet) for quick exploration
-
-## 14. Settings and Reset
-
-- Terminal appearance settings:
-  - Font family
-  - Font size
-  - Color scheme
-- Keep-alive settings
-- Legal/support links
-- “Reset to Defaults” for terminal settings
-- “Wipe All App Data” danger action that clears:
-  - SwiftData models
-  - Secure store data
-  - onboarding/access flags
-  - demo mode flag
-  - config bookmark
-
-## 15. Data and Storage
-
-- SwiftData models:
-  - `ServerProfile`
-  - `KeyRecord`
-  - `CertificateRecord`
-  - `KnownHostRecord`
-  - `Workplace`
-  - `Snippet`
-- Keychain-backed `LocalSecureStore` for sensitive secrets
-- Legacy secure-store migration behavior included
+- Face ID / App Lock
+- diagnostics sharing for support and debugging
+- demo mode for exploring the app without live SSH

@@ -25,16 +25,15 @@ struct RootView: View {
     @State private var path = NavigationPath()
     @State private var didAutoOpenOnboardingServer = false
     @State private var didRestoreLastRoute = false
-
-    private let autoOpenServerID: UUID?
-    private let onAutoOpenConsumed: (() -> Void)?
+    @State private var pendingAutoOpenServerID: UUID?
+    @State private var pendingAutoOpenTask: Task<Void, Never>?
+    @State private var routeServerCache: [UUID: ServerProfile] = [:]
+    @State private var onboardingAutoOpenServer: ServerProfile?
 
     init(
-        autoOpenServerID: UUID? = nil,
-        onAutoOpenConsumed: (() -> Void)? = nil
+        autoOpenServerID: UUID? = nil
     ) {
-        self.autoOpenServerID = autoOpenServerID
-        self.onAutoOpenConsumed = onAutoOpenConsumed
+        _pendingAutoOpenServerID = State(initialValue: autoOpenServerID)
     }
 
     var body: some View {
@@ -234,6 +233,54 @@ struct RootView: View {
                         }
                     }
                 }
+                .navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .server(let serverID):
+                        ServerRouteView(
+                            serverID: serverID,
+                            initialServer: routeServerCache[serverID]
+                        )
+                    case .workplace(let workplaceID):
+                        if let workplace = resolvedWorkplace(for: workplaceID) {
+                            TerminalWorkspaceView(
+                                initialServers: getServers(for: workplace),
+                                workplaceBacked: true,
+                                workplaceID: workplace.id
+                            )
+                        } else {
+                            ContentUnavailableView(
+                                "Workplace Not Found",
+                                systemImage: "exclamationmark.triangle",
+                                description: Text("The workplace could not be loaded.")
+                            )
+                        }
+                    case .workspace(let ids):
+                        let workspaceServers = orderedServers(from: ids)
+                        if workspaceServers.isEmpty {
+                            ContentUnavailableView(
+                                "Workspace Empty",
+                                systemImage: "rectangle.split.2x2",
+                                description: Text("The saved workspace no longer contains valid servers.")
+                            )
+                        } else {
+                            TerminalWorkspaceView(initialServers: workspaceServers)
+                        }
+                    }
+                }
+                .navigationDestination(
+                    isPresented: Binding(
+                        get: { onboardingAutoOpenServer != nil },
+                        set: { isPresented in
+                            if !isPresented {
+                                onboardingAutoOpenServer = nil
+                            }
+                        }
+                    )
+                ) {
+                    if let onboardingAutoOpenServer {
+                        TerminalScreen(server: onboardingAutoOpenServer)
+                    }
+                }
             }
             .sheet(isPresented: $showingAddServer) {
                 EditServerView(server: nil)
@@ -246,45 +293,6 @@ struct RootView: View {
             }
             .sheet(item: $workplaceToEdit) { workplace in
                 EditWorkplaceView(workplace: workplace)
-            }
-            .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .server(let serverID):
-                    if let server = servers.first(where: { $0.id == serverID }) {
-                        TerminalScreen(server: server)
-                    } else {
-                        ContentUnavailableView(
-                            "Server Not Found",
-                            systemImage: "exclamationmark.triangle",
-                            description: Text("The onboarding server could not be loaded.")
-                        )
-                    }
-                case .workplace(let workplaceID):
-                    if let workplace = workplaces.first(where: { $0.id == workplaceID }) {
-                        TerminalWorkspaceView(
-                            initialServers: getServers(for: workplace),
-                            workplaceBacked: true,
-                            workplaceID: workplace.id
-                        )
-                    } else {
-                        ContentUnavailableView(
-                            "Workplace Not Found",
-                            systemImage: "exclamationmark.triangle",
-                            description: Text("The workplace could not be loaded.")
-                        )
-                    }
-                case .workspace(let ids):
-                    let workspaceServers = orderedServers(from: ids)
-                    if workspaceServers.isEmpty {
-                        ContentUnavailableView(
-                            "Workspace Empty",
-                            systemImage: "rectangle.split.2x2",
-                            description: Text("The saved workspace no longer contains valid servers.")
-                        )
-                    } else {
-                        TerminalWorkspaceView(initialServers: workspaceServers)
-                    }
-                }
             }
             if appLock.isEnabled, scenePhase != .active {
                 PrivacyShieldOverlay()
@@ -299,11 +307,11 @@ struct RootView: View {
         .onAppear {
             guard !didAutoOpenOnboardingServer, !didRestoreLastRoute else { return }
 
-            if let serverID = autoOpenServerID {
+            if let serverID = pendingAutoOpenServerID {
                 didAutoOpenOnboardingServer = true
                 didRestoreLastRoute = true
-                path.append(Route.server(serverID))
-                onAutoOpenConsumed?()
+                Log.sessionDebug("root auto-open onboarding server id=\(serverID.uuidString)")
+                schedulePendingAutoOpen()
                 return
             }
 
@@ -330,11 +338,14 @@ struct RootView: View {
             guard wasLocked, !isLocked, scenePhase == .active else { return }
             sessionStore.applicationDidBecomeActive(using: modelContext)
         }
+        .onChange(of: servers.map(\.id)) { _, _ in
+            schedulePendingAutoOpen()
+        }
         .onChange(of: NetworkMonitor.shared.isConnected) { previousConnection, isConnected in
             guard isConnected, !previousConnection, scenePhase == .active, !appLock.isLocked else { return }
             sessionStore.networkDidRestore(using: modelContext)
         }
-        .background(KnownHostsPromptPresenter(coordinator: .shared))
+        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
     }
 
     private func deleteServer(_ server: ServerProfile) {
@@ -368,6 +379,63 @@ struct RootView: View {
             try modelContext.save()
         } catch {
             Log.general.error("Failed to delete workplace: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    private func resolvedServer(for serverID: UUID) -> ServerProfile? {
+        if let server = servers.first(where: { $0.id == serverID }) {
+            Log.sessionDebug("root resolved server from query id=\(serverID.uuidString) name=\(server.displayName)")
+            return server
+        }
+
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate { $0.id == serverID }
+        )
+        let fetched = try? modelContext.fetch(descriptor).first
+        if let fetched {
+            Log.sessionDebug("root resolved server from fetch id=\(serverID.uuidString) name=\(fetched.displayName)")
+        } else {
+            Log.sessionDebug("root failed to resolve server id=\(serverID.uuidString)")
+        }
+        return fetched
+    }
+
+    private func resolvedWorkplace(for workplaceID: UUID) -> Workplace? {
+        if let workplace = workplaces.first(where: { $0.id == workplaceID }) {
+            return workplace
+        }
+
+        let descriptor = FetchDescriptor<Workplace>(
+            predicate: #Predicate { $0.id == workplaceID }
+        )
+        return try? modelContext.fetch(descriptor).first
+    }
+
+    private func schedulePendingAutoOpen() {
+        guard let serverID = pendingAutoOpenServerID else { return }
+        pendingAutoOpenTask?.cancel()
+        pendingAutoOpenTask = Task { @MainActor in
+            for attempt in 0..<20 {
+                if Task.isCancelled { return }
+
+                let resolved = servers.first(where: { $0.id == serverID }) ?? resolvedServer(for: serverID)
+                if let resolved {
+                    Log.sessionDebug("root preparing pending auto-open server id=\(serverID.uuidString) attempt=\(attempt)")
+                    routeServerCache[serverID] = resolved
+                    pendingAutoOpenServerID = nil
+                    pendingAutoOpenTask = nil
+                    RootRoutePersistence.save(.server(serverID))
+                    DispatchQueue.main.async {
+                        onboardingAutoOpenServer = resolved
+                    }
+                    return
+                }
+
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+
+            Log.sessionDebug("root timed out waiting to auto-open server id=\(serverID.uuidString)")
+            pendingAutoOpenTask = nil
         }
     }
 
@@ -501,6 +569,78 @@ struct RootView: View {
             serversByID[server.id] = server
         }
         return ids.compactMap { serversByID[$0] }
+    }
+}
+
+private struct ServerRouteView: View {
+    @Environment(\.modelContext) private var modelContext
+
+    let serverID: UUID
+    let initialServer: ServerProfile?
+
+    @State private var server: ServerProfile?
+    @State private var didExhaustLookup = false
+
+    var body: some View {
+        Group {
+            if let server {
+                TerminalScreen(server: server)
+                    .accessibilityIdentifier("serverRoute.loaded")
+                    .onAppear {
+                        Log.sessionDebug("server route loaded server id=\(serverID.uuidString) name=\(server.displayName)")
+                    }
+            } else if didExhaustLookup {
+                ContentUnavailableView(
+                    "Server Not Found",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text("The requested server could not be loaded.")
+                )
+                .accessibilityIdentifier("serverRoute.notFound")
+                .onAppear {
+                    Log.sessionDebug("server route not found server id=\(serverID.uuidString)")
+                }
+            } else {
+                ProgressView("Opening Server…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("serverRoute.loading")
+                    .onAppear {
+                        Log.sessionDebug("server route loading server id=\(serverID.uuidString)")
+                    }
+                    .task(id: serverID) {
+                        await loadServer()
+                    }
+            }
+        }
+    }
+
+    @MainActor
+    private func loadServer() async {
+        if let initialServer {
+            Log.sessionDebug("server route using initial server cache id=\(serverID.uuidString) name=\(initialServer.displayName)")
+            server = initialServer
+            didExhaustLookup = false
+            return
+        }
+
+        guard server == nil else { return }
+
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate { $0.id == serverID }
+        )
+
+        for attempt in 0..<20 {
+            if let resolved = try? modelContext.fetch(descriptor).first {
+                Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt) name=\(resolved.displayName)")
+                server = resolved
+                didExhaustLookup = false
+                return
+            }
+
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        Log.sessionDebug("server route exhausted lookup id=\(serverID.uuidString)")
+        didExhaustLookup = true
     }
 }
 

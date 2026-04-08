@@ -50,6 +50,75 @@ final class CertificateImportViewModel {
     }
 }
 
+enum CertificateImportService {
+    static func importCertificate(
+        name: String,
+        certText: String,
+        modelContext: ModelContext
+    ) throws -> CertificateRecord {
+        let trimmed = certText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(domain: "Termex.CertificateImport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Certificate text is required."
+            ])
+        }
+
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = OpenSSHPublicKeyParser.parseCertificate(trimmed)
+
+        let record: CertificateRecord
+        if let parsed {
+            let resolvedName =
+                trimmedName.isEmpty
+                ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
+            let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
+            record = CertificateRecord(
+                name: resolvedName,
+                certType: parsed.type,
+                publicKeyData: parsed.data,
+                fingerprint: fingerprint,
+                comment: parsed.comment,
+                principalsData: try? JSONEncoder().encode(parsed.principals),
+                validAfter: parsed.validAfter,
+                validBefore: parsed.validBefore,
+                signerKeyID: parsed.signerFingerprint
+            )
+
+            if let subjectFingerprint = parsed.subjectFingerprint {
+                let descriptor = FetchDescriptor<KeyRecord>()
+                if let keys = try? modelContext.fetch(descriptor) {
+                    for key in keys {
+                        let keyFingerprint =
+                            key.fingerprint
+                            ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
+                        if keyFingerprint == subjectFingerprint {
+                            var ids = key.certificateIDs
+                            if !ids.contains(record.id) {
+                                ids.append(record.id)
+                                key.certificateIDs = ids
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+        } else {
+            let components = trimmed.split(separator: " ", maxSplits: 2)
+            let certType = components.first.map(String.init) ?? "unknown"
+            let resolvedName = trimmedName.isEmpty ? certType : trimmedName
+            record = CertificateRecord(
+                name: resolvedName,
+                certType: certType,
+                publicKeyData: Data(trimmed.utf8)
+            )
+        }
+
+        modelContext.insert(record)
+        try modelContext.save()
+        return record
+    }
+}
+
 struct CertificatesView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
@@ -141,6 +210,11 @@ struct CertificateImportView: View {
 
     @State private var viewModel = CertificateImportViewModel()
     @State private var showingFileImporter = false
+    private let onImported: ((CertificateRecord) -> Void)?
+
+    init(onImported: ((CertificateRecord) -> Void)? = nil) {
+        self.onImported = onImported
+    }
 
     var body: some View {
         @Bindable var viewModel = viewModel
@@ -185,85 +259,20 @@ struct CertificateImportView: View {
         Log.certImport.debug(" save() called")
         viewModel.errorMessage = nil
         let trimmed = viewModel.certText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            viewModel.errorMessage = "Certificate text is required."
-            Log.certImport.debug(" ERROR - cert text is empty")
-            return
-        }
-
         Log.certImport.debug(" parsing certificate, text length=\(trimmed.count)")
-        let trimmedName = viewModel.name.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // Try to parse, but don't require success - user knows what they're doing
-        let parsed = OpenSSHPublicKeyParser.parseCertificate(trimmed)
-
-        let record: CertificateRecord
-        if let parsed = parsed {
-            Log.certImport.debug(" cert type = \(parsed.type)")
-            let name =
-                trimmedName.isEmpty
-                ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
-            let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
-            Log.certImport.debug(" fingerprint = \(fingerprint)")
-            record = CertificateRecord(
-                name: name,
-                certType: parsed.type,
-                publicKeyData: parsed.data,
-                fingerprint: fingerprint,
-                comment: parsed.comment,
-                principalsData: try? JSONEncoder().encode(parsed.principals),
-                validAfter: parsed.validAfter,
-                validBefore: parsed.validBefore,
-                signerKeyID: parsed.signerFingerprint
-            )
-
-            // Try to auto-attach to matching key
-            if let subjectFingerprint = parsed.subjectFingerprint {
-                Log.certImport.debug(" looking for key with subject fingerprint: \(subjectFingerprint)")
-                let descriptor = FetchDescriptor<KeyRecord>()
-                if let keys = try? modelContext.fetch(descriptor) {
-                    Log.certImport.debug(" checking \(keys.count) keys")
-                    for key in keys {
-                        let keyFingerprint =
-                            key.fingerprint
-                            ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
-                        Log.certImport.debug("key '\(key.name)' fingerprint: \(keyFingerprint ?? "nil")")
-                        if keyFingerprint == subjectFingerprint {
-                            Log.certImport.debug(" MATCH! Attaching cert to key: \(key.name)")
-                            var ids = key.certificateIDs
-                            if !ids.contains(record.id) {
-                                ids.append(record.id)
-                                key.certificateIDs = ids
-                            }
-                            break
-                        }
-                    }
-                }
-            } else {
-                Log.certImport.debug(" no subject fingerprint available for matching")
-            }
-        } else {
-            // Parsing failed - store raw data with minimal metadata
-            Log.certImport.debug(" parsing failed, storing raw certificate")
-            let components = trimmed.split(separator: " ", maxSplits: 2)
-            let certType = components.first.map(String.init) ?? "unknown"
-            let name = trimmedName.isEmpty ? certType : trimmedName
-            record = CertificateRecord(
-                name: name,
-                certType: certType,
-                publicKeyData: Data(trimmed.utf8)
-            )
-        }
-
-        modelContext.insert(record)
         do {
-            try modelContext.save()
+            let record = try CertificateImportService.importCertificate(
+                name: viewModel.name,
+                certText: trimmed,
+                modelContext: modelContext
+            )
+            Log.certImport.debug(" SUCCESS - certificate saved to database")
+            onImported?(record)
+            dismiss()
         } catch {
             viewModel.errorMessage = "Failed to save certificate: \(error.localizedDescription)"
             Log.certImport.debug(" ERROR - save failed: \(error.localizedDescription)")
             return
         }
-        Log.certImport.debug(" SUCCESS - certificate saved to database")
-        dismiss()
     }
 }

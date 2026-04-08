@@ -9,6 +9,7 @@ struct TermexApp: App {
     private let syncMode: SyncMode
 
     init() {
+        UITestBootstrap.prepareProcess()
         syncMode = SyncMode.current
         let schema = Schema([
             ServerProfile.self,
@@ -24,6 +25,7 @@ struct TermexApp: App {
                 cloudKitDatabase: syncMode.cloudKitDatabase
             )
             let modelContainer = try ModelContainer(for: schema, configurations: [configuration])
+            UITestBootstrap.resetPersistentStateIfNeeded(using: modelContainer)
             container = modelContainer
             initError = nil
             RSAKeySupport.registerAlgorithms()
@@ -38,7 +40,9 @@ struct TermexApp: App {
             container = nil
             initError = "Failed to initialize database (\(syncMode.displayName)): \(error.localizedDescription)"
         }
-        LocalNetworkPermissionTrigger.requestIfNeeded()
+        if !UITestBootstrap.shouldSkipLocalNetworkPrompt {
+            LocalNetworkPermissionTrigger.requestIfNeeded()
+        }
     }
 
     var body: some Scene {

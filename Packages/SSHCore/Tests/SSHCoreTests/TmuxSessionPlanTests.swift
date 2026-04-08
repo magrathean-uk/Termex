@@ -129,4 +129,37 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
         XCTAssertTrue(script.contains("printf"))
     }
+
+    func testAttachCommandPrintsFailureMarkerWhenWorkingDirectoryIsMissing() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "dddddddd-eeee-ffff-0000-111111111111")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: "/missing",
+            startupCommand: nil
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+
+        XCTAssertTrue(script.contains("ERROR: Working directory does not exist"))
+        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+    }
+
+    func testAttachCommandPrintsFailureMarkerWhenTmuxIsUnavailable() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "eeeeeeee-ffff-0000-1111-222222222222")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: nil
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+
+        XCTAssertTrue(script.contains("command -v tmux"))
+        XCTAssertTrue(script.contains("ERROR: tmux is required on the remote host. Install tmux and reconnect."))
+        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+    }
 }

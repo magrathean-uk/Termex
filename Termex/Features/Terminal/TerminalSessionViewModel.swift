@@ -143,6 +143,10 @@ final class TerminalSessionViewModel {
         stallWatchdogTask?.cancel()
         let passwordOverride = overridePassword
         overridePassword = nil
+        Log.sessionDebug(
+            "terminal connect start server id=\(server.id.uuidString) name=\(server.displayName) reconnectAttempt=\(reconnectAttempt)",
+            serverID: server.id
+        )
         statusText = reconnectAttempt > 0 ? "Reconnecting (attempt \(reconnectAttempt))..." : "Connecting..."
         recordEvent(
             kind: "connect.start",
@@ -233,34 +237,6 @@ final class TerminalSessionViewModel {
                 }
 
                 let tmuxConfig = self.server.tmuxSessionConfig
-                if self.server.usePersistentTmux {
-                    await MainActor.run {
-                        self.statusText = "Preparing persistent tmux session…"
-                    }
-                    let prepareScript = TmuxSessionPlan.prepareScript(for: tmuxConfig)
-                    let prepareResult = try await self.executeRemoteCommand(
-                        prepareScript,
-                        using: context,
-                        passwordOverride: passwordOverride
-                    )
-                    let expectedReadyLine = "READY:\(TmuxSessionPlan.sessionName(for: tmuxConfig))"
-                    let hasReady = prepareResult
-                        .split(whereSeparator: \.isNewline)
-                        .contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == expectedReadyLine })
-                    if !hasReady {
-                        throw NSError(
-                            domain: "Termex",
-                            code: 1,
-                            userInfo: [NSLocalizedDescriptionKey: "Persistent tmux session did not report readiness."]
-                        )
-                    }
-                    await MainActor.run {
-                        self.recordEvent(
-                            kind: "tmux.ready",
-                            message: "Persistent tmux session \(TmuxSessionPlan.sessionName(for: tmuxConfig)) is ready."
-                        )
-                    }
-                }
 
                 try Task.checkCancellation()
                 await MainActor.run {
@@ -290,6 +266,10 @@ final class TerminalSessionViewModel {
                 )
                 try Task.checkCancellation()
                 await MainActor.run {
+                    Log.sessionDebug(
+                        "terminal connect openShell succeeded server id=\(self.server.id.uuidString) name=\(self.server.displayName)",
+                        serverID: self.server.id
+                    )
                     self.pendingTmuxAttachTask?.cancel()
                     let resumedConnection = reconnectingFromResume
                     self.session = session
@@ -383,6 +363,10 @@ final class TerminalSessionViewModel {
                 return
             } catch let sshError as NIOSSHError {
                 await MainActor.run {
+                    Log.sessionDebug(
+                        "terminal connect failed ssh server id=\(self.server.id.uuidString) name=\(self.server.displayName) error=\(sshError.localizedDescription)",
+                        serverID: self.server.id
+                    )
                     self.stopStallWatchdog()
                     self.connectionError = sshError
                     self.errorMessage = nil
@@ -397,6 +381,10 @@ final class TerminalSessionViewModel {
                 }
             } catch {
                 await MainActor.run {
+                    Log.sessionDebug(
+                        "terminal connect failed server id=\(self.server.id.uuidString) name=\(self.server.displayName) error=\(error.localizedDescription)",
+                        serverID: self.server.id
+                    )
                     self.stopStallWatchdog()
                     self.connectionError = error
                     self.errorMessage = nil
@@ -512,88 +500,6 @@ final class TerminalSessionViewModel {
         guard !trimmed.isEmpty else { return }
         let payload = Array((trimmed + "\n").utf8)
         send(payload[payload.startIndex...])
-    }
-
-    func executeRemoteCommand(
-        _ command: String,
-        using modelContext: ModelContext,
-        passwordOverride: String? = nil
-    ) async throws -> String {
-        guard !isDemoModeEnabled else {
-            return "READY"
-        }
-
-        Log.sessionDebug("executeRemoteCommand start server=\(self.server.displayName) bytes=\(command.count)", serverID: server.id)
-        let serverSnapshot = ServerSnapshot(server: server)
-        let context = ModelContext(modelContext.container)
-        context.autosaveEnabled = false
-        let keyResolver = KeyMaterialResolver(
-            requestPassphrase: { prompt in
-                await self.requestPassphrase(for: prompt)
-            }
-        )
-
-        let config = try resolveConfig(for: serverSnapshot)
-        let authOutcome = try await resolveAuthentication(
-            server: serverSnapshot,
-            config: config,
-            context: context,
-            keyResolver: keyResolver,
-            passwordOverride: passwordOverride
-        )
-        let proxyOutcome = try await resolveProxyHops(
-            from: config,
-            server: serverSnapshot,
-            context: context,
-            keyResolver: keyResolver
-        )
-        let passphraseLookup = await MainActor.run { KeyUnlockCache.shared.allPassphrases() }
-        let agentProvider = makeAgentProvider(
-            config: config,
-            context: context,
-            passphraseLookup: passphraseLookup
-        )
-        let forwardAgent = config?.forwardAgent ?? false
-        let host = SSHHost(
-            hostname: config?.hostName ?? serverSnapshot.hostname,
-            port: config?.port ?? serverSnapshot.port,
-            username: config?.user ?? serverSnapshot.username
-        )
-        let session = try await SSHClient.shared.openShell(
-            on: host,
-            auth: authOutcome.auth,
-            proxyHops: proxyOutcome.hops,
-            forwardAgent: forwardAgent,
-            agentProvider: agentProvider,
-            timeout: 20,
-            keepAliveInterval: nil,
-            initialColumns: 80,
-            initialRows: 24
-        )
-        defer {
-            Task {
-                await session.close()
-                await SSHClient.shared.disconnect(
-                    host: host,
-                    proxyHops: proxyOutcome.hops,
-                    forwardAgent: forwardAgent
-                )
-            }
-        }
-
-        let outputTask = Task<String, Never> {
-            var output = Data()
-            for await chunk in session.output {
-                output.append(contentsOf: chunk)
-            }
-            return String(decoding: output, as: UTF8.self)
-        }
-
-        try await session.send(command + "\nexit\n")
-        let output = await outputTask.value
-
-        Log.sessionDebug("executeRemoteCommand success server=\(self.server.displayName) bytes=\(output.count)", serverID: server.id)
-        return output
     }
 
     // MARK: - Background Lifecycle

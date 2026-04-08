@@ -47,12 +47,7 @@ struct ContentGate: View {
                     .interactiveDismissDisabled(true)
                 }
             } else {
-                RootView(
-                    autoOpenServerID: onboardingTerminalServerID,
-                    onAutoOpenConsumed: {
-                        onboardingTerminalServerID = nil
-                    }
-                )
+                RootView(autoOpenServerID: onboardingTerminalServerID)
                 .fullScreenCover(isPresented: $showPaywall) {
                     PaywallView(
                         onSubscribed: { showPaywall = false },
@@ -193,6 +188,9 @@ struct ContentGate: View {
         )
 
         if let existing = try? modelContext.fetch(descriptor), !existing.isEmpty {
+            Log.sessionDebug(
+                "onboarding createPendingOnboardingServerIfNeeded reusing existing server id=\(existing[0].id.uuidString) name=\(existing[0].displayName)"
+            )
             return existing[0].id
         }
 
@@ -243,6 +241,9 @@ struct ContentGate: View {
             return nil
         }
 
+        Log.sessionDebug(
+            "onboarding createPendingOnboardingServerIfNeeded created server id=\(profile.id.uuidString) name=\(profile.displayName)"
+        )
         return profile.id
     }
 

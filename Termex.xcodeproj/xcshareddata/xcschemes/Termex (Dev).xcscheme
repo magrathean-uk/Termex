@@ -28,7 +28,27 @@
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       storeKitConfigurationFile = "Termex/Resources/Products.storekit"
       shouldUseLaunchSchemeArgsEnv = "YES">
+      <MacroExpansion>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "5036BA1E2EFD49F000F25F10"
+            BuildableName = "Termex.app"
+            BlueprintName = "Termex"
+            ReferencedContainer = "container:Termex.xcodeproj">
+         </BuildableReference>
+      </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "F10000060000000000000001"
+               BuildableName = "TermexUITests.xctest"
+               BlueprintName = "TermexUITests"
+               ReferencedContainer = "container:Termex.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

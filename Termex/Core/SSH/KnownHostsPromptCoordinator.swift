@@ -118,22 +118,105 @@ struct KnownHostsPromptPresenter: View {
     @Bindable var coordinator: KnownHostsPromptCoordinator
 
     var body: some View {
-        EmptyView()
-            .alert(item: $coordinator.pendingRequest) { request in
-                Alert(
-                    title: Text("Trust Host Key?"),
-                    message: Text(message(for: request)),
-                    primaryButton: .destructive(Text("Deny")) {
-                        coordinator.respond(to: request, approved: false)
-                    },
-                    secondaryButton: .default(Text("Trust")) {
-                        coordinator.respond(to: request, approved: true)
+        ZStack {
+            if let request = coordinator.pendingRequest {
+                Color.black
+                    .opacity(0.16)
+                    .ignoresSafeArea()
+
+                VStack {
+                    Spacer()
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 28, weight: .semibold))
+                                .foregroundStyle(.tint)
+                                .frame(width: 40, height: 40)
+                                .background(
+                                    Color.accentColor.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Trust This Host?")
+                                    .font(.headline)
+
+                                Text("Confirm the fingerprint before saving it for future connections.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
+                            promptDetailRow(label: "Key Type", value: request.keyType)
+                            promptDetailRow(
+                                label: "Fingerprint",
+                                value: request.fingerprint,
+                                monospaced: true
+                            )
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color(.secondarySystemBackground),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+
+                        Text("If this fingerprint matches the server you expect, Termex will remember it and continue.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+
+                        VStack(spacing: 10) {
+                            Button("Trust Host Key") {
+                                coordinator.respond(to: request, approved: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("knownHostsPrompt.trust")
+
+                            Button("Cancel", role: .cancel) {
+                                coordinator.respond(to: request, approved: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("knownHostsPrompt.cancel")
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                )
+                    .padding(20)
+                    .frame(maxWidth: 420, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 24, x: 0, y: 12)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                }
             }
+        }
+        .allowsHitTesting(coordinator.pendingRequest != nil)
+        .animation(.snappy(duration: 0.2), value: coordinator.pendingRequest?.id)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("knownHostsPrompt")
     }
 
-    private func message(for request: KnownHostPromptRequest) -> String {
-        "Host \(request.hostname):\(request.port) presented a \(request.keyType) key.\nFingerprint: \(request.fingerprint)"
+    @ViewBuilder
+    private func promptDetailRow(label: String, value: String, monospaced: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Text(value)
+                .font(monospaced ? .system(.footnote, design: .monospaced) : .body)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+        }
     }
 }

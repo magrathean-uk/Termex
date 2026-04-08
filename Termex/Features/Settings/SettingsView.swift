@@ -268,6 +268,13 @@ struct SettingsView: View {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
     }
 
+    private var syncToICloudBinding: Binding<Bool> {
+        Binding(
+            get: { settings.syncMode == .appleCloud },
+            set: { settings.syncMode = $0 ? .appleCloud : .localOnly }
+        )
+    }
+
     var body: some View {
         Form {
             Section("Terminal") {
@@ -374,22 +381,16 @@ struct SettingsView: View {
             }
 
             Section("Data") {
-                Picker("Sync Mode", selection: $settings.syncMode) {
-                    ForEach(SyncMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-
-                Text(settings.syncMode.detail)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-
-                Text("Change applies after relaunch.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Toggle("Sync with iCloud", isOn: syncToICloudBinding)
 
                 NavigationLink("Server Transfer") {
                     ServerTransferView()
+                }
+
+                Button(role: .destructive) {
+                    showingWipeConfirmation = true
+                } label: {
+                    Text("Wipe All App Data")
                 }
             }
 
@@ -473,20 +474,6 @@ struct SettingsView: View {
                 .foregroundStyle(.red)
             }
 
-            Section {
-                Button(role: .destructive) {
-                    showingWipeConfirmation = true
-                } label: {
-                    Text("Wipe All App Data")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Text(
-                    "Deletes all servers, keys, certificates, known hosts, snippets, workspaces, secure credentials, and onboarding state."
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            }
         }
         .navigationTitle("Settings")
         .alert(

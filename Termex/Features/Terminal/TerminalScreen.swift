@@ -26,10 +26,12 @@ struct TerminalScreen: View {
         TerminalSurfaceView(viewModel: viewModel, onReconnect: {
                 viewModel.connect(using: modelContext)
             })
+            .accessibilityIdentifier("terminal.screen")
             .navigationTitle(viewModel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .onAppear {
+                Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
                 RootRoutePersistence.save(.server(viewModel.server.id))
                 viewModel.connect(using: modelContext)
             }
@@ -63,7 +65,7 @@ struct TerminalScreen: View {
                         .ignoresSafeArea()
                 }
             }
-            .background(KnownHostsPromptPresenter(coordinator: .shared))
+            .overlay(KnownHostsPromptPresenter(coordinator: .shared))
             .keyboardShortcut(.escape, modifiers: [])
             .onKeyPress(.escape) {
                 viewModel.send([0x1B][0...])
@@ -105,43 +107,34 @@ struct TerminalScreen: View {
             .keyboardShortcut("f", modifiers: .command)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                prepareDiagnosticsExport()
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-            }
-            .keyboardShortcut("e", modifiers: [.command, .shift])
-            .contextMenu {
-                Button("Share Diagnostics Bundle") {
+            Menu {
+                Button("Connection Report", systemImage: "info.circle") {
+                    showingConnectionReport = true
+                }
+
+                Button("Port Forwards", systemImage: "arrow.triangle.branch") {
+                    showingForwards = true
+                }
+
+                Button("Snippets", systemImage: "text.insert") {
+                    showingSnippets = true
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Share Diagnostics Bundle", systemImage: "square.and.arrow.up") {
                     prepareDiagnosticsExport()
                 }
-                Button("Export Transcript Only") {
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+
+                Button("Export Transcript Only", systemImage: "doc.plaintext") {
                     prepareTranscriptExport()
                 }
-            }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showingSnippets = true
             } label: {
-                Image(systemName: "text.insert")
+                Image(systemName: "ellipsis.circle")
             }
-            .keyboardShortcut("k", modifiers: [.command, .shift])
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showingForwards = true
-            } label: {
-                Image(systemName: "arrow.triangle.branch")
-            }
-            .keyboardShortcut("f", modifiers: [.command, .shift])
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showingConnectionReport = true
-            } label: {
-                Image(systemName: "info.circle")
-            }
+            .accessibilityIdentifier("terminal.more")
         }
         ToolbarItem(placement: .topBarLeading) {
             if viewModel.isConnected {

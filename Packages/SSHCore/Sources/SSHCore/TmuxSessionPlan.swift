@@ -71,7 +71,12 @@ public enum TmuxSessionPlan {
 
         return """
         \(remotePathBootstrap)
-        \(workingDirectorySetup(for: config.workingDirectory))
+        \(workingDirectorySetup(for: config.workingDirectory, failureMarker: attachFailureMarker))
+        if ! command -v tmux >/dev/null 2>&1; then
+            echo "ERROR: tmux is required on the remote host. Install tmux and reconnect."
+            printf '\n%s\n' '\(attachFailureMarker)'
+            exit 1
+        fi
         if tmux has-session -t \(session) 2>/dev/null; then
             pane_dead=$(tmux list-panes -t \(session) -F '#{pane_dead}' 2>/dev/null | head -n 1 || true)
             if [ \"$pane_dead\" = \"1\" ]; then
@@ -97,8 +102,24 @@ public enum TmuxSessionPlan {
         return "Remote prerequisites: tmux. New sessions start in \(directorySummary).\(startupSummary)"
     }
 
-    private static func workingDirectorySetup(for requestedWorkingDirectory: String?) -> String {
+    private static func workingDirectorySetup(
+        for requestedWorkingDirectory: String?,
+        failureMarker: String? = nil
+    ) -> String {
         let quotedDirectory = shellQuoted(normalizedText(requestedWorkingDirectory))
+        let missingDirectoryHandling: String
+        if let failureMarker {
+            missingDirectoryHandling = """
+            echo \"ERROR: Working directory does not exist: $session_dir\"
+            printf '\\n%s\\n' '\(failureMarker)'
+            exit 1
+            """
+        } else {
+            missingDirectoryHandling = """
+            echo \"ERROR: Working directory does not exist: $session_dir\"
+            exit 1
+            """
+        }
         return """
         requested_dir=\(quotedDirectory)
         session_dir=\"$HOME\"
@@ -117,8 +138,7 @@ public enum TmuxSessionPlan {
         fi
 
         if [ ! -d \"$session_dir\" ]; then
-            echo \"ERROR: Working directory does not exist: $session_dir\"
-            exit 1
+            \(missingDirectoryHandling)
         fi
         """
     }
