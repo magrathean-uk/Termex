@@ -921,6 +921,10 @@ struct OnboardingView: View {
                         .accessibilityIdentifier("onboarding.tmux.enabled")
 
                     if usePersistentTmux {
+                        Text("Requires tmux to be installed on the server.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
                         OnboardingField(
                             title: "Directory",
                             placeholder: "~/",

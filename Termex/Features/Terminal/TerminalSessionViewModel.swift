@@ -108,6 +108,10 @@ final class TerminalSessionViewModel {
         server.usePersistentTmux && hasConfirmedPersistentTmux
     }
 
+    var isDemoSession: Bool {
+        isDemoModeEnabled
+    }
+
     // MARK: - Connection
 
     /// Retry connection with a user-supplied password (auth failure auto-fix)
@@ -161,7 +165,9 @@ final class TerminalSessionViewModel {
         let timeout = TimeInterval(settings.connectionTimeout)
         outputTask = Task(priority: .userInitiated) { [serverSnapshot, container, interval, timeout, passwordOverride, reconnectingFromResume, weak self] in
             guard let self else { return }
+            var forwardRestoreTask: Task<Void, Never>?
             defer {
+                forwardRestoreTask?.cancel()
                 Task { @MainActor in
                     self.pendingTmuxAttachTask?.cancel()
                     self.pendingTmuxAttachTask = nil
@@ -295,11 +301,14 @@ final class TerminalSessionViewModel {
                     }
                     }
 
-                await self.restoreForwards(
-                    using: config,
-                    server: serverSnapshot,
-                    isRecovery: reconnectingFromResume
-                )
+                forwardRestoreTask = Task { [weak self] in
+                    guard let self else { return }
+                    await self.restoreForwards(
+                        using: config,
+                        server: serverSnapshot,
+                        isRecovery: reconnectingFromResume
+                    )
+                }
 
                 for await chunk in session.output {
                     if Task.isCancelled { break }
@@ -482,7 +491,7 @@ final class TerminalSessionViewModel {
         }
         guard let session else { return }
         let payload = Data(data)
-        Task {
+        Task.detached(priority: .userInitiated) {
             try? await session.send(payload)
         }
     }
@@ -992,19 +1001,19 @@ final class TerminalSessionViewModel {
     private func seedDemoOutputIfNeeded() {
         guard !didSeedDemoOutput else { return }
         didSeedDemoOutput = true
-        
-        let banner = """
-        \u{1b}[36m       _                               
-        \u{1b}[36m      | |_ ___ _ __ _ __ ___   _____  __
-        \u{1b}[36m      | __/ _ \\ '__| '_ ` _ \\ / _ \\ \\/ /
-        \u{1b}[36m      | ||  __/ |  | | | | | |  __/>  < 
-        \u{1b}[36m       \\__\\___|_|  |_| |_| |_|\\___/_/\\_\\
-        \u{1b}[0m
-        Welcome to \u{1b}[1mTermex\u{1b}[0m Demo Mode!
-        Type '\u{1b}[32mhelp\u{1b}[0m' for available commands.
-        
-        """
-        feedDemoText(banner)
+
+        feedDemoLines(
+            [
+                "\u{1b}[36mTermex Demo\u{1b}[0m",
+                "\u{1b}[90mSimulated session. No network connection is made.\u{1b}[0m",
+                "",
+                "Host: \u{1b}[1mdemo.termex.app\u{1b}[0m",
+                "User: \u{1b}[1mdemo-user\u{1b}[0m",
+                "",
+                "Try: \u{1b}[32mhelp\u{1b}[0m, \u{1b}[32mstatus\u{1b}[0m, \u{1b}[32mversion\u{1b}[0m, \u{1b}[32mls\u{1b}[0m, \u{1b}[32muptime\u{1b}[0m, \u{1b}[32mwhoami\u{1b}[0m, \u{1b}[32mclear\u{1b}[0m",
+                ""
+            ]
+        )
         feedDemoText(demoPrompt)
     }
 
@@ -1051,7 +1060,7 @@ final class TerminalSessionViewModel {
             feedDemoText("\u{1b}[32m●\u{1b}[0m System status: Nominal\r\n")
             feedDemoText("CPU: 12% | RAM: 2.4GB / 8GB | Net: 120ms\r\n")
         case "version":
-            feedDemoText("Termex SSH Client v1.0.0 (Demo Mode Simulator)\r\n")
+            feedDemoText("Termex SSH Client v2.0.1 (Demo Mode Simulator)\r\n")
         case "ls":
             feedDemoText("total 24\r\n")
             feedDemoText("drwxr-xr-x  4 user  staff   128 Apr  3 10:00 .\r\n")
@@ -1074,6 +1083,10 @@ final class TerminalSessionViewModel {
     private func feedDemoText(_ text: String) {
         let bytes = Array(text.utf8)
         terminalController.feed(bytes: bytes[bytes.startIndex...])
+    }
+
+    private func feedDemoLines(_ lines: [String]) {
+        feedDemoText(lines.joined(separator: "\r\n") + "\r\n")
     }
 
     // MARK: - Status

@@ -216,6 +216,68 @@ final class TermexUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Preparing persistent tmux session…"].exists)
     }
 
+    @MainActor
+    func testOnboardingDemoModeSeedsFakeDataAndAvoidsLiveSSH() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        let demoButton = app.buttons["Enable Demo Mode"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
+        demoButton.tap()
+
+        XCTAssertTrue(app.buttons["Demo Mode Enabled"].waitForExistence(timeout: 2))
+
+        let addLaterButton = app.buttons["onboarding.addLater"]
+        XCTAssertTrue(addLaterButton.exists)
+        addLaterButton.tap()
+
+        XCTAssertTrue(app.staticTexts["Demo Mode Enabled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Demo Server"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Demo Workspace"].waitForExistence(timeout: 5))
+
+        let demoServerRow = app.cells.containing(.staticText, identifier: "Demo Server").firstMatch
+        XCTAssertTrue(demoServerRow.waitForExistence(timeout: 5))
+        demoServerRow.tap()
+
+        XCTAssertTrue(app.navigationBars["Demo Server"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["terminal.more"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["knownHostsPrompt.trust"].waitForExistence(timeout: 2))
+    }
+
+    @MainActor
+    func testPersistentTmuxToggleExplainsServerRequirement() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
+        app.buttons["onboarding.startSetup"].tap()
+
+        fillConnectionDetails(
+            in: app,
+            name: "Tmux Requirement",
+            host: "example.invalid",
+            port: "22",
+            username: "termex"
+        )
+
+        app.buttons["onboarding.continue"].tap()
+
+        let autoSegment = app.segmentedControls.buttons["Auto"]
+        XCTAssertTrue(autoSegment.waitForExistence(timeout: 5))
+        autoSegment.tap()
+
+        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.continue"].tap()
+
+        let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
+        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
+        if let value = tmuxSwitch.value as? String, value == "0" {
+            tmuxSwitch.tap()
+        }
+
+        XCTAssertTrue(app.staticTexts["Requires tmux to be installed on the server."].waitForExistence(timeout: 5))
+    }
+
     private func configuredApp(directImport: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         var arguments = [

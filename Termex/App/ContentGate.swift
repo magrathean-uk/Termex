@@ -73,6 +73,11 @@ struct ContentGate: View {
                 showPaywall = false
             }
         }
+        .onChange(of: subscriptionManager.isDemoMode) { _, isDemoMode in
+            if isDemoMode {
+                seedDemoData()
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 runStartupMaintenance()
@@ -161,6 +166,7 @@ struct ContentGate: View {
 
     private func enableDemoModeForOnboarding() {
         subscriptionManager.isDemoMode = true
+        seedDemoData()
         showPaywall = false
     }
 

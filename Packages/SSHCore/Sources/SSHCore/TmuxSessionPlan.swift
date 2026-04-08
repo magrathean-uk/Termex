@@ -26,7 +26,7 @@ public struct TmuxSessionConfig: Hashable, Sendable {
 }
 
 public enum TmuxSessionPlan {
-    public static let remotePathBootstrap = #"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"#
+    public static let remotePathBootstrap = #"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#
     public static let attachSuccessMarker = "__TERMEX_TMUX_ATTACHED__"
     public static let attachFailureMarker = "__TERMEX_TMUX_ATTACH_FAILED__"
 
@@ -66,8 +66,12 @@ public enum TmuxSessionPlan {
     }
 
     public static func attachCommand(for config: TmuxSessionConfig) -> String {
-        let session = shellQuoted(sessionName(for: config))
+        let rawSessionName = sessionName(for: config)
+        let session = shellQuoted(rawSessionName)
         let startupBlock = startupCommandBlock(for: config)
+        let attachHook = shellQuoted(
+            "run-shell \"printf %s \(attachSuccessMarker) > #{client_tty}; tmux set-hook -u -t \(rawSessionName) client-attached >/dev/null 2>&1 || true\""
+        )
 
         return """
         \(remotePathBootstrap)
@@ -88,7 +92,8 @@ public enum TmuxSessionPlan {
             tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
         fi
         \(startupBlock)
-        tmux set-hook -t \(session) client-attached "run-shell \"printf '%s' '\(attachSuccessMarker)' > #{client_tty}; tmux set-hook -u -t \(session) client-attached >/dev/null 2>&1 || true\"" >/dev/null 2>&1 || true
+        attach_hook=\(attachHook)
+        tmux set-hook -t \(session) client-attached "$attach_hook" >/dev/null 2>&1 || true
         exec tmux attach-session -t \(session) || printf '\n%s\n' '\(attachFailureMarker)'
         """
     }

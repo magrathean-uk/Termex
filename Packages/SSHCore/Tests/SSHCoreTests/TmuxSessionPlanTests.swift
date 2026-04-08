@@ -121,7 +121,10 @@ final class TmuxSessionPlanTests: XCTestCase {
 
         let script = TmuxSessionPlan.attachCommand(for: config)
 
+        XCTAssertTrue(script.contains(#"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#))
         XCTAssertTrue(script.contains("tmux set-hook -t"))
+        XCTAssertTrue(script.contains("attach_hook='run-shell \"printf %s \(TmuxSessionPlan.attachSuccessMarker) > #{client_tty}; tmux set-hook -u -t bolyki-example-com-tmux-cccccccc client-attached >/dev/null 2>&1 || true\"'"))
+        XCTAssertFalse(script.contains("client-attached \"run-shell \"printf"))
         XCTAssertTrue(script.contains("client-attached"))
         XCTAssertTrue(script.contains(TmuxSessionPlan.attachSuccessMarker))
         XCTAssertTrue(script.contains("tmux set-hook -u -t"))

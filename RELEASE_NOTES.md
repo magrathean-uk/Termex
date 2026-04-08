@@ -1,5 +1,11 @@
 # Release notes
 
+## v2.0.1
+
+- fixes persistent tmux attach hangs caused by broken bootstrap quoting
+- improves demo mode seeding and terminal rendering so the sample session looks intentional instead of broken
+- polishes the terminal chrome and extra-key bar for a cleaner v2 release build
+
 ## v2.0.0
 
 - tmux-first SSH continuity with persistent sessions, tmux reattach, and cold-return restore

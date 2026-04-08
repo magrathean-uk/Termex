@@ -37,30 +37,59 @@ struct ExtraKeysView: View {
                         Text(key.label)
                             .font(.system(size: 14, weight: .medium, design: .monospaced))
                             .frame(minWidth: 44, minHeight: 36)
-                            .background(activeBackground(for: key))
-                            .background(.ultraThinMaterial)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .foregroundStyle(foregroundColor(for: key))
+                            .background(buttonBackground(for: key))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(key.accessibilityName)
                     .accessibilityHint(accessibilityHint(for: key))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
-        .background(.bar)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            Rectangle()
+                .fill(Color.black.opacity(0.92))
+                .overlay(alignment: .top) {
+                    Divider()
+                        .overlay(Color.white.opacity(0.08))
+                }
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Extra terminal keys")
     }
 
-    @ViewBuilder
-    private func activeBackground(for key: ExtraKey) -> some View {
+    private func buttonBackground(for key: ExtraKey) -> some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(backgroundColor(for: key))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(borderColor(for: key), lineWidth: 1)
+            )
+    }
+
+    private func backgroundColor(for key: ExtraKey) -> Color {
         if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
-            Color.accentColor
-        } else {
-            Color.clear
+            return .accentColor
         }
+        return Color.white.opacity(0.08)
+    }
+
+    private func borderColor(for key: ExtraKey) -> Color {
+        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
+            return .accentColor.opacity(0.9)
+        }
+        return Color.white.opacity(0.08)
+    }
+
+    private func foregroundColor(for key: ExtraKey) -> Color {
+        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
+            return .white
+        }
+        return Color.white.opacity(0.92)
     }
 
     private func accessibilityHint(for key: ExtraKey) -> String {
