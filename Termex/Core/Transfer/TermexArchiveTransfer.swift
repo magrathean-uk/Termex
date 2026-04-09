@@ -36,7 +36,10 @@ enum TermexArchiveTransferError: LocalizedError {
     case passwordMismatch
     case invalidArchive
     case invalidPassword
+    case futureArchiveVersion(Int)
     case inaccessibleSecret(String)
+    case archiveTooLarge
+    case unsupportedSecurityParameters
 
     var errorDescription: String? {
         switch self {
@@ -48,8 +51,14 @@ enum TermexArchiveTransferError: LocalizedError {
             return "This file is not a valid Termex archive."
         case .invalidPassword:
             return "The archive password is incorrect, or the file is corrupted."
+        case .futureArchiveVersion(let version):
+            return "This archive was made by Termex archive format \(version), which is newer than this app can read. Update Termex and try again."
         case .inaccessibleSecret(let label):
             return "Couldn't read \(label) from secure storage. Unlock the device and try again."
+        case .archiveTooLarge:
+            return "This archive is too large to import on-device."
+        case .unsupportedSecurityParameters:
+            return "This archive uses unsupported security parameters."
         }
     }
 }
@@ -63,6 +72,32 @@ private struct TermexArchivePayload: Codable {
     var certificates: [ArchivedCertificate]
     var knownHosts: [ArchivedKnownHost]
     var workplaces: [ArchivedWorkplace]
+}
+
+private struct TermexArchiveCountsV2: Codable, Hashable {
+    var servers: Int
+    var keys: Int
+    var certificates: Int
+    var knownHosts: Int
+    var workplaces: Int
+}
+
+private struct TermexArchiveChecksumV2: Codable, Hashable {
+    var algorithm: String
+    var payloadDigest: Data
+}
+
+private struct TermexArchiveManifestV2: Codable, Hashable {
+    var appVersion: String
+    var archiveVersion: Int
+    var createdAt: Date
+    var counts: TermexArchiveCountsV2
+    var checksum: TermexArchiveChecksumV2
+}
+
+private struct TermexArchiveDocumentV2: Codable {
+    var manifest: TermexArchiveManifestV2
+    var envelope: TermexArchiveEnvelope
 }
 
 private struct ArchivedServer: Codable {
@@ -131,13 +166,124 @@ private struct TermexArchiveEnvelope: Codable {
     var sealedBox: Data
 }
 
+struct TermexArchiveSecureStore: Sendable {
+    var read: @Sendable (String) -> Data?
+    var presenceStatus: @Sendable (String) -> LocalSecureStore.SecretPresenceStatus
+    var save: @Sendable (String, Data) throws -> Void
+    var saveSensitive: @Sendable (String, Data) throws -> Void
+    var delete: @Sendable (String) -> Void
+
+    static let live = Self(
+        read: { LocalSecureStore.read(id: $0) },
+        presenceStatus: { LocalSecureStore.presenceStatus(id: $0) },
+        save: { try LocalSecureStore.save(id: $0, data: $1) },
+        saveSensitive: { try LocalSecureStore.saveSensitive(id: $0, data: $1) },
+        delete: { LocalSecureStore.delete(id: $0) }
+    )
+}
+
+private struct SecureStoreTransaction {
+    private enum Mutation {
+        case save(Data)
+        case saveSensitive(Data)
+        case delete
+    }
+
+    private struct Backup {
+        var data: Data?
+        var status: LocalSecureStore.SecretPresenceStatus
+    }
+
+    private let store: TermexArchiveSecureStore
+    private var orderedIDs: [String] = []
+    private var mutations: [String: Mutation] = [:]
+    private var backups: [String: Backup] = [:]
+
+    init(store: TermexArchiveSecureStore) {
+        self.store = store
+    }
+
+    mutating func stageSave(id: String, data: Data, sensitive: Bool) {
+        stage(id: id, mutation: sensitive ? .saveSensitive(data) : .save(data))
+    }
+
+    mutating func stageDelete(id: String) {
+        stage(id: id, mutation: .delete)
+    }
+
+    mutating func commit() throws {
+        for id in orderedIDs {
+            try captureBackupIfNeeded(for: id)
+            guard let mutation = mutations[id] else { continue }
+            try apply(mutation, to: id)
+        }
+    }
+
+    mutating func rollback() {
+        for id in orderedIDs.reversed() {
+            guard let backup = backups[id] else { continue }
+            switch backup.status {
+            case .missing:
+                store.delete(id)
+            case .present:
+                if let data = backup.data {
+                    try? store.save(id, data)
+                } else {
+                    store.delete(id)
+                }
+            case .unavailable:
+                break
+            }
+        }
+        backups.removeAll()
+    }
+
+    private mutating func stage(id: String, mutation: Mutation) {
+        if mutations[id] == nil {
+            orderedIDs.append(id)
+        }
+        mutations[id] = mutation
+    }
+
+    private mutating func captureBackupIfNeeded(for id: String) throws {
+        guard backups[id] == nil else { return }
+        let status = store.presenceStatus(id)
+        switch status {
+        case .missing:
+            backups[id] = Backup(data: nil, status: .missing)
+        case .present:
+            guard let data = store.read(id) else {
+                throw TermexArchiveTransferError.inaccessibleSecret("secure storage item")
+            }
+            backups[id] = Backup(data: data, status: .present)
+        case .unavailable:
+            throw TermexArchiveTransferError.inaccessibleSecret("secure storage item")
+        }
+    }
+
+    private func apply(_ mutation: Mutation, to id: String) throws {
+        switch mutation {
+        case .save(let data):
+            try store.save(id, data)
+        case .saveSensitive(let data):
+            try store.saveSensitive(id, data)
+        case .delete:
+            store.delete(id)
+        }
+    }
+}
+
 @MainActor
 enum TermexArchiveTransfer {
     private static let archiveExtension = "termexarchive"
     private static let archiveDirectoryName = "TermexServerArchives"
     private static let archiveRetention: TimeInterval = 7 * 24 * 60 * 60
-    private static let payloadVersion = 1
+    private static let archiveVersion = 2
+    private static let payloadVersion = 2
     private static let pbkdf2Iterations = 200_000
+    private static let minimumPBKDF2Iterations = 50_000
+    private static let maximumPBKDF2Iterations = 500_000
+    private static let maximumArchiveBytes = 8 * 1024 * 1024
 
     static func exportArchive(from context: ModelContext, password: String) throws -> URL {
         let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -153,6 +299,8 @@ enum TermexArchiveTransfer {
         encoder.dateEncodingStrategy = .iso8601
         let plaintext = try encoder.encode(payload)
         let envelope = try encrypt(plaintext, password: trimmedPassword)
+        let manifest = makeManifest(for: payload, plaintext: plaintext)
+        let document = TermexArchiveDocumentV2(manifest: manifest, envelope: envelope)
 
         let archiveURL = archiveBaseURL()
             .appendingPathComponent(archiveName(), isDirectory: false)
@@ -160,12 +308,21 @@ enum TermexArchiveTransfer {
             at: archiveBaseURL(),
             withIntermediateDirectories: true
         )
-        let envelopeData = try encoder.encode(envelope)
-        try envelopeData.write(to: archiveURL, options: .atomic)
+        let archiveData = try encoder.encode(document)
+        try archiveData.write(to: archiveURL, options: .atomic)
         return archiveURL
     }
 
     static func importArchive(from url: URL, password: String, into context: ModelContext) throws -> TermexImportSummary {
+        try importArchive(from: url, password: password, into: context, secureStore: .live)
+    }
+
+    static func importArchive(
+        from url: URL,
+        password: String,
+        into context: ModelContext,
+        secureStore: TermexArchiveSecureStore
+    ) throws -> TermexImportSummary {
         let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPassword.isEmpty else {
             throw TermexArchiveTransferError.emptyPassword
@@ -175,19 +332,32 @@ enum TermexArchiveTransfer {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
 
+        if let document = try? decoder.decode(TermexArchiveDocumentV2.self, from: fileData) {
+            guard document.manifest.archiveVersion <= archiveVersion else {
+                throw TermexArchiveTransferError.futureArchiveVersion(document.manifest.archiveVersion)
+            }
+
+            let plaintext = try decrypt(document.envelope, password: trimmedPassword)
+            let payload = try decoder.decode(TermexArchivePayload.self, from: plaintext)
+            guard payload.version <= payloadVersion else {
+                throw TermexArchiveTransferError.futureArchiveVersion(payload.version)
+            }
+            try validateManifest(document.manifest, plaintext: plaintext, payload: payload)
+            return try applyPayload(payload, into: context, secureStore: secureStore)
+        }
+
         guard let envelope = try? decoder.decode(TermexArchiveEnvelope.self, from: fileData) else {
             throw TermexArchiveTransferError.invalidArchive
         }
-        guard envelope.version == payloadVersion else {
-            throw TermexArchiveTransferError.invalidArchive
+        guard envelope.version <= archiveVersion else {
+            throw TermexArchiveTransferError.futureArchiveVersion(envelope.version)
         }
-
         let plaintext = try decrypt(envelope, password: trimmedPassword)
         let payload = try decoder.decode(TermexArchivePayload.self, from: plaintext)
-        guard payload.version == payloadVersion else {
-            throw TermexArchiveTransferError.invalidArchive
+        guard payload.version <= payloadVersion else {
+            throw TermexArchiveTransferError.futureArchiveVersion(payload.version)
         }
-        return try applyPayload(payload, into: context)
+        return try applyPayload(payload, into: context, secureStore: secureStore)
     }
 
     private static func buildPayload(from context: ModelContext) throws -> TermexArchivePayload {
@@ -248,15 +418,34 @@ enum TermexArchiveTransfer {
             )
         }
 
-        let archivedKnownHosts = knownHosts.map { record in
-            ArchivedKnownHost(
-                id: record.id,
-                hostname: record.hostname,
-                port: record.port,
-                keyFingerprint: record.keyFingerprint,
-                keyType: record.keyType,
-                createdAt: record.createdAt
-            )
+        let archivedKnownHosts = Dictionary(grouping: knownHosts, by: \.endpointKey)
+            .values
+            .compactMap { records -> KnownHostRecord? in
+                records.max {
+                    if $0.createdAt != $1.createdAt {
+                        return $0.createdAt < $1.createdAt
+                    }
+                    return $0.id.uuidString < $1.id.uuidString
+                }
+            }
+            .sorted {
+                if $0.hostname != $1.hostname {
+                    return $0.hostname.localizedCaseInsensitiveCompare($1.hostname) == .orderedAscending
+                }
+                if $0.port != $1.port {
+                    return $0.port < $1.port
+                }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            .map { record in
+                ArchivedKnownHost(
+                    id: record.id,
+                    hostname: record.hostname,
+                    port: record.port,
+                    keyFingerprint: record.keyFingerprint,
+                    keyType: record.keyType,
+                    createdAt: record.createdAt
+                )
         }
 
         let archivedWorkplaces = workplaces.map { workplace in
@@ -275,188 +464,294 @@ enum TermexArchiveTransfer {
         )
     }
 
-    private static func applyPayload(_ payload: TermexArchivePayload, into context: ModelContext) throws -> TermexImportSummary {
-        var summary = TermexImportSummary()
-
-        let existingServers = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<ServerProfile>()).map { ($0.id, $0) })
-        let existingKeys = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<KeyRecord>()).map { ($0.id, $0) })
-        let existingCertificates = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<CertificateRecord>()).map { ($0.id, $0) })
-        let existingKnownHosts = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<KnownHostRecord>()).map { ($0.id, $0) })
-        let existingWorkplaces = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Workplace>()).map { ($0.id, $0) })
-
-        var keychainIDsByKeyRecordID: [UUID: String] = [:]
-
-        for certificate in payload.certificates {
-            let record = existingCertificates[certificate.id]
-                ?? {
-                    let newRecord = CertificateRecord(
-                        id: certificate.id,
-                        name: certificate.name,
-                        certType: certificate.certType,
-                        publicKeyData: certificate.publicKeyData
-                    )
-                    context.insert(newRecord)
-                    summary.insertedCertificates += 1
-                    return newRecord
-                }()
-
-            if existingCertificates[certificate.id] != nil {
-                summary.updatedCertificates += 1
-            }
-
-            record.name = certificate.name
-            record.certType = certificate.certType
-            record.publicKeyData = certificate.publicKeyData
-            record.fingerprint = certificate.fingerprint
-            record.comment = certificate.comment
-            record.principals = certificate.principals
-            record.validAfter = certificate.validAfter
-            record.validBefore = certificate.validBefore
-            record.signerKeyID = certificate.signerKeyID
-        }
-
-        for key in payload.keys {
-            let record = existingKeys[key.id]
-                ?? {
-                    let keychainID = UUID().uuidString
-                    let newRecord = KeyRecord(
-                        id: key.id,
-                        name: key.name,
-                        keyType: key.keyType,
-                        keychainID: keychainID
-                    )
-                    context.insert(newRecord)
-                    summary.insertedKeys += 1
-                    return newRecord
-                }()
-
-            if existingKeys[key.id] != nil {
-                summary.updatedKeys += 1
-            }
-
-            record.name = key.name
-            record.keyType = key.keyType
-            record.publicKeyData = key.publicKeyData
-            record.fingerprint = key.fingerprint
-            record.comment = key.comment
-            record.certificateIDs = key.certificateIDs
-
-            if let privateKeyData = key.privateKeyData {
-                try LocalSecureStore.saveSensitive(id: record.keychainID, data: privateKeyData)
-            } else {
-                LocalSecureStore.delete(id: record.keychainID)
-            }
-
-            if let passphraseData = key.passphraseData {
-                let passphraseKeychainID = record.passphraseKeychainID ?? UUID().uuidString
-                try LocalSecureStore.saveSensitive(id: passphraseKeychainID, data: passphraseData)
-                record.passphraseKeychainID = passphraseKeychainID
-            } else if let existingPassphraseID = record.passphraseKeychainID {
-                LocalSecureStore.delete(id: existingPassphraseID)
-                record.passphraseKeychainID = nil
-            }
-
-            keychainIDsByKeyRecordID[record.id] = record.keychainID
-        }
-
-        for server in payload.servers {
-            let record = existingServers[server.id]
-                ?? {
-                    let newRecord = ServerProfile(
-                        id: server.id,
-                        name: server.name,
-                        hostname: server.hostname,
-                        port: server.port,
-                        username: server.username
-                    )
-                    context.insert(newRecord)
-                    summary.insertedServers += 1
-                    return newRecord
-                }()
-
-            if existingServers[server.id] != nil {
-                summary.updatedServers += 1
-            }
-
-            record.name = server.name
-            record.hostname = server.hostname
-            record.port = server.port
-            record.username = server.username
-            record.authModeRaw = server.authModeRaw
-            record.identitiesOnly = server.identitiesOnly
-            record.portForwards = server.portForwards
-            record.jumpHostID = server.jumpHostID
-            record.usePersistentTmux = server.usePersistentTmux
-            record.tmuxWorkingDirectory = server.tmuxWorkingDirectory
-            record.startupCommand = server.startupCommand
-            record.preferredKeyIDs = server.preferredKeyRecordIDs.compactMap { keychainIDsByKeyRecordID[$0] }
-            record.preferredCertificateIDs = server.preferredCertificateIDs
-
-            if let passwordData = server.passwordData {
-                let passwordKeychainID = record.passwordKeychainID ?? UUID().uuidString
-                try LocalSecureStore.save(id: passwordKeychainID, data: passwordData)
-                record.passwordKeychainID = passwordKeychainID
-            } else if let existingPasswordID = record.passwordKeychainID {
-                LocalSecureStore.delete(id: existingPasswordID)
-                record.passwordKeychainID = nil
-            }
-        }
-
-        for knownHost in payload.knownHosts {
-            let record = existingKnownHosts[knownHost.id]
-                ?? {
-                    let newRecord = KnownHostRecord(
-                        id: knownHost.id,
-                        hostname: knownHost.hostname,
-                        port: knownHost.port,
-                        keyFingerprint: knownHost.keyFingerprint,
-                        keyType: knownHost.keyType,
-                        createdAt: knownHost.createdAt
-                    )
-                    context.insert(newRecord)
-                    summary.insertedKnownHosts += 1
-                    return newRecord
-                }()
-
-            if existingKnownHosts[knownHost.id] != nil {
-                summary.updatedKnownHosts += 1
-            }
-
-            record.hostname = knownHost.hostname
-            record.port = knownHost.port
-            record.keyFingerprint = knownHost.keyFingerprint
-            record.keyType = knownHost.keyType
-            record.createdAt = knownHost.createdAt
-        }
-
-        for workplace in payload.workplaces {
-            let record = existingWorkplaces[workplace.id]
-                ?? {
-                    let newRecord = Workplace(id: workplace.id, name: workplace.name)
-                    context.insert(newRecord)
-                    summary.insertedWorkplaces += 1
-                    return newRecord
-                }()
-
-            if existingWorkplaces[workplace.id] != nil {
-                summary.updatedWorkplaces += 1
-            }
-
-            record.name = workplace.name
-            record.serverIDs = workplace.serverIDs
-        }
-
-        try context.save()
-        return summary
+    private static func makeManifest(for payload: TermexArchivePayload, plaintext: Data) -> TermexArchiveManifestV2 {
+        TermexArchiveManifestV2(
+            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
+            archiveVersion: archiveVersion,
+            createdAt: Date(),
+            counts: TermexArchiveCountsV2(
+                servers: payload.servers.count,
+                keys: payload.keys.count,
+                certificates: payload.certificates.count,
+                knownHosts: payload.knownHosts.count,
+                workplaces: payload.workplaces.count
+            ),
+            checksum: TermexArchiveChecksumV2(
+                algorithm: "sha256",
+                payloadDigest: Data(SHA256.hash(data: plaintext))
+            )
+        )
     }
 
-    private static func secureData(for keychainID: String?, label: String) throws -> Data? {
+    private static func validateManifest(_ manifest: TermexArchiveManifestV2, plaintext: Data, payload: TermexArchivePayload) throws {
+        guard manifest.checksum.algorithm == "sha256" else {
+            throw TermexArchiveTransferError.invalidArchive
+        }
+
+        guard Data(SHA256.hash(data: plaintext)) == manifest.checksum.payloadDigest else {
+            throw TermexArchiveTransferError.invalidArchive
+        }
+
+        guard manifest.counts == TermexArchiveCountsV2(
+            servers: payload.servers.count,
+            keys: payload.keys.count,
+            certificates: payload.certificates.count,
+            knownHosts: payload.knownHosts.count,
+            workplaces: payload.workplaces.count
+        ) else {
+            throw TermexArchiveTransferError.invalidArchive
+        }
+    }
+
+    private static func applyPayload(
+        _ payload: TermexArchivePayload,
+        into context: ModelContext,
+        secureStore: TermexArchiveSecureStore
+    ) throws -> TermexImportSummary {
+        var summary = TermexImportSummary()
+        context.autosaveEnabled = false
+
+        var secureTransaction = SecureStoreTransaction(store: secureStore)
+
+        do {
+            let existingServers = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<ServerProfile>()).map { ($0.id, $0) })
+            let existingKeys = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<KeyRecord>()).map { ($0.id, $0) })
+            let existingCertificates = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<CertificateRecord>()).map { ($0.id, $0) })
+            let fetchedKnownHosts = try context.fetch(FetchDescriptor<KnownHostRecord>())
+            let existingWorkplaces = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Workplace>()).map { ($0.id, $0) })
+
+            var existingKnownHostsByID: [UUID: KnownHostRecord] = [:]
+            var existingKnownHostsByEndpoint: [KnownHostEndpointKey: KnownHostRecord] = [:]
+            for records in Dictionary(grouping: fetchedKnownHosts, by: \.endpointKey).values {
+                let sortedRecords = records.sorted {
+                    if $0.createdAt != $1.createdAt {
+                        return $0.createdAt < $1.createdAt
+                    }
+                    return $0.id.uuidString < $1.id.uuidString
+                }
+                guard let keep = sortedRecords.first else { continue }
+                existingKnownHostsByID[keep.id] = keep
+                existingKnownHostsByEndpoint[keep.endpointKey] = keep
+                for duplicate in sortedRecords.dropFirst() {
+                    context.delete(duplicate)
+                }
+            }
+
+            var keychainIDsByKeyRecordID: [UUID: String] = [:]
+            var countedKnownHostInsertIDs = Set<UUID>()
+            var countedKnownHostUpdateIDs = Set<UUID>()
+
+            for certificate in payload.certificates {
+                let record = existingCertificates[certificate.id]
+                    ?? {
+                        let newRecord = CertificateRecord(
+                            id: certificate.id,
+                            name: certificate.name,
+                            certType: certificate.certType,
+                            publicKeyData: certificate.publicKeyData
+                        )
+                        context.insert(newRecord)
+                        summary.insertedCertificates += 1
+                        return newRecord
+                    }()
+
+                if existingCertificates[certificate.id] != nil {
+                    summary.updatedCertificates += 1
+                }
+
+                record.name = certificate.name
+                record.certType = certificate.certType
+                record.publicKeyData = certificate.publicKeyData
+                record.fingerprint = certificate.fingerprint
+                record.comment = certificate.comment
+                record.principals = certificate.principals
+                record.validAfter = certificate.validAfter
+                record.validBefore = certificate.validBefore
+                record.signerKeyID = certificate.signerKeyID
+            }
+
+            for key in payload.keys {
+                let record = existingKeys[key.id]
+                    ?? {
+                        let keychainID = UUID().uuidString
+                        let newRecord = KeyRecord(
+                            id: key.id,
+                            name: key.name,
+                            keyType: key.keyType,
+                            keychainID: keychainID
+                        )
+                        context.insert(newRecord)
+                        summary.insertedKeys += 1
+                        return newRecord
+                    }()
+
+                if existingKeys[key.id] != nil {
+                    summary.updatedKeys += 1
+                }
+
+                record.name = key.name
+                record.keyType = key.keyType
+                record.publicKeyData = key.publicKeyData
+                record.fingerprint = key.fingerprint
+                record.comment = key.comment
+                record.certificateIDs = key.certificateIDs
+
+                if let privateKeyData = key.privateKeyData {
+                    secureTransaction.stageSave(id: record.keychainID, data: privateKeyData, sensitive: true)
+                } else {
+                    secureTransaction.stageDelete(id: record.keychainID)
+                }
+
+                if let passphraseData = key.passphraseData {
+                    let passphraseKeychainID = record.passphraseKeychainID ?? UUID().uuidString
+                    secureTransaction.stageSave(id: passphraseKeychainID, data: passphraseData, sensitive: true)
+                    record.passphraseKeychainID = passphraseKeychainID
+                } else if let existingPassphraseID = record.passphraseKeychainID {
+                    secureTransaction.stageDelete(id: existingPassphraseID)
+                    record.passphraseKeychainID = nil
+                }
+
+                keychainIDsByKeyRecordID[record.id] = record.keychainID
+            }
+
+            for server in payload.servers {
+                let record = existingServers[server.id]
+                    ?? {
+                        let newRecord = ServerProfile(
+                            id: server.id,
+                            name: server.name,
+                            hostname: server.hostname,
+                            port: server.port,
+                            username: server.username
+                        )
+                        context.insert(newRecord)
+                        summary.insertedServers += 1
+                        return newRecord
+                    }()
+
+                if existingServers[server.id] != nil {
+                    summary.updatedServers += 1
+                }
+
+                record.name = server.name
+                record.hostname = server.hostname
+                record.port = server.port
+                record.username = server.username
+                record.authModeRaw = server.authModeRaw
+                record.identitiesOnly = server.identitiesOnly
+                record.portForwards = server.portForwards
+                record.jumpHostID = server.jumpHostID
+                record.usePersistentTmux = server.usePersistentTmux
+                record.tmuxWorkingDirectory = server.tmuxWorkingDirectory
+                record.startupCommand = server.startupCommand
+                record.preferredKeyIDs = server.preferredKeyRecordIDs.compactMap { keychainIDsByKeyRecordID[$0] }
+                record.preferredCertificateIDs = server.preferredCertificateIDs
+
+                if let passwordData = server.passwordData {
+                    let passwordKeychainID = record.passwordKeychainID ?? UUID().uuidString
+                    secureTransaction.stageSave(id: passwordKeychainID, data: passwordData, sensitive: false)
+                    record.passwordKeychainID = passwordKeychainID
+                } else if let existingPasswordID = record.passwordKeychainID {
+                    secureTransaction.stageDelete(id: existingPasswordID)
+                    record.passwordKeychainID = nil
+                }
+            }
+
+            let sortedKnownHosts = payload.knownHosts.sorted {
+                if $0.createdAt != $1.createdAt {
+                    return $0.createdAt < $1.createdAt
+                }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+
+            for knownHost in sortedKnownHosts {
+                let endpointKey = KnownHostRecord.endpointKey(hostname: knownHost.hostname, port: knownHost.port)
+                let existingRecordByID = existingKnownHostsByID[knownHost.id]
+                let existingRecordByEndpoint = existingKnownHostsByEndpoint[endpointKey]
+                let existingRecord: KnownHostRecord?
+                if let existingRecordByID {
+                    existingRecord = existingRecordByID
+                } else if let existingRecordByEndpoint, existingRecordByEndpoint.keyFingerprint == knownHost.keyFingerprint {
+                    existingRecord = existingRecordByEndpoint
+                } else {
+                    if let conflictingRecord = existingRecordByEndpoint {
+                        Log.diagnosticsError(
+                            "Skipped conflicting archive known host for \(knownHost.hostname):\(knownHost.port). Local fingerprint \(conflictingRecord.keyFingerprint) kept over imported fingerprint \(knownHost.keyFingerprint)."
+                        )
+                    }
+                    existingRecord = nil
+                }
+                let record = existingRecord
+                    ?? {
+                        let newRecord = KnownHostRecord(
+                            id: knownHost.id,
+                            hostname: knownHost.hostname,
+                            port: knownHost.port,
+                            keyFingerprint: knownHost.keyFingerprint,
+                            keyType: knownHost.keyType,
+                            createdAt: knownHost.createdAt
+                        )
+                        context.insert(newRecord)
+                        if countedKnownHostInsertIDs.insert(newRecord.id).inserted {
+                            summary.insertedKnownHosts += 1
+                        }
+                        return newRecord
+                    }()
+
+                if existingRecord != nil && countedKnownHostUpdateIDs.insert(record.id).inserted {
+                    summary.updatedKnownHosts += 1
+                }
+
+                record.hostname = knownHost.hostname
+                record.port = knownHost.port
+                record.keyFingerprint = knownHost.keyFingerprint
+                record.keyType = knownHost.keyType
+                record.createdAt = knownHost.createdAt
+
+                existingKnownHostsByID[record.id] = record
+                existingKnownHostsByEndpoint[endpointKey] = record
+            }
+
+            for workplace in payload.workplaces {
+                let record = existingWorkplaces[workplace.id]
+                    ?? {
+                        let newRecord = Workplace(id: workplace.id, name: workplace.name)
+                        context.insert(newRecord)
+                        summary.insertedWorkplaces += 1
+                        return newRecord
+                    }()
+
+                if existingWorkplaces[workplace.id] != nil {
+                    summary.updatedWorkplaces += 1
+                }
+
+                record.name = workplace.name
+                record.serverIDs = workplace.serverIDs
+            }
+
+            try secureTransaction.commit()
+            try context.save()
+            return summary
+        } catch {
+            secureTransaction.rollback()
+            if context.hasChanges {
+                context.rollback()
+            }
+            throw error
+        }
+    }
+
+    private static func secureData(
+        for keychainID: String?,
+        label: String,
+        secureStore: TermexArchiveSecureStore = .live
+    ) throws -> Data? {
         guard let keychainID else { return nil }
-        if let data = LocalSecureStore.read(id: keychainID) {
+        if let data = secureStore.read(keychainID) {
             return data
         }
 
-        switch LocalSecureStore.presenceStatus(id: keychainID) {
+        switch secureStore.presenceStatus(keychainID) {
         case .missing:
             return nil
         case .present, .unavailable:
@@ -487,6 +782,10 @@ enum TermexArchiveTransfer {
     }
 
     private static func decrypt(_ envelope: TermexArchiveEnvelope, password: String) throws -> Data {
+        guard envelope.iterations >= minimumPBKDF2Iterations,
+              envelope.iterations <= maximumPBKDF2Iterations else {
+            throw TermexArchiveTransferError.unsupportedSecurityParameters
+        }
         let keyData = pbkdf2SHA256(
             password: Data(password.utf8),
             salt: envelope.salt,
@@ -547,11 +846,18 @@ enum TermexArchiveTransfer {
                 url.stopAccessingSecurityScopedResource()
             }
         }
+        if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let fileSize = values.fileSize,
+           fileSize > maximumArchiveBytes {
+            throw TermexArchiveTransferError.archiveTooLarge
+        }
         return try Data(contentsOf: url)
     }
 
     private static func archiveBaseURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent(archiveDirectoryName, isDirectory: true)
+        let baseURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
 
     private static func archiveName() -> String {
@@ -574,14 +880,22 @@ enum TermexArchiveTransfer {
 
         for entry in entries {
             if removeAll {
-                try? fileManager.removeItem(at: entry)
+                do {
+                    try fileManager.removeItem(at: entry)
+                } catch {
+                    Log.diagnosticsError("Failed to remove cached archive \(entry.lastPathComponent): \(error.localizedDescription)")
+                }
                 continue
             }
 
             let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
             let modifiedAt = values?.contentModificationDate ?? .distantPast
             if Date().timeIntervalSince(modifiedAt) > archiveRetention {
-                try? fileManager.removeItem(at: entry)
+                do {
+                    try fileManager.removeItem(at: entry)
+                } catch {
+                    Log.diagnosticsError("Failed to prune cached archive \(entry.lastPathComponent): \(error.localizedDescription)")
+                }
             }
         }
     }

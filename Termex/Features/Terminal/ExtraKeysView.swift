@@ -7,6 +7,7 @@ struct ExtraKeysView: View {
     @Binding var altActive: Bool
     let onKey: (ExtraKey) -> Void
     private var settings = AppSettings.shared
+    private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
     private let hapticGenerator = UIImpactFeedbackGenerator(style: .light)
 
@@ -52,10 +53,10 @@ struct ExtraKeysView: View {
         .padding(.vertical, 8)
         .background(
             Rectangle()
-                .fill(Color.black.opacity(0.92))
+                .fill(Color(uiColor: theme.chromeBackgroundColor).opacity(theme == .whiteOnBlack ? 0.94 : 0.98))
                 .overlay(alignment: .top) {
                     Divider()
-                        .overlay(Color.white.opacity(0.08))
+                        .overlay(Color(uiColor: theme.chromeBorderColor))
                 }
         )
         .accessibilityElement(children: .contain)
@@ -75,21 +76,21 @@ struct ExtraKeysView: View {
         if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
             return .accentColor
         }
-        return Color.white.opacity(0.08)
+        return Color(uiColor: theme.chromeElevatedColor)
     }
 
     private func borderColor(for key: ExtraKey) -> Color {
         if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
             return .accentColor.opacity(0.9)
         }
-        return Color.white.opacity(0.08)
+        return Color(uiColor: theme.chromeBorderColor)
     }
 
     private func foregroundColor(for key: ExtraKey) -> Color {
         if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
             return .white
         }
-        return Color.white.opacity(0.92)
+        return Color(uiColor: theme.chromeForegroundColor).opacity(theme == .whiteOnBlack ? 0.92 : 0.88)
     }
 
     private func accessibilityHint(for key: ExtraKey) -> String {

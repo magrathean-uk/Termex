@@ -29,6 +29,7 @@ struct RootView: View {
     @State private var pendingAutoOpenTask: Task<Void, Never>?
     @State private var routeServerCache: [UUID: ServerProfile] = [:]
     @State private var onboardingAutoOpenServer: ServerProfile?
+    @State private var showingDemoTerminal = false
 
     init(
         autoOpenServerID: UUID? = nil
@@ -192,6 +193,14 @@ struct RootView: View {
                         NavigationLink("Shared Servers") {
                             SharedServersView()
                         }
+                        #if DEBUG
+                        if UITestBootstrap.isEnabled {
+                            NavigationLink("Demo Terminal") {
+                                DemoTerminalView()
+                            }
+                            .accessibilityIdentifier("root.demoTerminal")
+                        }
+                        #endif
                         NavigationLink("Snippets") {
                             SnippetsView()
                         }
@@ -203,6 +212,15 @@ struct RootView: View {
                         }
                         NavigationLink("Known Hosts") {
                             KnownHostsView()
+                        }
+                    }
+
+                    if UITestBootstrap.isEnabled {
+                        Section("UI Testing") {
+                            Button("Open Demo Terminal") {
+                                showingDemoTerminal = true
+                            }
+                            .accessibilityIdentifier("root.openDemoTerminal")
                         }
                     }
 
@@ -293,6 +311,11 @@ struct RootView: View {
             }
             .sheet(item: $workplaceToEdit) { workplace in
                 EditWorkplaceView(workplace: workplace)
+            }
+            .sheet(isPresented: $showingDemoTerminal) {
+                NavigationStack {
+                    DemoTerminalView()
+                }
             }
             if appLock.isEnabled, scenePhase != .active {
                 PrivacyShieldOverlay()

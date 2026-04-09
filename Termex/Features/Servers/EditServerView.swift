@@ -27,6 +27,20 @@ struct ServerDraftSeed: Identifiable, Hashable {
     }
 }
 
+private enum EditServerDocumentImportRequest: Identifiable {
+    case key
+    case certificate
+
+    var id: String {
+        switch self {
+        case .key:
+            return "key"
+        case .certificate:
+            return "certificate"
+        }
+    }
+}
+
 struct EditServerView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -54,8 +68,7 @@ struct EditServerView: View {
     @State private var tmuxWorkingDirectory: String
     @State private var startupCommand: String
     @State private var selectedJumpHostID: UUID?
-    @State private var showingKeyImport = false
-    @State private var showingCertificateImport = false
+    @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
 
     init(server: ServerProfile?, seed: ServerDraftSeed? = nil) {
@@ -155,10 +168,11 @@ struct EditServerView: View {
                         Toggle("IdentitiesOnly", isOn: $identitiesOnly)
                         if keys.isEmpty {
                             Button {
-                                showingKeyImport = true
+                                beginKeyImport()
                             } label: {
                                 Label("Import a Key", systemImage: "square.and.arrow.down")
                             }
+                            .accessibilityIdentifier("editServer.importKey")
                         } else {
                             ForEach(keys) { key in
                                 Button {
@@ -181,11 +195,12 @@ struct EditServerView: View {
                                 }
                             }
                             Button {
-                                showingKeyImport = true
+                                beginKeyImport()
                             } label: {
                                 Label("Import Another Key", systemImage: "square.and.arrow.down")
                                     .foregroundStyle(.secondary)
                             }
+                            .accessibilityIdentifier("editServer.importKey")
                         }
                     }
                 }
@@ -218,7 +233,7 @@ struct EditServerView: View {
                             }
                         }
                         Button {
-                            showingCertificateImport = true
+                            beginCertificateImport()
                         } label: {
                             Label(
                                 certificates.isEmpty ? "Import a Certificate" : "Import Another Certificate",
@@ -226,6 +241,7 @@ struct EditServerView: View {
                             )
                             .foregroundStyle(certificates.isEmpty ? .primary : .secondary)
                         }
+                        .accessibilityIdentifier("editServer.importCertificate")
                     }
                 }
 
@@ -328,30 +344,24 @@ struct EditServerView: View {
             .onAppear {
                 loadConfigHosts()
             }
-            .fileImporter(
-                isPresented: $showingKeyImport,
-                allowedContentTypes: [.data, .plainText],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    importKeyFile(url)
-                case .failure(let error):
-                    errorMessage = UserFacingMessage.keyImport(error)
-                }
-            }
-            .fileImporter(
-                isPresented: $showingCertificateImport,
-                allowedContentTypes: [.data, .plainText],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    importCertificateFile(url)
-                case .failure(let error):
-                    errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+            .sheet(item: $activeDocumentImport) { request in
+                switch request {
+                case .key:
+                    DocumentImportSheet(
+                        title: "Import Key",
+                        contentTypes: [.data, .plainText],
+                        onPick: { url in
+                            importKeyFile(url)
+                        }
+                    )
+                case .certificate:
+                    DocumentImportSheet(
+                        title: "Import Certificate",
+                        contentTypes: [.data, .plainText],
+                        onPick: { url in
+                            importCertificateFile(url)
+                        }
+                    )
                 }
             }
             .fileImporter(
@@ -583,6 +593,28 @@ struct EditServerView: View {
         keys.filter { selectedKeyIDs.contains($0.keychainID) }
     }
 
+    private func beginKeyImport() {
+        errorMessage = nil
+
+        if let fixture = UITestBootstrap.keyFixture {
+            importKey(name: fixture.name, text: fixture.text)
+            return
+        }
+
+        activeDocumentImport = .key
+    }
+
+    private func beginCertificateImport() {
+        errorMessage = nil
+
+        if let fixture = UITestBootstrap.certificateFixture {
+            importCertificate(name: fixture.name, text: fixture.text)
+            return
+        }
+
+        activeDocumentImport = .certificate
+    }
+
     private func attachedCertificateNames(for key: KeyRecord) -> [String] {
         let lookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
         return key.certificateIDs.compactMap { lookup[$0]?.displayName }
@@ -594,9 +626,31 @@ struct EditServerView: View {
 
     private func importKeyFile(_ url: URL) {
         do {
-            let imported = try KeyImportService.importKey(
+            importKey(
                 name: url.deletingPathExtension().lastPathComponent,
-                keyText: try readUTF8TextFile(from: url, logger: Log.keyImport),
+                text: try readUTF8TextFile(from: url, logger: Log.keyImport)
+            )
+        } catch {
+            errorMessage = UserFacingMessage.keyImport(error)
+        }
+    }
+
+    private func importCertificateFile(_ url: URL) {
+        do {
+            importCertificate(
+                name: url.deletingPathExtension().lastPathComponent,
+                text: try readUTF8TextFile(from: url, logger: Log.certImport)
+            )
+        } catch {
+            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+        }
+    }
+
+    private func importKey(name: String, text: String) {
+        do {
+            let imported = try KeyImportService.importKey(
+                name: name,
+                keyText: text,
                 modelContext: modelContext
             )
             selectedKeyIDs.insert(imported.keychainID)
@@ -606,11 +660,11 @@ struct EditServerView: View {
         }
     }
 
-    private func importCertificateFile(_ url: URL) {
+    private func importCertificate(name: String, text: String) {
         do {
             let imported = try CertificateImportService.importCertificate(
-                name: url.deletingPathExtension().lastPathComponent,
-                certText: try readUTF8TextFile(from: url, logger: Log.certImport),
+                name: name,
+                certText: text,
                 modelContext: modelContext
             )
             selectedCertificateIDs.insert(imported.id)

@@ -27,15 +27,35 @@ struct DiscoveredSSHService: Identifiable, Hashable {
 
 @MainActor @Observable
 final class SharedServerDiscovery {
+    private static let fakeSharedServersArgument = "-TERMEX_UI_TEST_FAKE_SHARED_SERVERS"
+
+    enum State: Equatable {
+        case idle
+        case searching
+        case ready
+        case empty
+        case offline(String)
+        case failed(String)
+    }
+
     var services: [DiscoveredSSHService] = []
-    var errorMessage: String?
+    var state: State = .idle
 
     private var browser: NWBrowser?
+    private var browserIsReady = false
     private var servicesByID: [String: DiscoveredSSHService] = [:]
     private var resolvers: [String: SharedServerResolver] = [:]
 
     func start() {
         guard browser == nil else { return }
+        browserIsReady = false
+
+        if ProcessInfo.processInfo.arguments.contains(Self.fakeSharedServersArgument) {
+            seedFakeServices()
+            return
+        }
+
+        state = .searching
 
         let parameters = NWParameters()
         parameters.includePeerToPeer = true
@@ -60,6 +80,8 @@ final class SharedServerDiscovery {
     func stop() {
         browser?.cancel()
         browser = nil
+        browserIsReady = false
+        state = .idle
 
         for resolver in resolvers.values {
             resolver.stop()
@@ -69,18 +91,35 @@ final class SharedServerDiscovery {
 
     func refresh() {
         stop()
-        errorMessage = nil
         servicesByID.removeAll()
         services.removeAll()
         start()
     }
 
+    private func seedFakeServices() {
+        let service = DiscoveredSSHService(
+            id: "demo.termex.shared|_ssh._tcp|local.",
+            serviceName: "Demo Bastion",
+            hostName: "bastion.demo.local",
+            port: 22
+        )
+        servicesByID = [service.id: service]
+        services = [service]
+        browserIsReady = true
+        state = .ready
+    }
+
     private func handleBrowserState(_ state: NWBrowser.State) {
         switch state {
         case .failed(let error):
-            errorMessage = error.localizedDescription
+            browserIsReady = false
+            self.state = .failed(error.localizedDescription)
+        case .waiting(let error):
+            browserIsReady = false
+            self.state = .offline(error.localizedDescription)
         case .ready:
-            errorMessage = nil
+            browserIsReady = true
+            self.state = servicesByID.isEmpty ? .empty : .ready
         default:
             break
         }
@@ -138,6 +177,9 @@ final class SharedServerDiscovery {
             }
             return $0.serviceName.localizedCaseInsensitiveCompare($1.serviceName) == .orderedAscending
         }
+
+        guard browserIsReady else { return }
+        state = services.isEmpty ? .empty : .ready
     }
 
     private func serviceID(name: String, type: String, domain: String) -> String {

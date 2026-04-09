@@ -43,6 +43,8 @@ enum UITestBootstrap {
 
         UIView.setAnimationsEnabled(false)
 
+        guard shouldResetPersistentState else { return }
+
         let defaults = UserDefaults.standard
         defaults.set(false, forKey: "hasCompletedOnboarding")
         defaults.set(SyncMode.localOnly.rawValue, forKey: SyncMode.defaultsKey)

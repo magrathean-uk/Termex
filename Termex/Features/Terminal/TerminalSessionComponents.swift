@@ -1,4 +1,5 @@
 import AudioToolbox
+import SSHCore
 import SwiftData
 import SwiftUI
 import TerminalKit
@@ -13,11 +14,19 @@ struct TerminalSurfaceView: View {
     @State private var pendingExternalURL: URL?
     var showExtraKeys: Bool = true
     var onReconnect: (() -> Void)?
+    var onReconnectWithoutTmux: (() -> Void)?
+    private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
-    init(viewModel: TerminalSessionViewModel, showExtraKeys: Bool = true, onReconnect: (() -> Void)? = nil) {
+    init(
+        viewModel: TerminalSessionViewModel,
+        showExtraKeys: Bool = true,
+        onReconnect: (() -> Void)? = nil,
+        onReconnectWithoutTmux: (() -> Void)? = nil
+    ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
         self.onReconnect = onReconnect
+        self.onReconnectWithoutTmux = onReconnectWithoutTmux
     }
 
     var body: some View {
@@ -59,7 +68,7 @@ struct TerminalSurfaceView: View {
                             if !viewModel.isConnected && viewModel.sessionBadge != .error {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(.white)
+                                    .tint(Color(uiColor: theme.chromeForegroundColor))
                             }
                             if let badge = viewModel.sessionBadge {
                                 Text(badge.label)
@@ -72,32 +81,72 @@ struct TerminalSurfaceView: View {
                             }
                             Text(status)
                                 .font(.footnote)
-                                .padding(8)
-                                .background(Color.black.opacity(0.6))
-                                .foregroundStyle(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color(uiColor: theme.chromeOverlayColor))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
+                                )
                         }
                         Spacer()
                     }
                     .padding()
                 }
 
-                if viewModel.showReconnectPrompt {
+                if viewModel.showReconnectPrompt || viewModel.pendingTmuxFailure != nil {
                     VStack {
                         Spacer()
-                        Button {
-                            viewModel.showReconnectPrompt = false
-                            onReconnect?()
-                        } label: {
-                            Label("Reconnect", systemImage: "arrow.clockwise")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(.ultraThinMaterial)
-                                .clipShape(Capsule())
+                        VStack(spacing: 10) {
+                            Button {
+                                viewModel.showReconnectPrompt = false
+                                onReconnect?()
+                            } label: {
+                                Label("Reconnect", systemImage: "arrow.clockwise")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                    .frame(maxWidth: .infinity)
+                                    .background(
+                                        Capsule()
+                                            .fill(Color(uiColor: theme.chromeOverlayColor))
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
+                                    )
+                            }
+                            .accessibilityLabel("Reconnect to server")
+                            .accessibilityHint("Double tap to reconnect the SSH session")
+
+                            if viewModel.canRetryWithoutTmux {
+                                Button {
+                                    onReconnectWithoutTmux?()
+                                } label: {
+                                    Label("Connect Without tmux", systemImage: "terminal")
+                                        .font(.subheadline.weight(.semibold))
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 10)
+                                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                        .frame(maxWidth: .infinity)
+                                        .background(
+                                            Capsule()
+                                                .fill(Color(uiColor: theme.chromeElevatedColor))
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
+                                        )
+                                }
+                                .accessibilityIdentifier("terminal.reconnectWithoutTmux")
+                            }
                         }
-                        .accessibilityLabel("Reconnect to server")
-                        .accessibilityHint("Double tap to reconnect the SSH session")
+                        .frame(maxWidth: 280)
                         .padding(.bottom, 40)
                     }
                 }
@@ -293,6 +342,7 @@ struct TerminalAlertsModifier: ViewModifier {
 
 struct TerminalStatusBar: View {
     var viewModel: TerminalSessionViewModel
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
     var body: some View {
         HStack {
@@ -305,7 +355,7 @@ struct TerminalStatusBar: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
-            .background(Color.black.opacity(0.4))
+            .background(Color(uiColor: theme.chromeOverlayColor))
             .clipShape(Capsule())
 
             Spacer()
@@ -319,13 +369,13 @@ struct TerminalStatusBar: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
-                .background(Color.blue.opacity(0.4))
+                .background(Color.accentColor.opacity(theme == .whiteOnBlack ? 0.34 : 0.18))
                 .clipShape(Capsule())
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .foregroundStyle(.white.opacity(0.8))
+        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(theme == .whiteOnBlack ? 0.82 : 0.7))
     }
 
     private var healthColor: Color {

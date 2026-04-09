@@ -1,4 +1,5 @@
 import Foundation
+import SSHCore
 import SwiftData
 import SwiftUI
 import os
@@ -30,6 +31,16 @@ final class SessionStore {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.handleMemoryWarning()
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.applicationWillTerminate()
             }
         }
     }
@@ -108,6 +119,16 @@ final class SessionStore {
     func networkDidRestore(using modelContext: ModelContext) {
         for viewModel in viewModels.values {
             viewModel.networkDidRestore(using: modelContext)
+        }
+    }
+
+    func applicationWillTerminate() {
+        for viewModel in viewModels.values {
+            viewModel.disconnect()
+        }
+
+        Task.detached(priority: .utility) {
+            try? await SSHClient.shared.shutdown()
         }
     }
 

@@ -146,7 +146,7 @@ final class TmuxSessionPlanTests: XCTestCase {
         let script = TmuxSessionPlan.attachCommand(for: config)
 
         XCTAssertTrue(script.contains("ERROR: Working directory does not exist"))
-        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+        XCTAssertTrue(script.contains(TmuxAttachResult.workingDirectoryMissing.marker))
     }
 
     func testAttachCommandPrintsFailureMarkerWhenTmuxIsUnavailable() {
@@ -163,6 +163,30 @@ final class TmuxSessionPlanTests: XCTestCase {
 
         XCTAssertTrue(script.contains("command -v tmux"))
         XCTAssertTrue(script.contains("ERROR: tmux is required on the remote host. Install tmux and reconnect."))
-        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+        XCTAssertTrue(script.contains(TmuxAttachResult.tmuxMissing.marker))
+    }
+
+    func testAttachCommandPrintsFailureMarkerWhenStartupCommandFails() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "ffffffff-0000-1111-2222-333333333333")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: "false"
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+
+        XCTAssertTrue(script.contains("if [ $? -ne 0 ]; then"))
+        XCTAssertTrue(script.contains(TmuxAttachResult.startupCommandFailed.marker))
+    }
+
+    func testAttachResultParsesKnownMarkers() {
+        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxSessionPlan.attachSuccessMarker), .attached)
+        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.tmuxMissing.marker), .tmuxMissing)
+        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.workingDirectoryMissing.marker), .workingDirectoryMissing)
+        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.startupCommandFailed.marker), .startupCommandFailed)
+        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.attachFailed.marker), .attachFailed)
     }
 }

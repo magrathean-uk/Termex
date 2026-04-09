@@ -11,6 +11,7 @@ struct TerminalScreen: View {
     @State private var showingConnectionReport = false
     @State private var showingSearch = false
     @State private var exportURL: URL?
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
     init(server: ServerProfile) {
         if let vm = SessionStore.shared.viewModel(for: server) {
@@ -24,22 +25,24 @@ struct TerminalScreen: View {
 
     var body: some View {
         TerminalSurfaceView(viewModel: viewModel, onReconnect: {
-                viewModel.connect(using: modelContext)
+                viewModel.requestReconnect(using: modelContext)
+            }, onReconnectWithoutTmux: {
+                viewModel.requestReconnectWithoutTmux(using: modelContext)
             })
             .accessibilityIdentifier("terminal.screen")
             .navigationTitle(viewModel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(Color.black.opacity(0.96), for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(Color(uiColor: theme.chromeBackgroundColor), for: .navigationBar)
+            .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
             .onAppear {
                 Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
                 RootRoutePersistence.save(.server(viewModel.server.id))
                 viewModel.connect(using: modelContext)
             }
             .terminalAlerts(viewModel, onReconnect: {
-                viewModel.connect(using: modelContext)
+                viewModel.requestReconnect(using: modelContext)
             })
             .sheet(isPresented: $showingForwards) {
                 ForwardsView(viewModel: viewModel)
@@ -56,6 +59,7 @@ struct TerminalScreen: View {
                 NavigationStack {
                     TerminalSearchView(controller: viewModel.terminalController)
                 }
+                .preferredColorScheme(theme.preferredChromeColorScheme)
             }
             .sheet(
                 isPresented: Binding(
@@ -105,12 +109,12 @@ struct TerminalScreen: View {
             VStack(spacing: 1) {
                 Text(viewModel.title)
                     .font(.headline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                     .lineLimit(1)
                 if viewModel.isDemoSession {
                     Text("Simulated session")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
                 }
             }
         }
@@ -119,6 +123,7 @@ struct TerminalScreen: View {
                 showingSearch = true
             } label: {
                 Image(systemName: "magnifyingglass")
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
             }
             .keyboardShortcut("f", modifiers: .command)
         }
@@ -149,6 +154,7 @@ struct TerminalScreen: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
             }
             .accessibilityIdentifier("terminal.more")
         }
@@ -175,9 +181,13 @@ struct TerminalScreen: View {
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
         let fileName = "\(safeServerName)-transcript.txt"
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        let baseDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let exportDirectory = baseDirectory.appendingPathComponent("TermexExports", isDirectory: true)
+        let destination = exportDirectory.appendingPathComponent(fileName)
 
         do {
+            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
             try transcript.write(to: destination, options: .atomic)
             exportURL = destination
         } catch {

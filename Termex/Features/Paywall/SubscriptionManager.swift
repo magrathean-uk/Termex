@@ -47,7 +47,7 @@ final class SubscriptionManager {
     private let cachedStatusKey = "com.magrathean.TermexApp.subscriptionStatus"
     private let demoModeKey = "com.magrathean.TermexApp.demoMode"
     private let legacyCachedStatusKey = "com.magrathean.Termex.subscriptionStatus"
-    private nonisolated(unsafe) var transactionListener: Task<Void, Never>?
+    @ObservationIgnored private var transactionListener: Task<Void, Never>?
 
     private var productID: String {
         let configuredID = Bundle.main.object(forInfoDictionaryKey: "TERMEX_SUBSCRIPTION_PRODUCT_ID") as? String

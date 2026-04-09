@@ -5,6 +5,16 @@ import SwiftData
 private let sharedJSONEncoder = JSONEncoder()
 private let sharedJSONDecoder = JSONDecoder()
 
+struct KnownHostEndpointKey: Codable, Hashable, Sendable {
+    var hostname: String
+    var port: Int
+
+    init(hostname: String, port: Int) {
+        self.hostname = hostname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.port = port
+    }
+}
+
 enum PortForwardType: String, Codable, CaseIterable, Identifiable {
     case local
     case remote
@@ -329,6 +339,14 @@ final class KnownHostRecord {
         self.keyFingerprint = keyFingerprint
         self.keyType = keyType
         self.createdAt = createdAt
+    }
+
+    static func endpointKey(hostname: String, port: Int) -> KnownHostEndpointKey {
+        KnownHostEndpointKey(hostname: hostname, port: port)
+    }
+
+    var endpointKey: KnownHostEndpointKey {
+        Self.endpointKey(hostname: hostname, port: port)
     }
 }
 
