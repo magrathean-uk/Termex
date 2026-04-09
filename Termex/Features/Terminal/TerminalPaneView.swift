@@ -61,10 +61,6 @@ struct TerminalPaneView: View {
         .onAppear {
             viewModel.connect(using: modelContext)
         }
-        .onChange(of: NetworkMonitor.shared.isConnected) { wasConnected, isConnected in
-            guard isConnected, !wasConnected else { return }
-            viewModel.networkDidRestore(using: modelContext)
-        }
         .terminalAlerts(viewModel)
     }
 

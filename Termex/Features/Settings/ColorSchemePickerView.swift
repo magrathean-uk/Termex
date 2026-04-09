@@ -13,7 +13,7 @@ struct ColorSchemePickerView: View {
                     HStack(spacing: 16) {
                         // Preview swatch
                         Text("AaBbCc 123 ~!@")
-                            .font(.custom(settings.terminalFontName, size: 13))
+                            .font(AppSettings.previewFont(named: settings.terminalFontName, size: 13))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(Color(uiColor: scheme.backgroundColor))

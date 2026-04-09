@@ -185,14 +185,24 @@ struct TerminalSurfaceView: View {
     }
 
     private func handleOpenLink(_ link: String) {
-        guard let url = URL(string: link), let scheme = url.scheme?.lowercased() else { return }
-        switch scheme {
-        case "http", "https":
-            UIApplication.shared.open(url)
-        case "ssh", "ftp", "ftps":
-            pendingExternalURL = url
-        default:
+        switch TerminalLinkPolicy.action(for: link, mode: terminalLinkHandlingMode) {
+        case .ignore:
             return
+        case .open(let url):
+            UIApplication.shared.open(url)
+        case .confirm(let url):
+            pendingExternalURL = url
+        }
+    }
+
+    private var terminalLinkHandlingMode: TerminalLinkHandlingMode {
+        switch settings.linkHandlingMode {
+        case .off:
+            return .off
+        case .automatic:
+            return .automatic
+        case .confirmAll:
+            return .confirmAll
         }
     }
 }

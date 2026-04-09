@@ -1,8 +1,10 @@
 # CLAUDE.md
 
-Read `AI.md` first. It is the canonical guide for this repository.
+This file points to the canonical Termex docs.
 
-## Agent notes
-- Keep changes scoped to this repository and ignore generated/build output unless the task is explicitly about generation.
-- Prefer the build/test commands listed in `AI.md` before handoff.
-- Never commit secrets, signing assets, or local machine state.
+- [README](./README.md)
+- [AI guide](./AI.md)
+- [Features](./FEATURES.md)
+- [How it works](./HOW_IT_WORKS.md)
+
+Credential notes live in `~/dev/creds/`, including the shared App Store Connect key used by Termex, Nodex, and Teslatlas.

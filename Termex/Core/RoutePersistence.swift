@@ -1,0 +1,81 @@
+import Foundation
+
+enum RootRouteKind: String, Codable {
+    case none
+    case server
+    case workplace
+    case workspace
+}
+
+struct PersistedRootRoute: Codable, Hashable {
+    var kind: RootRouteKind
+    var id: UUID?
+    var serverIDs: [UUID]
+    var updatedAt: Date
+
+    static let none = PersistedRootRoute(kind: .none, id: nil, serverIDs: [], updatedAt: .distantPast)
+
+    static func server(_ id: UUID) -> Self {
+        PersistedRootRoute(kind: .server, id: id, serverIDs: [id], updatedAt: Date())
+    }
+
+    static func workplace(_ id: UUID) -> Self {
+        PersistedRootRoute(kind: .workplace, id: id, serverIDs: [], updatedAt: Date())
+    }
+
+    static func workspace(_ serverIDs: [UUID]) -> Self {
+        PersistedRootRoute(kind: .workspace, id: nil, serverIDs: serverIDs, updatedAt: Date())
+    }
+
+    init(kind: RootRouteKind, id: UUID?, serverIDs: [UUID], updatedAt: Date = Date()) {
+        self.kind = kind
+        self.id = id
+        self.serverIDs = serverIDs
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decode(RootRouteKind.self, forKey: .kind)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id)
+        serverIDs = (try container.decodeIfPresent([UUID].self, forKey: .serverIDs)) ?? []
+        updatedAt = (try container.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? .distantPast
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case id
+        case serverIDs
+        case updatedAt
+    }
+}
+
+enum RootRoutePersistence {
+    private static let routeStorageKey = "termex.lastRootRoute"
+    private static let encoder = JSONEncoder()
+    private static let decoder = JSONDecoder()
+
+    static func save(_ route: PersistedRootRoute) {
+        do {
+            let data = try encoder.encode(route)
+            UserDefaults.standard.set(String(data: data, encoding: .utf8), forKey: routeStorageKey)
+        } catch {
+            print("Failed to save route: \(error.localizedDescription)")
+        }
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: routeStorageKey)
+    }
+
+    static func load() -> PersistedRootRoute {
+        guard
+            let payload = UserDefaults.standard.string(forKey: routeStorageKey),
+            let data = payload.data(using: .utf8),
+            let route = try? decoder.decode(PersistedRootRoute.self, from: data)
+        else {
+            return .none
+        }
+        return route
+    }
+}

@@ -1,50 +1,26 @@
-# Release Notes
+# Release notes
 
-## 1.5.0 (Build 3)
+## v2.0.1
 
-### Swift 6 Strict Concurrency
-- **All local packages upgraded to swift-tools-version 6.0** with strict concurrency checking enabled.
-- **SSHCore**: Full Sendable audit — NIO channel handlers, auth delegates, and SSH connection types annotated with `@unchecked Sendable` (justified by NIO EventLoop guarantees). Eliminated force unwraps in shell-opening code path.
-- **AgentKit**: Refactored NIO channel handler to use static async helper methods, resolving Swift 6 region-based isolation checker issues.
-- **ConfigKit**: Added `Sendable` conformance to `SSHForwardSpec` and nested types.
-- **TerminalKit**: Clean Swift 6 build with no changes required.
+- fixes persistent tmux attach hangs caused by broken bootstrap quoting
+- improves demo mode seeding and terminal rendering so the sample session looks intentional instead of broken
+- polishes the terminal chrome and extra-key bar for a cleaner v2 release build
 
-### Terminal Robustness
-- **Fixed duplicate keyboard toolbar**: SwiftTerm's built-in input accessory view was duplicating Termex's custom ExtraKeysView. Now only the Termex toolbar appears.
-- **Fixed terminal display corruption**: Terminal opens with correct device dimensions instead of hardcoded 80×24, eliminating TUI reflow glitches.
-- **UTF-8 stream safety**: Stateful decoder buffers incomplete multi-byte characters at SSH chunk boundaries.
-- **Updated SwiftTerm** to latest release with improved escape sequence handling and wide character rendering.
-- **Font fallback chain**: Menlo → SF Mono → system monospace instead of silent fallback to proportional font.
-- **Pixel-accurate resize**: Resize events include pixel dimensions for sixel graphics support.
-- **Increased transcript buffer** from 512 KB to 2 MB.
+## v2.0.0
 
-### Security
-- **Clipboard paste sanitization**: Pasted content stripped of ANSI escape sequences to prevent terminal injection.
-- **Keychain error surfacing**: Specific errors logged and displayed instead of silent auth failure.
-- **Session limit**: Max 10 concurrent sessions with memory pressure eviction.
+- tmux-first SSH continuity with persistent sessions, tmux reattach, and cold-return restore
+- stronger reliability surface with reconnect diagnostics, connection reports, transcripts, and exportable debug bundles
+- encrypted Termex archive import/export and Bonjour Shared Servers discovery
+- improved onboarding with inline key and certificate import, `ssh_config` support, and cleaner host-key trust UX
+- keyboard and terminal polish including explicit URL handling, extra-key presets, black/white themes, and more predictable terminal actions
+- Face ID / App Lock, optional iCloud metadata sync, and a more production-ready iOS terminal workflow
 
-### Performance
-- **Shared JSON coders**: Eliminated repeated `JSONEncoder`/`JSONDecoder` allocation in SwiftData model computed properties.
-- **Deprecated API cleanup**: Replaced `NSLock.lock()/unlock()` with `withLock {}`, `assign(from:)` with `update(from:)`, deprecated NIO pipeline methods with `syncOperations` equivalents.
+## v1.5.0
 
-### UIKit Minimization
-- Replaced `Color(uiColor: .systemBackground)` with `Color(.systemBackground)` across onboarding and paywall views.
-- Removed unnecessary `import UIKit` from PaywallView.
-- Remaining UIKit usage is platform-required (SwiftTerm UIView, background tasks, document picker, haptics).
+- Swift 6 strict concurrency
+- Hardened SSH stack
+- UIKit-minimized UI
 
-### Code Quality
-- Fixed unused nil coalescing warnings in KeysView and CertificatesView.
-- Fixed `@MainActor` annotation on TerminalWorkspaceView grid layout init.
-- Network monitoring via NWPathMonitor with cellular keepalive recommendations.
-- Thermal throttling blocks new sessions on overheating devices.
-- Haptic feedback on extra key taps.
-- Hardware keyboard shortcuts: ⌘R (reconnect), ⌘W (close), ⌘K (clear).
-- VoiceOver labels on all terminal controls.
+## Earlier notes
 
-## 1.1.1
-
-- SSH sessions now survive in-app navigation, so you can leave a connection and return to the same terminal state.
-- Improved recovery after short backgrounding with automatic session resume and reconnect handling.
-- Added session restore after relaunch, including retained workspace state for active connections.
-- Added a Connection Report view with resolved host, authentication, proxy, and last-error details for troubleshooting.
-- Improved SSH setup and runtime diagnostics for passwords, keys, SSH config imports, known hosts, and transient network failures.
+See the git history and the current docs for the live behavior and supported workflows.

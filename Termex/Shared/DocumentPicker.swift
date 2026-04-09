@@ -117,3 +117,29 @@ struct DocumentPickerButton: UIViewRepresentable {
         }
     }
 }
+
+struct DocumentImportSheet: View {
+    let title: String
+    let contentTypes: [UTType]
+    let onPick: @MainActor (URL) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            DocumentPicker(
+                contentTypes: contentTypes,
+                onPick: { url in
+                    onPick(url)
+                    dismiss()
+                },
+                onCancel: {
+                    dismiss()
+                }
+            )
+            .ignoresSafeArea()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("documentPicker.sheet")
+    }
+}

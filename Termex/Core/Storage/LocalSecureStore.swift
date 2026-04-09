@@ -4,6 +4,12 @@ import os
 
 /// Keychain-backed storage for sensitive data (migrates legacy local files).
 enum LocalSecureStore {
+    enum SecretPresenceStatus: Equatable {
+        case present
+        case missing
+        case unavailable(OSStatus)
+    }
+
     private static let service = "com.magrathean.Termex.securestore"
     private static let logger = Logger(subsystem: "com.magrathean.Termex", category: "SecureStore")
 
@@ -87,6 +93,34 @@ enum LocalSecureStore {
         try? save(id: id, data: legacyData)
         try? FileManager.default.removeItem(at: legacyURL)
         return legacyData
+    }
+
+    /// Determine whether a secure item is present, missing, or temporarily unavailable.
+    static func presenceStatus(id: String) -> SecretPresenceStatus {
+        let query = keychainQuery(for: id)
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        switch status {
+        case errSecSuccess:
+            return .present
+        case errSecItemNotFound:
+            return FileManager.default.fileExists(atPath: legacyFileURL(for: id).path) ? .present : .missing
+        case errSecInteractionNotAllowed, errSecAuthFailed:
+            logger.notice("Keychain presence check deferred for '\(id)' because the item is temporarily inaccessible (OSStatus \(status))")
+            return .unavailable(status)
+        default:
+            logger.warning("Keychain presence check failed for '\(id)' with OSStatus \(status)")
+            return .unavailable(status)
+        }
+    }
+
+    /// Check whether a secure item exists either in Keychain or in the legacy file store.
+    static func contains(id: String) -> Bool {
+        switch presenceStatus(id: id) {
+        case .present, .unavailable:
+            return true
+        case .missing:
+            return false
+        }
     }
 
     /// Delete data from secure storage

@@ -17,7 +17,7 @@ final class KnownHostsPromptCoordinator {
         fingerprint: String,
         keyType: String
     ) async -> Bool {
-        Log.ssh.debug(" requestDecision called for \(hostname):\(port)")
+        Log.sshDebug("requestDecision called for \(hostname):\(port)")
         let request = KnownHostPromptRequest(
             hostname: hostname,
             port: port,
@@ -25,23 +25,23 @@ final class KnownHostsPromptCoordinator {
             keyType: keyType
         )
         let requestID = request.id
-        Log.ssh.debug(" requestDecision - created request \(requestID)")
+        Log.sshDebug("requestDecision created request \(requestID)")
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { continuation in
-                Log.ssh.debug(" requestDecision - in continuation, setting up request")
+                Log.sshDebug("requestDecision setting up continuation")
                 request.continuation = continuation
                 if Task.isCancelled {
-                    Log.ssh.debug(" requestDecision - task was cancelled")
+                    Log.sshDebug("requestDecision task was cancelled")
                     request.continuation?.resume(returning: false)
                     request.continuation = nil
                     return
                 }
                 self.queue.append(request)
-                Log.ssh.debug(" requestDecision - added to queue, queue size: \(self.queue.count)")
+                Log.sshDebug("requestDecision added to queue size=\(self.queue.count)")
                 self.showNextIfNeeded()
             }
         }, onCancel: {
-            Log.ssh.debug(" requestDecision - onCancel called for \(requestID)")
+            Log.sshDebug("requestDecision onCancel for \(requestID)")
             Task { @MainActor in
                 KnownHostsPromptCoordinator.shared.cancel(requestID: requestID)
             }
@@ -49,9 +49,9 @@ final class KnownHostsPromptCoordinator {
     }
 
     func respond(to request: KnownHostPromptRequest, approved: Bool) {
-        Log.ssh.debug(" respond called, approved=\(approved), request.id=\(request.id)")
+        Log.sshDebug("respond called approved=\(approved) request=\(request.id)")
         // Use the captured request directly - SwiftUI may have already cleared pendingRequest
-        Log.ssh.debug(" respond - resuming continuation with approved=\(approved)")
+        Log.sshDebug("respond resuming continuation approved=\(approved)")
         request.continuation?.resume(returning: approved)
         request.continuation = nil
         // Clear pendingRequest if it's still the same request (may already be nil due to SwiftUI)
@@ -64,13 +64,13 @@ final class KnownHostsPromptCoordinator {
     // MARK: - Private Helpers
 
     private func showNextIfNeeded() {
-        Log.ssh.debug(" showNextIfNeeded - pendingRequest=\(self.pendingRequest != nil ? "set" : "nil"), queue.count=\(self.queue.count)")
+        Log.sshDebug("showNextIfNeeded pendingRequest=\(self.pendingRequest != nil ? "set" : "nil") queue=\(self.queue.count)")
         guard pendingRequest == nil, !queue.isEmpty else {
-            Log.ssh.debug(" showNextIfNeeded - nothing to do")
+            Log.sshDebug("showNextIfNeeded nothing to do")
             return
         }
         pendingRequest = queue.removeFirst()
-        Log.ssh.debug(" showNextIfNeeded - set pendingRequest to \(self.pendingRequest?.id.uuidString ?? "nil")")
+        Log.sshDebug("showNextIfNeeded set pendingRequest=\(self.pendingRequest?.id.uuidString ?? "nil")")
     }
 
     private func cancel(requestID: UUID) {
@@ -118,22 +118,105 @@ struct KnownHostsPromptPresenter: View {
     @Bindable var coordinator: KnownHostsPromptCoordinator
 
     var body: some View {
-        EmptyView()
-            .alert(item: $coordinator.pendingRequest) { request in
-                Alert(
-                    title: Text("Trust Host Key?"),
-                    message: Text(message(for: request)),
-                    primaryButton: .destructive(Text("Deny")) {
-                        coordinator.respond(to: request, approved: false)
-                    },
-                    secondaryButton: .default(Text("Trust")) {
-                        coordinator.respond(to: request, approved: true)
+        ZStack {
+            if let request = coordinator.pendingRequest {
+                Color.black
+                    .opacity(0.16)
+                    .ignoresSafeArea()
+
+                VStack {
+                    Spacer()
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 28, weight: .semibold))
+                                .foregroundStyle(.tint)
+                                .frame(width: 40, height: 40)
+                                .background(
+                                    Color.accentColor.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Trust This Host?")
+                                    .font(.headline)
+
+                                Text("Confirm the fingerprint before saving it for future connections.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
+                            promptDetailRow(label: "Key Type", value: request.keyType)
+                            promptDetailRow(
+                                label: "Fingerprint",
+                                value: request.fingerprint,
+                                monospaced: true
+                            )
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color(.secondarySystemBackground),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+
+                        Text("If this fingerprint matches the server you expect, Termex will remember it and continue.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+
+                        VStack(spacing: 10) {
+                            Button("Trust Host Key") {
+                                coordinator.respond(to: request, approved: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("knownHostsPrompt.trust")
+
+                            Button("Cancel", role: .cancel) {
+                                coordinator.respond(to: request, approved: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("knownHostsPrompt.cancel")
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                )
+                    .padding(20)
+                    .frame(maxWidth: 420, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 24, x: 0, y: 12)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                }
             }
+        }
+        .allowsHitTesting(coordinator.pendingRequest != nil)
+        .animation(.snappy(duration: 0.2), value: coordinator.pendingRequest?.id)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("knownHostsPrompt")
     }
 
-    private func message(for request: KnownHostPromptRequest) -> String {
-        "Host \(request.hostname):\(request.port) presented a \(request.keyType) key.\nFingerprint: \(request.fingerprint)"
+    @ViewBuilder
+    private func promptDetailRow(label: String, value: String, monospaced: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Text(value)
+                .font(monospaced ? .system(.footnote, design: .monospaced) : .body)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+        }
     }
 }

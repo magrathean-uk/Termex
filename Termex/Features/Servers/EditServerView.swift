@@ -1,7 +1,31 @@
 import ConfigKit
+import os
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+
+struct ServerDraftSeed: Identifiable, Hashable {
+    var name: String
+    var hostname: String
+    var port: Int
+    var username: String
+
+    var id: String {
+        "\(name)|\(hostname)|\(port)|\(username)"
+    }
+
+    init(
+        name: String = "",
+        hostname: String = "",
+        port: Int = 22,
+        username: String = ""
+    ) {
+        self.name = name
+        self.hostname = hostname
+        self.port = port
+        self.username = username
+    }
+}
 
 struct EditServerView: View {
     @Environment(\.modelContext) private var modelContext
@@ -11,6 +35,7 @@ struct EditServerView: View {
     @Query(sort: \ServerProfile.name) private var allServers: [ServerProfile]
 
     private let server: ServerProfile?
+    private let seed: ServerDraftSeed?
 
     @State private var name: String
     @State private var hostname: String
@@ -25,22 +50,30 @@ struct EditServerView: View {
     @State private var selectedCertificateIDs: Set<UUID>
     @State private var identitiesOnly: Bool
     @State private var portForwards: [PortForwardConfig]
+    @State private var usePersistentTmux: Bool
+    @State private var tmuxWorkingDirectory: String
+    @State private var startupCommand: String
     @State private var selectedJumpHostID: UUID?
     @State private var showingKeyImport = false
+    @State private var showingCertificateImport = false
     @State private var showingConfigImport = false
 
-    init(server: ServerProfile?) {
+    init(server: ServerProfile?, seed: ServerDraftSeed? = nil) {
         self.server = server
-        _name = State(initialValue: server?.name ?? "")
-        _hostname = State(initialValue: server?.hostname ?? "")
-        _port = State(initialValue: String(server?.port ?? 22))
-        _username = State(initialValue: server?.username ?? "")
+        self.seed = seed
+        _name = State(initialValue: server?.name ?? seed?.name ?? "")
+        _hostname = State(initialValue: server?.hostname ?? seed?.hostname ?? "")
+        _port = State(initialValue: String(server?.port ?? seed?.port ?? 22))
+        _username = State(initialValue: server?.username ?? seed?.username ?? "")
         _password = State(initialValue: "")
         _authMode = State(initialValue: server?.authMode ?? .password)
         _selectedKeyIDs = State(initialValue: Set(server?.preferredKeyIDs ?? []))
         _selectedCertificateIDs = State(initialValue: Set(server?.preferredCertificateIDs ?? []))
         _identitiesOnly = State(initialValue: server?.identitiesOnly ?? false)
         _portForwards = State(initialValue: server?.portForwards ?? [])
+        _usePersistentTmux = State(initialValue: server?.usePersistentTmux ?? false)
+        _tmuxWorkingDirectory = State(initialValue: server?.tmuxWorkingDirectory ?? "")
+        _startupCommand = State(initialValue: server?.startupCommand ?? "")
         _selectedJumpHostID = State(initialValue: server?.jumpHostID)
     }
 
@@ -105,6 +138,7 @@ struct EditServerView: View {
                         Text("Key").tag(AuthMode.key)
                         Text("Auto").tag(AuthMode.auto)
                     }
+                    .pickerStyle(.segmented)
 
                     if authMode != .key {
                         SecureField("Password", text: $password)
@@ -183,7 +217,41 @@ struct EditServerView: View {
                                 }
                             }
                         }
+                        Button {
+                            showingCertificateImport = true
+                        } label: {
+                            Label(
+                                certificates.isEmpty ? "Import a Certificate" : "Import Another Certificate",
+                                systemImage: "checkmark.seal"
+                            )
+                            .foregroundStyle(certificates.isEmpty ? .primary : .secondary)
+                        }
                     }
+                }
+
+                Section("Persistent tmux Session") {
+                    Toggle("Keep one session alive", isOn: $usePersistentTmux)
+
+                    if usePersistentTmux {
+                        TextField("Start directory (optional)", text: $tmuxWorkingDirectory)
+                            .textContentType(.none)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                        Text("When enabled, Termex creates or reuses one tmux session per server. Leave directory blank to start at your home directory.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Terminal Startup Command") {
+                    TextField("Startup command (optional)", text: $startupCommand)
+                        .textContentType(.none)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Text("Command is sent after shell startup. Keep to one line for compatibility.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 if authMode != .password, !selectedKeyIDs.isEmpty {
@@ -260,9 +328,30 @@ struct EditServerView: View {
             .onAppear {
                 loadConfigHosts()
             }
-            .sheet(isPresented: $showingKeyImport) {
-                NavigationStack {
-                    KeyImportView()
+            .fileImporter(
+                isPresented: $showingKeyImport,
+                allowedContentTypes: [.data, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    importKeyFile(url)
+                case .failure(let error):
+                    errorMessage = UserFacingMessage.keyImport(error)
+                }
+            }
+            .fileImporter(
+                isPresented: $showingCertificateImport,
+                allowedContentTypes: [.data, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    importCertificateFile(url)
+                case .failure(let error):
+                    errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
                 }
             }
             .fileImporter(
@@ -343,6 +432,13 @@ struct EditServerView: View {
             server.preferredCertificateIDs = Array(selectedCertificateIDs)
             server.identitiesOnly = identitiesOnly
             server.portForwards = portForwards
+            server.usePersistentTmux = usePersistentTmux
+            server.tmuxWorkingDirectory = tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+            server.startupCommand = startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
             server.jumpHostID = selectedJumpHostID
         } else {
             let profile = ServerProfile(
@@ -357,7 +453,14 @@ struct EditServerView: View {
                     Array(selectedCertificateIDs)),
                 identitiesOnly: identitiesOnly,
                 portForwardsData: try? JSONEncoder().encode(portForwards),
-                jumpHostID: selectedJumpHostID
+                jumpHostID: selectedJumpHostID,
+                usePersistentTmux: usePersistentTmux,
+                tmuxWorkingDirectory: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? nil
+                    : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
+                startupCommand: startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? nil
+                    : startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
             )
             modelContext.insert(profile)
         }
@@ -439,6 +542,25 @@ struct EditServerView: View {
         if let hostUser = host.user {
             username = hostUser
         }
+        if let configIdentitiesOnly = host.identitiesOnly {
+            identitiesOnly = configIdentitiesOnly
+        }
+
+        let configForwards = SSHConfigImportSupport.portForwards(from: host)
+        if !configForwards.isEmpty {
+            portForwards = configForwards
+        }
+
+        if let jumpID = SSHConfigImportSupport.resolveJumpHostID(
+            from: host.proxyJump,
+            availableServers: availableJumpHosts
+        ) {
+            selectedJumpHostID = jumpID
+        }
+
+        if !host.identityFiles.isEmpty, authMode == .password {
+            authMode = .key
+        }
     }
 
     private func toggleKeySelection(_ id: String) {
@@ -468,6 +590,52 @@ struct EditServerView: View {
 
     private func deletePortForward(at offsets: IndexSet) {
         portForwards.remove(atOffsets: offsets)
+    }
+
+    private func importKeyFile(_ url: URL) {
+        do {
+            let imported = try KeyImportService.importKey(
+                name: url.deletingPathExtension().lastPathComponent,
+                keyText: try readUTF8TextFile(from: url, logger: Log.keyImport),
+                modelContext: modelContext
+            )
+            selectedKeyIDs.insert(imported.keychainID)
+            errorMessage = nil
+        } catch {
+            errorMessage = UserFacingMessage.keyImport(error)
+        }
+    }
+
+    private func importCertificateFile(_ url: URL) {
+        do {
+            let imported = try CertificateImportService.importCertificate(
+                name: url.deletingPathExtension().lastPathComponent,
+                certText: try readUTF8TextFile(from: url, logger: Log.certImport),
+                modelContext: modelContext
+            )
+            selectedCertificateIDs.insert(imported.id)
+            errorMessage = nil
+        } catch {
+            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+        }
+    }
+
+    private func readUTF8TextFile(from url: URL, logger: Logger) throws -> String {
+        logger.debug(" inline import file selected: \(url.lastPathComponent, privacy: .public)")
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "Termex.FileImport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text."
+            ])
+        }
+        return text
     }
 
     /// Servers available as jump hosts (excludes self to prevent circular reference)

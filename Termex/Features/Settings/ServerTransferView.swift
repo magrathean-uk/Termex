@@ -1,0 +1,133 @@
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ServerTransferView: View {
+    @Environment(\.modelContext) private var modelContext
+
+    @State private var exportPassword = ""
+    @State private var confirmExportPassword = ""
+    @State private var importPassword = ""
+    @State private var exportErrorMessage: String?
+    @State private var importErrorMessage: String?
+    @State private var importSuccessMessage: String?
+    @State private var exportURL: URL?
+    @State private var showingImporter = false
+
+    var body: some View {
+        Form {
+            Section("Export") {
+                SecureField("Archive Password", text: $exportPassword)
+                    .textContentType(.newPassword)
+                    .autocorrectionDisabled()
+                SecureField("Confirm Password", text: $confirmExportPassword)
+                    .textContentType(.newPassword)
+                    .autocorrectionDisabled()
+
+                Button("Export Termex Archive") {
+                    exportArchive()
+                }
+
+                Text("Exports servers, keys, certificates, known hosts, and workplaces into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                if let exportErrorMessage {
+                    Text(exportErrorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section("Import") {
+                SecureField("Archive Password", text: $importPassword)
+                    .textContentType(.password)
+                    .autocorrectionDisabled()
+
+                Button("Import Termex Archive") {
+                    showingImporter = true
+                }
+
+                Text("Import updates existing records when the archive contains the same IDs, and remaps secure Keychain references onto this device.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                if let importSuccessMessage {
+                    Text(importSuccessMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let importErrorMessage {
+                    Text(importErrorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .navigationTitle("Server Transfer")
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.data, .item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                importArchive(from: url)
+            case .failure(let error):
+                importErrorMessage = error.localizedDescription
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { exportURL != nil },
+                set: { if !$0 { cleanupExportURL() } }
+            )
+        ) {
+            if let exportURL {
+                ActivityView(activityItems: [exportURL])
+            }
+        }
+        .onDisappear {
+            cleanupExportURL()
+        }
+    }
+
+    private func exportArchive() {
+        exportErrorMessage = nil
+        importSuccessMessage = nil
+
+        do {
+            guard !exportPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TermexArchiveTransferError.emptyPassword
+            }
+            guard exportPassword == confirmExportPassword else {
+                throw TermexArchiveTransferError.passwordMismatch
+            }
+
+            exportURL = try TermexArchiveTransfer.exportArchive(from: modelContext, password: exportPassword)
+        } catch {
+            exportErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func importArchive(from url: URL) {
+        importErrorMessage = nil
+        importSuccessMessage = nil
+
+        do {
+            let summary = try TermexArchiveTransfer.importArchive(from: url, password: importPassword, into: modelContext)
+            importSuccessMessage = summary.summaryText
+        } catch {
+            importErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func cleanupExportURL() {
+        if let exportURL {
+            try? FileManager.default.removeItem(at: exportURL)
+        }
+        exportURL = nil
+    }
+}

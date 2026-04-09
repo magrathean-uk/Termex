@@ -71,6 +71,9 @@ final class ServerProfile {
     var identitiesOnly: Bool
     var portForwardsData: Data?
     var jumpHostID: UUID?
+    var usePersistentTmux: Bool
+    var tmuxWorkingDirectory: String?
+    var startupCommand: String?
 
     init(
         id: UUID = UUID(),
@@ -84,7 +87,10 @@ final class ServerProfile {
         preferredCertificateIDsData: Data? = nil,
         identitiesOnly: Bool = false,
         portForwardsData: Data? = nil,
-        jumpHostID: UUID? = nil
+        jumpHostID: UUID? = nil,
+        usePersistentTmux: Bool = false,
+        tmuxWorkingDirectory: String? = nil,
+        startupCommand: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -98,6 +104,9 @@ final class ServerProfile {
         self.identitiesOnly = identitiesOnly
         self.portForwardsData = portForwardsData
         self.jumpHostID = jumpHostID
+        self.usePersistentTmux = usePersistentTmux
+        self.tmuxWorkingDirectory = tmuxWorkingDirectory
+        self.startupCommand = startupCommand
     }
 
     var displayName: String {

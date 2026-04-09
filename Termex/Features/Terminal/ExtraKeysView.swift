@@ -37,30 +37,59 @@ struct ExtraKeysView: View {
                         Text(key.label)
                             .font(.system(size: 14, weight: .medium, design: .monospaced))
                             .frame(minWidth: 44, minHeight: 36)
-                            .background(activeBackground(for: key))
-                            .background(.ultraThinMaterial)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .foregroundStyle(foregroundColor(for: key))
+                            .background(buttonBackground(for: key))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(key.accessibilityName)
                     .accessibilityHint(accessibilityHint(for: key))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
-        .background(.bar)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            Rectangle()
+                .fill(Color.black.opacity(0.92))
+                .overlay(alignment: .top) {
+                    Divider()
+                        .overlay(Color.white.opacity(0.08))
+                }
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Extra terminal keys")
     }
 
-    @ViewBuilder
-    private func activeBackground(for key: ExtraKey) -> some View {
+    private func buttonBackground(for key: ExtraKey) -> some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(backgroundColor(for: key))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(borderColor(for: key), lineWidth: 1)
+            )
+    }
+
+    private func backgroundColor(for key: ExtraKey) -> Color {
         if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
-            Color.accentColor
-        } else {
-            Color.clear
+            return .accentColor
         }
+        return Color.white.opacity(0.08)
+    }
+
+    private func borderColor(for key: ExtraKey) -> Color {
+        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
+            return .accentColor.opacity(0.9)
+        }
+        return Color.white.opacity(0.08)
+    }
+
+    private func foregroundColor(for key: ExtraKey) -> Color {
+        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
+            return .white
+        }
+        return Color.white.opacity(0.92)
     }
 
     private func accessibilityHint(for key: ExtraKey) -> String {
@@ -80,6 +109,8 @@ enum ExtraKey: String, CaseIterable, Identifiable {
     case tab
     case ctrl
     case alt
+    case home
+    case end
     case up
     case down
     case left
@@ -114,6 +145,8 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .tab: return "Tab"
         case .ctrl: return "Ctrl"
         case .alt: return "Alt"
+        case .home: return "Home"
+        case .end: return "End"
         case .up: return "↑"
         case .down: return "↓"
         case .left: return "←"
@@ -146,6 +179,8 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .esc: return [0x1B]
         case .tab: return [0x09]
         case .ctrl, .alt: return [] // Modifiers, handled separately
+        case .home: return [0x1B, 0x5B, 0x48]
+        case .end: return [0x1B, 0x5B, 0x46]
         case .up: return [0x1B, 0x5B, 0x41]    // ESC [ A
         case .down: return [0x1B, 0x5B, 0x42]  // ESC [ B
         case .right: return [0x1B, 0x5B, 0x43] // ESC [ C
@@ -187,6 +222,8 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .tab: return "Tab"
         case .ctrl: return "Control"
         case .alt: return "Alt"
+        case .home: return "Home"
+        case .end: return "End"
         case .up: return "Arrow Up"
         case .down: return "Arrow Down"
         case .left: return "Arrow Left"
@@ -210,6 +247,50 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .f10: return "Function 10"
         case .f11: return "Function 11"
         case .f12: return "Function 12"
+        }
+    }
+}
+
+enum ExtraKeyPreset: String, CaseIterable, Identifiable {
+    case standard
+    case navigation
+    case coding
+    case functionRow
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .standard: return "Standard"
+        case .navigation: return "Navigation"
+        case .coding: return "Coding"
+        case .functionRow: return "Function Row"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .standard:
+            return "Core shell controls with arrows and a pipe."
+        case .navigation:
+            return "Faster cursor movement with Home, End, and page navigation."
+        case .coding:
+            return "Common symbols for shell work, paths, and quick edits."
+        case .functionRow:
+            return "Keep F1 through F12 close for terminal apps and remote tools."
+        }
+    }
+
+    var keys: [ExtraKey] {
+        switch self {
+        case .standard:
+            return ExtraKey.defaultKeys
+        case .navigation:
+            return [.esc, .tab, .ctrl, .alt, .home, .end, .pageUp, .pageDown, .up, .down, .left, .right]
+        case .coding:
+            return [.esc, .tab, .ctrl, .alt, .pipe, .slash, .dash, .tilde, .hash, .home, .end]
+        case .functionRow:
+            return [.esc, .tab, .ctrl, .alt, .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12]
         }
     }
 }

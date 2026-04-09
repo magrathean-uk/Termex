@@ -26,10 +26,16 @@ struct TerminalScreen: View {
         TerminalSurfaceView(viewModel: viewModel, onReconnect: {
                 viewModel.connect(using: modelContext)
             })
+            .accessibilityIdentifier("terminal.screen")
             .navigationTitle(viewModel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color.black.opacity(0.96), for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .onAppear {
+                Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
+                RootRoutePersistence.save(.server(viewModel.server.id))
                 viewModel.connect(using: modelContext)
             }
             .terminalAlerts(viewModel, onReconnect: {
@@ -44,7 +50,7 @@ struct TerminalScreen: View {
                 }
             }
             .sheet(isPresented: $showingConnectionReport) {
-                ConnectionReportView(report: viewModel.connectionReport)
+                ConnectionReportView(viewModel: viewModel)
             }
             .sheet(isPresented: $showingSearch) {
                 NavigationStack {
@@ -62,7 +68,7 @@ struct TerminalScreen: View {
                         .ignoresSafeArea()
                 }
             }
-            .background(KnownHostsPromptPresenter(coordinator: .shared))
+            .overlay(KnownHostsPromptPresenter(coordinator: .shared))
             .keyboardShortcut(.escape, modifiers: [])
             .onKeyPress(.escape) {
                 viewModel.send([0x1B][0...])
@@ -95,6 +101,19 @@ struct TerminalScreen: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            VStack(spacing: 1) {
+                Text(viewModel.title)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if viewModel.isDemoSession {
+                    Text("Simulated session")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
                 showingSearch = true
@@ -104,35 +123,34 @@ struct TerminalScreen: View {
             .keyboardShortcut("f", modifiers: .command)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                prepareTranscriptExport()
+            Menu {
+                Button("Connection Report", systemImage: "info.circle") {
+                    showingConnectionReport = true
+                }
+
+                Button("Port Forwards", systemImage: "arrow.triangle.branch") {
+                    showingForwards = true
+                }
+
+                Button("Snippets", systemImage: "text.insert") {
+                    showingSnippets = true
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Share Diagnostics Bundle", systemImage: "square.and.arrow.up") {
+                    prepareDiagnosticsExport()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+
+                Button("Export Transcript Only", systemImage: "doc.plaintext") {
+                    prepareTranscriptExport()
+                }
             } label: {
-                Image(systemName: "square.and.arrow.up")
+                Image(systemName: "ellipsis.circle")
             }
-            .keyboardShortcut("e", modifiers: [.command, .shift])
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showingSnippets = true
-            } label: {
-                Image(systemName: "text.insert")
-            }
-            .keyboardShortcut("k", modifiers: [.command, .shift])
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showingForwards = true
-            } label: {
-                Image(systemName: "arrow.triangle.branch")
-            }
-            .keyboardShortcut("f", modifiers: [.command, .shift])
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showingConnectionReport = true
-            } label: {
-                Image(systemName: "info.circle")
-            }
+            .accessibilityIdentifier("terminal.more")
         }
         ToolbarItem(placement: .topBarLeading) {
             if viewModel.isConnected {
@@ -164,6 +182,21 @@ struct TerminalScreen: View {
             exportURL = destination
         } catch {
             viewModel.errorMessage = "Failed to export transcript: \(error.localizedDescription)"
+        }
+    }
+
+    private func prepareDiagnosticsExport() {
+        do {
+            exportURL = try DiagnosticsArchiveBuilder.buildArchive(
+                for: DiagnosticsArchiveRequest(
+                    scopeName: viewModel.server.displayName,
+                    serverID: viewModel.server.id,
+                    connectionReport: viewModel.connectionReport,
+                    transcript: viewModel.terminalController.exportTranscript()
+                )
+            )
+        } catch {
+            viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
         }
     }
 

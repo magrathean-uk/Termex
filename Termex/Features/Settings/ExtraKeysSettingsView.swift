@@ -7,6 +7,23 @@ struct ExtraKeysSettingsView: View {
 
     var body: some View {
         List {
+            Section("Presets") {
+                ForEach(ExtraKeyPreset.allCases) { preset in
+                    Button {
+                        applyPreset(preset)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(preset.label)
+                                .font(.headline)
+                            Text(preset.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
+
             Section {
                 ForEach(orderedKeys, id: \.rawValue) { key in
                     HStack {
@@ -39,6 +56,31 @@ struct ExtraKeysSettingsView: View {
             }
 
             Section {
+                LabeledContent("Esc") {
+                    Text("Send Escape")
+                }
+                LabeledContent("Cmd-R") {
+                    Text("Reconnect")
+                }
+                LabeledContent("Cmd-W") {
+                    Text("Disconnect")
+                }
+                LabeledContent("Cmd-F") {
+                    Text("Search Transcript")
+                }
+                LabeledContent("Cmd-Shift-F") {
+                    Text("Forwards")
+                }
+                LabeledContent("Cmd-Shift-E") {
+                    Text("Export Diagnostics")
+                }
+            } header: {
+                Text("Hardware Keyboard")
+            } footer: {
+                Text("These shortcuts work well on iPad and external keyboards even when the extra key bar is hidden.")
+            }
+
+            Section {
                 Button("Reset to Defaults") {
                     orderedKeys = ExtraKey.allCases
                     enabledIDs = Set(ExtraKey.defaultKeys.map(\.rawValue))
@@ -67,5 +109,12 @@ struct ExtraKeysSettingsView: View {
         settings.extraKeyIDs = orderedKeys
             .filter { enabledIDs.contains($0.rawValue) }
             .map(\.rawValue)
+    }
+
+    private func applyPreset(_ preset: ExtraKeyPreset) {
+        enabledIDs = Set(preset.keys.map(\.rawValue))
+        let remaining = ExtraKey.allCases.filter { !enabledIDs.contains($0.rawValue) }
+        orderedKeys = preset.keys + remaining
+        save()
     }
 }

@@ -6,11 +6,15 @@ import os
 struct ContentGate: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
+    @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
+    @AppStorage("missingLocalSecretsSummary") private var missingLocalSecretsSummary = ""
     @State private var showPaywall = false
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
-    @State private var didRunStartupMaintenance = false
+    @State private var lastStartupMaintenanceSignature = ""
+    @State private var startupMaintenanceAlert: StartupMaintenanceAlert?
 
     var body: some View {
         Group {
@@ -43,12 +47,7 @@ struct ContentGate: View {
                     .interactiveDismissDisabled(true)
                 }
             } else {
-                RootView(
-                    autoOpenServerID: onboardingTerminalServerID,
-                    onAutoOpenConsumed: {
-                        onboardingTerminalServerID = nil
-                    }
-                )
+                RootView(autoOpenServerID: onboardingTerminalServerID)
                 .fullScreenCover(isPresented: $showPaywall) {
                     PaywallView(
                         onSubscribed: { showPaywall = false },
@@ -60,6 +59,13 @@ struct ContentGate: View {
             }
         }
         .animation(.easeInOut, value: subscriptionManager.hasAccess)
+        .alert(item: $startupMaintenanceAlert) { alert in
+            Alert(
+                title: Text(alert.title),
+                message: Text(alert.message),
+                dismissButton: .default(Text("OK"))
+            )
+        }
         .onChange(of: subscriptionManager.hasAccess) { _, hasAccess in
             if !hasAccess {
                 showPaywall = true
@@ -67,20 +73,45 @@ struct ContentGate: View {
                 showPaywall = false
             }
         }
-        .onAppear {
-            if !didRunStartupMaintenance {
-                runStartupMaintenanceIfNeeded()
-                didRunStartupMaintenance = true
+        .onChange(of: subscriptionManager.isDemoMode) { _, isDemoMode in
+            if isDemoMode {
+                seedDemoData()
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                runStartupMaintenance()
+            }
+        }
+        .onAppear {
+            runStartupMaintenance()
             if subscriptionManager.isDemoMode {
                 seedDemoData()
             }
         }
     }
 
-    private func runStartupMaintenanceIfNeeded() {
+    private func runStartupMaintenance() {
         do {
-            _ = try AppDataMaintenance.repairDanglingReferences(in: modelContext)
+            let result = try AppDataMaintenance.repairDanglingReferences(in: modelContext)
+            missingLocalSecretsCount = result.missingLocalSecrets.count
+            missingLocalSecretsSummary = result.missingLocalSecretsSummary
+
+            let signature = result.missingLocalSecrets.map(\.id).sorted().joined(separator: "|")
+            if result.hasMissingLocalSecrets {
+                if signature != lastStartupMaintenanceSignature {
+                    startupMaintenanceAlert = StartupMaintenanceAlert(
+                        title: "Credentials Need Attention",
+                        message: result.missingLocalSecretsMessage()
+                    )
+                    Log.diagnosticsError(
+                        "Found device-local secret gaps at startup: \(result.missingLocalSecretsSummary)"
+                    )
+                }
+                lastStartupMaintenanceSignature = signature
+            } else {
+                lastStartupMaintenanceSignature = ""
+            }
         } catch {
             Log.general.error("Failed to repair app data at launch: \(error.localizedDescription, privacy: .private)")
         }
@@ -135,6 +166,7 @@ struct ContentGate: View {
 
     private func enableDemoModeForOnboarding() {
         subscriptionManager.isDemoMode = true
+        seedDemoData()
         showPaywall = false
     }
 
@@ -162,6 +194,9 @@ struct ContentGate: View {
         )
 
         if let existing = try? modelContext.fetch(descriptor), !existing.isEmpty {
+            Log.sessionDebug(
+                "onboarding createPendingOnboardingServerIfNeeded reusing existing server id=\(existing[0].id.uuidString) name=\(existing[0].displayName)"
+            )
             return existing[0].id
         }
 
@@ -196,7 +231,12 @@ struct ContentGate: View {
             preferredCertificateIDsData: try? JSONEncoder().encode(draft.preferredCertificateIDs),
             identitiesOnly: draft.identitiesOnly,
             portForwardsData: try? JSONEncoder().encode(draft.portForwards),
-            jumpHostID: resolvedJumpHostID
+            jumpHostID: resolvedJumpHostID,
+            usePersistentTmux: draft.usePersistentTmux,
+            tmuxWorkingDirectory: draft.tmuxWorkingDirectory,
+            startupCommand: draft.startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : draft.startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         modelContext.insert(profile)
 
@@ -207,6 +247,9 @@ struct ContentGate: View {
             return nil
         }
 
+        Log.sessionDebug(
+            "onboarding createPendingOnboardingServerIfNeeded created server id=\(profile.id.uuidString) name=\(profile.displayName)"
+        )
         return profile.id
     }
 
@@ -269,6 +312,12 @@ struct ContentGate: View {
             throw error
         }
     }
+}
+
+private struct StartupMaintenanceAlert: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
 }
 
 #Preview("Onboarding") {

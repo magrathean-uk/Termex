@@ -3,6 +3,7 @@ import SSHCore
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import os
 @preconcurrency import NIOSSH
 
 struct OnboardingJumpHostDraft {
@@ -29,7 +30,38 @@ struct OnboardingServerDraft {
     var identitiesOnly: Bool
     var portForwards: [PortForwardConfig]
     var jumpHostID: UUID?
+    var usePersistentTmux: Bool = false
+    var tmuxWorkingDirectory: String? = nil
+    var startupCommand: String = ""
     var customJumpHost: OnboardingJumpHostDraft?
+}
+
+private enum IdentityImportTarget {
+    case destination
+    case jumpHost
+
+    var debugName: String {
+        switch self {
+        case .destination:
+            return "destination"
+        case .jumpHost:
+            return "jumpHost"
+        }
+    }
+}
+
+private enum OnboardingDocumentImportRequest: Identifiable, Equatable {
+    case key(IdentityImportTarget)
+    case certificate(IdentityImportTarget)
+
+    var id: String {
+        switch self {
+        case .key(let target):
+            return "key-\(target.debugName)"
+        case .certificate(let target):
+            return "certificate-\(target.debugName)"
+        }
+    }
 }
 
 /// Guided onboarding + first server setup shown on first app launch.
@@ -61,6 +93,9 @@ struct OnboardingView: View {
 
     @State private var jumpHostMode: JumpHostMode = .direct
     @State private var selectedJumpHostID: UUID?
+    @State private var usePersistentTmux = false
+    @State private var tmuxWorkingDirectory = ""
+    @State private var startupCommand = ""
     @State private var jumpName = ""
     @State private var jumpHostname = ""
     @State private var jumpPort = "22"
@@ -76,8 +111,7 @@ struct OnboardingView: View {
     @State private var configError: String?
     @State private var didLoadConfigHosts = false
 
-    @State private var showingKeyImport = false
-    @State private var showingCertificateImport = false
+    @State private var activeDocumentImport: OnboardingDocumentImportRequest?
     @State private var showingConfigImport = false
     @State private var errorMessage: String?
     @State private var statusMessage: String?
@@ -131,14 +165,24 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(backgroundLayer)
         }
-        .sheet(isPresented: $showingKeyImport) {
-            NavigationStack {
-                KeyImportView()
-            }
-        }
-        .sheet(isPresented: $showingCertificateImport) {
-            NavigationStack {
-                CertificateImportView()
+        .sheet(item: $activeDocumentImport) { request in
+            switch request {
+            case .key(let target):
+                DocumentImportSheet(
+                    title: "Import Key",
+                    contentTypes: [.data, .plainText],
+                    onPick: { url in
+                        importKeyFile(url, target: target)
+                    }
+                )
+            case .certificate(let target):
+                DocumentImportSheet(
+                    title: "Import Certificate",
+                    contentTypes: [.data, .plainText],
+                    onPick: { url in
+                        importCertificateFile(url, target: target)
+                    }
+                )
             }
         }
         .fileImporter(
@@ -159,12 +203,22 @@ struct OnboardingView: View {
                 errorMessage = UserFacingMessage.config(error)
             }
         }
-        .background(KnownHostsPromptPresenter(coordinator: .shared))
+        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
         .onChange(of: jumpHostMode) { _, newValue in
             if newValue != .existing {
                 selectedJumpHostID = nil
             } else if selectedJumpHostID == nil {
                 selectedJumpHostID = availableJumpHosts.first?.id
+            }
+        }
+        .onChange(of: activeDocumentImport) { _, request in
+            switch request {
+            case .key(let target):
+                Log.keyImport.debug("onboarding activeDocumentImport=key target=\(target.debugName, privacy: .public)")
+            case .certificate(let target):
+                Log.certImport.debug("onboarding activeDocumentImport=certificate target=\(target.debugName, privacy: .public)")
+            case nil:
+                Log.general.debug("onboarding activeDocumentImport cleared")
             }
         }
     }
@@ -277,6 +331,46 @@ struct OnboardingView: View {
     private var connectionStep: some View {
         ScrollView {
             VStack(spacing: 16) {
+                OnboardingSection(title: "Server Connection") {
+                    OnboardingField(
+                        title: "Name",
+                        placeholder: "Server Name",
+                        text: $name,
+                        accessibilityID: "onboarding.connection.name"
+                    )
+
+                    OnboardingField(
+                        title: "Host",
+                        placeholder: "server.example.com",
+                        text: $hostname,
+                        accessibilityID: "onboarding.connection.host"
+                    )
+                    .focused($focusedField, equals: .host)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                    HStack(spacing: 12) {
+                        OnboardingField(
+                            title: "Port",
+                            placeholder: "22",
+                            text: $port,
+                            accessibilityID: "onboarding.connection.port"
+                        )
+                        .keyboardType(.numberPad)
+                        .frame(width: 90)
+
+                        OnboardingField(
+                            title: "Username",
+                            placeholder: "root",
+                            text: $username,
+                            accessibilityID: "onboarding.connection.username"
+                        )
+                        .focused($focusedField, equals: .username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    }
+                }
+
                 OnboardingSection(title: "SSH Config") {
                     if configHosts.isEmpty {
                         Text(configError ?? "No ssh_config hosts found.")
@@ -310,42 +404,6 @@ struct OnboardingView: View {
                         showingConfigImport = true
                     }
                     .font(.subheadline.weight(.semibold))
-                }
-
-                OnboardingSection(title: "Server Connection") {
-                    OnboardingField(
-                        title: "Name",
-                        placeholder: "Server Name",
-                        text: $name
-                    )
-
-                    OnboardingField(
-                        title: "Host",
-                        placeholder: "server.example.com",
-                        text: $hostname
-                    )
-                    .focused($focusedField, equals: .host)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                    HStack(spacing: 12) {
-                        OnboardingField(
-                            title: "Port",
-                            placeholder: "22",
-                            text: $port
-                        )
-                        .keyboardType(.numberPad)
-                        .frame(width: 90)
-
-                        OnboardingField(
-                            title: "Username",
-                            placeholder: "root",
-                            text: $username
-                        )
-                        .focused($focusedField, equals: .username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    }
                 }
             }
             .padding(.bottom, 6)
@@ -397,9 +455,97 @@ struct OnboardingView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Key and certificate selection is on the next page.")
+                        Text("Switch to Key or Auto to add keys and certificates here.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                if authMode != .password {
+                    OnboardingSection(title: "Keys") {
+                        HStack {
+                            Text("Import and select keys")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                beginKeyImport(for: .destination)
+                            } label: {
+                                Label("Import Key", systemImage: "plus")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("onboarding.importKey.destination")
+                        }
+
+                        if keys.isEmpty {
+                            Text("No keys imported yet.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(keys) { key in
+                                SelectionRow(
+                                    title: key.displayName,
+                                    subtitle: key.keyType,
+                                    selected: selectedKeyIDs.contains(key.keychainID)
+                                ) {
+                                    toggleKeySelection(key.keychainID)
+                                }
+                            }
+                        }
+                    }
+
+                    OnboardingSection(title: "Certificates") {
+                        HStack {
+                            Text("Import and select certificates")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                beginCertificateImport(for: .destination)
+                            } label: {
+                                Label("Import Certificate", systemImage: "plus")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("onboarding.importCertificate.destination")
+                        }
+
+                        if certificates.isEmpty {
+                            Text("No certificates imported yet.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(certificates) { certificate in
+                                SelectionRow(
+                                    title: certificate.displayName,
+                                    subtitle: certificate.certType,
+                                    selected: selectedCertificateIDs.contains(certificate.id)
+                                ) {
+                                    toggleCertificateSelection(certificate.id)
+                                }
+                            }
+                        }
+                    }
+
+                    if !selectedKeyIDs.isEmpty {
+                        OnboardingSection(title: "Key Certificate Mapping") {
+                            ForEach(selectedKeys) { key in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(key.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                    let attached = attachedCertificateNames(for: key)
+                                    if attached.isEmpty {
+                                        Text("No certificates attached to this key.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text(attached.joined(separator: ", "))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
                     }
                 }
             }
@@ -418,11 +564,12 @@ struct OnboardingView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button {
-                            showingKeyImport = true
+                            beginKeyImport(for: .destination)
                         } label: {
                             Label("Import Key", systemImage: "plus")
                         }
                         .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("onboarding.importKey.destination.legacy")
                     }
 
                     if keys.isEmpty {
@@ -449,11 +596,12 @@ struct OnboardingView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button {
-                            showingCertificateImport = true
+                            beginCertificateImport(for: .destination)
                         } label: {
                             Label("Import Certificate", systemImage: "plus")
                         }
                         .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("onboarding.importCertificate.destination.legacy")
                     }
 
                     if certificates.isEmpty {
@@ -644,20 +792,22 @@ struct OnboardingView: View {
 
                     HStack {
                         Button {
-                            showingKeyImport = true
+                            beginKeyImport(for: .jumpHost)
                         } label: {
                             Label("Import Key", systemImage: "plus")
                         }
                         .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("onboarding.importKey.jumpHost")
 
                         Spacer()
 
                         Button {
-                            showingCertificateImport = true
+                            beginCertificateImport(for: .jumpHost)
                         } label: {
                             Label("Import Certificate", systemImage: "plus")
                         }
                         .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("onboarding.importCertificate.jumpHost")
                     }
 
                     if keys.isEmpty {
@@ -764,6 +914,25 @@ struct OnboardingView: View {
                     }
                     .font(.subheadline.weight(.semibold))
                 }
+
+                OnboardingSection(title: "Terminal Behavior") {
+                    Toggle("Persistent tmux", isOn: $usePersistentTmux)
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("onboarding.tmux.enabled")
+
+                    if usePersistentTmux {
+                        Text("Requires tmux to be installed on the server.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        OnboardingField(
+                            title: "Directory",
+                            placeholder: "~/",
+                            text: $tmuxWorkingDirectory,
+                            accessibilityID: "onboarding.tmux.directory"
+                        )
+                    }
+                }
             }
             .padding(.bottom, 6)
         }
@@ -782,6 +951,15 @@ struct OnboardingView: View {
                     SummaryRow(label: "Selected Keys", value: "\(selectedKeyIDs.count)")
                     SummaryRow(label: "Selected Certificates", value: "\(selectedCertificateIDs.count)")
                     SummaryRow(label: "Port Forwards", value: "\(portForwards.count)")
+                    SummaryRow(label: "Persistent tmux", value: usePersistentTmux ? "Enabled" : "Disabled")
+                    if usePersistentTmux {
+                        SummaryRow(
+                            label: "Directory",
+                            value: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? "Default (~)"
+                                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+                        )
+                    }
                     SummaryRow(label: "Jump Host", value: jumpHostSummary)
                     if jumpHostMode == .custom {
                         SummaryRow(label: "Jump Auth", value: jumpAuthSummary)
@@ -814,6 +992,7 @@ struct OnboardingView: View {
             }
             .buttonStyle(OnboardingPrimaryButtonStyle())
             .disabled(isTestingConnection)
+            .accessibilityIdentifier(primaryButtonAccessibilityIdentifier)
 
             HStack {
                 if step == .welcome {
@@ -842,6 +1021,7 @@ struct OnboardingView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .disabled(isTestingConnection)
+                .accessibilityIdentifier("onboarding.addLater")
             }
             .padding(.horizontal, 4)
         }
@@ -870,7 +1050,7 @@ struct OnboardingView: View {
             setStep(.authentication, forward: true)
         case .authentication:
             guard validateAuthentication() else { return }
-            setStep(.identities, forward: true)
+            setStep(.jumpHost, forward: true)
         case .identities:
             setStep(.jumpHost, forward: true)
         case .jumpHost:
@@ -896,7 +1076,7 @@ struct OnboardingView: View {
         case .identities:
             setStep(.authentication, forward: false)
         case .jumpHost:
-            setStep(.identities, forward: false)
+            setStep(.authentication, forward: false)
         case .forwarding:
             setStep(.jumpHost, forward: false)
         case .review:
@@ -1095,11 +1275,17 @@ struct OnboardingView: View {
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
             jumpHostID: jumpHostMode == .existing ? selectedJumpHostID : nil,
+            usePersistentTmux: usePersistentTmux,
+            tmuxWorkingDirectory: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
+            startupCommand: startupCommand,
             customJumpHost: customJump
         )
     }
 
     private func verifyConnection(for draft: OnboardingServerDraft) async throws {
+        Log.sshDebug("onboarding verifyConnection start host=\(draft.hostname):\(draft.port) auth=\(draft.authMode.rawValue)")
         let context = modelContext
         let snapshot = ServerSnapshot(
             id: UUID(),
@@ -1122,6 +1308,7 @@ struct OnboardingView: View {
             port: config?.port ?? snapshot.port,
             username: config?.user ?? snapshot.username
         )
+        Log.sshDebug("onboarding verifyConnection resolved target host=\(targetHost.hostname):\(targetHost.port) user=\(targetHost.username)")
         let targetAuth = try await resolveAuthentication(
             server: snapshot,
             config: config,
@@ -1129,12 +1316,14 @@ struct OnboardingView: View {
             keyResolver: keyResolver,
             passwordOverride: draft.password
         )
+        Log.sshDebug("onboarding verifyConnection resolved destination auth")
         var proxyHops = try await resolveProxyHops(
             from: config,
             server: snapshot,
             context: context,
             keyResolver: keyResolver
         ).hops
+        Log.sshDebug("onboarding verifyConnection resolved config proxy hops count=\(proxyHops.count)")
 
         if let jumpHostID = draft.jumpHostID {
             let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == jumpHostID })
@@ -1162,6 +1351,7 @@ struct OnboardingView: View {
                 ),
                 at: 0
             )
+            Log.sshDebug("onboarding verifyConnection inserted existing jump host \(jumpHost.hostname):\(jumpHost.port)")
         } else if let custom = draft.customJumpHost {
             let jumpSnapshot = ServerSnapshot(
                 id: UUID(),
@@ -1198,16 +1388,23 @@ struct OnboardingView: View {
                 ),
                 at: 0
             )
+            Log.sshDebug("onboarding verifyConnection inserted custom jump host \(jumpHost.hostname):\(jumpHost.port)")
         }
 
+        Log.sshDebug("onboarding verifyConnection opening shell")
         let session = try await SSHClient.shared.openShell(
             on: targetHost,
             auth: targetAuth.auth,
             proxyHops: proxyHops,
             timeout: 10
         )
+        Log.sshDebug("onboarding verifyConnection openShell succeeded")
+        Log.sshDebug("onboarding verifyConnection closing shell session")
         await session.close()
+        Log.sshDebug("onboarding verifyConnection shell session closed")
+        Log.sshDebug("onboarding verifyConnection disconnecting shared client")
         await SSHClient.shared.disconnect(host: targetHost, proxyHops: proxyHops)
+        Log.sshDebug("onboarding verifyConnection disconnect finished")
     }
 
     private func friendlyConnectionErrorMessage(_ error: Error, for draft: OnboardingServerDraft) -> String {
@@ -1266,13 +1463,15 @@ struct OnboardingView: View {
             identitiesOnly = configIdentitiesOnly
         }
 
-        let configForwards = (host.localForwards + host.remoteForwards + host.dynamicForwards)
-            .compactMap(mapPortForward)
+        let configForwards = SSHConfigImportSupport.portForwards(from: host)
         if !configForwards.isEmpty {
             portForwards = configForwards
         }
 
-        if let jumpID = resolveJumpHostID(from: host.proxyJump) {
+        if let jumpID = SSHConfigImportSupport.resolveJumpHostID(
+            from: host.proxyJump,
+            availableServers: availableJumpHosts
+        ) {
             jumpHostMode = .existing
             selectedJumpHostID = jumpID
         }
@@ -1280,53 +1479,6 @@ struct OnboardingView: View {
         if !host.identityFiles.isEmpty, authMode == .password {
             authMode = .key
         }
-    }
-
-    private func mapPortForward(_ forward: SSHForwardSpec) -> PortForwardConfig? {
-        switch forward.kind {
-        case .local:
-            guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
-                return nil
-            }
-            return PortForwardConfig(
-                type: .local,
-                bindAddress: forward.bindAddress,
-                bindPort: forward.bindPort,
-                targetAddress: targetHost,
-                targetPort: targetPort
-            )
-        case .remote:
-            guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
-                return nil
-            }
-            return PortForwardConfig(
-                type: .remote,
-                bindAddress: forward.bindAddress,
-                bindPort: forward.bindPort,
-                targetAddress: targetHost,
-                targetPort: targetPort
-            )
-        case .dynamic:
-            return PortForwardConfig(
-                type: .dynamic,
-                bindAddress: forward.bindAddress,
-                bindPort: forward.bindPort
-            )
-        }
-    }
-
-    private func resolveJumpHostID(from proxyJump: [String]) -> UUID? {
-        guard let firstHop = proxyJump.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !firstHop.isEmpty
-        else {
-            return nil
-        }
-        let needle = firstHop.lowercased()
-        return availableJumpHosts.first(where: {
-            $0.name.lowercased() == needle
-                || $0.displayName.lowercased() == needle
-                || $0.hostname.lowercased() == needle
-        })?.id
     }
 
     private func toggleKeySelection(_ id: String) {
@@ -1363,6 +1515,120 @@ struct OnboardingView: View {
 
     private func deletePortForward(id: UUID) {
         portForwards.removeAll { $0.id == id }
+    }
+
+    private func beginKeyImport(for target: IdentityImportTarget) {
+        errorMessage = nil
+        Log.keyImport.debug("onboarding beginKeyImport target=\(target.debugName, privacy: .public)")
+
+        if let fixture = UITestBootstrap.keyFixture {
+            importKey(
+                name: fixture.name,
+                text: fixture.text,
+                target: target
+            )
+            return
+        }
+
+        activeDocumentImport = .key(target)
+    }
+
+    private func beginCertificateImport(for target: IdentityImportTarget) {
+        errorMessage = nil
+        Log.certImport.debug("onboarding beginCertificateImport target=\(target.debugName, privacy: .public)")
+
+        if let fixture = UITestBootstrap.certificateFixture {
+            importCertificate(
+                name: fixture.name,
+                text: fixture.text,
+                target: target
+            )
+            return
+        }
+
+        activeDocumentImport = .certificate(target)
+    }
+
+    private func importKeyFile(_ url: URL, target: IdentityImportTarget) {
+        Log.keyImport.debug("onboarding importKeyFile target=\(target.debugName, privacy: .public)")
+        do {
+            importKey(
+                name: url.deletingPathExtension().lastPathComponent,
+                text: try readUTF8TextFile(from: url, logger: Log.keyImport),
+                target: target
+            )
+        } catch {
+            errorMessage = UserFacingMessage.keyImport(error)
+        }
+    }
+
+    private func importCertificateFile(_ url: URL, target: IdentityImportTarget) {
+        Log.certImport.debug("onboarding importCertificateFile target=\(target.debugName, privacy: .public)")
+        do {
+            importCertificate(
+                name: url.deletingPathExtension().lastPathComponent,
+                text: try readUTF8TextFile(from: url, logger: Log.certImport),
+                target: target
+            )
+        } catch {
+            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+        }
+    }
+
+    private func importKey(name: String, text: String, target: IdentityImportTarget) {
+        do {
+            let imported = try KeyImportService.importKey(
+                name: name,
+                keyText: text,
+                modelContext: modelContext
+            )
+            switch target {
+            case .destination:
+                selectedKeyIDs.insert(imported.keychainID)
+            case .jumpHost:
+                jumpSelectedKeyIDs.insert(imported.keychainID)
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = UserFacingMessage.keyImport(error)
+        }
+    }
+
+    private func importCertificate(name: String, text: String, target: IdentityImportTarget) {
+        do {
+            let imported = try CertificateImportService.importCertificate(
+                name: name,
+                certText: text,
+                modelContext: modelContext
+            )
+            switch target {
+            case .destination:
+                selectedCertificateIDs.insert(imported.id)
+            case .jumpHost:
+                jumpSelectedCertificateIDs.insert(imported.id)
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+        }
+    }
+
+    private func readUTF8TextFile(from url: URL, logger: Logger) throws -> String {
+        logger.debug(" inline onboarding import file selected: \(url.lastPathComponent, privacy: .public)")
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "Termex.FileImport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text."
+            ])
+        }
+        return text
     }
 
     private var selectedKeys: [KeyRecord] {
@@ -1433,6 +1699,17 @@ struct OnboardingView: View {
             return "Testing Connection…"
         }
         return step == .review ? "Create Server & Continue" : (step == .welcome ? "Start Setup" : "Continue")
+    }
+
+    private var primaryButtonAccessibilityIdentifier: String {
+        switch step {
+        case .welcome:
+            return "onboarding.startSetup"
+        case .review:
+            return "onboarding.createServer"
+        default:
+            return "onboarding.continue"
+        }
     }
 }
 
@@ -1541,6 +1818,19 @@ private struct OnboardingField: View {
     let title: String
     let placeholder: String
     @Binding var text: String
+    let accessibilityID: String?
+
+    init(
+        title: String,
+        placeholder: String,
+        text: Binding<String>,
+        accessibilityID: String? = nil
+    ) {
+        self.title = title
+        self.placeholder = placeholder
+        _text = text
+        self.accessibilityID = accessibilityID
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1557,6 +1847,7 @@ private struct OnboardingField: View {
                     RoundedRectangle(cornerRadius: 12)
                         .stroke(Color(.separator), lineWidth: 1)
                 )
+                .accessibilityIdentifier(accessibilityID ?? placeholder)
         }
     }
 }

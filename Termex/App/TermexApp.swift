@@ -6,8 +6,11 @@ import SwiftUI
 struct TermexApp: App {
     private let container: ModelContainer?
     private let initError: String?
+    private let syncMode: SyncMode
 
     init() {
+        UITestBootstrap.prepareProcess()
+        syncMode = SyncMode.current
         let schema = Schema([
             ServerProfile.self,
             KeyRecord.self,
@@ -19,9 +22,10 @@ struct TermexApp: App {
         do {
             let configuration = ModelConfiguration(
                 schema: schema,
-                cloudKitDatabase: .automatic
+                cloudKitDatabase: syncMode.cloudKitDatabase
             )
             let modelContainer = try ModelContainer(for: schema, configurations: [configuration])
+            UITestBootstrap.resetPersistentStateIfNeeded(using: modelContainer)
             container = modelContainer
             initError = nil
             RSAKeySupport.registerAlgorithms()
@@ -34,9 +38,11 @@ struct TermexApp: App {
             }
         } catch {
             container = nil
-            initError = "Failed to initialize database: \(error.localizedDescription)"
+            initError = "Failed to initialize database (\(syncMode.displayName)): \(error.localizedDescription)"
         }
-        LocalNetworkPermissionTrigger.requestIfNeeded()
+        if !UITestBootstrap.shouldSkipLocalNetworkPrompt {
+            LocalNetworkPermissionTrigger.requestIfNeeded()
+        }
     }
 
     var body: some Scene {

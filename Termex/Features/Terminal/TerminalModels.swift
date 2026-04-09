@@ -31,7 +31,7 @@ enum SessionBadge: Equatable {
     }
 }
 
-struct ConnectionReport {
+struct ConnectionReport: Codable, Hashable {
     var serverName: String
     var effectiveHost: String = "Not connected yet"
     var authSummary: String = "Unknown"

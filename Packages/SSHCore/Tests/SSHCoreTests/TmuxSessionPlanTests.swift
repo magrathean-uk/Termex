@@ -1,0 +1,168 @@
+import XCTest
+import SSHCore
+
+final class TmuxSessionPlanTests: XCTestCase {
+    func testSessionNameIgnoresDisplayNameAndUsesStableEndpointSlug() {
+        let id = UUID(uuidString: "12345678-90AB-CDEF-1234-567890ABCDEF")!
+        let config = TmuxSessionConfig(
+            id: id,
+            name: "  My Fancy/Server!!  ",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: nil
+        )
+
+        XCTAssertEqual(
+            TmuxSessionPlan.sessionName(for: config),
+            "bolyki-example-com-tmux-12345678"
+        )
+
+        let renamedConfig = TmuxSessionConfig(
+            id: id,
+            name: "Renamed Server",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: nil
+        )
+
+        XCTAssertEqual(
+            TmuxSessionPlan.sessionName(for: renamedConfig),
+            TmuxSessionPlan.sessionName(for: config)
+        )
+    }
+
+    func testRequirementsSummaryIncludesDirectoryAndStartupNote() {
+        let config = TmuxSessionConfig(
+            id: UUID(),
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: "/work/project",
+            startupCommand: "make test"
+        )
+
+        XCTAssertEqual(
+            TmuxSessionPlan.requirementsSummary(for: config),
+            "Remote prerequisites: tmux. New sessions start in /work/project. Startup command will run on first attach."
+        )
+    }
+
+    func testStartupCommandMarkerStoresCommandValueAndComparesByValue() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: "echo changed"
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+
+        XCTAssertTrue(script.contains("startup_marker='@termexStartupCommand'"))
+        XCTAssertTrue(script.contains("startup_already_ran=$(tmux show-options -t"))
+        XCTAssertTrue(script.contains("if [ \"$startup_already_ran\" != \"$startup_command\" ]; then"))
+        XCTAssertTrue(script.contains("tmux set-option -t"))
+        XCTAssertTrue(script.contains("\"$startup_marker\" \"$startup_command\""))
+        XCTAssertTrue(script.contains("startup_command='echo changed'"))
+    }
+
+    func testWorkingDirectoryScriptTreatsTildeAndMissingAsHome() {
+        let baseID = UUID(uuidString: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff")!
+        let missingConfig = TmuxSessionConfig(
+            id: baseID,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: nil
+        )
+        let emptyConfig = TmuxSessionConfig(
+            id: baseID,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: "",
+            startupCommand: nil
+        )
+        let tildeConfig = TmuxSessionConfig(
+            id: baseID,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: "~",
+            startupCommand: nil
+        )
+
+        XCTAssertEqual(
+            TmuxSessionPlan.prepareScript(for: missingConfig),
+            TmuxSessionPlan.prepareScript(for: emptyConfig)
+        )
+
+        let tildeScript = TmuxSessionPlan.prepareScript(for: tildeConfig)
+        XCTAssertTrue(tildeScript.contains("requested_dir='~'"))
+        XCTAssertTrue(tildeScript.contains("case \"$requested_dir\" in"))
+        XCTAssertTrue(tildeScript.contains("\"~\")"))
+        XCTAssertTrue(tildeScript.contains("session_dir=\"$HOME\""))
+        XCTAssertTrue(tildeScript.contains("\"~/*\")"))
+    }
+
+    func testAttachCommandPrintsFailureMarkerWhenTmuxAttachFails() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "cccccccc-dddd-eeee-ffff-000000000000")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: nil
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+
+        XCTAssertTrue(script.contains(#"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#))
+        XCTAssertTrue(script.contains("tmux set-hook -t"))
+        XCTAssertTrue(script.contains("attach_hook='run-shell \"printf %s \(TmuxSessionPlan.attachSuccessMarker) > #{client_tty}; tmux set-hook -u -t bolyki-example-com-tmux-cccccccc client-attached >/dev/null 2>&1 || true\"'"))
+        XCTAssertFalse(script.contains("client-attached \"run-shell \"printf"))
+        XCTAssertTrue(script.contains("client-attached"))
+        XCTAssertTrue(script.contains(TmuxSessionPlan.attachSuccessMarker))
+        XCTAssertTrue(script.contains("tmux set-hook -u -t"))
+        XCTAssertTrue(script.contains("exec tmux attach-session -t"))
+        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+        XCTAssertTrue(script.contains("printf"))
+    }
+
+    func testAttachCommandPrintsFailureMarkerWhenWorkingDirectoryIsMissing() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "dddddddd-eeee-ffff-0000-111111111111")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: "/missing",
+            startupCommand: nil
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+
+        XCTAssertTrue(script.contains("ERROR: Working directory does not exist"))
+        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+    }
+
+    func testAttachCommandPrintsFailureMarkerWhenTmuxIsUnavailable() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "eeeeeeee-ffff-0000-1111-222222222222")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: nil,
+            startupCommand: nil
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+
+        XCTAssertTrue(script.contains("command -v tmux"))
+        XCTAssertTrue(script.contains("ERROR: tmux is required on the remote host. Install tmux and reconnect."))
+        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+    }
+}

@@ -5,6 +5,8 @@ import os
 struct RootView: View {
     private enum Route: Hashable {
         case server(UUID)
+        case workplace(UUID)
+        case workspace([UUID])
     }
 
     @Environment(\.modelContext) private var modelContext
@@ -12,206 +14,271 @@ struct RootView: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
 
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
+    @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
     private var sessionStore: SessionStore = .shared
+    @Bindable private var appLock = AppLockCoordinator.shared
     @State private var showingAddServer = false
     @State private var showingAddWorkplace = false
     @State private var serverToEdit: ServerProfile?
     @State private var workplaceToEdit: Workplace?
     @State private var path = NavigationPath()
     @State private var didAutoOpenOnboardingServer = false
-
-    private let autoOpenServerID: UUID?
-    private let onAutoOpenConsumed: (() -> Void)?
+    @State private var didRestoreLastRoute = false
+    @State private var pendingAutoOpenServerID: UUID?
+    @State private var pendingAutoOpenTask: Task<Void, Never>?
+    @State private var routeServerCache: [UUID: ServerProfile] = [:]
+    @State private var onboardingAutoOpenServer: ServerProfile?
 
     init(
-        autoOpenServerID: UUID? = nil,
-        onAutoOpenConsumed: (() -> Void)? = nil
+        autoOpenServerID: UUID? = nil
     ) {
-        self.autoOpenServerID = autoOpenServerID
-        self.onAutoOpenConsumed = onAutoOpenConsumed
+        _pendingAutoOpenServerID = State(initialValue: autoOpenServerID)
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                if subscriptionManager.isDemoMode {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Demo Mode Enabled", systemImage: "sparkles")
-                                .font(.headline)
-                            Text("Explore Termex with sample data. Live SSH sessions are disabled.")
-                                .font(.caption)
+        ZStack {
+            NavigationStack(path: $path) {
+                List {
+                    if subscriptionManager.isDemoMode {
+                        Section {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Demo Mode Enabled", systemImage: "sparkles")
+                                    .font(.headline)
+                                Text("Explore Termex with sample data. Live SSH sessions are disabled.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+
+                    let activeSessions = servers.filter { sessionStore.isConnected(serverID: $0.id) }
+                    if !activeSessions.isEmpty {
+                        Section("Active Sessions") {
+                            ForEach(activeSessions) { server in
+                                NavigationLink {
+                                    TerminalScreen(server: server)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Circle()
+                                            .fill(Color.green)
+                                            .frame(width: 8, height: 8)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(server.displayName)
+                                                .font(.headline)
+                                            Text("\(server.username)@\(server.hostname):\(server.port)")
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                            if let summary = credentialIssueSummary(for: server) {
+                                                Text(summary)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.orange)
+                                            }
+                                        }
+                                    }
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    Button(role: .destructive) {
+                                        SessionStore.shared.remove(serverID: server.id)
+                                    } label: {
+                                        Label("Disconnect", systemImage: "xmark.circle")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Section("Workspace") {
+                        NavigationLink("Multi-Terminal") {
+                            TerminalWorkspaceView()
+                        }
+                    }
+
+                    Section("Workplaces") {
+                        if workplaces.isEmpty {
+                            Text("Create a workplace to group servers.")
                                 .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-
-                let activeSessions = servers.filter { sessionStore.isConnected(serverID: $0.id) }
-                if !activeSessions.isEmpty {
-                    Section("Active Sessions") {
-                        ForEach(activeSessions) { server in
-                            NavigationLink {
-                                TerminalScreen(server: server)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(Color.green)
-                                        .frame(width: 8, height: 8)
+                        } else {
+                            ForEach(workplaces) { workplace in
+                                NavigationLink {
+                                    TerminalWorkspaceView(
+                                        initialServers: getServers(for: workplace),
+                                        workplaceBacked: true
+                                    )
+                                } label: {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(server.displayName)
+                                        Text(workplace.name)
                                             .font(.headline)
-                                        Text("\(server.username)@\(server.hostname):\(server.port)")
+                                        Text("\(workplace.serverIDs.count) servers")
                                             .font(.subheadline)
                                             .foregroundStyle(.secondary)
                                     }
                                 }
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
-                                    SessionStore.shared.remove(serverID: server.id)
-                                } label: {
-                                    Label("Disconnect", systemImage: "xmark.circle")
+                                .swipeActions(edge: .leading) {
+                                    Button {
+                                        workplaceToEdit = workplace
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .tint(.blue)
                                 }
-                            }
-                        }
-                    }
-                }
-                Section("Workspace") {
-                    NavigationLink("Multi-Terminal") {
-                        TerminalWorkspaceView()
-                    }
-                }
-
-                Section("Workplaces") {
-                    if workplaces.isEmpty {
-                        Text("Create a workplace to group servers.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(workplaces) { workplace in
-                            NavigationLink {
-                                TerminalWorkspaceView(
-                                    initialServers: getServers(for: workplace),
-                                    workplaceBacked: true
-                                )
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(workplace.name)
-                                        .font(.headline)
-                                    Text("\(workplace.serverIDs.count) servers")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .swipeActions(edge: .leading) {
-                                Button {
-                                    workplaceToEdit = workplace
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .tint(.blue)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    deleteWorkplace(workplace)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Servers") {
-                    if servers.isEmpty {
-                        Text("Add a server to start a session.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(servers) { server in
-                            NavigationLink {
-                                TerminalScreen(server: server)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(sessionStore.isConnected(serverID: server.id) ? Color.green : Color.clear)
-                                        .frame(width: 8, height: 8)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(server.displayName)
-                                            .font(.headline)
-                                        Text("\(server.username)@\(server.hostname):\(server.port)")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        deleteWorkplace(workplace)
+                                    } label: {
+                                        Label("Delete", systemImage: "trash")
                                     }
                                 }
                             }
-                            .swipeActions(edge: .leading) {
-                                Button {
-                                    serverToEdit = server
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .tint(.blue)
-                                Button {
-                                    SessionStore.shared.remove(serverID: server.id)
-                                } label: {
-                                    Label("Disconnect", systemImage: "xmark.circle")
-                                }
-                                .tint(.orange)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    deleteServer(server)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
                         }
                     }
-                }
 
-                Section("Tools") {
-                    NavigationLink("SSH Config") {
-                        SSHConfigHostsView()
+                    Section("Servers") {
+                        if servers.isEmpty {
+                            Text("Add a server to start a session.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(servers) { server in
+                                NavigationLink {
+                                    TerminalScreen(server: server)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Circle()
+                                            .fill(sessionStore.isConnected(serverID: server.id) ? Color.green : Color.clear)
+                                            .frame(width: 8, height: 8)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(server.displayName)
+                                                .font(.headline)
+                                            Text("\(server.username)@\(server.hostname):\(server.port)")
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                            if let summary = credentialIssueSummary(for: server) {
+                                                Text(summary)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.orange)
+                                            }
+                                        }
+                                    }
+                                }
+                                .swipeActions(edge: .leading) {
+                                    Button {
+                                        serverToEdit = server
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .tint(.blue)
+                                    Button {
+                                        SessionStore.shared.remove(serverID: server.id)
+                                    } label: {
+                                        Label("Disconnect", systemImage: "xmark.circle")
+                                    }
+                                    .tint(.orange)
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        deleteServer(server)
+                                    } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
                     }
-                    NavigationLink("Snippets") {
-                        SnippetsView()
-                    }
-                    NavigationLink("Keys") {
-                        KeysView()
-                    }
-                    NavigationLink("Certificates") {
-                        CertificatesView()
-                    }
-                    NavigationLink("Known Hosts") {
-                        KnownHostsView()
-                    }
-                }
 
-                Section {
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        Label("Settings", systemImage: "gear")
+                    Section("Tools") {
+                        NavigationLink("SSH Config") {
+                            SSHConfigHostsView()
+                        }
+                        NavigationLink("Shared Servers") {
+                            SharedServersView()
+                        }
+                        NavigationLink("Snippets") {
+                            SnippetsView()
+                        }
+                        NavigationLink("Keys") {
+                            KeysView()
+                        }
+                        NavigationLink("Certificates") {
+                            CertificatesView()
+                        }
+                        NavigationLink("Known Hosts") {
+                            KnownHostsView()
+                        }
+                    }
+
+                    Section {
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Label("Settings", systemImage: "gear")
+                        }
                     }
                 }
-            }
-            .navigationTitle("Termex")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showingAddServer = true
+                .navigationTitle("Termex")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button {
+                                showingAddServer = true
+                            } label: {
+                                Label("Add Server", systemImage: "server.rack")
+                            }
+                            Button {
+                                showingAddWorkplace = true
+                            } label: {
+                                Label("Add Workplace", systemImage: "folder")
+                            }
                         } label: {
-                            Label("Add Server", systemImage: "server.rack")
+                            Image(systemName: "plus")
                         }
-                        Button {
-                            showingAddWorkplace = true
-                        } label: {
-                            Label("Add Workplace", systemImage: "folder")
+                    }
+                }
+                .navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .server(let serverID):
+                        ServerRouteView(
+                            serverID: serverID,
+                            initialServer: routeServerCache[serverID]
+                        )
+                    case .workplace(let workplaceID):
+                        if let workplace = resolvedWorkplace(for: workplaceID) {
+                            TerminalWorkspaceView(
+                                initialServers: getServers(for: workplace),
+                                workplaceBacked: true,
+                                workplaceID: workplace.id
+                            )
+                        } else {
+                            ContentUnavailableView(
+                                "Workplace Not Found",
+                                systemImage: "exclamationmark.triangle",
+                                description: Text("The workplace could not be loaded.")
+                            )
                         }
-                    } label: {
-                        Image(systemName: "plus")
+                    case .workspace(let ids):
+                        let workspaceServers = orderedServers(from: ids)
+                        if workspaceServers.isEmpty {
+                            ContentUnavailableView(
+                                "Workspace Empty",
+                                systemImage: "rectangle.split.2x2",
+                                description: Text("The saved workspace no longer contains valid servers.")
+                            )
+                        } else {
+                            TerminalWorkspaceView(initialServers: workspaceServers)
+                        }
+                    }
+                }
+                .navigationDestination(
+                    isPresented: Binding(
+                        get: { onboardingAutoOpenServer != nil },
+                        set: { isPresented in
+                            if !isPresented {
+                                onboardingAutoOpenServer = nil
+                            }
+                        }
+                    )
+                ) {
+                    if let onboardingAutoOpenServer {
+                        TerminalScreen(server: onboardingAutoOpenServer)
                     }
                 }
             }
@@ -227,43 +294,58 @@ struct RootView: View {
             .sheet(item: $workplaceToEdit) { workplace in
                 EditWorkplaceView(workplace: workplace)
             }
-            .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .server(let serverID):
-                    if let server = servers.first(where: { $0.id == serverID }) {
-                        TerminalScreen(server: server)
-                    } else {
-                        ContentUnavailableView(
-                            "Server Not Found",
-                            systemImage: "exclamationmark.triangle",
-                            description: Text("The onboarding server could not be loaded.")
-                        )
-                    }
-                }
+            if appLock.isEnabled, scenePhase != .active {
+                PrivacyShieldOverlay()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+            if appLock.isLocked {
+                AppLockOverlay()
+                    .transition(.opacity)
             }
         }
         .onAppear {
-            guard !didAutoOpenOnboardingServer,
-                let serverID = autoOpenServerID
-            else { return }
+            guard !didAutoOpenOnboardingServer, !didRestoreLastRoute else { return }
 
-            didAutoOpenOnboardingServer = true
-            path.append(Route.server(serverID))
-            onAutoOpenConsumed?()
+            if let serverID = pendingAutoOpenServerID {
+                didAutoOpenOnboardingServer = true
+                didRestoreLastRoute = true
+                Log.sessionDebug("root auto-open onboarding server id=\(serverID.uuidString)")
+                schedulePendingAutoOpen()
+                return
+            }
+
+            restoreLastRoute()
+            didRestoreLastRoute = true
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
+                appLock.applicationDidEnterBackground()
                 sessionStore.applicationDidEnterBackground()
             case .active:
-                sessionStore.applicationDidBecomeActive(using: modelContext)
+                appLock.applicationDidBecomeActive()
+                if !appLock.isLocked {
+                    sessionStore.applicationDidBecomeActive(using: modelContext)
+                }
             case .inactive:
                 break
             @unknown default:
                 break
             }
         }
-        .background(KnownHostsPromptPresenter(coordinator: .shared))
+        .onChange(of: appLock.isLocked) { wasLocked, isLocked in
+            guard wasLocked, !isLocked, scenePhase == .active else { return }
+            sessionStore.applicationDidBecomeActive(using: modelContext)
+        }
+        .onChange(of: servers.map(\.id)) { _, _ in
+            schedulePendingAutoOpen()
+        }
+        .onChange(of: NetworkMonitor.shared.isConnected) { previousConnection, isConnected in
+            guard isConnected, !previousConnection, scenePhase == .active, !appLock.isLocked else { return }
+            sessionStore.networkDidRestore(using: modelContext)
+        }
+        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
     }
 
     private func deleteServer(_ server: ServerProfile) {
@@ -300,8 +382,316 @@ struct RootView: View {
         }
     }
 
+    private func resolvedServer(for serverID: UUID) -> ServerProfile? {
+        if let server = servers.first(where: { $0.id == serverID }) {
+            Log.sessionDebug("root resolved server from query id=\(serverID.uuidString) name=\(server.displayName)")
+            return server
+        }
+
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate { $0.id == serverID }
+        )
+        let fetched = try? modelContext.fetch(descriptor).first
+        if let fetched {
+            Log.sessionDebug("root resolved server from fetch id=\(serverID.uuidString) name=\(fetched.displayName)")
+        } else {
+            Log.sessionDebug("root failed to resolve server id=\(serverID.uuidString)")
+        }
+        return fetched
+    }
+
+    private func resolvedWorkplace(for workplaceID: UUID) -> Workplace? {
+        if let workplace = workplaces.first(where: { $0.id == workplaceID }) {
+            return workplace
+        }
+
+        let descriptor = FetchDescriptor<Workplace>(
+            predicate: #Predicate { $0.id == workplaceID }
+        )
+        return try? modelContext.fetch(descriptor).first
+    }
+
+    private func schedulePendingAutoOpen() {
+        guard let serverID = pendingAutoOpenServerID else { return }
+        pendingAutoOpenTask?.cancel()
+        pendingAutoOpenTask = Task { @MainActor in
+            for attempt in 0..<20 {
+                if Task.isCancelled { return }
+
+                let resolved = servers.first(where: { $0.id == serverID }) ?? resolvedServer(for: serverID)
+                if let resolved {
+                    Log.sessionDebug("root preparing pending auto-open server id=\(serverID.uuidString) attempt=\(attempt)")
+                    routeServerCache[serverID] = resolved
+                    pendingAutoOpenServerID = nil
+                    pendingAutoOpenTask = nil
+                    RootRoutePersistence.save(.server(serverID))
+                    DispatchQueue.main.async {
+                        onboardingAutoOpenServer = resolved
+                    }
+                    return
+                }
+
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+
+            Log.sessionDebug("root timed out waiting to auto-open server id=\(serverID.uuidString)")
+            pendingAutoOpenTask = nil
+        }
+    }
+
     private func getServers(for workplace: Workplace) -> [ServerProfile] {
         let ids = Set(workplace.serverIDs)
         return servers.filter { ids.contains($0.id) }
+    }
+
+    private func credentialIssueSummary(for server: ServerProfile) -> String? {
+        if let passwordKeychainID = server.passwordKeychainID,
+           LocalSecureStore.presenceStatus(id: passwordKeychainID) == .missing {
+            return "Password missing on this device"
+        }
+
+        let keyLookup = Dictionary(uniqueKeysWithValues: keys.map { ($0.keychainID, $0) })
+        let missingPreferredKeyCount = server.preferredKeyIDs.reduce(into: 0) { count, keyID in
+            guard let record = keyLookup[keyID] else { return }
+            if LocalSecureStore.presenceStatus(id: record.keychainID) == .missing {
+                count += 1
+            }
+        }
+        if missingPreferredKeyCount > 0 {
+            return missingPreferredKeyCount == 1
+                ? "Preferred key needs re-import"
+                : "\(missingPreferredKeyCount) preferred keys need re-import"
+        }
+
+        let missingPassphraseCount = server.preferredKeyIDs.reduce(into: 0) { count, keyID in
+            guard let record = keyLookup[keyID],
+                  let passphraseKeychainID = record.passphraseKeychainID else { return }
+            if LocalSecureStore.presenceStatus(id: passphraseKeychainID) == .missing {
+                count += 1
+            }
+        }
+        if missingPassphraseCount > 0 {
+            return missingPassphraseCount == 1
+                ? "Saved passphrase missing on this device"
+                : "\(missingPassphraseCount) saved passphrases missing on this device"
+        }
+
+        return nil
+    }
+
+    private func restoreLastRoute() {
+        let resumeTarget = sessionStore.persistedResumeTarget(validServers: servers)
+        let persistedRoute = RootRoutePersistence.load()
+        if shouldRestoreResumeTarget(resumeTarget, over: persistedRoute) {
+            restoreResumableSessionsIfNeeded(target: resumeTarget)
+            return
+        }
+
+        switch persistedRoute.kind {
+        case .none:
+            restoreResumableSessionsIfNeeded(target: resumeTarget)
+            return
+        case .server:
+            guard let serverID = persistedRoute.id,
+                  servers.contains(where: { $0.id == serverID }) else {
+                RootRoutePersistence.clear()
+                restoreResumableSessionsIfNeeded(target: resumeTarget)
+                return
+            }
+            path.append(Route.server(serverID))
+        case .workplace:
+            guard let workplaceID = persistedRoute.id,
+                  workplaces.contains(where: { $0.id == workplaceID }) else {
+                RootRoutePersistence.clear()
+                restoreResumableSessionsIfNeeded(target: resumeTarget)
+                return
+            }
+            path.append(Route.workplace(workplaceID))
+        case .workspace:
+            let workspaceIDs = persistedRoute.serverIDs
+            let servers = orderedServers(from: workspaceIDs)
+            guard !servers.isEmpty else {
+                RootRoutePersistence.clear()
+                restoreResumableSessionsIfNeeded(target: resumeTarget)
+                return
+            }
+
+            if servers.count != workspaceIDs.count {
+                let normalizedIDs = servers.map(\.id)
+                RootRoutePersistence.save(.workspace(normalizedIDs))
+            }
+            path.append(Route.workspace(servers.map(\.id)))
+        }
+    }
+
+    private func restoreResumableSessionsIfNeeded(target: ResumeTarget? = nil) {
+        guard let target = target ?? sessionStore.persistedResumeTarget(validServers: servers) else {
+            RootRoutePersistence.clear()
+            return
+        }
+
+        let resumableIDs = target.serverIDs
+        if resumableIDs.count == 1, let serverID = target.primaryServerID ?? resumableIDs.first {
+            RootRoutePersistence.save(.server(serverID))
+            path.append(Route.server(serverID))
+            return
+        }
+
+        RootRoutePersistence.save(.workspace(resumableIDs))
+        path.append(Route.workspace(resumableIDs))
+    }
+
+    private func shouldRestoreResumeTarget(_ target: ResumeTarget?, over route: PersistedRootRoute) -> Bool {
+        guard let target else { return false }
+        if route.kind == .none { return true }
+        guard target.lastUpdatedAt > route.updatedAt else { return false }
+        if route.kind == .workplace { return true }
+        return !routeMatchesResumeTarget(route, target: target)
+    }
+
+    private func routeMatchesResumeTarget(_ route: PersistedRootRoute, target: ResumeTarget) -> Bool {
+        switch route.kind {
+        case .server:
+            guard target.serverIDs.count == 1 else { return false }
+            let expectedID = target.primaryServerID ?? target.serverIDs.first
+            return (route.id ?? route.serverIDs.first) == expectedID
+        case .workspace:
+            return route.serverIDs == target.serverIDs
+        case .workplace, .none:
+            return false
+        }
+    }
+
+    private func orderedServers(from ids: [UUID]) -> [ServerProfile] {
+        guard !ids.isEmpty else { return [] }
+        var serversByID: [UUID: ServerProfile] = [:]
+        for server in servers {
+            serversByID[server.id] = server
+        }
+        return ids.compactMap { serversByID[$0] }
+    }
+}
+
+private struct ServerRouteView: View {
+    @Environment(\.modelContext) private var modelContext
+
+    let serverID: UUID
+    let initialServer: ServerProfile?
+
+    @State private var server: ServerProfile?
+    @State private var didExhaustLookup = false
+
+    var body: some View {
+        Group {
+            if let server {
+                TerminalScreen(server: server)
+                    .accessibilityIdentifier("serverRoute.loaded")
+                    .onAppear {
+                        Log.sessionDebug("server route loaded server id=\(serverID.uuidString) name=\(server.displayName)")
+                    }
+            } else if didExhaustLookup {
+                ContentUnavailableView(
+                    "Server Not Found",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text("The requested server could not be loaded.")
+                )
+                .accessibilityIdentifier("serverRoute.notFound")
+                .onAppear {
+                    Log.sessionDebug("server route not found server id=\(serverID.uuidString)")
+                }
+            } else {
+                ProgressView("Opening Server…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("serverRoute.loading")
+                    .onAppear {
+                        Log.sessionDebug("server route loading server id=\(serverID.uuidString)")
+                    }
+                    .task(id: serverID) {
+                        await loadServer()
+                    }
+            }
+        }
+    }
+
+    @MainActor
+    private func loadServer() async {
+        if let initialServer {
+            Log.sessionDebug("server route using initial server cache id=\(serverID.uuidString) name=\(initialServer.displayName)")
+            server = initialServer
+            didExhaustLookup = false
+            return
+        }
+
+        guard server == nil else { return }
+
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate { $0.id == serverID }
+        )
+
+        for attempt in 0..<20 {
+            if let resolved = try? modelContext.fetch(descriptor).first {
+                Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt) name=\(resolved.displayName)")
+                server = resolved
+                didExhaustLookup = false
+                return
+            }
+
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        Log.sessionDebug("server route exhausted lookup id=\(serverID.uuidString)")
+        didExhaustLookup = true
+    }
+}
+
+private struct PrivacyShieldOverlay: View {
+    var body: some View {
+        ZStack {
+            Color(.systemBackground)
+                .ignoresSafeArea()
+
+            Image(systemName: "lock.fill")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct AppLockOverlay: View {
+    @Bindable private var appLock = AppLockCoordinator.shared
+
+    var body: some View {
+        ZStack {
+            Color(.systemBackground)
+                .ignoresSafeArea()
+
+            VStack(spacing: 18) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 42, weight: .semibold))
+                Text("Termex Locked")
+                    .font(.title2.weight(.semibold))
+                Text("Unlock with \(appLock.biometryName) or your device passcode to return to your sessions.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                if let error = appLock.lastErrorMessage {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button(appLock.isAuthenticating ? "Unlocking…" : "Unlock") {
+                    Task {
+                        await appLock.authenticateIfNeeded()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(appLock.isAuthenticating)
+            }
+            .padding(24)
+            .frame(maxWidth: 360)
+        }
     }
 }
