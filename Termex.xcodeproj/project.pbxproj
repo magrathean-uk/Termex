@@ -20,6 +20,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		F20000100000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5036BA172EFD49F000F25F10 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5036BA1E2EFD49F000F25F10;
+			remoteInfo = Termex;
+		};
 		F10000100000000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 5036BA172EFD49F000F25F10 /* Project object */;
@@ -31,6 +38,7 @@
 
 /* Begin PBXFileReference section */
 		5036BA1F2EFD49F000F25F10 /* Termex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Termex.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F20000010000000000000001 /* TermexTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TermexTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000010000000000000001 /* TermexUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TermexUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -38,6 +46,11 @@
 		5036BA212EFD49F000F25F10 /* Termex */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Termex;
+			sourceTree = "<group>";
+		};
+		F20000020000000000000001 /* TermexTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TermexTests;
 			sourceTree = "<group>";
 		};
 		F10000020000000000000001 /* TermexUITests */ = {
@@ -72,6 +85,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F20000030000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -79,6 +99,7 @@
 			isa = PBXGroup;
 			children = (
 				5036BA212EFD49F000F25F10 /* Termex */,
+				F20000020000000000000001 /* TermexTests */,
 				F10000020000000000000001 /* TermexUITests */,
 				5036BA202EFD49F000F25F10 /* Products */,
 			);
@@ -88,6 +109,7 @@
 			isa = PBXGroup;
 			children = (
 				5036BA1F2EFD49F000F25F10 /* Termex.app */,
+				F20000010000000000000001 /* TermexTests.xctest */,
 				F10000010000000000000001 /* TermexUITests.xctest */,
 			);
 			name = Products;
@@ -151,6 +173,29 @@
 			productReference = F10000010000000000000001 /* TermexUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		F20000060000000000000001 /* TermexTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F20000090000000000000001 /* Build configuration list for PBXNativeTarget "TermexTests" */;
+			buildPhases = (
+				F20000040000000000000001 /* Sources */,
+				F20000030000000000000001 /* Frameworks */,
+				F20000050000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F20000110000000000000001 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				F20000020000000000000001 /* TermexTests */,
+			);
+			name = TermexTests;
+			packageProductDependencies = (
+			);
+			productName = TermexTests;
+			productReference = F20000010000000000000001 /* TermexTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -163,6 +208,10 @@
 				TargetAttributes = {
 					5036BA1E2EFD49F000F25F10 = {
 						CreatedOnToolsVersion = 26.2;
+					};
+					F20000060000000000000001 = {
+						CreatedOnToolsVersion = 26.4;
+						TestTargetID = 5036BA1E2EFD49F000F25F10;
 					};
 					F10000060000000000000001 = {
 						CreatedOnToolsVersion = 26.2;
@@ -196,6 +245,7 @@
 			projectRoot = "";
 			targets = (
 				5036BA1E2EFD49F000F25F10 /* Termex */,
+				F20000060000000000000001 /* TermexTests */,
 				F10000060000000000000001 /* TermexUITests */,
 			);
 		};
@@ -210,6 +260,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		F10000050000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20000050000000000000001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -233,9 +290,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F20000040000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		F20000110000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5036BA1E2EFD49F000F25F10 /* Termex */;
+			targetProxy = F20000100000000000000001 /* PBXContainerItemProxy */;
+		};
 		F10000110000000000000001 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 5036BA1E2EFD49F000F25F10 /* Termex */;
@@ -378,7 +447,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
@@ -436,7 +505,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
@@ -486,11 +555,69 @@
 			};
 			name = Release;
 		};
+		F20000070000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Termex.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Termex";
+				TEST_TARGET_NAME = Termex;
+			};
+			name = Debug;
+		};
+		F20000080000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Termex.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Termex";
+				TEST_TARGET_NAME = Termex;
+			};
+			name = Release;
+		};
 		F10000070000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -512,7 +639,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -547,6 +674,15 @@
 			buildConfigurations = (
 				5036BA302EFD49F100F25F10 /* Debug */,
 				5036BA312EFD49F100F25F10 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F20000090000000000000001 /* Build configuration list for PBXNativeTarget "TermexTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000070000000000000001 /* Debug */,
+				F20000080000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

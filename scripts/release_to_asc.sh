@@ -23,6 +23,9 @@ skip_upload=0
 archive_path=""
 export_path=""
 ipa_path=""
+archive_path_provided=0
+export_path_provided=0
+ipa_path_provided=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -32,14 +35,17 @@ while [[ $# -gt 0 ]]; do
       ;;
     --archive-path)
       archive_path="${2:?missing value for --archive-path}"
+      archive_path_provided=1
       shift 2
       ;;
     --export-path)
       export_path="${2:?missing value for --export-path}"
+      export_path_provided=1
       shift 2
       ;;
     --ipa-path)
       ipa_path="${2:?missing value for --ipa-path}"
+      ipa_path_provided=1
       shift 2
       ;;
     --help|-h)
@@ -60,8 +66,15 @@ done
 }
 
 build_settings="$(xcodebuild -project "$project_path" -scheme "$scheme_name" -configuration Release -showBuildSettings 2>/dev/null)"
-marketing_version="$(printf '%s\n' "$build_settings" | awk -F'= ' '/MARKETING_VERSION = / {print $2; exit}')"
-build_number="$(printf '%s\n' "$build_settings" | awk -F'= ' '/CURRENT_PROJECT_VERSION = / {print $2; exit}')"
+build_setting_value() {
+  local key="$1"
+  printf '%s\n' "$build_settings" | awk -F'= ' -v key="$key" '$1 ~ "^[[:space:]]*" key "[[:space:]]*$" {print $2; exit}'
+}
+
+marketing_version="$(build_setting_value MARKETING_VERSION)"
+build_number="$(build_setting_value CURRENT_PROJECT_VERSION)"
+bundle_identifier="$(build_setting_value PRODUCT_BUNDLE_IDENTIFIER)"
+team_identifier="$(build_setting_value DEVELOPMENT_TEAM)"
 
 [[ -n "$marketing_version" ]] || {
   echo "failed to read MARKETING_VERSION" >&2
@@ -71,13 +84,37 @@ build_number="$(printf '%s\n' "$build_settings" | awk -F'= ' '/CURRENT_PROJECT_V
   echo "failed to read CURRENT_PROJECT_VERSION" >&2
   exit 1
 }
+[[ -n "$bundle_identifier" ]] || {
+  echo "failed to read PRODUCT_BUNDLE_IDENTIFIER" >&2
+  exit 1
+}
+[[ -n "$team_identifier" ]] || {
+  echo "failed to read DEVELOPMENT_TEAM" >&2
+  exit 1
+}
 
 base_name="Termex-${marketing_version}-${build_number}"
 archive_path="${archive_path:-/tmp/${base_name}.xcarchive}"
 export_path="${export_path:-/tmp/${base_name}-export}"
 ipa_path="${ipa_path:-/tmp/${base_name}.ipa}"
-export_options_path="/tmp/${base_name}-exportOptions.plist"
-export_log="$(mktemp -t termex-release-export)"
+archive_path_owned=$(( archive_path_provided == 0 ))
+export_path_owned=$(( export_path_provided == 0 ))
+ipa_path_owned=$(( ipa_path_provided == 0 ))
+export_options_path="$(mktemp -t termex-release-export-options)"
+export_log="$(mktemp -t termex-release-export-log)"
+export_marker="$(mktemp -t termex-release-export-marker)"
+
+cleanup_temp_artifacts() {
+  rm -f "$export_options_path" "$export_log" "$export_marker"
+  [[ $archive_path_owned -eq 1 ]] && rm -rf "$archive_path"
+  [[ $export_path_owned -eq 1 ]] && rm -rf "$export_path"
+}
+
+cleanup_generated_ipa() {
+  [[ $ipa_path_owned -eq 1 ]] && rm -f "$ipa_path"
+}
+
+trap cleanup_temp_artifacts EXIT INT TERM HUP
 
 rm -rf "$archive_path" "$export_path"
 rm -f "$ipa_path" "$export_options_path"
@@ -105,6 +142,8 @@ cat >"$export_options_path" <<EOF
 </plist>
 EOF
 
+: >"$export_marker"
+
 echo "==> Archiving ${marketing_version} (${build_number})"
 xcodebuild \
   -project "$project_path" \
@@ -131,19 +170,58 @@ xcodebuild \
 export_status=${pipestatus[1]}
 set -e
 
+bundle_info_matches_expected() {
+  local info_plist="$1"
+  local expected_bundle_id="$2"
+  local expected_version="$3"
+  local expected_build="$4"
+  local actual_bundle_id=""
+  local actual_version=""
+  local actual_build=""
+
+  actual_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist" 2>/dev/null)" || return 1
+  actual_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info_plist" 2>/dev/null)" || return 1
+  actual_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info_plist" 2>/dev/null)" || return 1
+
+  [[ "$actual_bundle_id" == "$expected_bundle_id" ]] || return 1
+  [[ "$actual_version" == "$expected_version" ]] || return 1
+  [[ "$actual_build" == "$expected_build" ]] || return 1
+}
+
+manual_pipeline_root_matches_expected() {
+  local root_path="$1"
+  local expected_bundle_id="$2"
+  local expected_version="$3"
+  local expected_build="$4"
+  local info_plist
+
+  info_plist="$(find "$root_path/Payload" -maxdepth 2 -path '*/Info.plist' -print -quit 2>/dev/null)"
+  [[ -n "$info_plist" ]] || return 1
+  bundle_info_matches_expected "$info_plist" "$expected_bundle_id" "$expected_version" "$expected_build"
+}
+
 find_manual_pipeline_root() {
+  local expected_bundle_id="$1"
+  local expected_version="$2"
+  local expected_build="$3"
   local temp_root="${TMPDIR:-/tmp}"
   temp_root="${temp_root%/}"
-  local latest_payload
-  latest_payload="$(
-    find "$temp_root" -maxdepth 3 -type d -path "$temp_root/XcodeDistPipeline.*/Root/Payload" -print0 2>/dev/null \
-      | xargs -0 stat -f '%m %N' 2>/dev/null \
-      | sort -nr \
-      | head -n 1 \
-      | cut -d' ' -f2-
-  )"
-  [[ -n "$latest_payload" ]] || return 1
-  dirname "$latest_payload"
+  local candidate_roots=()
+  local root_path
+  while IFS= read -r -d '' root_path; do
+    candidate_roots+=("$root_path")
+  done < <(find "$temp_root" -maxdepth 2 -type d -path "$temp_root/XcodeDistPipeline.*/Root" -newer "$export_marker" -print0 2>/dev/null)
+
+  [[ ${#candidate_roots[@]} -gt 0 ]] || return 1
+
+  for root_path in "${(@On)candidate_roots}"; do
+    if manual_pipeline_root_matches_expected "$root_path" "$expected_bundle_id" "$expected_version" "$expected_build"; then
+      printf '%s\n' "$root_path"
+      return 0
+    fi
+  done
+
+  return 1
 }
 
 package_manual_ipa() {
@@ -163,6 +241,117 @@ package_manual_ipa() {
   )
 }
 
+validate_ipa_metadata() {
+  local ipa_file="$1"
+  local expected_bundle_id="$2"
+  local expected_version="$3"
+  local expected_build="$4"
+  local payload_member=""
+  local temp_plist=""
+  local actual_bundle_id=""
+  local actual_version=""
+  local actual_build=""
+
+  payload_member="$(/usr/bin/unzip -Z1 "$ipa_file" 'Payload/*.app/Info.plist' | head -n 1)"
+  [[ -n "$payload_member" ]] || {
+    echo "ipa has no app Info.plist: $ipa_file" >&2
+    return 1
+  }
+
+  temp_plist="$(mktemp -t termex-ipa-info)"
+  /usr/bin/unzip -p "$ipa_file" "$payload_member" >"$temp_plist"
+
+  if ! actual_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$temp_plist" 2>/dev/null)"; then
+    echo "failed to read ipa bundle identifier: $ipa_file" >&2
+    rm -f "$temp_plist"
+    return 1
+  fi
+  if ! actual_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$temp_plist" 2>/dev/null)"; then
+    echo "failed to read ipa marketing version: $ipa_file" >&2
+    rm -f "$temp_plist"
+    return 1
+  fi
+  if ! actual_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$temp_plist" 2>/dev/null)"; then
+    echo "failed to read ipa build number: $ipa_file" >&2
+    rm -f "$temp_plist"
+    return 1
+  fi
+
+  rm -f "$temp_plist"
+
+  [[ "$actual_bundle_id" == "$expected_bundle_id" ]] || {
+    echo "ipa bundle id mismatch: expected $expected_bundle_id, got $actual_bundle_id" >&2
+    return 1
+  }
+  [[ "$actual_version" == "$expected_version" ]] || {
+    echo "ipa marketing version mismatch: expected $expected_version, got $actual_version" >&2
+    return 1
+  }
+  [[ "$actual_build" == "$expected_build" ]] || {
+    echo "ipa build number mismatch: expected $expected_build, got $actual_build" >&2
+    return 1
+  }
+}
+
+validate_app_signing() {
+  local app_path="$1"
+  local expected_team_id="$2"
+  local expected_bundle_id="$3"
+  local sign_output=""
+  local entitlements_file=""
+
+  sign_output="$(codesign -dvv "$app_path" 2>&1)"
+  printf '%s\n' "$sign_output" | grep -q "Authority=Apple Distribution" || {
+    echo "app is not signed with Apple Distribution: $app_path" >&2
+    printf '%s\n' "$sign_output" >&2
+    return 1
+  }
+  printf '%s\n' "$sign_output" | grep -q "TeamIdentifier=$expected_team_id" || {
+    echo "signed app has wrong team id: $app_path" >&2
+    printf '%s\n' "$sign_output" >&2
+    return 1
+  }
+
+  entitlements_file="$(mktemp -t termex-ipa-entitlements)"
+  codesign -d --entitlements :- "$app_path" >"$entitlements_file" 2>/dev/null
+  /usr/libexec/PlistBuddy -c "Print :application-identifier" "$entitlements_file" 2>/dev/null | grep -qx "${expected_team_id}.${expected_bundle_id}" || {
+    echo "signed app has wrong application-identifier entitlement: $app_path" >&2
+    rm -f "$entitlements_file"
+    return 1
+  }
+  /usr/libexec/PlistBuddy -c "Print :com.apple.developer.team-identifier" "$entitlements_file" 2>/dev/null | grep -qx "$expected_team_id" || {
+    echo "signed app has wrong team entitlement: $app_path" >&2
+    rm -f "$entitlements_file"
+    return 1
+  }
+  /usr/libexec/PlistBuddy -c "Print :get-task-allow" "$entitlements_file" 2>/dev/null | grep -qx "false" || {
+    echo "signed app still has get-task-allow enabled: $app_path" >&2
+    rm -f "$entitlements_file"
+    return 1
+  }
+  rm -f "$entitlements_file"
+}
+
+validate_ipa_signing() {
+  local ipa_file="$1"
+  local expected_team_id="$2"
+  local expected_bundle_id="$3"
+  local unzip_root=""
+  local app_path=""
+
+  unzip_root="$(mktemp -d -t termex-ipa-validate)"
+  /usr/bin/unzip -qq "$ipa_file" -d "$unzip_root"
+  app_path="$(find "$unzip_root/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
+  [[ -n "$app_path" ]] || {
+    echo "ipa has no .app payload: $ipa_file" >&2
+    rm -rf "$unzip_root"
+    return 1
+  }
+
+  validate_app_signing "$app_path" "$expected_team_id" "$expected_bundle_id"
+  rm -rf "$unzip_root"
+}
+
 if [[ $export_status -eq 0 ]]; then
   exported_ipa="$(find "$export_path" -maxdepth 1 -name '*.ipa' -print -quit)"
   [[ -n "$exported_ipa" ]] || {
@@ -172,7 +361,7 @@ if [[ $export_status -eq 0 ]]; then
   cp "$exported_ipa" "$ipa_path"
 else
   grep -q "error: exportArchive Copy failed" "$export_log" || exit "$export_status"
-  manual_root="$(find_manual_pipeline_root || true)"
+  manual_root="$(find_manual_pipeline_root "$bundle_identifier" "$marketing_version" "$build_number" || true)"
   [[ -n "$manual_root" ]] || {
     echo "export failed and manual packaging root was not found" >&2
     exit "$export_status"
@@ -180,6 +369,9 @@ else
   echo "==> Xcode export hit rsync copy bug. Packaging IPA from $manual_root"
   package_manual_ipa "$manual_root"
 fi
+
+validate_ipa_metadata "$ipa_path" "$bundle_identifier" "$marketing_version" "$build_number"
+validate_ipa_signing "$ipa_path" "$team_identifier" "$bundle_identifier"
 
 echo "==> IPA ready: $ipa_path"
 
@@ -197,3 +389,5 @@ xcrun altool \
   --api-issuer "$api_issuer_id" \
   --output-format json \
   --show-progress
+
+cleanup_generated_ipa

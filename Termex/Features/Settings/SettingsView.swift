@@ -252,6 +252,64 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
             return .white
         }
     }
+
+    var chromeBackgroundColor: UIColor {
+        switch self {
+        case .whiteOnBlack:
+            return .black
+        case .blackOnWhite:
+            return UIColor(white: 0.97, alpha: 1)
+        }
+    }
+
+    var chromeForegroundColor: UIColor {
+        foregroundColor
+    }
+
+    var chromeSecondaryColor: UIColor {
+        switch self {
+        case .whiteOnBlack:
+            return UIColor.white.withAlphaComponent(0.62)
+        case .blackOnWhite:
+            return UIColor.black.withAlphaComponent(0.58)
+        }
+    }
+
+    var chromeElevatedColor: UIColor {
+        switch self {
+        case .whiteOnBlack:
+            return UIColor.white.withAlphaComponent(0.08)
+        case .blackOnWhite:
+            return UIColor.black.withAlphaComponent(0.06)
+        }
+    }
+
+    var chromeBorderColor: UIColor {
+        switch self {
+        case .whiteOnBlack:
+            return UIColor.white.withAlphaComponent(0.1)
+        case .blackOnWhite:
+            return UIColor.black.withAlphaComponent(0.1)
+        }
+    }
+
+    var chromeOverlayColor: UIColor {
+        switch self {
+        case .whiteOnBlack:
+            return UIColor.black.withAlphaComponent(0.76)
+        case .blackOnWhite:
+            return UIColor.white.withAlphaComponent(0.92)
+        }
+    }
+
+    var preferredChromeColorScheme: ColorScheme {
+        switch self {
+        case .whiteOnBlack:
+            return .dark
+        case .blackOnWhite:
+            return .light
+        }
+    }
 }
 
 struct SettingsView: View {
@@ -278,14 +336,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Terminal") {
-                // Preview — always visible at top
-                Text("AaBbCc 123 ~!@#")
-                    .font(AppSettings.previewFont(named: settings.terminalFontName, size: fontSize))
-                    .padding(8)
-                    .frame(maxWidth: .infinity)
-                    .background(Color(uiColor: settings.terminalColorScheme.backgroundColor))
-                    .foregroundStyle(Color(uiColor: settings.terminalColorScheme.foregroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                terminalPreviewCard
 
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -321,12 +372,24 @@ struct SettingsView: View {
                     }
                 }
 
-                NavigationLink("Color Scheme") {
+                NavigationLink {
                     ColorSchemePickerView()
+                } label: {
+                    SettingsFeatureRow(
+                        icon: "circle.lefthalf.filled",
+                        title: "Color Scheme",
+                        subtitle: settings.terminalColorScheme.displayName
+                    )
                 }
 
-                NavigationLink("Extra Keys") {
+                NavigationLink {
                     ExtraKeysSettingsView()
+                } label: {
+                    SettingsFeatureRow(
+                        icon: "keyboard",
+                        title: "Extra Keys",
+                        subtitle: "\(settings.extraKeyIDs.count) enabled"
+                    )
                 }
 
                 Picker("Bell", selection: $settings.bellMode) {
@@ -375,16 +438,28 @@ struct SettingsView: View {
             }
 
             Section("Security") {
-                NavigationLink("App Lock") {
+                NavigationLink {
                     AppLockSettingsView()
+                } label: {
+                    SettingsFeatureRow(
+                        icon: "faceid",
+                        title: "App Lock",
+                        subtitle: AppLockCoordinator.shared.isEnabled ? "Enabled" : "Off"
+                    )
                 }
             }
 
             Section("Data") {
                 Toggle("Sync with iCloud", isOn: syncToICloudBinding)
 
-                NavigationLink("Server Transfer") {
+                NavigationLink {
                     ServerTransferView()
+                } label: {
+                    SettingsFeatureRow(
+                        icon: "square.and.arrow.up.on.square",
+                        title: "Server Transfer",
+                        subtitle: "Export or import your setup"
+                    )
                 }
 
                 Button(role: .destructive) {
@@ -425,15 +500,22 @@ struct SettingsView: View {
                 NavigationLink {
                     DiagnosticsView()
                 } label: {
-                    HStack {
-                        Text("Diagnostics")
-                        Spacer()
+                    VStack(alignment: .leading, spacing: 6) {
+                        SettingsFeatureRow(
+                            icon: "stethoscope",
+                            title: "Diagnostics",
+                            subtitle: "Reports, logs, and connection detail"
+                        )
                         if missingLocalSecretsCount > 0 {
                             Text("\(missingLocalSecretsCount) credential issue\(missingLocalSecretsCount == 1 ? "" : "s")")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.orange)
+                                .padding(.leading, 30)
                         }
                     }
                 }
+                .accessibilityIdentifier("settings.diagnostics")
+                .accessibilityLabel("Diagnostics")
 
                 if missingLocalSecretsCount > 0 {
                     Text("Some synced credentials need to be re-imported on this device before those servers or keys will work.")
@@ -506,6 +588,36 @@ struct SettingsView: View {
         }
     }
 
+    private var terminalPreviewCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Terminal Preview")
+                        .font(.headline)
+                    Text("Keep the shell readable and the chrome coherent.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Text(settings.terminalColorScheme.displayName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+            }
+
+            Text("AaBbCc 123 ~!@#")
+                .font(AppSettings.previewFont(named: settings.terminalFontName, size: fontSize))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Color(uiColor: settings.terminalColorScheme.backgroundColor))
+                .foregroundStyle(Color(uiColor: settings.terminalColorScheme.foregroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .padding(.vertical, 4)
+    }
+
     private func wipeAllAppData() {
         do {
             // Disable demo mode first to prevent demo-data reseeding while the UI transitions.
@@ -558,6 +670,30 @@ struct SettingsView: View {
             }
         } catch {
             wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"
+        }
+    }
+}
+
+private struct SettingsFeatureRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .foregroundStyle(.primary)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

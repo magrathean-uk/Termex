@@ -7,6 +7,25 @@ struct ExtraKeysSettingsView: View {
 
     var body: some View {
         List {
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Accessory Bar Preview")
+                        .font(.headline)
+                    Text("Keep the most useful shell keys close. The terminal bar follows your current terminal theme.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    ExtraKeysView(ctrlActive: .constant(false), altActive: .constant(false)) { _ in }
+                        .allowsHitTesting(false)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
+                        )
+                }
+                .padding(.vertical, 4)
+            }
+
             Section("Presets") {
                 ForEach(ExtraKeyPreset.allCases) { preset in
                     Button {
@@ -89,6 +108,7 @@ struct ExtraKeysSettingsView: View {
                 .foregroundStyle(.red)
             }
         }
+        .listSectionSpacing(18)
         .navigationTitle("Extra Keys")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }

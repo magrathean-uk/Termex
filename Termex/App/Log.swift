@@ -4,6 +4,9 @@ import os
 /// Centralized logging for Termex
 enum Log {
     private static let subsystem = Bundle.main.bundleIdentifier ?? "com.magrathean.Termex"
+    private static let mirrorQueue = DispatchQueue(label: "com.magrathean.Termex.LogMirror", qos: .utility)
+    private static let mirrorSizeLimit = 512 * 1024
+    private static let mirrorTrimTarget = 384 * 1024
 
     static let keyImport = Logger(subsystem: subsystem, category: "KeyImport")
     static let certImport = Logger(subsystem: subsystem, category: "CertImport")
@@ -13,6 +16,14 @@ enum Log {
     static let diagnostics = Logger(subsystem: subsystem, category: "Diagnostics")
     static let picker = Logger(subsystem: subsystem, category: "DocumentPicker")
     static let general = Logger(subsystem: subsystem, category: "General")
+
+    static var liveLogFileURL: URL {
+        let baseURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return baseURL
+            .appendingPathComponent("TermexDiagnostics", isDirectory: true)
+            .appendingPathComponent("app-log.txt", isDirectory: false)
+    }
 
     static func sshDebug(_ message: String, serverID: UUID? = nil) {
         capture(ssh, category: "SSH", level: "debug", message: message, serverID: serverID)
@@ -42,10 +53,45 @@ enum Log {
         capture(diagnostics, category: "Diagnostics", level: "error", message: message, serverID: serverID)
     }
 
+    static func flushMirroredLogs() throws {
+        var flushError: Error?
+        mirrorQueue.sync {
+            do {
+                try FileManager.default.createDirectory(
+                    at: liveLogFileURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+            } catch {
+                flushError = error
+            }
+        }
+        if let flushError {
+            throw flushError
+        }
+    }
+
+    static func clearMirroredLogs() throws {
+        var clearError: Error?
+        mirrorQueue.sync {
+            do {
+                let fileURL = liveLogFileURL
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    try FileManager.default.removeItem(at: fileURL)
+                }
+            } catch {
+                clearError = error
+            }
+        }
+        if let clearError {
+            throw clearError
+        }
+    }
+
     private static func capture(_ logger: Logger, category: String, level: String, message: String, serverID: UUID?) {
         Task { @MainActor in
             DiagnosticsLogStore.shared.record(category: category, level: level, message: message, serverID: serverID)
         }
+        mirror(category: category, level: level, message: message, serverID: serverID)
         switch level {
         case "debug":
             logger.debug("\(message, privacy: .public)")
@@ -54,5 +100,46 @@ enum Log {
         default:
             logger.info("\(message, privacy: .public)")
         }
+    }
+
+    private static func mirror(category: String, level: String, message: String, serverID: UUID?) {
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let serverFragment = serverID?.uuidString ?? "-"
+        let line = "[\(timestamp)] [\(level.uppercased())] [\(category)] [server:\(serverFragment)] \(message)\n"
+        let lineData = Data(line.utf8)
+        let fileURL = liveLogFileURL
+
+        mirrorQueue.async {
+            do {
+                try FileManager.default.createDirectory(
+                    at: fileURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                if !FileManager.default.fileExists(atPath: fileURL.path) {
+                    try Data().write(to: fileURL, options: .atomic)
+                }
+
+                let handle = try FileHandle(forWritingTo: fileURL)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: lineData)
+                try trimMirrorIfNeeded(at: fileURL)
+            } catch {
+                loggerFallback(category: category, message: error.localizedDescription)
+            }
+        }
+    }
+
+    private static func trimMirrorIfNeeded(at url: URL) throws {
+        let values = try url.resourceValues(forKeys: [.fileSizeKey])
+        guard let fileSize = values.fileSize, fileSize > mirrorSizeLimit else { return }
+
+        let data = try Data(contentsOf: url)
+        let trimmed = Data(data.suffix(mirrorTrimTarget))
+        try trimmed.write(to: url, options: .atomic)
+    }
+
+    private static func loggerFallback(category: String, message: String) {
+        general.error("Failed to mirror \(category, privacy: .public) log: \(message, privacy: .public)")
     }
 }

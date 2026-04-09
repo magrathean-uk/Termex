@@ -236,17 +236,46 @@ struct OnboardingView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(step.title)
-                .font(.system(.title2, design: .rounded).weight(.bold))
-                .contentTransition(.opacity)
-            Text(step.subtitle)
-                .font(.system(.subheadline, design: .rounded))
-                .foregroundStyle(.secondary)
-                .contentTransition(.opacity)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(progressLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Text(step.progressTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(OnboardingStep.allCases, id: \.self) { candidate in
+                    Capsule()
+                        .fill(candidate.progressIndex <= step.progressIndex ? Color.primary : Color.primary.opacity(0.12))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 6)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(step.title)
+                    .font(.system(.title2, design: .rounded).weight(.bold))
+                    .contentTransition(.opacity)
+                Text(step.subtitle)
+                    .font(.system(.subheadline, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.opacity)
+            }
         }
+        .padding(18)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color(.separator).opacity(0.2), lineWidth: 1)
+        )
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.easeInOut(duration: 0.2), value: step)
+        .animation(.easeInOut(duration: 0.22), value: step)
     }
 
     private var animatedContent: some View {
@@ -338,6 +367,7 @@ struct OnboardingView: View {
                         text: $name,
                         accessibilityID: "onboarding.connection.name"
                     )
+                    .focused($focusedField, equals: .name)
 
                     OnboardingField(
                         title: "Host",
@@ -994,22 +1024,20 @@ struct OnboardingView: View {
             .disabled(isTestingConnection)
             .accessibilityIdentifier(primaryButtonAccessibilityIdentifier)
 
-            HStack {
+            HStack(spacing: 12) {
                 if step == .welcome {
                     if let onDemoMode {
                         Button(isDemoModeEnabled ? "Demo Mode Enabled" : "Enable Demo Mode") {
                             onDemoMode()
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isDemoModeEnabled ? .green : .secondary)
+                        .buttonStyle(OnboardingSecondaryButtonStyle(isEmphasized: isDemoModeEnabled))
                         .disabled(isTestingConnection)
                     }
                 } else {
                     Button("Back") {
                         retreat()
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(OnboardingSecondaryButtonStyle())
                     .disabled(isTestingConnection)
                 }
 
@@ -1018,13 +1046,21 @@ struct OnboardingView: View {
                 Button("Add Later") {
                     onComplete(nil)
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .buttonStyle(OnboardingSecondaryButtonStyle())
                 .disabled(isTestingConnection)
                 .accessibilityIdentifier("onboarding.addLater")
             }
-            .padding(.horizontal, 4)
         }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color(.separator).opacity(0.2), lineWidth: 1)
+        )
+    }
+
+    private var progressLabel: String {
+        "Step \(step.progressIndex) of \(OnboardingStep.allCases.count)"
     }
 
     private func setStep(_ newStep: OnboardingStep, forward: Bool, focus: Field? = nil) {
@@ -1044,7 +1080,7 @@ struct OnboardingView: View {
 
         switch step {
         case .welcome:
-            setStep(.connection, forward: true, focus: .host)
+            setStep(.connection, forward: true, focus: .name)
         case .connection:
             guard validateConnection() else { return }
             setStep(.authentication, forward: true)
@@ -1713,7 +1749,7 @@ struct OnboardingView: View {
     }
 }
 
-private enum OnboardingStep: Hashable {
+private enum OnboardingStep: Hashable, CaseIterable {
     case welcome
     case connection
     case authentication
@@ -1752,6 +1788,44 @@ private enum OnboardingStep: Hashable {
             return "Confirm setup before creating the server profile."
         }
     }
+
+    var progressIndex: Int {
+        switch self {
+        case .welcome:
+            return 1
+        case .connection:
+            return 2
+        case .authentication:
+            return 3
+        case .identities:
+            return 4
+        case .jumpHost:
+            return 5
+        case .forwarding:
+            return 6
+        case .review:
+            return 7
+        }
+    }
+
+    var progressTitle: String {
+        switch self {
+        case .welcome:
+            return "Start"
+        case .connection:
+            return "Connection"
+        case .authentication:
+            return "Auth"
+        case .identities:
+            return "Keys"
+        case .jumpHost:
+            return "Jump"
+        case .forwarding:
+            return "Tunnels"
+        case .review:
+            return "Review"
+        }
+    }
 }
 
 private enum JumpHostMode: String, CaseIterable, Identifiable {
@@ -1782,6 +1856,7 @@ private enum JumpHostMode: String, CaseIterable, Identifiable {
 }
 
 private enum Field: Hashable {
+    case name
     case host
     case username
 }
@@ -2031,6 +2106,29 @@ private struct OnboardingPrimaryButtonStyle: ButtonStyle {
             )
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.9 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct OnboardingSecondaryButtonStyle: ButtonStyle {
+    let isEmphasized: Bool
+
+    init(isEmphasized: Bool = false) {
+        self.isEmphasized = isEmphasized
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isEmphasized ? Color.green : .primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(.secondarySystemBackground))
+            )
+            .opacity(configuration.isPressed ? 0.78 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

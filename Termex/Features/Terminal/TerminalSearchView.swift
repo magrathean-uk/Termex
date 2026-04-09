@@ -5,104 +5,116 @@ struct TerminalSearchView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var controller: TerminalController
     @State private var query = ""
+    @State private var hasSearched = false
+    @FocusState private var isQueryFocused: Bool
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
     var body: some View {
-        VStack(spacing: 16) {
-            TextField("Search transcript", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(.horizontal)
-                .padding(.top)
-                .onAppear {
-                    query = controller.currentSearchQuery
-                    if !query.isEmpty {
-                        _ = controller.search(for: query)
-                    }
-                }
-                .onChange(of: query) { _, newValue in
-                    _ = controller.search(for: newValue)
-                }
+        ZStack {
+            Color(uiColor: theme.backgroundColor)
+                .ignoresSafeArea()
 
-            HStack(spacing: 12) {
-                Button {
-                    _ = controller.selectPreviousSearchResult()
-                } label: {
-                    Label("Previous", systemImage: "chevron.up")
-                }
-                .disabled(controller.currentSearchResults.isEmpty)
+            VStack(spacing: 16) {
+                searchField
 
-                Button {
-                    _ = controller.selectNextSearchResult()
-                } label: {
-                    Label("Next", systemImage: "chevron.down")
-                }
-                .disabled(controller.currentSearchResults.isEmpty)
-
-                Spacer()
-
-                if controller.currentSearchResults.isEmpty {
-                    Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "No matches")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Match \(controller.currentSearchIndex + 1) of \(controller.currentSearchResults.count)")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal)
-
-            if controller.currentSearchResults.isEmpty {
-                Spacer()
-                ContentUnavailableView(
-                    "No Matches",
-                    systemImage: "magnifyingglass",
-                    description: Text("Searches run against the terminal transcript captured on this device.")
-                )
-                Spacer()
-            } else {
-                List(controller.currentSearchResults.indices, id: \.self) { index in
-                    let match = controller.currentSearchResults[index]
+                HStack(spacing: 12) {
                     Button {
-                        _ = controller.selectSearchResult(at: index)
+                        _ = controller.selectPreviousSearchResult()
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("Line \(match.lineIndex + 1)")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                if controller.lastVisibleRange.contains(match.lineIndex) {
-                                    Text("Visible")
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.blue.opacity(0.15))
-                                        .foregroundStyle(.blue)
-                                        .clipShape(Capsule())
-                                }
-                                if index == controller.currentSearchIndex {
-                                    Text("Current")
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.15))
-                                        .foregroundStyle(Color.accentColor)
-                                        .clipShape(Capsule())
-                                }
-                            }
-                            Text(match.preview.isEmpty ? " " : match.preview)
-                                .font(.system(.body, design: .monospaced))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        Label("Previous", systemImage: "chevron.up")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(controller.currentSearchResults.isEmpty)
+
+                    Button {
+                        _ = controller.selectNextSearchResult()
+                    } label: {
+                        Label("Next", systemImage: "chevron.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(controller.currentSearchResults.isEmpty)
+
+                    Spacer()
+
+                    if hasQuery {
+                        if controller.currentSearchResults.isEmpty && hasSearched {
+                            Text("No matches")
+                                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                        } else if !controller.currentSearchResults.isEmpty {
+                            Text("Match \(controller.currentSearchIndex + 1) of \(controller.currentSearchResults.count)")
+                                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
                         }
                     }
-                    .buttonStyle(.plain)
                 }
-                .listStyle(.plain)
+                .padding(.horizontal)
+
+                if !hasQuery {
+                    Spacer()
+                    ContentUnavailableView(
+                        "Search Transcript",
+                        systemImage: "magnifyingglass",
+                        description: Text("Find text in the local transcript captured on this device.")
+                    )
+                    Spacer()
+                } else if controller.currentSearchResults.isEmpty {
+                    Spacer()
+                    ContentUnavailableView(
+                        "No Matches",
+                        systemImage: "magnifyingglass",
+                        description: Text("Try a shorter term, command name, hostname, or path.")
+                    )
+                    Spacer()
+                } else {
+                    List(controller.currentSearchResults.indices, id: \.self) { index in
+                        let match = controller.currentSearchResults[index]
+                        Button {
+                            _ = controller.selectSearchResult(at: index)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("Line \(match.lineIndex + 1)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                                    if controller.lastVisibleRange.contains(match.lineIndex) {
+                                        Text("Visible")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.blue.opacity(0.15))
+                                            .foregroundStyle(.blue)
+                                            .clipShape(Capsule())
+                                    }
+                                    if index == controller.currentSearchIndex {
+                                        Text("Current")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.15))
+                                            .foregroundStyle(Color.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Text(match.preview.isEmpty ? " " : match.preview)
+                                    .font(.system(.body, design: .monospaced))
+                                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color(uiColor: theme.backgroundColor))
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                }
             }
         }
         .navigationTitle("Find")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color(uiColor: theme.chromeBackgroundColor), for: .navigationBar)
+        .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
+        .preferredColorScheme(theme.preferredChromeColorScheme)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") {
@@ -110,13 +122,70 @@ struct TerminalSearchView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if !controller.currentSearchResults.isEmpty {
+                if hasQuery {
                     Button("Clear") {
                         query = ""
                         controller.resetSearch()
+                        hasSearched = false
+                        isQueryFocused = true
                     }
                 }
             }
         }
+        .onAppear {
+            let existingQuery = controller.currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            query = existingQuery
+            if !existingQuery.isEmpty {
+                runSearch(existingQuery)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                isQueryFocused = existingQuery.isEmpty
+            }
+        }
+        .onChange(of: query) { _, newValue in
+            runSearch(newValue)
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+
+            TextField("Search transcript", text: $query)
+                .focused($isQueryFocused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: theme.chromeElevatedColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
+        )
+        .padding(.horizontal)
+        .padding(.top)
+    }
+
+    private var hasQuery: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func runSearch(_ rawValue: String) {
+        let trimmedValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedValue.isEmpty {
+            controller.resetSearch()
+            hasSearched = false
+            return
+        }
+
+        hasSearched = true
+        _ = controller.search(for: trimmedValue)
     }
 }

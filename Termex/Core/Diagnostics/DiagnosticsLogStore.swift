@@ -45,7 +45,9 @@ final class DiagnosticsLogStore {
 
     func clearAll() {
         entries.removeAll()
-        schedulePersist()
+        Self.persistenceQueue.sync {
+            UserDefaults.standard.removeObject(forKey: Self.storageKey)
+        }
     }
 
     private func schedulePersist() {

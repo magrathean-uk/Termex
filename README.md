@@ -60,10 +60,12 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platfo
 Use the shared App Store Connect key locally. Do not copy it into the repo.
 
 ```bash
+./scripts/test_release_dispatch.sh
 ./scripts/release_to_asc.sh --skip-upload
 ./scripts/release_to_asc.sh
 ```
 
 The release script handles the current Xcode `exportArchive` rsync failure on this
 Mac by packaging the IPA from Xcode's already re-signed export payload before
-uploading.
+uploading. It also checks the bundle id, marketing version, and build number
+before upload, then cleans up its temp release files.

@@ -44,6 +44,7 @@ struct DemoTerminalView: View {
                 handleExtraKey(key)
             }
         }
+        .accessibilityIdentifier("demoTerminal.screen")
         .navigationTitle("Demo Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

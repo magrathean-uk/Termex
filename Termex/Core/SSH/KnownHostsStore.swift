@@ -23,32 +23,43 @@ enum KnownHostsError: LocalizedError {
 actor KnownHostsStore {
     static let shared = KnownHostsStore()
 
+    struct EndpointResolution {
+        let matchedRecord: KnownHostRecord?
+        let canonicalRecord: KnownHostRecord?
+        let duplicateRecords: [KnownHostRecord]
+    }
+
     func validate(hostname: String, port: Int, publicKey: NIOSSHPublicKey, container: ModelContainer)
         async throws
     {
         let (fingerprint, keyType) = fingerprintDetails(for: publicKey)
         let context = ModelContext(container)
 
-        let descriptor = FetchDescriptor<KnownHostRecord>(
-            predicate: #Predicate { $0.hostname == hostname && $0.port == port }
-        )
-        let existing: KnownHostRecord?
+        let existingRecords: [KnownHostRecord]
         do {
-            existing = try context.fetch(descriptor).first
+            existingRecords = try fetchRecords(hostname: hostname, port: port, context: context)
         } catch {
             throw KnownHostsError.persistenceFailed(action: "load")
         }
 
-        if let existing {
-            guard existing.keyFingerprint == fingerprint else {
-                throw KnownHostsError.keyMismatch(
-                    hostname: hostname,
-                    port: port,
-                    expected: existing.keyFingerprint,
-                    received: fingerprint
-                )
-            }
+        let resolution = Self.resolveEndpointRecords(existingRecords, receivedFingerprint: fingerprint)
+        if let existing = resolution.matchedRecord {
+            try persistResolvedEndpoint(
+                resolution,
+                keep: existing,
+                keyType: keyType,
+                action: "save",
+                context: context
+            )
             return
+        }
+        if let existing = resolution.canonicalRecord {
+            throw KnownHostsError.keyMismatch(
+                hostname: hostname,
+                port: port,
+                expected: existing.keyFingerprint,
+                received: fingerprint
+            )
         }
 
         let decision = await KnownHostsPromptCoordinator.shared.requestDecision(
@@ -60,6 +71,32 @@ actor KnownHostsStore {
 
         guard decision else {
             throw KnownHostsError.trustDenied(hostname: hostname, port: port)
+        }
+
+        let refreshedRecords: [KnownHostRecord]
+        do {
+            refreshedRecords = try fetchRecords(hostname: hostname, port: port, context: context)
+        } catch {
+            throw KnownHostsError.persistenceFailed(action: "load")
+        }
+        let refreshedResolution = Self.resolveEndpointRecords(refreshedRecords, receivedFingerprint: fingerprint)
+        if let existing = refreshedResolution.matchedRecord {
+            try persistResolvedEndpoint(
+                refreshedResolution,
+                keep: existing,
+                keyType: keyType,
+                action: "save",
+                context: context
+            )
+            return
+        }
+        if let existing = refreshedResolution.canonicalRecord {
+            throw KnownHostsError.keyMismatch(
+                hostname: hostname,
+                port: port,
+                expected: existing.keyFingerprint,
+                received: fingerprint
+            )
         }
 
         let record = KnownHostRecord(
@@ -78,17 +115,16 @@ actor KnownHostsStore {
 
     func removeEntry(hostname: String, port: Int, container: ModelContainer) throws {
         let context = ModelContext(container)
-        let descriptor = FetchDescriptor<KnownHostRecord>(
-            predicate: #Predicate { $0.hostname == hostname && $0.port == port }
-        )
-        let existing: KnownHostRecord?
+        let existingRecords: [KnownHostRecord]
         do {
-            existing = try context.fetch(descriptor).first
+            existingRecords = try fetchRecords(hostname: hostname, port: port, context: context)
         } catch {
             throw KnownHostsError.persistenceFailed(action: "load")
         }
-        if let existing {
-            context.delete(existing)
+        if !existingRecords.isEmpty {
+            for existing in existingRecords {
+                context.delete(existing)
+            }
             do {
                 try context.save()
             } catch {
@@ -98,6 +134,68 @@ actor KnownHostsStore {
     }
 
     // MARK: - Private Helpers
+
+    private func fetchRecords(hostname: String, port: Int, context: ModelContext) throws -> [KnownHostRecord] {
+        let descriptor = FetchDescriptor<KnownHostRecord>(
+            predicate: #Predicate { $0.hostname == hostname && $0.port == port }
+        )
+        return try context.fetch(descriptor)
+    }
+
+    private func persistResolvedEndpoint(
+        _ resolution: EndpointResolution,
+        keep record: KnownHostRecord,
+        keyType: String,
+        action: String,
+        context: ModelContext
+    ) throws {
+        var needsSave = false
+        if record.keyType != keyType {
+            record.keyType = keyType
+            needsSave = true
+        }
+        for duplicate in resolution.duplicateRecords where duplicate.id != record.id {
+            context.delete(duplicate)
+            needsSave = true
+        }
+        guard needsSave else { return }
+        do {
+            try context.save()
+        } catch {
+            throw KnownHostsError.persistenceFailed(action: action)
+        }
+    }
+
+    static func resolveEndpointRecords(
+        _ records: [KnownHostRecord],
+        receivedFingerprint: String
+    ) -> EndpointResolution {
+        let sortedRecords = records.sorted {
+            if $0.createdAt != $1.createdAt {
+                return $0.createdAt < $1.createdAt
+            }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+
+        if let matchedRecord = sortedRecords.first(where: { $0.keyFingerprint == receivedFingerprint }) {
+            let duplicates = sortedRecords.filter { $0.id != matchedRecord.id }
+            return EndpointResolution(
+                matchedRecord: matchedRecord,
+                canonicalRecord: matchedRecord,
+                duplicateRecords: duplicates
+            )
+        }
+
+        let canonicalRecord = sortedRecords.first
+        let duplicates = canonicalRecord.map { keep in
+            sortedRecords.filter { $0.id != keep.id }
+        } ?? []
+        return EndpointResolution(
+            matchedRecord: nil,
+            canonicalRecord: canonicalRecord,
+            duplicateRecords: duplicates
+        )
+    }
 
     private func fingerprintDetails(for key: NIOSSHPublicKey) -> (String, String) {
         let openSSHKey = String(openSSHPublicKey: key)

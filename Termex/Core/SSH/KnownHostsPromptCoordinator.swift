@@ -116,41 +116,51 @@ final class KnownHostPromptRequest: Identifiable {
 
 struct KnownHostsPromptPresenter: View {
     @Bindable var coordinator: KnownHostsPromptCoordinator
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             if let request = coordinator.pendingRequest {
                 Color.black
-                    .opacity(0.16)
+                    .opacity(colorScheme == .dark ? 0.28 : 0.18)
                     .ignoresSafeArea()
 
                 VStack {
                     Spacer()
 
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Capsule()
+                            .fill(Color.secondary.opacity(0.24))
+                            .frame(width: 36, height: 5)
+                            .frame(maxWidth: .infinity)
+
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 28, weight: .semibold))
-                                .foregroundStyle(.tint)
-                                .frame(width: 40, height: 40)
+                                .font(.system(size: 24, weight: .semibold))
+                                .foregroundStyle(promptIconForeground)
+                                .frame(width: 44, height: 44)
                                 .background(
-                                    Color.accentColor.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    promptIconBackground,
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 )
 
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Trust This Host?")
-                                    .font(.headline)
+                                Text("Verify Host Key")
+                                    .font(.title3.weight(.semibold))
 
-                                Text("Confirm the fingerprint before saving it for future connections.")
+                                Text("Termex has not seen this server before. Compare the fingerprint before you trust it.")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
                         }
 
+                        HStack(spacing: 8) {
+                            promptPill("New Host Key", systemImage: "shield")
+                            promptPill(request.keyType, systemImage: "key")
+                        }
+
                         VStack(alignment: .leading, spacing: 12) {
                             promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
-                            promptDetailRow(label: "Key Type", value: request.keyType)
                             promptDetailRow(
                                 label: "Fingerprint",
                                 value: request.fingerprint,
@@ -164,19 +174,11 @@ struct KnownHostsPromptPresenter: View {
                             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                         )
 
-                        Text("If this fingerprint matches the server you expect, Termex will remember it and continue.")
+                        Text("Trust only if this fingerprint matches the value shown by your server, admin, or provider.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
 
                         VStack(spacing: 10) {
-                            Button("Trust Host Key") {
-                                coordinator.respond(to: request, approved: true)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("knownHostsPrompt.trust")
-
                             Button("Cancel", role: .cancel) {
                                 coordinator.respond(to: request, approved: false)
                             }
@@ -184,11 +186,19 @@ struct KnownHostsPromptPresenter: View {
                             .controlSize(.large)
                             .frame(maxWidth: .infinity)
                             .accessibilityIdentifier("knownHostsPrompt.cancel")
+
+                            Button("Trust Host Key") {
+                                coordinator.respond(to: request, approved: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("knownHostsPrompt.trust")
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .padding(20)
-                    .frame(maxWidth: 420, alignment: .leading)
+                    .padding(22)
+                    .frame(maxWidth: 460, alignment: .leading)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -204,6 +214,23 @@ struct KnownHostsPromptPresenter: View {
         .animation(.snappy(duration: 0.2), value: coordinator.pendingRequest?.id)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("knownHostsPrompt")
+    }
+
+    private var promptIconForeground: Color {
+        colorScheme == .dark ? .black : .white
+    }
+
+    private var promptIconBackground: Color {
+        colorScheme == .dark ? .white : .black
+    }
+
+    private func promptPill(_ text: String, systemImage: String) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(.secondarySystemBackground), in: Capsule())
     }
 
     @ViewBuilder

@@ -19,6 +19,7 @@ private struct DiagnosticsArchiveManifest: Codable {
     var transcriptBytes: Int
     var sessionEventCount: Int
     var diagnosticsLogCount: Int
+    var mirroredLogBytes: Int
 }
 
 @MainActor
@@ -43,6 +44,8 @@ enum DiagnosticsArchiveBuilder {
         } else {
             diagnosticsEntries = DiagnosticsLogStore.shared.entries
         }
+        try? Log.flushMirroredLogs()
+        let mirroredLogData = filteredMirroredLogData(serverID: request.serverID)
         let manifest = DiagnosticsArchiveManifest(
             generatedAt: Date(),
             scopeName: request.scopeName,
@@ -53,7 +56,8 @@ enum DiagnosticsArchiveBuilder {
             deviceModel: UIDevice.current.model,
             transcriptBytes: request.transcript?.count ?? 0,
             sessionEventCount: sessionEvents.count,
-            diagnosticsLogCount: diagnosticsEntries.count
+            diagnosticsLogCount: diagnosticsEntries.count,
+            mirroredLogBytes: mirroredLogData?.count ?? 0
         )
 
         let archiveURL = archiveBaseURL()
@@ -81,6 +85,9 @@ enum DiagnosticsArchiveBuilder {
         try writeJSON(manifest, named: "manifest.json", encoder: encoder, to: archiveURL)
         try writeJSON(sessionEvents, named: "session-events.json", encoder: encoder, to: archiveURL)
         try writeJSON(diagnosticsEntries, named: "diagnostics-log.json", encoder: encoder, to: archiveURL)
+        if let mirroredLogData, !mirroredLogData.isEmpty {
+            try mirroredLogData.write(to: archiveURL.appendingPathComponent("app-log.txt"), options: .atomic)
+        }
 
         if let connectionReport = request.connectionReport {
             try writeJSON(connectionReport, named: "connection-report.json", encoder: encoder, to: archiveURL)
@@ -96,11 +103,14 @@ enum DiagnosticsArchiveBuilder {
     static func clearStoredDiagnostics() throws {
         SessionEventStore.shared.clearAll()
         DiagnosticsLogStore.shared.clearAll()
+        try? Log.clearMirroredLogs()
         try cleanupGeneratedArchives(removeAll: true)
     }
 
     private static func archiveBaseURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent(bundleDirectoryName, isDirectory: true)
+        let baseURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return baseURL.appendingPathComponent(bundleDirectoryName, isDirectory: true)
     }
 
     private static func archiveName(for scopeName: String) -> String {
@@ -129,6 +139,23 @@ enum DiagnosticsArchiveBuilder {
         try contents.write(to: destination, atomically: true, encoding: .utf8)
     }
 
+    private static func filteredMirroredLogData(serverID: UUID?) -> Data? {
+        guard let rawData = try? Data(contentsOf: Log.liveLogFileURL),
+              !rawData.isEmpty else {
+            return nil
+        }
+        guard let serverID else { return rawData }
+        guard let rawText = String(data: rawData, encoding: .utf8) else { return rawData }
+
+        let scopedLines = rawText
+            .split(whereSeparator: \.isNewline)
+            .filter { $0.contains("[server:\(serverID.uuidString)]") }
+            .map(String.init)
+
+        guard !scopedLines.isEmpty else { return nil }
+        return Data((scopedLines.joined(separator: "\n") + "\n").utf8)
+    }
+
     private static func cleanupGeneratedArchives(removeAll: Bool) throws {
         let fileManager = FileManager.default
         let baseURL = archiveBaseURL()
@@ -143,14 +170,22 @@ enum DiagnosticsArchiveBuilder {
 
         for entry in entries {
             if removeAll {
-                try? fileManager.removeItem(at: entry)
+                do {
+                    try fileManager.removeItem(at: entry)
+                } catch {
+                    Log.diagnosticsError("Failed to remove diagnostics bundle \(entry.lastPathComponent): \(error.localizedDescription)")
+                }
                 continue
             }
 
             let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
             let modifiedAt = values?.contentModificationDate ?? .distantPast
             if Date().timeIntervalSince(modifiedAt) > bundleRetention {
-                try? fileManager.removeItem(at: entry)
+                do {
+                    try fileManager.removeItem(at: entry)
+                } catch {
+                    Log.diagnosticsError("Failed to prune diagnostics bundle \(entry.lastPathComponent): \(error.localizedDescription)")
+                }
             }
         }
     }

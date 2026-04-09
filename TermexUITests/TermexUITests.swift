@@ -84,19 +84,28 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    func testOnboardingCreatesServerAgainstLiveSSHWhenConfigured() throws {
-        guard
-            let host = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_HOST"),
-            let username = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_USERNAME")
-        else {
-            throw XCTSkip("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live onboarding test.")
-        }
+    func testAddServerImportKeyPresentsDocumentPicker() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
 
-        let name = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_NAME") ?? host
-        let port = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_PORT") ?? "22"
+        openAddServerSheet(in: app)
+
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+
+        let importButton = app.buttons["editServer.importKey"]
+        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        importButton.tap()
+
+        XCTAssertTrue(app.otherElements["documentPicker.sheet"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOnboardingCreatesServerAgainstLiveSSHWhenConfigured() throws {
+        let live = try requireLiveSSHConfiguration("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live onboarding test.")
 
         let app = configuredApp()
-        let keyName = configuredKeyName()
         app.launch()
 
         XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
@@ -104,10 +113,10 @@ final class TermexUITests: XCTestCase {
 
         fillConnectionDetails(
             in: app,
-            name: name,
-            host: host,
-            port: port,
-            username: username
+            name: live.name,
+            host: live.host,
+            port: live.port,
+            username: live.username
         )
 
         app.buttons["onboarding.continue"].tap()
@@ -120,7 +129,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(importButton.waitForExistence(timeout: 5))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[keyName].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
 
         app.buttons["onboarding.continue"].tap()
         app.buttons["onboarding.continue"].tap()
@@ -135,7 +144,7 @@ final class TermexUITests: XCTestCase {
             trustButton.tap()
         }
 
-        let terminalNavigationBar = app.navigationBars[name]
+        let terminalNavigationBar = app.navigationBars[live.name]
         let didReachTerminal = terminalNavigationBar.waitForExistence(timeout: 25)
             || app.buttons["Disconnect"].waitForExistence(timeout: 5)
             || app.scrollViews["Extra terminal keys"].waitForExistence(timeout: 5)
@@ -150,18 +159,10 @@ final class TermexUITests: XCTestCase {
 
     @MainActor
     func testOnboardingCreatesPersistentTmuxSessionAgainstLiveSSHWhenConfigured() throws {
-        guard
-            let host = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_HOST"),
-            let username = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_USERNAME")
-        else {
-            throw XCTSkip("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live persistent tmux onboarding test.")
-        }
-
-        let name = (runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_NAME") ?? host) + " tmux"
-        let port = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_LIVE_PORT") ?? "22"
+        let live = try requireLiveSSHConfiguration("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live persistent tmux onboarding test.")
+        let name = live.name + " tmux"
 
         let app = configuredApp()
-        let keyName = configuredKeyName()
         app.launch()
 
         XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
@@ -170,9 +171,9 @@ final class TermexUITests: XCTestCase {
         fillConnectionDetails(
             in: app,
             name: name,
-            host: host,
-            port: port,
-            username: username
+            host: live.host,
+            port: live.port,
+            username: live.username
         )
 
         app.buttons["onboarding.continue"].tap()
@@ -185,7 +186,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(importButton.waitForExistence(timeout: 5))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[keyName].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
 
         app.buttons["onboarding.continue"].tap()
         app.buttons["onboarding.continue"].tap()
@@ -214,6 +215,35 @@ final class TermexUITests: XCTestCase {
 
         XCTAssertTrue(didReachTerminal)
         XCTAssertFalse(app.staticTexts["Preparing persistent tmux session…"].exists)
+    }
+
+    @MainActor
+    func testPersistentTmuxSessionRestoresAfterRelaunchWhenConfigured() throws {
+        let live = try requireLiveSSHConfiguration("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live tmux relaunch test.")
+        let sessionName = live.name + " relaunch"
+        let app = configuredApp()
+
+        app.launch()
+        completePersistentTmuxOnboarding(
+            in: app,
+            serverName: sessionName,
+            live: live
+        )
+
+        let terminalNavigationBar = app.navigationBars[sessionName]
+        let initialTerminalReady = terminalNavigationBar.waitForExistence(timeout: 25)
+            || app.buttons["terminal.more"].waitForExistence(timeout: 5)
+        XCTAssertTrue(initialTerminalReady)
+
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "-TERMEX_UI_TEST_RESET" }
+        app.launch()
+
+        XCTAssertFalse(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 3))
+        let restoredTerminalReady = terminalNavigationBar.waitForExistence(timeout: 25)
+            || app.buttons["terminal.more"].waitForExistence(timeout: 10)
+            || app.buttons["Disconnect"].waitForExistence(timeout: 10)
+        XCTAssertTrue(restoredTerminalReady)
     }
 
     @MainActor
@@ -300,6 +330,32 @@ final class TermexUITests: XCTestCase {
         runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_NAME") ?? fixtureKeyName
     }
 
+    private func requireLiveSSHConfiguration(_ message: String) throws -> LiveSSHTestConfiguration {
+        guard let configuration = LiveSSHTestConfiguration.load(read: runtimeConfigurationValue(forKey:)) else {
+            throw XCTSkip(message)
+        }
+        return configuration
+    }
+
+    private func openAddServerSheet(in app: XCUIApplication) {
+        let addLaterButton = app.buttons["onboarding.addLater"]
+        XCTAssertTrue(addLaterButton.waitForExistence(timeout: 10))
+        addLaterButton.tap()
+
+        let rootNavBar = app.navigationBars["Termex"]
+        XCTAssertTrue(rootNavBar.waitForExistence(timeout: 10))
+
+        let toolbarButton = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(toolbarButton.waitForExistence(timeout: 5))
+        toolbarButton.tap()
+
+        let addServerMenuItem = app.buttons["Add Server"]
+        XCTAssertTrue(addServerMenuItem.waitForExistence(timeout: 5))
+        addServerMenuItem.tap()
+
+        XCTAssertTrue(app.navigationBars["Add Server"].waitForExistence(timeout: 5))
+    }
+
     private func runtimeConfigurationValue(forKey key: String) -> String? {
         let environment = ProcessInfo.processInfo.environment
         if let value = environment[key], !value.isEmpty {
@@ -340,11 +396,60 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(usernameField.exists)
         usernameField.clearAndTypeText(username)
     }
+
+    private func completePersistentTmuxOnboarding(
+        in app: XCUIApplication,
+        serverName: String,
+        live: LiveSSHTestConfiguration
+    ) {
+        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
+        app.buttons["onboarding.startSetup"].tap()
+
+        fillConnectionDetails(
+            in: app,
+            name: serverName,
+            host: live.host,
+            port: live.port,
+            username: live.username
+        )
+
+        app.buttons["onboarding.continue"].tap()
+
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+
+        let importButton = app.buttons["onboarding.importKey.destination"]
+        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        importButton.tap()
+
+        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
+
+        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.continue"].tap()
+
+        let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
+        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
+        if let value = tmuxSwitch.value as? String, value == "0" {
+            tmuxSwitch.tap()
+        }
+
+        app.buttons["onboarding.continue"].tap()
+
+        let createButton = app.buttons["onboarding.createServer"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
+        createButton.tap()
+
+        let trustButton = app.buttons["knownHostsPrompt.trust"]
+        if trustButton.waitForExistence(timeout: 10) {
+            trustButton.tap()
+        }
+    }
 }
 
 private extension XCUIElement {
     func clearAndTypeText(_ text: String) {
-        tap()
+        focusForTyping()
 
         if let stringValue = value as? String, !stringValue.isEmpty {
             let deleteSequence = String(repeating: XCUIKeyboardKey.delete.rawValue, count: stringValue.count)
@@ -352,5 +457,29 @@ private extension XCUIElement {
         }
 
         typeText(text)
+    }
+
+    private func focusForTyping() {
+        if waitForKeyboardFocus(timeout: 0.5) {
+            return
+        }
+
+        for _ in 0..<3 {
+            tap()
+            if waitForKeyboardFocus(timeout: 0.5) {
+                return
+            }
+
+            coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if waitForKeyboardFocus(timeout: 0.5) {
+                return
+            }
+        }
+    }
+
+    private func waitForKeyboardFocus(timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "hasKeyboardFocus == true")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: self)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 }
