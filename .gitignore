@@ -33,7 +33,7 @@ xcuserdata/
 
 # Local artifacts
 build_err.log
-diagnostics/
+/diagnostics/
 scr/
 
 # Editor
