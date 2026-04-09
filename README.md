@@ -60,6 +60,10 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platfo
 Use the shared App Store Connect key locally. Do not copy it into the repo.
 
 ```bash
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Release)' -destination 'generic/platform=iOS' -archivePath /tmp/Termex.xcarchive archive
-xcodebuild -exportArchive -archivePath /tmp/Termex.xcarchive -exportPath /tmp/Termex-export -exportOptionsPlist /tmp/Termex-exportOptions.plist -authenticationKeyPath ~/dev/creds/AuthKey_96SRQR4URV.p8 -authenticationKeyID <local key id> -authenticationKeyIssuerID <local issuer id>
+./scripts/release_to_asc.sh --skip-upload
+./scripts/release_to_asc.sh
 ```
+
+The release script handles the current Xcode `exportArchive` rsync failure on this
+Mac by packaging the IPA from Xcode's already re-signed export payload before
+uploading.
