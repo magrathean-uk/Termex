@@ -1,3 +1,4 @@
+import SSHCore
 import SwiftData
 import XCTest
 @testable import Termex
@@ -39,6 +40,23 @@ final class RuntimeReliabilityTests: XCTestCase {
         viewModel.recordActivity(at: start.addingTimeInterval(30))
         XCTAssertFalse(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(89)))
         XCTAssertTrue(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(91)))
+    }
+
+    func testPersistentTmuxDoesNotAutoReconnectAfterAttachFailure() {
+        XCTAssertFalse(
+            shouldAutoReconnectPersistentTmux(
+                appInBackground: false,
+                usePersistentTmux: true,
+                pendingTmuxFailure: TmuxAttachResult.attachFailed
+            )
+        )
+        XCTAssertTrue(
+            shouldAutoReconnectPersistentTmux(
+                appInBackground: false,
+                usePersistentTmux: true,
+                pendingTmuxFailure: nil
+            )
+        )
     }
 
     func testArchiveImportDeduplicatesKnownHostEndpoints() throws {

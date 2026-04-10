@@ -10,6 +10,14 @@ import TerminalKit
 import UIKit
 import os
 
+func shouldAutoReconnectPersistentTmux(
+    appInBackground: Bool,
+    usePersistentTmux: Bool,
+    pendingTmuxFailure: TmuxAttachResult?
+) -> Bool {
+    usePersistentTmux && !appInBackground && pendingTmuxFailure == nil
+}
+
 @MainActor @Observable
 final class TerminalSessionViewModel {
     let server: ServerProfile
@@ -385,7 +393,11 @@ final class TerminalSessionViewModel {
                             self.pendingTmuxAttachOutputBuffer = []
                             self.isConnected = false
                             let shouldAttemptAutoResume = self.appInBackground && self.autoResumeReconnectBudget.isArmed
-                            let shouldAttemptPersistentTmuxReconnect = self.server.usePersistentTmux && !self.appInBackground
+                            let shouldAttemptPersistentTmuxReconnect = shouldAutoReconnectPersistentTmux(
+                                appInBackground: self.appInBackground,
+                                usePersistentTmux: self.server.usePersistentTmux,
+                                pendingTmuxFailure: self.pendingTmuxRecoveryResult
+                            )
                             self.showReconnectPrompt = !self.appInBackground && !shouldAttemptPersistentTmuxReconnect
                             self.backgroundDisconnectMessagePending = self.appInBackground
                             self.shouldAutoReconnectOnResume = shouldAttemptAutoResume
