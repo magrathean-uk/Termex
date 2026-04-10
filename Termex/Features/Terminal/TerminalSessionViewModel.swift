@@ -18,6 +18,21 @@ func shouldAutoReconnectPersistentTmux(
     usePersistentTmux && !appInBackground && pendingTmuxFailure == nil
 }
 
+func disconnectBannerMessage(
+    appInBackground: Bool,
+    shouldAttemptPersistentTmuxReconnect: Bool
+) -> String? {
+    if shouldAttemptPersistentTmuxReconnect {
+        return nil
+    }
+
+    if appInBackground {
+        return "\r\n\u{1b}[33m[Connection paused while app was in background]\u{1b}[0m\r\n"
+    }
+
+    return "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+}
+
 @MainActor @Observable
 final class TerminalSessionViewModel {
     let server: ServerProfile
@@ -414,14 +429,13 @@ final class TerminalSessionViewModel {
                                 self.sessionBadge = .paused
                                 self.connectionReport.lastStatus = "Paused in background"
                             }
-                            let msg: String
-                            if self.appInBackground {
-                                msg = "\r\n\u{1b}[33m[Connection paused while app was in background]\u{1b}[0m\r\n"
-                            } else {
-                                msg = "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+                            if let msg = disconnectBannerMessage(
+                                appInBackground: self.appInBackground,
+                                shouldAttemptPersistentTmuxReconnect: shouldAttemptPersistentTmuxReconnect
+                            ) {
+                                let bytes = Array(msg.utf8)
+                                self.terminalController.feed(bytes: bytes[bytes.startIndex...])
                             }
-                            let bytes = Array(msg.utf8)
-                            self.terminalController.feed(bytes: bytes[bytes.startIndex...])
 
                             if shouldAttemptPersistentTmuxReconnect {
                                 self.outputTask = nil

@@ -59,6 +59,22 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
     }
 
+    func testPersistentTmuxAutoReconnectDoesNotInjectDisconnectBanner() {
+        XCTAssertNil(
+            disconnectBannerMessage(
+                appInBackground: false,
+                shouldAttemptPersistentTmuxReconnect: true
+            )
+        )
+        XCTAssertEqual(
+            disconnectBannerMessage(
+                appInBackground: false,
+                shouldAttemptPersistentTmuxReconnect: false
+            ),
+            "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+        )
+    }
+
     func testArchiveImportDeduplicatesKnownHostEndpoints() throws {
         let sourceContainer = try makeContainer()
         let sourceContext = ModelContext(sourceContainer)
