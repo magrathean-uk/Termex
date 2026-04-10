@@ -14,7 +14,7 @@ public actor SSHClient {
     private var connections: [ConnectionKey: SSHConnection] = [:]
     private var hostKeyValidator: SSHHostKeyValidating?
     private var connectionLeases: [ConnectionKey: Int] = [:]
-    private var forwardLeases: [SSHForwardHandle: ConnectionKey] = [:]
+    private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
     private var isShutdown = false
 
@@ -154,7 +154,7 @@ public actor SSHClient {
                 case .remote:
                     handle = try await manager.startRemoteForward(forward)
                 }
-                forwardLeases[handle] = key
+                forwardLeases.bind(handle, owner: key, connectionID: connection.connectionID)
                 return handle
             } catch {
                 await releaseConnection(key)
@@ -168,21 +168,24 @@ public actor SSHClient {
     }
 
     public func stopForward(on host: SSHHost, handle: SSHForwardHandle) async {
-        guard let releaseKey = forwardLeases.removeValue(forKey: handle) else {
+        guard let lease = forwardLeases.remove(handle) else {
             return
         }
-        if let connection = connections[releaseKey] {
+        if let connection = connections[lease.owner], connection.connectionID == lease.connectionID {
             await connection.forwardManager.stopForward(handle)
         }
-        await releaseConnection(releaseKey)
+        await releaseConnection(lease.owner)
     }
 
     public func isForwardActive(on host: SSHHost, handle: SSHForwardHandle) async -> Bool {
-        // Find the key used for this handle
-        // (Wait, we need to know WHICH connection it's on)
-        // Let's use forwardLeases map.
-        guard let key = forwardLeases[handle] else { return false }
-        guard let connection = connections[key] else { return false }
+        _ = host
+        guard let lease = forwardLeases.remove(handle) else {
+            return false
+        }
+        forwardLeases.bind(handle, owner: lease.owner, connectionID: lease.connectionID)
+        guard let connection = connections[lease.owner], connection.connectionID == lease.connectionID else {
+            return false
+        }
         return await connection.forwardManager.isForwardActive(handle)
     }
 
@@ -551,7 +554,7 @@ public actor SSHClient {
 
     private func invalidateConnection(for key: ConnectionKey) async {
         connectionLeases.removeValue(forKey: key)
-        forwardLeases = forwardLeases.filter { $0.value != key }
+        forwardLeases.removeAll { $0.owner == key }
         if let connection = connections.removeValue(forKey: key) {
             await connection.close()
         }
@@ -640,6 +643,7 @@ private struct ConnectionKey: Hashable {
 
 // Managed exclusively by SSHClient actor; NIO EventLoop guarantees single-threaded callback access
 final class SSHConnection: @unchecked Sendable {
+    let connectionID = UUID()
     let host: SSHHost
     let group: EventLoopGroup
     var channel: Channel?
@@ -683,6 +687,7 @@ final class SSHConnection: @unchecked Sendable {
 
     func close() async {
         stopKeepAlive()
+        await forwardManager.stopAll()
         try? await channel?.close(mode: .all).get()
         channel = nil
         await parent?.close()

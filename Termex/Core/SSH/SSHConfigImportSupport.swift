@@ -13,11 +13,17 @@ enum SSHConfigImportSupport {
             return nil
         }
 
-        let needle = firstHop.lowercased()
-        return availableServers.first(where: {
-            $0.name.lowercased() == needle
-                || $0.displayName.lowercased() == needle
-                || $0.hostname.lowercased() == needle
+        let parsed = parseProxyJumpToken(firstHop)
+        let normalizedHost = parsed.host.lowercased()
+
+        return availableServers.first(where: { server in
+            let nameMatches = server.name.lowercased() == normalizedHost
+                || server.displayName.lowercased() == normalizedHost
+                || server.hostname.lowercased() == normalizedHost
+            let endpointMatches = server.hostname.lowercased() == normalizedHost
+                && (parsed.user == nil || server.username.lowercased() == parsed.user!.lowercased())
+                && (parsed.port == nil || server.port == parsed.port)
+            return nameMatches || endpointMatches
         })?.id
     }
 

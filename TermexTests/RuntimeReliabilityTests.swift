@@ -79,7 +79,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:second")
     }
 
-    func testArchiveImportKeepsLocalKnownHostWhenFingerprintConflicts() throws {
+    func testArchiveImportSkipsConflictingKnownHostFingerprint() throws {
         let sourceContainer = try makeContainer()
         let sourceContext = ModelContext(sourceContainer)
         sourceContext.insert(
@@ -111,9 +111,8 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
-        XCTAssertEqual(knownHosts.count, 2)
-        XCTAssertTrue(knownHosts.contains { $0.keyFingerprint == "SHA256:local" })
-        XCTAssertTrue(knownHosts.contains { $0.keyFingerprint == "SHA256:imported" })
+        XCTAssertEqual(knownHosts.count, 1)
+        XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:local")
     }
 
     func testArchiveImportRollsBackSecureWritesOnFailure() throws {

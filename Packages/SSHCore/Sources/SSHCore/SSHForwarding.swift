@@ -147,6 +147,26 @@ actor SSHForwardManager {
         }
     }
 
+    func stopAll() async {
+        let local = localServers.values
+        let dynamic = dynamicServers.values
+        let remote = remoteForwards.values
+        localServers.removeAll()
+        dynamicServers.removeAll()
+        remoteForwards.removeAll()
+
+        for server in local {
+            await server.close()
+        }
+        for server in dynamic {
+            await server.close()
+        }
+        for key in remote {
+            await connection.removeRemoteForward(key)
+            _ = try? await connection.cancelTCPForwardRequest(host: key.host, port: key.port)
+        }
+    }
+
     func isForwardActive(_ handle: SSHForwardHandle) -> Bool {
         if let server = localServers[handle.id] {
             return server.isRunning

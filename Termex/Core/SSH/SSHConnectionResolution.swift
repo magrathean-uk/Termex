@@ -136,16 +136,11 @@ struct KeyMaterialResolver {
         preferredKeyIDs: [String],
         preferredCertificateIDs: [UUID]
     ) async -> KeyResolutionResult {
-        var orderedKeys: [KeyRecord] = []
-        if !preferredKeyIDs.isEmpty {
-            let lookup = Dictionary(uniqueKeysWithValues: records.map { ($0.keychainID, $0) })
-            orderedKeys.append(contentsOf: preferredKeyIDs.compactMap { lookup[$0] })
-        }
-
-        if !identitiesOnly && preferredKeyIDs.isEmpty {
-            let maxCount = min(4, records.count)
-            orderedKeys.append(contentsOf: records.prefix(maxCount))
-        }
+        let orderedKeys = orderedKeyRecords(
+            records: records,
+            identitiesOnly: identitiesOnly,
+            preferredKeyIDs: preferredKeyIDs
+        )
 
         var materials: [SSHKeyMaterial] = []
         var failures: [KeyUnlockFailure] = []
@@ -502,31 +497,23 @@ func preferredKeyIDs(
     server: ServerSnapshot,
     records: [KeyRecord]
 ) -> [String] {
-    guard let config, !config.identityFiles.isEmpty else {
+    let matchedKeyIDs = matchingImportedKeyIDs(for: config, records: records)
+    guard !matchedKeyIDs.isEmpty else {
         return server.preferredKeyIDs
     }
-    let basenames = config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent }
-    let matched = records.filter { record in
-        basenames.contains(record.name) || basenames.contains(record.displayName)
-    }
-    if matched.isEmpty {
-        return server.preferredKeyIDs
-    }
-    return matched.map { $0.keychainID }
+    return effectivePreferredKeyIDs(
+        manuallySelected: server.preferredKeyIDs,
+        config: config,
+        server: server,
+        records: records
+    )
 }
 
 func preferredKeyIDs(
     from config: ResolvedHostConfig?,
     records: [KeyRecord]
 ) -> [String] {
-    guard let config, !config.identityFiles.isEmpty else {
-        return []
-    }
-    let basenames = config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent }
-    let matched = records.filter { record in
-        basenames.contains(record.name) || basenames.contains(record.displayName)
-    }
-    return matched.map { $0.keychainID }
+    matchingImportedKeyIDs(for: config, records: records)
 }
 
 /// Returns IdentityFile paths from SSH config that don't have a matching imported key record
@@ -538,6 +525,60 @@ func unmatchedIdentityFilePaths(config: ResolvedHostConfig?, records: [KeyRecord
         let basename = URL(fileURLWithPath: path).lastPathComponent
         return !importedBasenames.contains(basename)
     }
+}
+
+func orderedKeyRecords(
+    records: [KeyRecord],
+    identitiesOnly: Bool,
+    preferredKeyIDs: [String]
+) -> [KeyRecord] {
+    let lookup = Dictionary(uniqueKeysWithValues: records.map { ($0.keychainID, $0) })
+    var seen = Set<String>()
+    var ordered: [KeyRecord] = []
+
+    for keyID in preferredKeyIDs {
+        guard let record = lookup[keyID], seen.insert(record.keychainID).inserted else { continue }
+        ordered.append(record)
+    }
+
+    guard !identitiesOnly else {
+        return ordered
+    }
+
+    for record in records {
+        guard ordered.count < 4 else { break }
+        guard seen.insert(record.keychainID).inserted else { continue }
+        ordered.append(record)
+    }
+
+    return ordered
+}
+
+func matchingImportedKeyIDs(for config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
+    guard let config, !config.identityFiles.isEmpty else { return [] }
+    let basenames = Set(config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent })
+    return records.compactMap { record in
+        if basenames.contains(record.name) || basenames.contains(record.displayName) {
+            return record.keychainID
+        }
+        return nil
+    }
+}
+
+func effectivePreferredKeyIDs(
+    manuallySelected: [String],
+    config: ResolvedHostConfig?,
+    server: ServerSnapshot,
+    records: [KeyRecord]
+) -> [String] {
+    if !manuallySelected.isEmpty {
+        return manuallySelected
+    }
+    let matched = matchingImportedKeyIDs(for: config, records: records)
+    if !matched.isEmpty {
+        return matched
+    }
+    return server.preferredKeyIDs
 }
 
 func parseProxyJumpToken(_ token: String) -> (user: String?, host: String, port: Int?) {

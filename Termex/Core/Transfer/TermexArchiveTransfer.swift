@@ -678,6 +678,7 @@ enum TermexArchiveTransfer {
                         Log.diagnosticsError(
                             "Skipped conflicting archive known host for \(knownHost.hostname):\(knownHost.port). Local fingerprint \(conflictingRecord.keyFingerprint) kept over imported fingerprint \(knownHost.keyFingerprint)."
                         )
+                        continue
                     }
                     existingRecord = nil
                 }

@@ -221,14 +221,30 @@ private func parseDynamicForward(value: String) -> SSHForwardSpec? {
 }
 
 private func parseBindAddress(_ value: String) -> (address: String?, port: Int?) {
-    let parts = value.split(separator: ":").map(String.init)
-    if parts.count == 1 {
-        return (nil, Int(parts[0]))
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return (nil, nil) }
+
+    if trimmed.hasPrefix("["),
+       let closingBracket = trimmed.firstIndex(of: "]") {
+        let addressStart = trimmed.index(after: trimmed.startIndex)
+        let address = String(trimmed[addressStart..<closingBracket])
+        let remainder = trimmed[trimmed.index(after: closingBracket)...]
+        guard remainder.first == ":" else {
+            return (address, nil)
+        }
+        let portString = String(remainder.dropFirst())
+        return (address, Int(portString))
     }
-    if parts.count == 2 {
-        return (parts[0], Int(parts[1]))
+
+    if let port = Int(trimmed) {
+        return (nil, port)
     }
-    return (nil, nil)
+
+    let parts = trimmed.split(separator: ":", maxSplits: 1).map(String.init)
+    guard parts.count == 2 else {
+        return (trimmed, nil)
+    }
+    return (parts[0], Int(parts[1]))
 }
 
 private func parseTarget(_ value: String) -> (host: String?, port: Int?) {
