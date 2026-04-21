@@ -3,6 +3,33 @@ import SwiftUI
 import TerminalKit
 import UIKit
 
+private struct TerminalThemePalette {
+    let foregroundColor: UIColor
+    let backgroundColor: UIColor
+    let chromeBackgroundColor: UIColor
+    let chromeForegroundColor: UIColor
+    let chromeSecondaryColor: UIColor
+    let chromeElevatedColor: UIColor
+    let chromeBorderColor: UIColor
+    let chromeOverlayColor: UIColor
+    let preferredChromeColorScheme: ColorScheme
+    let swatches: [UIColor]
+}
+
+enum TerminalThemeGroup: String, CaseIterable, Identifiable {
+    case dark
+    case light
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .dark: return "Dark"
+        case .light: return "Light"
+        }
+    }
+}
+
 enum PassphraseLifetime: String, CaseIterable, Identifiable {
     case session
     case fiveMinutes
@@ -99,6 +126,7 @@ final class AppSettings {
         static let terminalFontSize = "terminalFontSize"
         static let terminalFontName = "terminalFontName"
         static let terminalColorScheme = "terminalColorScheme"
+        static let keepScreenAwakeDuringSession = "keepScreenAwakeDuringSession"
         static let keepAliveEnabled = "keepAliveEnabled"
         static let keepAliveInterval = "keepAliveInterval"
         static let connectionTimeout = "connectionTimeout"
@@ -118,6 +146,9 @@ final class AppSettings {
     }
     var terminalColorScheme: TerminalColorScheme {
         didSet { UserDefaults.standard.set(terminalColorScheme.rawValue, forKey: Keys.terminalColorScheme) }
+    }
+    var keepScreenAwakeDuringSession: Bool {
+        didSet { UserDefaults.standard.set(keepScreenAwakeDuringSession, forKey: Keys.keepScreenAwakeDuringSession) }
     }
     var keepAliveEnabled: Bool {
         didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: Keys.keepAliveEnabled) }
@@ -152,16 +183,22 @@ final class AppSettings {
 
     private static let preferredNamedFonts = [
         "Menlo",
-        "Courier",
-        "Courier New",
         "SF Mono",
         "Monaco",
+        "Courier",
+        "Courier New",
     ]
+    private static var cachedDetectedMonospacedFonts: [String]?
 
     static var availableFonts: [String] {
         let builtins = TerminalBuiltinFont.allCases.map(\.rawValue)
-        let namedFonts = preferredNamedFonts.filter { UIFont(name: $0, size: 14) != nil }
-        return builtins + namedFonts
+        let namedFonts = Array(
+            Set(preferredNamedFonts + detectedMonospacedFonts())
+        )
+        .filter { UIFont(name: $0, size: 14) != nil }
+        .sorted { fontDisplayName(for: $0).localizedCaseInsensitiveCompare(fontDisplayName(for: $1)) == .orderedAscending }
+
+        return builtins + namedFonts.filter { !builtins.contains($0) }
     }
 
     static func fontDisplayName(for fontName: String) -> String {
@@ -186,12 +223,39 @@ final class AppSettings {
         return .custom(fontName, size: resolvedSize)
     }
 
+    static func detectedMonospacedFonts() -> [String] {
+        if let cachedDetectedMonospacedFonts {
+            return cachedDetectedMonospacedFonts
+        }
+
+        let detected = UIFont.familyNames
+            .flatMap(UIFont.fontNames(forFamilyName:))
+            .filter(isMonospacedFont(named:))
+        cachedDetectedMonospacedFonts = detected
+        return detected
+    }
+
+    static func resetDetectedMonospacedFontsCacheForTesting() {
+        cachedDetectedMonospacedFonts = nil
+    }
+
+    static func isMonospacedFont(named fontName: String) -> Bool {
+        guard let font = UIFont(name: fontName, size: 14) else { return false }
+        if font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) {
+            return true
+        }
+
+        let lowered = fontName.lowercased()
+        return lowered.contains("mono") || lowered.contains("code") || lowered.contains("courier") || lowered.contains("menlo")
+    }
+
     private init() {
         let defaults = UserDefaults.standard
         self.terminalFontSize = defaults.object(forKey: Keys.terminalFontSize) as? Double ?? 14.0
         self.terminalFontName = defaults.string(forKey: Keys.terminalFontName) ?? "Menlo"
         let schemeRaw = defaults.string(forKey: Keys.terminalColorScheme) ?? TerminalColorScheme.whiteOnBlack.rawValue
         self.terminalColorScheme = TerminalColorScheme(rawValue: schemeRaw) ?? .whiteOnBlack
+        self.keepScreenAwakeDuringSession = defaults.object(forKey: Keys.keepScreenAwakeDuringSession) as? Bool ?? false
         self.keepAliveEnabled = defaults.object(forKey: Keys.keepAliveEnabled) as? Bool ?? true
         self.keepAliveInterval = defaults.object(forKey: Keys.keepAliveInterval) as? Int ?? 30
         self.connectionTimeout = defaults.object(forKey: Keys.connectionTimeout) as? Int ?? 15
@@ -212,6 +276,7 @@ final class AppSettings {
         terminalFontSize = 14.0
         terminalFontName = "Menlo"
         terminalColorScheme = .whiteOnBlack
+        keepScreenAwakeDuringSession = false
         keepAliveEnabled = true
         keepAliveInterval = 30
         connectionTimeout = 15
@@ -227,6 +292,14 @@ final class AppSettings {
 enum TerminalColorScheme: String, CaseIterable, Identifiable {
     case whiteOnBlack
     case blackOnWhite
+    case phosphorGreen
+    case amberCRT
+    case ocean
+    case nordNight
+    case solarizedDark
+    case paper
+    case sepia
+    case forestMist
 
     var id: String { rawValue }
 
@@ -234,82 +307,227 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
         switch self {
         case .whiteOnBlack: return "White on Black"
         case .blackOnWhite: return "Black on White"
+        case .phosphorGreen: return "Phosphor Green"
+        case .amberCRT: return "Amber CRT"
+        case .ocean: return "Ocean"
+        case .nordNight: return "Nord Night"
+        case .solarizedDark: return "Solarized Dark"
+        case .paper: return "Paper"
+        case .sepia: return "Sepia"
+        case .forestMist: return "Forest Mist"
         }
     }
 
-    var foregroundColor: UIColor {
+    var detail: String {
         switch self {
-        case .whiteOnBlack: return .white
-        case .blackOnWhite: return .black
+        case .whiteOnBlack: return "Classic focused terminal look."
+        case .blackOnWhite: return "Bright, paper-like shell view."
+        case .phosphorGreen: return "Retro green glow without the gimmick."
+        case .amberCRT: return "Warm amber tube vibe for long sessions."
+        case .ocean: return "Cool cyan shell with darker deep-sea chrome."
+        case .nordNight: return "Muted arctic dark theme with softer contrast."
+        case .solarizedDark: return "Low-glare dark palette for heavy command work."
+        case .paper: return "Soft bright canvas that stays readable in daylight."
+        case .sepia: return "Warm cream background with ink-like contrast."
+        case .forestMist: return "Gentle green-tinted light theme with calm chrome."
         }
     }
 
-    var backgroundColor: UIColor {
+    var group: TerminalThemeGroup {
         switch self {
-        case .whiteOnBlack:
-            return .black
-        case .blackOnWhite:
-            return .white
-        }
-    }
-
-    var chromeBackgroundColor: UIColor {
-        switch self {
-        case .whiteOnBlack:
-            return .black
-        case .blackOnWhite:
-            return UIColor(white: 0.97, alpha: 1)
-        }
-    }
-
-    var chromeForegroundColor: UIColor {
-        foregroundColor
-    }
-
-    var chromeSecondaryColor: UIColor {
-        switch self {
-        case .whiteOnBlack:
-            return UIColor.white.withAlphaComponent(0.62)
-        case .blackOnWhite:
-            return UIColor.black.withAlphaComponent(0.58)
-        }
-    }
-
-    var chromeElevatedColor: UIColor {
-        switch self {
-        case .whiteOnBlack:
-            return UIColor.white.withAlphaComponent(0.08)
-        case .blackOnWhite:
-            return UIColor.black.withAlphaComponent(0.06)
-        }
-    }
-
-    var chromeBorderColor: UIColor {
-        switch self {
-        case .whiteOnBlack:
-            return UIColor.white.withAlphaComponent(0.1)
-        case .blackOnWhite:
-            return UIColor.black.withAlphaComponent(0.1)
-        }
-    }
-
-    var chromeOverlayColor: UIColor {
-        switch self {
-        case .whiteOnBlack:
-            return UIColor.black.withAlphaComponent(0.76)
-        case .blackOnWhite:
-            return UIColor.white.withAlphaComponent(0.92)
-        }
-    }
-
-    var preferredChromeColorScheme: ColorScheme {
-        switch self {
-        case .whiteOnBlack:
+        case .whiteOnBlack, .phosphorGreen, .amberCRT, .ocean, .nordNight, .solarizedDark:
             return .dark
-        case .blackOnWhite:
+        case .blackOnWhite, .paper, .sepia, .forestMist:
             return .light
         }
     }
+
+    private var palette: TerminalThemePalette {
+        switch self {
+        case .whiteOnBlack:
+            return TerminalThemePalette(
+                foregroundColor: .white,
+                backgroundColor: .black,
+                chromeBackgroundColor: .black,
+                chromeForegroundColor: .white,
+                chromeSecondaryColor: UIColor.white.withAlphaComponent(0.62),
+                chromeElevatedColor: UIColor.white.withAlphaComponent(0.08),
+                chromeBorderColor: UIColor.white.withAlphaComponent(0.1),
+                chromeOverlayColor: UIColor.black.withAlphaComponent(0.76),
+                preferredChromeColorScheme: .dark,
+                swatches: [.black, .white, UIColor.white.withAlphaComponent(0.22)]
+            )
+        case .blackOnWhite:
+            return TerminalThemePalette(
+                foregroundColor: .black,
+                backgroundColor: .white,
+                chromeBackgroundColor: UIColor(white: 0.97, alpha: 1),
+                chromeForegroundColor: .black,
+                chromeSecondaryColor: UIColor.black.withAlphaComponent(0.58),
+                chromeElevatedColor: UIColor.black.withAlphaComponent(0.06),
+                chromeBorderColor: UIColor.black.withAlphaComponent(0.1),
+                chromeOverlayColor: UIColor.white.withAlphaComponent(0.92),
+                preferredChromeColorScheme: .light,
+                swatches: [.white, .black, UIColor(white: 0.88, alpha: 1)]
+            )
+        case .phosphorGreen:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 0.60, green: 1.00, blue: 0.62, alpha: 1),
+                backgroundColor: UIColor(red: 0.02, green: 0.08, blue: 0.04, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.03, green: 0.12, blue: 0.06, alpha: 1),
+                chromeForegroundColor: UIColor(red: 0.75, green: 1.00, blue: 0.78, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.68, green: 0.89, blue: 0.71, alpha: 0.7),
+                chromeElevatedColor: UIColor(red: 0.62, green: 1.00, blue: 0.66, alpha: 0.12),
+                chromeBorderColor: UIColor(red: 0.62, green: 1.00, blue: 0.66, alpha: 0.18),
+                chromeOverlayColor: UIColor(red: 0.02, green: 0.10, blue: 0.05, alpha: 0.86),
+                preferredChromeColorScheme: .dark,
+                swatches: [
+                    UIColor(red: 0.02, green: 0.08, blue: 0.04, alpha: 1),
+                    UIColor(red: 0.60, green: 1.00, blue: 0.62, alpha: 1),
+                    UIColor(red: 0.20, green: 0.45, blue: 0.22, alpha: 1),
+                ]
+            )
+        case .amberCRT:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 1.00, green: 0.77, blue: 0.38, alpha: 1),
+                backgroundColor: UIColor(red: 0.10, green: 0.06, blue: 0.02, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.12, green: 0.08, blue: 0.03, alpha: 1),
+                chromeForegroundColor: UIColor(red: 1.00, green: 0.82, blue: 0.48, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.95, green: 0.74, blue: 0.40, alpha: 0.7),
+                chromeElevatedColor: UIColor(red: 1.00, green: 0.78, blue: 0.34, alpha: 0.12),
+                chromeBorderColor: UIColor(red: 1.00, green: 0.75, blue: 0.28, alpha: 0.18),
+                chromeOverlayColor: UIColor(red: 0.13, green: 0.08, blue: 0.03, alpha: 0.88),
+                preferredChromeColorScheme: .dark,
+                swatches: [
+                    UIColor(red: 0.10, green: 0.06, blue: 0.02, alpha: 1),
+                    UIColor(red: 1.00, green: 0.77, blue: 0.38, alpha: 1),
+                    UIColor(red: 0.45, green: 0.29, blue: 0.08, alpha: 1),
+                ]
+            )
+        case .ocean:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 0.66, green: 0.92, blue: 0.97, alpha: 1),
+                backgroundColor: UIColor(red: 0.03, green: 0.07, blue: 0.12, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.04, green: 0.10, blue: 0.17, alpha: 1),
+                chromeForegroundColor: UIColor(red: 0.76, green: 0.95, blue: 0.98, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.72, green: 0.87, blue: 0.92, alpha: 0.68),
+                chromeElevatedColor: UIColor(red: 0.45, green: 0.76, blue: 0.85, alpha: 0.14),
+                chromeBorderColor: UIColor(red: 0.45, green: 0.76, blue: 0.85, alpha: 0.18),
+                chromeOverlayColor: UIColor(red: 0.03, green: 0.09, blue: 0.16, alpha: 0.86),
+                preferredChromeColorScheme: .dark,
+                swatches: [
+                    UIColor(red: 0.03, green: 0.07, blue: 0.12, alpha: 1),
+                    UIColor(red: 0.66, green: 0.92, blue: 0.97, alpha: 1),
+                    UIColor(red: 0.14, green: 0.28, blue: 0.40, alpha: 1),
+                ]
+            )
+        case .nordNight:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 0.85, green: 0.88, blue: 0.93, alpha: 1),
+                backgroundColor: UIColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.20, green: 0.23, blue: 0.29, alpha: 1),
+                chromeForegroundColor: UIColor(red: 0.89, green: 0.91, blue: 0.95, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.74, green: 0.79, blue: 0.86, alpha: 0.68),
+                chromeElevatedColor: UIColor(red: 0.70, green: 0.76, blue: 0.86, alpha: 0.12),
+                chromeBorderColor: UIColor(red: 0.72, green: 0.78, blue: 0.88, alpha: 0.16),
+                chromeOverlayColor: UIColor(red: 0.17, green: 0.20, blue: 0.26, alpha: 0.88),
+                preferredChromeColorScheme: .dark,
+                swatches: [
+                    UIColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 1),
+                    UIColor(red: 0.85, green: 0.88, blue: 0.93, alpha: 1),
+                    UIColor(red: 0.35, green: 0.44, blue: 0.56, alpha: 1),
+                ]
+            )
+        case .solarizedDark:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 0.51, green: 0.58, blue: 0.59, alpha: 1),
+                backgroundColor: UIColor(red: 0.00, green: 0.17, blue: 0.21, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.01, green: 0.20, blue: 0.24, alpha: 1),
+                chromeForegroundColor: UIColor(red: 0.58, green: 0.66, blue: 0.66, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.45, green: 0.55, blue: 0.56, alpha: 0.72),
+                chromeElevatedColor: UIColor(red: 0.15, green: 0.60, blue: 0.53, alpha: 0.14),
+                chromeBorderColor: UIColor(red: 0.17, green: 0.62, blue: 0.55, alpha: 0.18),
+                chromeOverlayColor: UIColor(red: 0.01, green: 0.19, blue: 0.23, alpha: 0.88),
+                preferredChromeColorScheme: .dark,
+                swatches: [
+                    UIColor(red: 0.00, green: 0.17, blue: 0.21, alpha: 1),
+                    UIColor(red: 0.51, green: 0.58, blue: 0.59, alpha: 1),
+                    UIColor(red: 0.15, green: 0.60, blue: 0.53, alpha: 1),
+                ]
+            )
+        case .paper:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 1),
+                backgroundColor: UIColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.95, green: 0.94, blue: 0.90, alpha: 1),
+                chromeForegroundColor: UIColor(red: 0.14, green: 0.16, blue: 0.20, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.24, green: 0.28, blue: 0.33, alpha: 0.62),
+                chromeElevatedColor: UIColor(red: 0.10, green: 0.14, blue: 0.20, alpha: 0.06),
+                chromeBorderColor: UIColor(red: 0.12, green: 0.17, blue: 0.22, alpha: 0.1),
+                chromeOverlayColor: UIColor(red: 0.99, green: 0.98, blue: 0.95, alpha: 0.94),
+                preferredChromeColorScheme: .light,
+                swatches: [
+                    UIColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1),
+                    UIColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 1),
+                    UIColor(red: 0.86, green: 0.83, blue: 0.76, alpha: 1),
+                ]
+            )
+        case .sepia:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 0.27, green: 0.17, blue: 0.09, alpha: 1),
+                backgroundColor: UIColor(red: 0.96, green: 0.90, blue: 0.80, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.92, green: 0.85, blue: 0.73, alpha: 1),
+                chromeForegroundColor: UIColor(red: 0.29, green: 0.19, blue: 0.10, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.38, green: 0.26, blue: 0.14, alpha: 0.62),
+                chromeElevatedColor: UIColor(red: 0.32, green: 0.21, blue: 0.12, alpha: 0.08),
+                chromeBorderColor: UIColor(red: 0.35, green: 0.24, blue: 0.14, alpha: 0.12),
+                chromeOverlayColor: UIColor(red: 0.97, green: 0.92, blue: 0.84, alpha: 0.94),
+                preferredChromeColorScheme: .light,
+                swatches: [
+                    UIColor(red: 0.96, green: 0.90, blue: 0.80, alpha: 1),
+                    UIColor(red: 0.27, green: 0.17, blue: 0.09, alpha: 1),
+                    UIColor(red: 0.70, green: 0.54, blue: 0.34, alpha: 1),
+                ]
+            )
+        case .forestMist:
+            return TerminalThemePalette(
+                foregroundColor: UIColor(red: 0.15, green: 0.24, blue: 0.18, alpha: 1),
+                backgroundColor: UIColor(red: 0.94, green: 0.98, blue: 0.95, alpha: 1),
+                chromeBackgroundColor: UIColor(red: 0.89, green: 0.94, blue: 0.90, alpha: 1),
+                chromeForegroundColor: UIColor(red: 0.13, green: 0.23, blue: 0.17, alpha: 1),
+                chromeSecondaryColor: UIColor(red: 0.21, green: 0.33, blue: 0.25, alpha: 0.62),
+                chromeElevatedColor: UIColor(red: 0.16, green: 0.31, blue: 0.21, alpha: 0.08),
+                chromeBorderColor: UIColor(red: 0.16, green: 0.31, blue: 0.21, alpha: 0.12),
+                chromeOverlayColor: UIColor(red: 0.95, green: 0.99, blue: 0.96, alpha: 0.94),
+                preferredChromeColorScheme: .light,
+                swatches: [
+                    UIColor(red: 0.94, green: 0.98, blue: 0.95, alpha: 1),
+                    UIColor(red: 0.15, green: 0.24, blue: 0.18, alpha: 1),
+                    UIColor(red: 0.55, green: 0.72, blue: 0.60, alpha: 1),
+                ]
+            )
+        }
+    }
+
+    var foregroundColor: UIColor { palette.foregroundColor }
+
+    var backgroundColor: UIColor { palette.backgroundColor }
+
+    var chromeBackgroundColor: UIColor { palette.chromeBackgroundColor }
+
+    var chromeForegroundColor: UIColor { palette.chromeForegroundColor }
+
+    var chromeSecondaryColor: UIColor { palette.chromeSecondaryColor }
+
+    var chromeElevatedColor: UIColor { palette.chromeElevatedColor }
+
+    var chromeBorderColor: UIColor { palette.chromeBorderColor }
+
+    var chromeOverlayColor: UIColor { palette.chromeOverlayColor }
+
+    var preferredChromeColorScheme: ColorScheme { palette.preferredChromeColorScheme }
+
+    var swatches: [UIColor] { palette.swatches }
 }
 
 struct SettingsView: View {
@@ -376,21 +594,23 @@ struct SettingsView: View {
                     ColorSchemePickerView()
                 } label: {
                     SettingsFeatureRow(
-                        icon: "circle.lefthalf.filled",
                         title: "Color Scheme",
                         subtitle: settings.terminalColorScheme.displayName
                     )
                 }
+                .accessibilityIdentifier("settings.colorScheme")
+
+                Toggle("Keep Screen Awake During Session", isOn: $settings.keepScreenAwakeDuringSession)
 
                 NavigationLink {
                     ExtraKeysSettingsView()
                 } label: {
                     SettingsFeatureRow(
-                        icon: "keyboard",
                         title: "Extra Keys",
                         subtitle: "\(settings.extraKeyIDs.count) enabled"
                     )
                 }
+                .accessibilityIdentifier("settings.extraKeys")
 
                 Picker("Bell", selection: $settings.bellMode) {
                     ForEach(BellMode.allCases) { mode in
@@ -442,7 +662,6 @@ struct SettingsView: View {
                     AppLockSettingsView()
                 } label: {
                     SettingsFeatureRow(
-                        icon: "faceid",
                         title: "App Lock",
                         subtitle: AppLockCoordinator.shared.isEnabled ? "Enabled" : "Off"
                     )
@@ -456,16 +675,9 @@ struct SettingsView: View {
                     ServerTransferView()
                 } label: {
                     SettingsFeatureRow(
-                        icon: "square.and.arrow.up.on.square",
                         title: "Server Transfer",
                         subtitle: "Export or import your setup"
                     )
-                }
-
-                Button(role: .destructive) {
-                    showingWipeConfirmation = true
-                } label: {
-                    Text("Wipe All App Data")
                 }
             }
 
@@ -502,7 +714,6 @@ struct SettingsView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         SettingsFeatureRow(
-                            icon: "stethoscope",
                             title: "Diagnostics",
                             subtitle: "Reports, logs, and connection detail"
                         )
@@ -510,7 +721,6 @@ struct SettingsView: View {
                             Text("\(missingLocalSecretsCount) credential issue\(missingLocalSecretsCount == 1 ? "" : "s")")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.orange)
-                                .padding(.leading, 30)
                         }
                     }
                 }
@@ -541,8 +751,7 @@ struct SettingsView: View {
                     Text("Version")
                     Spacer()
                     Text(
-                        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-                            ?? "1.0"
+                        "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1")
                     )
                     .foregroundStyle(.secondary)
                 }
@@ -554,6 +763,10 @@ struct SettingsView: View {
                     fontSize = 14.0
                 }
                 .foregroundStyle(.red)
+
+                Button("Wipe All App Data", role: .destructive) {
+                    showingWipeConfirmation = true
+                }
             }
 
         }
@@ -594,7 +807,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Terminal Preview")
                         .font(.headline)
-                    Text("Keep the shell readable and the chrome coherent.")
+                    Text(settings.terminalColorScheme.detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -675,25 +888,16 @@ struct SettingsView: View {
 }
 
 private struct SettingsFeatureRow: View {
-    let icon: String
     let title: String
     let subtitle: String
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 28, height: 28)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
                 .foregroundStyle(.primary)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            Text(subtitle)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 }

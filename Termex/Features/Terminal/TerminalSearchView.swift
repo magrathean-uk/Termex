@@ -6,6 +6,7 @@ struct TerminalSearchView: View {
     @Bindable var controller: TerminalController
     @State private var query = ""
     @State private var hasSearched = false
+    @State private var searchTask: Task<Void, Never>?
     @FocusState private var isQueryFocused: Bool
     private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
@@ -143,7 +144,11 @@ struct TerminalSearchView: View {
             }
         }
         .onChange(of: query) { _, newValue in
-            runSearch(newValue)
+            scheduleSearch(for: newValue)
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            controller.suspendLiveSearch()
         }
     }
 
@@ -187,5 +192,21 @@ struct TerminalSearchView: View {
 
         hasSearched = true
         _ = controller.search(for: trimmedValue)
+    }
+
+    private func scheduleSearch(for rawValue: String) {
+        searchTask?.cancel()
+
+        let trimmedValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedValue.isEmpty else {
+            runSearch(rawValue)
+            return
+        }
+
+        searchTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled, trimmedValue == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            runSearch(trimmedValue)
+        }
     }
 }

@@ -9,14 +9,14 @@ Termex 2 is an iOS SSH client built for reliable terminal work on real servers. 
 - SSH diagnostics, connection reports, transcripts, and shareable debug bundles
 - encrypted Termex archive import/export for servers, keys, certificates, known hosts, and workplaces
 - Bonjour Shared Servers discovery for nearby SSH hosts
-- inline onboarding key and certificate import, plus a cleaner host-key trust flow
-- keyboard and terminal polish: explicit URL handling, extra-key presets, black/white terminal themes, and better terminal controls
+- inline onboarding key and certificate import, plus a root-level host-key trust flow
+- keyboard and terminal polish: explicit URL handling, extra-key presets, ten curated terminal themes, and better terminal controls
 - Face ID / App Lock support and optional iCloud metadata sync
 
 ## Core capabilities
 
 - direct SSH sessions and persistent tmux sessions
-- password, key, certificate, and auto authentication modes
+- password and key authentication modes, with optional SSH certificates
 - jump hosts, `ssh_config` import, and identities-only auth
 - local, remote, and dynamic port forwarding
 - multi-terminal workspaces
@@ -26,10 +26,10 @@ Termex 2 is an iOS SSH client built for reliable terminal work on real servers. 
 
 ## Canonical docs
 
+- [Agent guide](./AGENTS.md)
 - [Features](./FEATURES.md)
 - [How it works](./HOW_IT_WORKS.md)
 - [Release notes](./RELEASE_NOTES.md)
-- [AI guide](./AI.md)
 
 ## Tech stack
 
@@ -49,10 +49,11 @@ Termex 2 is an iOS SSH client built for reliable terminal work on real servers. 
 ## Build and test
 
 ```bash
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+source ../build-env.sh
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
 cd Packages/SSHCore && swift test
 cd Packages/TerminalKit && swift test
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,id=SIMULATOR_ID' -only-testing:'TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured' test
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,id=SIMULATOR_ID' -only-testing:'TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
 ```
 
 ## Release upload

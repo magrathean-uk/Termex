@@ -79,6 +79,15 @@ public enum TmuxSessionPlan {
     public static let remotePathBootstrap = #"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#
     public static let attachSuccessMarker = TmuxAttachResult.attachedMarker
     public static let attachFailureMarker = TmuxAttachResult.attachFailedMarker
+    private static let tmuxAvailabilityCheck = #"if ! command -v tmux >/dev/null 2>&1 || ! tmux -V 2>/dev/null | grep -Eq '^tmux[[:space:]]+'; then"#
+    private static let markerBootstrap = """
+    termex_tmux_marker_prefix='__TERMEX_TMUX_'
+    termex_tmux_marker_attached="${termex_tmux_marker_prefix}ATTACHED__"
+    termex_tmux_marker_missing="${termex_tmux_marker_prefix}TMUX_MISSING__"
+    termex_tmux_marker_attach_failed="${termex_tmux_marker_prefix}ATTACH_FAILED__"
+    termex_tmux_marker_working_directory_missing="${termex_tmux_marker_prefix}WORKING_DIRECTORY_MISSING__"
+    termex_tmux_marker_startup_failed="${termex_tmux_marker_prefix}STARTUP_COMMAND_FAILED__"
+    """
 
     public static func sessionName(for config: TmuxSessionConfig) -> String {
         let endpointBase = "\(config.username)-\(config.hostname)-tmux"
@@ -94,7 +103,7 @@ public enum TmuxSessionPlan {
         return """
         \(remotePathBootstrap)
         \(workingDirectorySetup(for: config.workingDirectory))
-        if ! command -v tmux >/dev/null 2>&1; then
+        \(tmuxAvailabilityCheck)
             echo "ERROR: tmux is required on the remote host. Install tmux and reconnect."
             exit 1
         fi
@@ -119,16 +128,14 @@ public enum TmuxSessionPlan {
         let rawSessionName = sessionName(for: config)
         let session = shellQuoted(rawSessionName)
         let startupBlock = startupCommandBlock(for: config)
-        let attachHook = shellQuoted(
-            "run-shell \"printf %s \(attachSuccessMarker) > #{client_tty}; tmux set-hook -u -t \(rawSessionName) client-attached >/dev/null 2>&1 || true\""
-        )
 
         return """
         \(remotePathBootstrap)
+        \(markerBootstrap)
         \(workingDirectorySetup(for: config.workingDirectory, failureResult: .workingDirectoryMissing))
-        if ! command -v tmux >/dev/null 2>&1; then
+        \(tmuxAvailabilityCheck)
             echo "ERROR: tmux is required on the remote host. Install tmux and reconnect."
-            printf '\n%s\n' '\(TmuxAttachResult.tmuxMissing.marker)'
+            printf '\\n%s\\n' "$termex_tmux_marker_missing"
             exit 1
         fi
         if tmux has-session -t \(session) 2>/dev/null; then
@@ -142,9 +149,9 @@ public enum TmuxSessionPlan {
             tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
         fi
         \(startupBlock)
-        attach_hook=\(attachHook)
+        attach_hook="run-shell \\"printf %s $termex_tmux_marker_attached > #{client_tty}; tmux set-hook -u -t \(rawSessionName) client-attached >/dev/null 2>&1 || true\\""
         tmux set-hook -t \(session) client-attached "$attach_hook" >/dev/null 2>&1 || true
-        exec tmux attach-session -t \(session) || printf '\n%s\n' '\(TmuxAttachResult.attachFailed.marker)'
+        exec tmux attach-session -t \(session) || printf '\\n%s\\n' "$termex_tmux_marker_attach_failed"
         """
     }
 
@@ -166,7 +173,7 @@ public enum TmuxSessionPlan {
         if let failureResult {
             missingDirectoryHandling = """
             echo \"ERROR: Working directory does not exist: $session_dir\"
-            printf '\\n%s\\n' '\(failureResult.marker)'
+            printf '\\n%s\\n' "$\(markerVariableName(for: failureResult))"
             exit 1
             """
         } else {
@@ -209,11 +216,26 @@ public enum TmuxSessionPlan {
             startup_already_ran=$(tmux show-options -t \(session) -v \"$startup_marker\" 2>/dev/null || true)
             if [ \"$startup_already_ran\" != \"$startup_command\" ]; then
                 tmux send-keys -t \(session) \"$startup_command\" C-m
-                tmux send-keys -t \(session) \"if [ $? -ne 0 ]; then printf '\\n%s\\n' '\(TmuxAttachResult.startupCommandFailed.marker)'; fi\" C-m
+                tmux send-keys -t \(session) \"if [ $? -ne 0 ]; then printf '\\n%s\\n' '$termex_tmux_marker_startup_failed'; fi\" C-m
                 tmux set-option -t \(session) \"$startup_marker\" \"$startup_command\" >/dev/null 2>&1 || true
             fi
         fi
         """
+    }
+
+    private static func markerVariableName(for result: TmuxAttachResult) -> String {
+        switch result {
+        case .attached:
+            return "termex_tmux_marker_attached"
+        case .tmuxMissing:
+            return "termex_tmux_marker_missing"
+        case .attachFailed:
+            return "termex_tmux_marker_attach_failed"
+        case .workingDirectoryMissing:
+            return "termex_tmux_marker_working_directory_missing"
+        case .startupCommandFailed:
+            return "termex_tmux_marker_startup_failed"
+        }
     }
 
     private static func sanitizedSlug(from raw: String) -> String {

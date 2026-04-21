@@ -1,5 +1,12 @@
 # Release notes
 
+## v2.1.0
+
+- makes onboarding save-first and lets the terminal own first real connect
+- moves host-key trust to one root prompt queue with clearer compact UI
+- tightens terminal performance around transcript retention, live search, and font loading
+- adds the expanded ten-theme terminal palette and cleaner settings chrome
+
 ## v2.0.1
 
 - fixes persistent tmux attach hangs caused by broken bootstrap quoting

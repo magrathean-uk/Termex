@@ -73,6 +73,9 @@ actor KnownHostsStore {
             throw KnownHostsError.trustDenied(hostname: hostname, port: port)
         }
 
+        // Re-fetch after the prompt so another connection can win the TOFU race and
+        // persist the same host key before the user taps Trust here. That closes the
+        // changed-host-key window without inserting a second conflicting record.
         let refreshedRecords: [KnownHostRecord]
         do {
             refreshedRecords = try fetchRecords(hostname: hostname, port: port, context: context)
@@ -177,19 +180,22 @@ actor KnownHostsStore {
             return $0.id.uuidString < $1.id.uuidString
         }
 
-        if let matchedRecord = sortedRecords.first(where: { $0.keyFingerprint == receivedFingerprint }) {
-            let duplicates = sortedRecords.filter { $0.id != matchedRecord.id }
+        guard let canonicalRecord = sortedRecords.first else {
             return EndpointResolution(
-                matchedRecord: matchedRecord,
-                canonicalRecord: matchedRecord,
-                duplicateRecords: duplicates
+                matchedRecord: nil,
+                canonicalRecord: nil,
+                duplicateRecords: []
             )
         }
 
-        let canonicalRecord = sortedRecords.first
-        let duplicates = canonicalRecord.map { keep in
-            sortedRecords.filter { $0.id != keep.id }
-        } ?? []
+        let duplicates = sortedRecords.filter { $0.id != canonicalRecord.id }
+        if canonicalRecord.keyFingerprint == receivedFingerprint {
+            return EndpointResolution(
+                matchedRecord: canonicalRecord,
+                canonicalRecord: canonicalRecord,
+                duplicateRecords: duplicates
+            )
+        }
         return EndpointResolution(
             matchedRecord: nil,
             canonicalRecord: canonicalRecord,

@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
+source "$repo_root/../build-env.sh"
 
 full_check=0
 while [[ $# -gt 0 ]]; do
@@ -25,7 +26,7 @@ test -x "$repo_root/scripts/release_to_asc.sh" || {
   exit 1
 }
 
-build_settings="$(xcodebuild -project Termex.xcodeproj -scheme 'Termex (Release)' -configuration Release -showBuildSettings 2>/dev/null)"
+build_settings="$(xcodebuild -project Termex.xcodeproj -scheme 'Termex (Release)' -configuration Release -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -showBuildSettings 2>/dev/null)"
 
 build_setting_value() {
   local key="$1"

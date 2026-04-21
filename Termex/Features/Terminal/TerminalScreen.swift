@@ -10,6 +10,7 @@ struct TerminalScreen: View {
     @State private var showingSnippets = false
     @State private var showingConnectionReport = false
     @State private var showingSearch = false
+    @State private var showingActions = false
     @State private var exportURL: URL?
     private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
@@ -28,14 +29,16 @@ struct TerminalScreen: View {
                 viewModel.requestReconnect(using: modelContext)
             }, onReconnectWithoutTmux: {
                 viewModel.requestReconnectWithoutTmux(using: modelContext)
+            }, onClose: {
+                disconnectAndClose()
+            }, onShowSearch: {
+                showingSearch = true
+            }, onShowActions: {
+                showingActions = true
             })
-            .accessibilityIdentifier("terminal.screen")
             .navigationTitle(viewModel.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbarContent }
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(Color(uiColor: theme.chromeBackgroundColor), for: .navigationBar)
-            .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
                 RootRoutePersistence.save(.server(viewModel.server.id))
@@ -61,6 +64,27 @@ struct TerminalScreen: View {
                 }
                 .preferredColorScheme(theme.preferredChromeColorScheme)
             }
+            .confirmationDialog("Terminal Actions", isPresented: $showingActions, titleVisibility: .visible) {
+                Button("Connection Report") {
+                    showingConnectionReport = true
+                }
+
+                Button("Port Forwards") {
+                    showingForwards = true
+                }
+
+                Button("Snippets") {
+                    showingSnippets = true
+                }
+
+                Button("Share Diagnostics Bundle") {
+                    prepareDiagnosticsExport()
+                }
+
+                Button("Export Transcript Only") {
+                    prepareTranscriptExport()
+                }
+            }
             .sheet(
                 isPresented: Binding(
                     get: { exportURL != nil },
@@ -72,7 +96,6 @@ struct TerminalScreen: View {
                         .ignoresSafeArea()
                 }
             }
-            .overlay(KnownHostsPromptPresenter(coordinator: .shared))
             .keyboardShortcut(.escape, modifiers: [])
             .onKeyPress(.escape) {
                 viewModel.send([0x1B][0...])
@@ -88,8 +111,7 @@ struct TerminalScreen: View {
                     .keyboardShortcut("r", modifiers: .command)
 
                     Button("") {
-                        SessionStore.shared.remove(serverID: viewModel.server.id)
-                        dismiss()
+                        disconnectAndClose()
                     }
                     .keyboardShortcut("w", modifiers: .command)
 
@@ -103,12 +125,23 @@ struct TerminalScreen: View {
             }
     }
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            VStack(spacing: 1) {
+    private var terminalChromeBar: some View {
+        HStack(spacing: 12) {
+            Button(role: .destructive) {
+                disconnectAndClose()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.red)
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeElevatedColor), in: Circle())
+            }
+            .accessibilityLabel(viewModel.isConnected ? "Disconnect" : "Close")
+            .accessibilityIdentifier("terminal.disconnect")
+
+            VStack(alignment: .leading, spacing: 1) {
                 Text(viewModel.title)
-                    .font(.headline.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                     .lineLimit(1)
                 if viewModel.isDemoSession {
@@ -117,57 +150,56 @@ struct TerminalScreen: View {
                         .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
                 }
             }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                showingForwards = true
+            } label: {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeElevatedColor), in: Circle())
+            }
+            .accessibilityLabel("Port Forwards")
+            .accessibilityIdentifier("terminal.portForwards")
+
             Button {
                 showingSearch = true
             } label: {
                 Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeElevatedColor), in: Circle())
             }
             .keyboardShortcut("f", modifiers: .command)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button("Connection Report", systemImage: "info.circle") {
-                    showingConnectionReport = true
-                }
+            .accessibilityIdentifier("terminal.search")
 
-                Button("Port Forwards", systemImage: "arrow.triangle.branch") {
-                    showingForwards = true
-                }
-
-                Button("Snippets", systemImage: "text.insert") {
-                    showingSnippets = true
-                }
-                .keyboardShortcut("k", modifiers: [.command, .shift])
-
-                Divider()
-
-                Button("Share Diagnostics Bundle", systemImage: "square.and.arrow.up") {
-                    prepareDiagnosticsExport()
-                }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-
-                Button("Export Transcript Only", systemImage: "doc.plaintext") {
-                    prepareTranscriptExport()
-                }
+            Button {
+                showingActions = true
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeElevatedColor), in: Circle())
             }
             .accessibilityIdentifier("terminal.more")
         }
-        ToolbarItem(placement: .topBarLeading) {
-            if viewModel.isConnected {
-                Button(role: .destructive) {
-                    SessionStore.shared.remove(serverID: viewModel.server.id)
-                } label: {
-                    Label("Disconnect", systemImage: "xmark.circle")
-                        .foregroundStyle(.red)
-                }
-            }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: theme.chromeBackgroundColor))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(uiColor: theme.chromeBorderColor))
+                .frame(height: 1)
         }
+    }
+
+    private func disconnectAndClose() {
+        SessionStore.shared.remove(serverID: viewModel.server.id)
+        dismiss()
     }
 
     private func prepareTranscriptExport() {

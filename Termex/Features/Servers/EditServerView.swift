@@ -79,7 +79,7 @@ struct EditServerView: View {
         _port = State(initialValue: String(server?.port ?? seed?.port ?? 22))
         _username = State(initialValue: server?.username ?? seed?.username ?? "")
         _password = State(initialValue: "")
-        _authMode = State(initialValue: server?.authMode ?? .password)
+        _authMode = State(initialValue: server?.authMode == .auto ? .password : (server?.authMode ?? .password))
         _selectedKeyIDs = State(initialValue: Set(server?.preferredKeyIDs ?? []))
         _selectedCertificateIDs = State(initialValue: Set(server?.preferredCertificateIDs ?? []))
         _identitiesOnly = State(initialValue: server?.identitiesOnly ?? false)
@@ -149,7 +149,6 @@ struct EditServerView: View {
                     Picker("Auth Mode", selection: $authMode) {
                         Text("Password").tag(AuthMode.password)
                         Text("Key").tag(AuthMode.key)
-                        Text("Auto").tag(AuthMode.auto)
                     }
                     .pickerStyle(.segmented)
 
@@ -170,7 +169,7 @@ struct EditServerView: View {
                             Button {
                                 beginKeyImport()
                             } label: {
-                                Label("Import a Key", systemImage: "square.and.arrow.down")
+                                Text("Import Key")
                             }
                             .accessibilityIdentifier("editServer.importKey")
                         } else {
@@ -197,7 +196,7 @@ struct EditServerView: View {
                             Button {
                                 beginKeyImport()
                             } label: {
-                                Label("Import Another Key", systemImage: "square.and.arrow.down")
+                                Text("Import Key")
                                     .foregroundStyle(.secondary)
                             }
                             .accessibilityIdentifier("editServer.importKey")
@@ -235,11 +234,8 @@ struct EditServerView: View {
                         Button {
                             beginCertificateImport()
                         } label: {
-                            Label(
-                                certificates.isEmpty ? "Import a Certificate" : "Import Another Certificate",
-                                systemImage: "checkmark.seal"
-                            )
-                            .foregroundStyle(certificates.isEmpty ? .primary : .secondary)
+                            Text("Import Certificate")
+                                .foregroundStyle(certificates.isEmpty ? .primary : .secondary)
                         }
                         .accessibilityIdentifier("editServer.importCertificate")
                     }
@@ -265,9 +261,6 @@ struct EditServerView: View {
                         .textContentType(.none)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Text("Command is sent after shell startup. Keep to one line for compatibility.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
 
                 if authMode != .password, !selectedKeyIDs.isEmpty {
@@ -303,7 +296,7 @@ struct EditServerView: View {
                     Button {
                         portForwards.append(PortForwardConfig())
                     } label: {
-                        Label("Add Port Forward", systemImage: "plus")
+                        Text("Add Port Forward")
                     }
                 }
 
@@ -494,7 +487,7 @@ struct EditServerView: View {
         case .key:
             return hasSelectedKeys ? nil : "Key auth requires at least one imported key that matches this server."
         case .auto:
-            return (hasPassword || hasSelectedKeys) ? nil : "Auto auth requires a password or at least one imported key."
+            return (hasPassword || hasSelectedKeys) ? nil : "Select Password or Key auth, then provide the needed credential."
         }
     }
 

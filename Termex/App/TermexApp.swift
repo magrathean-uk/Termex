@@ -40,9 +40,6 @@ struct TermexApp: App {
             container = nil
             initError = "Failed to initialize database (\(syncMode.displayName)): \(error.localizedDescription)"
         }
-        if !UITestBootstrap.shouldSkipLocalNetworkPrompt {
-            LocalNetworkPermissionTrigger.requestIfNeeded()
-        }
     }
 
     var body: some Scene {
@@ -51,6 +48,9 @@ struct TermexApp: App {
                 ContentGate()
                     .environment(SubscriptionManager.shared)
                     .modelContainer(container)
+                    .task {
+                        await LocalNetworkPermissionTrigger.requestAtLaunchIfNeeded()
+                    }
             } else {
                 FatalErrorView(message: initError ?? "Unknown initialization error")
             }

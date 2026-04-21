@@ -11,6 +11,7 @@ struct ForwardsView: View {
     @State private var bindPort: String = ""
     @State private var targetHost: String = ""
     @State private var targetPort: String = ""
+    @FocusState private var focusedField: ForwardField?
 
     var body: some View {
         NavigationStack {
@@ -63,23 +64,38 @@ struct ForwardsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.none)
+                        .focused($focusedField, equals: .bindAddress)
+                        .simultaneousGesture(TapGesture().onEnded { focusedField = .bindAddress })
+                        .accessibilityIdentifier("forwards.bindAddress")
                     TextField("Bind Port", text: $bindPort)
                         .keyboardType(.numberPad)
                         .textContentType(.none)
+                        .focused($focusedField, equals: .bindPort)
+                        .simultaneousGesture(TapGesture().onEnded { focusedField = .bindPort })
+                        .accessibilityIdentifier("forwards.bindPort")
 
                     if kind != .dynamic {
                         TextField("Target Host", text: $targetHost)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .textContentType(.none)
+                            .submitLabel(.next)
+                            .focused($focusedField, equals: .targetHost)
+                            .onSubmit { focusedField = .targetPort }
+                            .simultaneousGesture(TapGesture().onEnded { focusedField = .targetHost })
+                            .accessibilityIdentifier("forwards.targetHost")
                         TextField("Target Port", text: $targetPort)
                             .keyboardType(.numberPad)
                             .textContentType(.none)
+                            .focused($focusedField, equals: .targetPort)
+                            .simultaneousGesture(TapGesture().onEnded { focusedField = .targetPort })
+                            .accessibilityIdentifier("forwards.targetPort")
                     }
 
                     Button("Start") {
                         startManualForward()
                     }
+                    .accessibilityIdentifier("forwards.start")
                 }
 
                 if let error = viewModel.forwardError {
@@ -94,6 +110,7 @@ struct ForwardsView: View {
                 }
             }
         }
+        .accessibilityIdentifier("terminal.forwardsSheet")
     }
 
     private func startManualForward() {
@@ -138,4 +155,11 @@ struct ForwardsView: View {
         case .error: return .red
         }
     }
+}
+
+private enum ForwardField: Hashable {
+    case bindAddress
+    case bindPort
+    case targetHost
+    case targetPort
 }

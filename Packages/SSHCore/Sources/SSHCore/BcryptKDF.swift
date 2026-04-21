@@ -38,6 +38,9 @@ enum BcryptKDF {
     }
 }
 
+// Registered as a C callback and invoked from libbcrypt on whichever thread is doing
+// key parsing. Keep this function pure and stateless so crossing Swift actor isolation
+// here stays safe even though @_cdecl bypasses Swift's usual concurrency checking.
 @_cdecl("termex_sha512")
 private func termex_sha512(
     _ output: UnsafeMutablePointer<UInt8>?,

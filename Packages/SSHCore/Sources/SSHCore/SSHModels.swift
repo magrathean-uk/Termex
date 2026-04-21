@@ -60,6 +60,34 @@ public struct SSHProxyHop: Sendable {
     }
 }
 
+public struct SSHConnectionTimeouts: Sendable, Equatable {
+    public var transportConnect: TimeInterval
+    public var interactiveHandshake: TimeInterval
+    public var shellChannelOpen: TimeInterval
+
+    public init(
+        transportConnect: TimeInterval,
+        interactiveHandshake: TimeInterval,
+        shellChannelOpen: TimeInterval
+    ) {
+        self.transportConnect = transportConnect
+        self.interactiveHandshake = interactiveHandshake
+        self.shellChannelOpen = shellChannelOpen
+    }
+
+    public static let `default` = SSHConnectionTimeouts(
+        transportConnect: 15,
+        interactiveHandshake: 60,
+        shellChannelOpen: 15
+    )
+}
+
+public enum SSHConnectionProgress: Sendable {
+    case connectingTransport
+    case authenticating
+    case openingShell
+}
+
 public protocol SSHHostKeyValidating: Sendable {
     func validate(host: SSHHost, key: NIOSSHPublicKey) async throws
 }

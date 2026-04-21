@@ -15,7 +15,7 @@ struct ExtraKeysSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
-                    ExtraKeysView(ctrlActive: .constant(false), altActive: .constant(false)) { _ in }
+                    ExtraKeysView(ctrlMode: .inactive, altMode: .inactive) { _, _ in }
                         .allowsHitTesting(false)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(
@@ -40,6 +40,7 @@ struct ExtraKeysSettingsView: View {
                         }
                     }
                     .foregroundStyle(.primary)
+                    .accessibilityIdentifier("settings.extraKeys.preset.\(preset.rawValue)")
                 }
             }
 

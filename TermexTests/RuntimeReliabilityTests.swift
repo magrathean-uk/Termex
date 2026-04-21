@@ -1,3 +1,4 @@
+import SSHCore
 import SwiftData
 import XCTest
 @testable import Termex
@@ -41,6 +42,79 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(91)))
     }
 
+    func testPersistentTmuxDoesNotAutoReconnectAfterAttachFailure() {
+        XCTAssertFalse(
+            shouldAutoReconnectPersistentTmux(
+                appInBackground: false,
+                usePersistentTmux: true,
+                pendingTmuxFailure: TmuxAttachResult.attachFailed
+            )
+        )
+        XCTAssertTrue(
+            shouldAutoReconnectPersistentTmux(
+                appInBackground: false,
+                usePersistentTmux: true,
+                pendingTmuxFailure: nil
+            )
+        )
+    }
+
+    func testFirstConnectPhaseUsesDeterministicStatusCopy() {
+        XCTAssertEqual(ConnectionPhase.resolvingConfig.statusText, "Resolving connection...")
+        XCTAssertEqual(ConnectionPhase.awaitingTrust.statusText, "Waiting for host trust...")
+        XCTAssertEqual(ConnectionPhase.authenticating.statusText, "Authenticating...")
+        XCTAssertEqual(ConnectionPhase.openingShell.statusText, "Opening shell...")
+        XCTAssertEqual(ConnectionPhase.failed.statusText, nil)
+    }
+
+    func testSSHConnectionTimeoutDefaultsFavorInteractiveTrustFlow() {
+        XCTAssertEqual(SSHConnectionTimeouts.default.transportConnect, 15)
+        XCTAssertEqual(SSHConnectionTimeouts.default.interactiveHandshake, 60)
+        XCTAssertEqual(SSHConnectionTimeouts.default.shellChannelOpen, 15)
+    }
+
+    func testPersistentTmuxAutoReconnectDoesNotInjectDisconnectBanner() {
+        XCTAssertNil(
+            disconnectBannerMessage(
+                appInBackground: false,
+                shouldAttemptPersistentTmuxReconnect: true
+            )
+        )
+        XCTAssertEqual(
+            disconnectBannerMessage(
+                appInBackground: false,
+                shouldAttemptPersistentTmuxReconnect: false
+            ),
+            "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+        )
+    }
+
+    func testTmuxAttachWindowSuppressesDeviceAttributeRepliesOnlyTemporarily() {
+        let response = ArraySlice(Array("\u{1b}[?65;4;1;2;6;21;22;17;28c".utf8))
+
+        XCTAssertFalse(
+            shouldForwardTerminalGeneratedInput(
+                now: Date(timeIntervalSince1970: 10),
+                suppressTerminalDeviceAttributesUntil: Date(timeIntervalSince1970: 20),
+                data: response
+            )
+        )
+        XCTAssertTrue(
+            shouldForwardTerminalGeneratedInput(
+                now: Date(timeIntervalSince1970: 30),
+                suppressTerminalDeviceAttributesUntil: Date(timeIntervalSince1970: 20),
+                data: response
+            )
+        )
+        XCTAssertTrue(
+            shouldForwardTerminalGeneratedInput(
+                now: Date(timeIntervalSince1970: 10),
+                suppressTerminalDeviceAttributesUntil: Date(timeIntervalSince1970: 20),
+                data: ArraySlice(Array("ls -la".utf8))
+            )
+        )
+    }
+
     func testArchiveImportDeduplicatesKnownHostEndpoints() throws {
         let sourceContainer = try makeContainer()
         let sourceContext = ModelContext(sourceContainer)
@@ -79,7 +153,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:second")
     }
 
-    func testArchiveImportKeepsLocalKnownHostWhenFingerprintConflicts() throws {
+    func testArchiveImportSkipsConflictingKnownHostFingerprint() throws {
         let sourceContainer = try makeContainer()
         let sourceContext = ModelContext(sourceContainer)
         sourceContext.insert(
@@ -111,9 +185,8 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
-        XCTAssertEqual(knownHosts.count, 2)
-        XCTAssertTrue(knownHosts.contains { $0.keyFingerprint == "SHA256:local" })
-        XCTAssertTrue(knownHosts.contains { $0.keyFingerprint == "SHA256:imported" })
+        XCTAssertEqual(knownHosts.count, 1)
+        XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:local")
     }
 
     func testArchiveImportRollsBackSecureWritesOnFailure() throws {

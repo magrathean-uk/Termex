@@ -19,6 +19,10 @@ let package = Package(
             dependencies: [
                 .product(name: "SshConfig", package: "SshConfig")
             ]
+        ),
+        .testTarget(
+            name: "ConfigKitTests",
+            dependencies: ["ConfigKit"]
         )
     ]
 )

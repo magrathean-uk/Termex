@@ -6,58 +6,91 @@ struct ColorSchemePickerView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                ForEach(TerminalColorScheme.allCases, id: \.rawValue) { scheme in
-                    Button {
-                        settings.terminalColorScheme = scheme
-                    } label: {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(scheme.displayName)
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    Text(scheme == .whiteOnBlack ? "Classic focused terminal look." : "Bright, paper-like shell view.")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
+            VStack(alignment: .leading, spacing: 24) {
+                ForEach(TerminalThemeGroup.allCases) { group in
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(group.displayName)
+                            .font(.headline)
+                            .padding(.horizontal, 18)
 
-                                Spacer()
-
-                                if settings.terminalColorScheme == scheme {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.title3)
-                                        .foregroundStyle(Color.accentColor)
-                                }
+                        VStack(spacing: 16) {
+                            ForEach(groupedSchemes[group, default: []], id: \.rawValue) { scheme in
+                                themeCard(for: scheme)
                             }
-
-                            Text("AaBbCc 123 ~!@")
-                                .font(AppSettings.previewFont(named: settings.terminalFontName, size: 14))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .background(Color(uiColor: scheme.backgroundColor))
-                                .foregroundStyle(Color(uiColor: scheme.foregroundColor))
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .stroke(
-                                    settings.terminalColorScheme == scheme ? Color.accentColor.opacity(0.35) : Color(.separator).opacity(0.18),
-                                    lineWidth: 1
-                                )
-                        )
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .padding(18)
+            .padding(.vertical, 18)
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Color Scheme")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var groupedSchemes: [TerminalThemeGroup: [TerminalColorScheme]] {
+        Dictionary(grouping: TerminalColorScheme.allCases, by: \.group)
+    }
+
+    private func themeCard(for scheme: TerminalColorScheme) -> some View {
+        Button {
+            settings.terminalColorScheme = scheme
+        } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(scheme.displayName)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text(scheme.detail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if settings.terminalColorScheme == scheme {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    ForEach(Array(scheme.swatches.enumerated()), id: \.offset) { entry in
+                        Circle()
+                            .fill(Color(uiColor: entry.element))
+                            .frame(width: 14, height: 14)
+                            .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                    }
+                }
+
+                Text("ssh prod && tmux attach -t work")
+                    .font(AppSettings.previewFont(named: settings.terminalFontName, size: 14))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(Color(uiColor: scheme.backgroundColor))
+                    .foregroundStyle(Color(uiColor: scheme.foregroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color(uiColor: scheme.chromeBorderColor), lineWidth: 1)
+                    )
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(
+                        settings.terminalColorScheme == scheme ? Color.accentColor.opacity(0.35) : Color(.separator).opacity(0.18),
+                        lineWidth: 1
+                    )
+            )
+            .padding(.horizontal, 18)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("settings.theme.\(scheme.rawValue)")
     }
 }

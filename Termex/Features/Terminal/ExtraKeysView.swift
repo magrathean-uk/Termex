@@ -3,21 +3,21 @@ import UIKit
 
 /// Floating accessory bar with extra terminal keys.
 struct ExtraKeysView: View {
-    @Binding var ctrlActive: Bool
-    @Binding var altActive: Bool
-    let onKey: (ExtraKey) -> Void
+    let ctrlMode: TerminalModifierMode
+    let altMode: TerminalModifierMode
+    let onKey: (ExtraKey, Bool) -> Void
     private var settings = AppSettings.shared
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
     private let hapticGenerator = UIImpactFeedbackGenerator(style: .light)
 
     init(
-        ctrlActive: Binding<Bool>,
-        altActive: Binding<Bool>,
-        onKey: @escaping (ExtraKey) -> Void
+        ctrlMode: TerminalModifierMode,
+        altMode: TerminalModifierMode,
+        onKey: @escaping (ExtraKey, Bool) -> Void
     ) {
-        self._ctrlActive = ctrlActive
-        self._altActive = altActive
+        self.ctrlMode = ctrlMode
+        self.altMode = altMode
         self.onKey = onKey
     }
 
@@ -31,24 +31,41 @@ struct ExtraKeysView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(activeKeys) { key in
-                    Button {
-                        hapticGenerator.impactOccurred()
-                        onKey(key)
-                    } label: {
+                    let doubleTap = TapGesture(count: 2)
+                        .onEnded {
+                            hapticGenerator.impactOccurred()
+                            onKey(key, true)
+                        }
+                    let singleTap = TapGesture()
+                        .onEnded {
+                            hapticGenerator.impactOccurred()
+                            onKey(key, false)
+                        }
+
+                    VStack(spacing: 2) {
                         Text(key.label)
                             .font(.system(size: 14, weight: .medium, design: .monospaced))
-                            .frame(minWidth: 44, minHeight: 36)
-                            .foregroundStyle(foregroundColor(for: key))
-                            .background(buttonBackground(for: key))
+                        if modifierMode(for: key) == .locked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 9, weight: .bold))
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 36)
+                    .foregroundStyle(foregroundColor(for: key))
+                    .background(buttonBackground(for: key))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .gesture(doubleTap.exclusively(before: singleTap))
+                    .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(key.accessibilityName)
                     .accessibilityHint(accessibilityHint(for: key))
+                    .accessibilityValue(accessibilityValue(for: key))
+                    .accessibilityIdentifier("terminal.extraKey.\(key.rawValue)")
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(
@@ -61,6 +78,18 @@ struct ExtraKeysView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Extra terminal keys")
+        .accessibilityIdentifier("terminal.extraKeys")
+    }
+
+    private func modifierMode(for key: ExtraKey) -> TerminalModifierMode {
+        switch key {
+        case .ctrl:
+            ctrlMode
+        case .alt:
+            altMode
+        default:
+            .inactive
+        }
     }
 
     private func buttonBackground(for key: ExtraKey) -> some View {
@@ -68,27 +97,27 @@ struct ExtraKeysView: View {
             .fill(backgroundColor(for: key))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(borderColor(for: key), lineWidth: 1)
+                    .stroke(borderColor(for: key), lineWidth: modifierMode(for: key) == .locked ? 2 : 1)
             )
     }
 
     private func backgroundColor(for key: ExtraKey) -> Color {
-        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
+        if modifierMode(for: key).isActive {
             return .accentColor
         }
         return Color(uiColor: theme.chromeElevatedColor)
     }
 
     private func borderColor(for key: ExtraKey) -> Color {
-        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
+        if modifierMode(for: key).isActive {
             return .accentColor.opacity(0.9)
         }
         return Color(uiColor: theme.chromeBorderColor)
     }
 
     private func foregroundColor(for key: ExtraKey) -> Color {
-        if (key == .ctrl && ctrlActive) || (key == .alt && altActive) {
-            return .white
+        if modifierMode(for: key).isActive {
+            return theme.group == .light ? .black : .white
         }
         return Color(uiColor: theme.chromeForegroundColor).opacity(theme == .whiteOnBlack ? 0.92 : 0.88)
     }
@@ -96,11 +125,22 @@ struct ExtraKeysView: View {
     private func accessibilityHint(for key: ExtraKey) -> String {
         switch key {
         case .ctrl:
-            return "Double tap to toggle Control modifier"
+            return "Double tap to lock Control. Single tap applies it to the next key."
         case .alt:
-            return "Double tap to toggle Alt modifier"
+            return "Double tap to lock Alt. Single tap applies it to the next key."
         default:
             return "Double tap to send \(key.accessibilityName) to terminal"
+        }
+    }
+
+    private func accessibilityValue(for key: ExtraKey) -> String {
+        switch modifierMode(for: key) {
+        case .inactive:
+            return "inactive"
+        case .armed:
+            return "armed"
+        case .locked:
+            return "locked"
         }
     }
 }
@@ -208,15 +248,6 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Ctrl-modified byte (e.g. Ctrl+C = 0x03).
-    var ctrlModifiedByte: UInt8? {
-        switch self {
-        case .esc: return 0x1B
-        case .tab: return 0x09
-        default: return nil
-        }
-    }
-
     var accessibilityName: String {
         switch self {
         case .esc: return "Escape"
@@ -297,5 +328,5 @@ enum ExtraKeyPreset: String, CaseIterable, Identifiable {
 }
 
 #Preview {
-    ExtraKeysView(ctrlActive: .constant(false), altActive: .constant(false)) { _ in }
+    ExtraKeysView(ctrlMode: .inactive, altMode: .inactive) { _, _ in }
 }
