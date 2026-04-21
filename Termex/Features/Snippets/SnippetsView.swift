@@ -2,6 +2,13 @@ import SwiftData
 import SwiftUI
 import os
 
+func makeSnippetDuplicate(from snippet: Snippet) -> Snippet {
+    Snippet(
+        name: snippet.name.isEmpty ? "" : "\(snippet.name) Copy",
+        command: snippet.command
+    )
+}
+
 struct SnippetsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -10,6 +17,7 @@ struct SnippetsView: View {
     var onSelect: ((String) -> Void)? = nil
 
     @State private var showingAddSheet = false
+    @State private var editingSnippet: Snippet?
 
     var body: some View {
         NavigationStack {
@@ -52,10 +60,14 @@ struct SnippetsView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .accessibilityIdentifier("snippets.add")
                 }
             }
             .sheet(isPresented: $showingAddSheet) {
-                AddSnippetView()
+                SnippetEditorView()
+            }
+            .sheet(item: $editingSnippet) { snippet in
+                SnippetEditorView(snippet: snippet)
             }
         }
     }
@@ -81,27 +93,75 @@ struct SnippetsView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button {
+                duplicate(snippet)
+            } label: {
+                Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+            .tint(.blue)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                editingSnippet = snippet
+            } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+            .tint(.orange)
+        }
+        .contextMenu {
+            Button {
+                editingSnippet = snippet
+            } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+
+            Button {
+                duplicate(snippet)
+            } label: {
+                Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+        }
+    }
+
+    private func duplicate(_ snippet: Snippet) {
+        let duplicate = makeSnippetDuplicate(from: snippet)
+        modelContext.insert(duplicate)
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to duplicate snippet: \(error.localizedDescription, privacy: .private)")
+        }
     }
 }
 
-struct AddSnippetView: View {
+struct SnippetEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
+    private let snippet: Snippet?
     @State private var name = ""
     @State private var command = ""
+
+    init(snippet: Snippet? = nil) {
+        self.snippet = snippet
+        _name = State(initialValue: snippet?.name ?? "")
+        _command = State(initialValue: snippet?.command ?? "")
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Snippet") {
                     TextField("Name (optional)", text: $name)
+                        .accessibilityIdentifier("snippetEditor.name")
                     TextField("Command", text: $command)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .accessibilityIdentifier("snippetEditor.command")
                 }
             }
-            .navigationTitle("Add Snippet")
+            .navigationTitle(snippet == nil ? "Add Snippet" : "Edit Snippet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -114,14 +174,20 @@ struct AddSnippetView: View {
                         save()
                     }
                     .disabled(command.isEmpty)
+                    .accessibilityIdentifier("snippetEditor.save")
                 }
             }
         }
     }
 
     private func save() {
-        let snippet = Snippet(name: name, command: command)
-        modelContext.insert(snippet)
+        if let snippet {
+            snippet.name = name
+            snippet.command = command
+        } else {
+            let snippet = Snippet(name: name, command: command)
+            modelContext.insert(snippet)
+        }
         do {
             try modelContext.save()
         } catch {

@@ -2,6 +2,7 @@ import ConfigKit
 import SSHCore
 import SwiftData
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import os
 @preconcurrency import NIOSSH
@@ -114,8 +115,7 @@ struct OnboardingView: View {
     @State private var activeDocumentImport: OnboardingDocumentImportRequest?
     @State private var showingConfigImport = false
     @State private var errorMessage: String?
-    @State private var statusMessage: String?
-    @State private var isTestingConnection = false
+    @State private var isKeyboardVisible = false
     @FocusState private var focusedField: Field?
 
     init(
@@ -130,40 +130,16 @@ struct OnboardingView: View {
         GeometryReader { proxy in
             let metrics = OnboardingLayoutMetrics(size: proxy.size)
 
-            VStack(spacing: metrics.stackSpacing) {
-                header
+            ZStack {
+                backgroundLayer
                 animatedContent
-
-                if let statusMessage {
-                    HStack(spacing: 8) {
-                        if isTestingConnection {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text(statusMessage)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .transition(.opacity)
-                }
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.opacity)
-                }
-
-                footer
+                    .frame(maxWidth: metrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .frame(maxWidth: metrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
-            .padding(.horizontal, metrics.horizontalPadding)
-            .padding(.top, metrics.topPadding)
-            .padding(.bottom, metrics.bottomPadding)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(backgroundLayer)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                footer
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .sheet(item: $activeDocumentImport) { request in
             switch request {
@@ -203,7 +179,16 @@ struct OnboardingView: View {
                 errorMessage = UserFacingMessage.config(error)
             }
         }
-        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(.snappy(duration: 0.18)) {
+                isKeyboardVisible = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.snappy(duration: 0.18)) {
+                isKeyboardVisible = false
+            }
+        }
         .onChange(of: jumpHostMode) { _, newValue in
             if newValue != .existing {
                 selectedJumpHostID = nil
@@ -235,49 +220,6 @@ struct OnboardingView: View {
         .ignoresSafeArea()
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(progressLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Text(step.progressTitle)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 8) {
-                ForEach(OnboardingStep.allCases, id: \.self) { candidate in
-                    Capsule()
-                        .fill(candidate.progressIndex <= step.progressIndex ? Color.primary : Color.primary.opacity(0.12))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 6)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(step.title)
-                    .font(.system(.title2, design: .rounded).weight(.bold))
-                    .contentTransition(.opacity)
-                Text(step.subtitle)
-                    .font(.system(.subheadline, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.opacity)
-            }
-        }
-        .padding(18)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color(.separator).opacity(0.2), lineWidth: 1)
-        )
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.easeInOut(duration: 0.22), value: step)
-    }
-
     private var animatedContent: some View {
         ZStack {
             stepContent
@@ -306,8 +248,6 @@ struct OnboardingView: View {
             connectionStep
         case .authentication:
             authenticationStep
-        case .identities:
-            identitiesStep
         case .jumpHost:
             jumpHostStep
         case .forwarding:
@@ -318,64 +258,68 @@ struct OnboardingView: View {
     }
 
     private var welcomeStep: some View {
-        VStack(spacing: 20) {
-            Image("AppIconOnboarding")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 88, height: 88)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 6)
+        ScrollView {
+            VStack(spacing: 24) {
+                Image("AppIconOnboarding")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 88, height: 88)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 6)
 
-            VStack(spacing: 10) {
-                FeatureRow(
-                    icon: "server.rack",
-                    title: "Set up your first server",
-                    description: "Guided pages for connection, auth, and identities"
-                )
-                FeatureRow(
-                    icon: "key.horizontal.fill",
-                    title: "Import keys and certificates inline",
-                    description: "No dead-end picker. Add and select identities here"
-                )
-                FeatureRow(
-                    icon: "point.3.connected.trianglepath.dotted",
-                    title: "Configure jump host and tunnels",
-                    description: "Direct, existing, or create a new jump host now"
-                )
+                Text("Welcome to Termex")
+                    .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                    .multilineTextAlignment(.center)
+
+                VStack(spacing: 14) {
+                    FeatureRow(
+                        icon: "server.rack",
+                        title: "Connection, auth, and keys",
+                        description: "Guided pages for the essentials"
+                    )
+                    FeatureRow(
+                        icon: "key.horizontal.fill",
+                        title: "Import keys and certificates inline",
+                        description: "No dead-end picker. Add and select identities here"
+                    )
+                    FeatureRow(
+                        icon: "point.3.connected.trianglepath.dotted",
+                        title: "Configure jump host and tunnels",
+                        description: "Direct, existing, or create a new jump host now"
+                    )
+                }
+                .frame(maxWidth: 420)
             }
-            .padding(16)
-            .background(
-                Color(.secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color(.separator), lineWidth: 1)
-            )
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 520, alignment: .center)
+            .padding(.horizontal, 20)
+            .padding(.top, 28)
+            .padding(.bottom, 20)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollIndicators(.hidden)
     }
 
     private var connectionStep: some View {
-        ScrollView {
+        onboardingStepScroll(title: OnboardingStep.connection.title) {
             VStack(spacing: 16) {
                 OnboardingSection(title: "Server Connection") {
                     OnboardingField(
                         title: "Name",
                         placeholder: "Server Name",
                         text: $name,
-                        accessibilityID: "onboarding.connection.name"
+                        accessibilityID: "onboarding.connection.name",
+                        focusedField: $focusedField,
+                        focusValue: .name
                     )
-                    .focused($focusedField, equals: .name)
 
                     OnboardingField(
                         title: "Host",
                         placeholder: "server.example.com",
                         text: $hostname,
-                        accessibilityID: "onboarding.connection.host"
+                        accessibilityID: "onboarding.connection.host",
+                        focusedField: $focusedField,
+                        focusValue: .host
                     )
-                    .focused($focusedField, equals: .host)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 
@@ -393,20 +337,17 @@ struct OnboardingView: View {
                             title: "Username",
                             placeholder: "root",
                             text: $username,
-                            accessibilityID: "onboarding.connection.username"
+                            accessibilityID: "onboarding.connection.username",
+                            focusedField: $focusedField,
+                            focusValue: .username
                         )
-                        .focused($focusedField, equals: .username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     }
                 }
 
                 OnboardingSection(title: "SSH Config") {
-                    if configHosts.isEmpty {
-                        Text(configError ?? "No ssh_config hosts found.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
+                    if !configHosts.isEmpty {
                         ForEach(configHosts) { host in
                             Button {
                                 applyConfigHost(host)
@@ -423,6 +364,10 @@ struct OnboardingView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                    } else if let configError {
+                        Text(configError)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
 
                     Button("Refresh Config Hosts") {
@@ -436,9 +381,7 @@ struct OnboardingView: View {
                     .font(.subheadline.weight(.semibold))
                 }
             }
-            .padding(.bottom, 6)
         }
-        .scrollIndicators(.hidden)
         .onAppear {
             if !didLoadConfigHosts {
                 didLoadConfigHosts = true
@@ -448,19 +391,18 @@ struct OnboardingView: View {
     }
 
     private var authenticationStep: some View {
-        ScrollView {
+        onboardingStepScroll(title: OnboardingStep.authentication.title) {
             VStack(spacing: 16) {
                 OnboardingSection(title: "Authentication Mode") {
                     Picker("Auth Mode", selection: $authMode) {
                         Text("Password").tag(AuthMode.password)
                         Text("Key").tag(AuthMode.key)
-                        Text("Auto").tag(AuthMode.auto)
                     }
                     .pickerStyle(.segmented)
 
-                    if authMode != .key {
+                    if authMode == .password {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Password\(authMode == .password ? "" : " (Optional)")")
+                            Text("Password")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             SecureField("Enter password", text: $password)
@@ -479,19 +421,12 @@ struct OnboardingView: View {
                         }
                     }
 
-                    if authMode != .password {
+                    if authMode == .key {
                         Toggle("IdentitiesOnly", isOn: $identitiesOnly)
-                        Text("When enabled, only selected keys are offered.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Switch to Key or Auto to add keys and certificates here.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                 }
 
-                if authMode != .password {
+                if authMode == .key {
                     OnboardingSection(title: "Keys") {
                         HStack {
                             Text("Import and select keys")
@@ -501,7 +436,7 @@ struct OnboardingView: View {
                             Button {
                                 beginKeyImport(for: .destination)
                             } label: {
-                                Label("Import Key", systemImage: "plus")
+                                Text("Import Key")
                             }
                             .font(.subheadline.weight(.semibold))
                             .accessibilityIdentifier("onboarding.importKey.destination")
@@ -533,7 +468,7 @@ struct OnboardingView: View {
                             Button {
                                 beginCertificateImport(for: .destination)
                             } label: {
-                                Label("Import Certificate", systemImage: "plus")
+                                Text("Import Certificate")
                             }
                             .font(.subheadline.weight(.semibold))
                             .accessibilityIdentifier("onboarding.importCertificate.destination")
@@ -579,113 +514,13 @@ struct OnboardingView: View {
                     }
                 }
             }
-            .padding(.bottom, 6)
         }
-        .scrollIndicators(.hidden)
-    }
-
-    private var identitiesStep: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                OnboardingSection(title: "Keys") {
-                    HStack {
-                        Text("Import and select keys")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            beginKeyImport(for: .destination)
-                        } label: {
-                            Label("Import Key", systemImage: "plus")
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityIdentifier("onboarding.importKey.destination.legacy")
-                    }
-
-                    if keys.isEmpty {
-                        Text("No keys imported yet.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(keys) { key in
-                            SelectionRow(
-                                title: key.displayName,
-                                subtitle: key.keyType,
-                                selected: selectedKeyIDs.contains(key.keychainID)
-                            ) {
-                                toggleKeySelection(key.keychainID)
-                            }
-                        }
-                    }
-                }
-
-                OnboardingSection(title: "Certificates") {
-                    HStack {
-                        Text("Import and select certificates")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            beginCertificateImport(for: .destination)
-                        } label: {
-                            Label("Import Certificate", systemImage: "plus")
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityIdentifier("onboarding.importCertificate.destination.legacy")
-                    }
-
-                    if certificates.isEmpty {
-                        Text("No certificates imported yet.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(certificates) { certificate in
-                            SelectionRow(
-                                title: certificate.displayName,
-                                subtitle: certificate.certType,
-                                selected: selectedCertificateIDs.contains(certificate.id)
-                            ) {
-                                toggleCertificateSelection(certificate.id)
-                            }
-                        }
-                    }
-                }
-
-                if !selectedKeyIDs.isEmpty {
-                    OnboardingSection(title: "Key Certificate Mapping") {
-                        ForEach(selectedKeys) { key in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(key.displayName)
-                                    .font(.subheadline.weight(.semibold))
-                                let attached = attachedCertificateNames(for: key)
-                                if attached.isEmpty {
-                                    Text("No certificates attached to this key.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text(attached.joined(separator: ", "))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-            }
-            .padding(.bottom, 6)
-        }
-        .scrollIndicators(.hidden)
     }
 
     private var jumpHostStep: some View {
-        ScrollView {
+        onboardingStepScroll(title: OnboardingStep.jumpHost.title) {
             VStack(spacing: 16) {
                 OnboardingSection(title: "Connection Path") {
-                    Text("Pick how this server should be reached.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
                     ForEach(jumpHostModeOptions) { mode in
                         JumpHostModeCard(
                             mode: mode,
@@ -736,9 +571,7 @@ struct OnboardingView: View {
                     customJumpHostAuthenticationSection
                 }
             }
-            .padding(.bottom, 6)
         }
-        .scrollIndicators(.hidden)
     }
 
     private var customJumpHostDetailsSection: some View {
@@ -746,31 +579,53 @@ struct OnboardingView: View {
             OnboardingField(
                 title: "Jump Host Name",
                 placeholder: "Bastion",
-                text: $jumpName
-            )
+                text: $jumpName,
+                accessibilityID: "onboarding.jump.name",
+                focusedField: $focusedField,
+                focusValue: .jumpName,
+                submitLabel: .next
+            ) {
+                focusedField = .jumpHost
+            }
 
             OnboardingField(
                 title: "Jump Host",
                 placeholder: "bastion.example.com",
-                text: $jumpHostname
-            )
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
+                text: $jumpHostname,
+                accessibilityID: "onboarding.jump.host",
+                focusedField: $focusedField,
+                focusValue: .jumpHost,
+                submitLabel: .next
+            ) {
+                focusedField = .jumpPort
+            }
 
             HStack(spacing: 12) {
                 OnboardingField(
                     title: "Port",
                     placeholder: "22",
-                    text: $jumpPort
-                )
+                    text: $jumpPort,
+                    accessibilityID: "onboarding.jump.port",
+                    focusedField: $focusedField,
+                    focusValue: .jumpPort,
+                    submitLabel: .next
+                ) {
+                    focusedField = .jumpUsername
+                }
                 .keyboardType(.numberPad)
                 .frame(width: 90)
 
                 OnboardingField(
                     title: "Username",
                     placeholder: "ubuntu",
-                    text: $jumpUsername
-                )
+                    text: $jumpUsername,
+                    accessibilityID: "onboarding.jump.username",
+                    focusedField: $focusedField,
+                    focusValue: .jumpUsername,
+                    submitLabel: .done
+                ) {
+                    focusedField = nil
+                }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             }
@@ -789,13 +644,12 @@ struct OnboardingView: View {
                 Picker("Jump Auth Mode", selection: $jumpAuthMode) {
                     Text("Password").tag(AuthMode.password)
                     Text("Key").tag(AuthMode.key)
-                    Text("Auto").tag(AuthMode.auto)
                 }
                 .pickerStyle(.segmented)
 
-                if jumpAuthMode != .key {
+                if jumpAuthMode == .password {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Jump Password\(jumpAuthMode == .password ? "" : " (Optional)")")
+                        Text("Jump Password")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         SecureField("Enter jump-host password", text: $jumpPassword)
@@ -814,17 +668,14 @@ struct OnboardingView: View {
                     }
                 }
 
-                if jumpAuthMode != .password {
+                if jumpAuthMode == .key {
                     Toggle("Jump IdentitiesOnly", isOn: $jumpIdentitiesOnly)
-                    Text("When enabled, only selected jump-host keys are offered.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
 
                     HStack {
                         Button {
                             beginKeyImport(for: .jumpHost)
                         } label: {
-                            Label("Import Key", systemImage: "plus")
+                            Text("Import Key")
                         }
                         .font(.subheadline.weight(.semibold))
                         .accessibilityIdentifier("onboarding.importKey.jumpHost")
@@ -834,7 +685,7 @@ struct OnboardingView: View {
                         Button {
                             beginCertificateImport(for: .jumpHost)
                         } label: {
-                            Label("Import Certificate", systemImage: "plus")
+                            Text("Import Certificate")
                         }
                         .font(.subheadline.weight(.semibold))
                         .accessibilityIdentifier("onboarding.importCertificate.jumpHost")
@@ -890,20 +741,16 @@ struct OnboardingView: View {
                             }
                         }
                     }
-                } else {
-                    Text("Switch to Key or Auto to assign jump-host keys and certificates.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
         }
     }
 
     private var forwardingStep: some View {
-        ScrollView {
+        onboardingStepScroll(title: OnboardingStep.forwarding.title) {
             VStack(spacing: 16) {
                 OnboardingSection(title: "Port Forwarding") {
-                    Text("Optional. Add forwards now or edit them later from server settings.")
+                    Text("Optional.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
@@ -920,7 +767,7 @@ struct OnboardingView: View {
                                     Button(role: .destructive) {
                                         deletePortForward(id: forward.id)
                                     } label: {
-                                        Label("Remove", systemImage: "trash")
+                                        Text("Remove")
                                     }
                                     .font(.caption.weight(.semibold))
                                 }
@@ -940,21 +787,51 @@ struct OnboardingView: View {
                     Button {
                         portForwards.append(PortForwardConfig())
                     } label: {
-                        Label("Add Port Forward", systemImage: "plus")
+                        Text("Add Port Forward")
                     }
                     .font(.subheadline.weight(.semibold))
                 }
+            }
+        }
+    }
 
-                OnboardingSection(title: "Terminal Behavior") {
-                    Toggle("Persistent tmux", isOn: $usePersistentTmux)
-                        .font(.subheadline.weight(.semibold))
+    private var reviewStep: some View {
+        onboardingStepScroll(title: OnboardingStep.review.title) {
+            VStack(spacing: 12) {
+                OnboardingSection(title: "Connection", style: .compact) {
+                    SummaryRow(label: "Name", value: name.trimmingCharacters(in: .whitespacesAndNewlines).ifEmpty("—"))
+                    SummaryRow(label: "Host", value: hostname.trimmingCharacters(in: .whitespacesAndNewlines))
+                    SummaryRow(label: "Port", value: port.trimmingCharacters(in: .whitespacesAndNewlines))
+                    SummaryRow(label: "Username", value: username.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+
+                OnboardingSection(title: "Access", style: .compact) {
+                    SummaryRow(label: "Auth Mode", value: authMode.rawValue.capitalized)
+
+                    ReviewMetricStrip(
+                        metrics: [
+                            ReviewMetric(label: "Keys", value: "\(selectedKeyIDs.count)"),
+                            ReviewMetric(label: "Certs", value: "\(selectedCertificateIDs.count)"),
+                            ReviewMetric(label: "Forwards", value: "\(portForwards.count)"),
+                        ]
+                    )
+
+                    SummaryRow(label: "Jump Host", value: jumpHostSummary)
+
+                    SummaryRow(
+                        label: "Startup Command",
+                        value: startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).ifEmpty("—")
+                    )
+                    if jumpHostMode == .custom {
+                        SummaryRow(label: "Jump Auth", value: jumpAuthSummary)
+                    }
+                }
+
+                OnboardingSection(title: "Terminal", style: .compact) {
+                    ReviewToggleRow(title: "Persistent tmux", isOn: $usePersistentTmux)
                         .accessibilityIdentifier("onboarding.tmux.enabled")
 
                     if usePersistentTmux {
-                        Text("Requires tmux to be installed on the server.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
                         OnboardingField(
                             title: "Directory",
                             placeholder: "~/",
@@ -962,105 +839,82 @@ struct OnboardingView: View {
                             accessibilityID: "onboarding.tmux.directory"
                         )
                     }
+
+                    OnboardingField(
+                        title: "Startup Command",
+                        placeholder: "Optional",
+                        text: $startupCommand,
+                        accessibilityID: "onboarding.startupCommand"
+                    )
                 }
             }
-            .padding(.bottom, 6)
         }
-        .scrollIndicators(.hidden)
     }
 
-    private var reviewStep: some View {
+    private func onboardingStepScroll<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         ScrollView {
-            VStack(spacing: 16) {
-                OnboardingSection(title: "Server Summary") {
-                    SummaryRow(label: "Name", value: name.trimmingCharacters(in: .whitespacesAndNewlines).ifEmpty("—"))
-                    SummaryRow(label: "Host", value: hostname.trimmingCharacters(in: .whitespacesAndNewlines))
-                    SummaryRow(label: "Port", value: port.trimmingCharacters(in: .whitespacesAndNewlines))
-                    SummaryRow(label: "Username", value: username.trimmingCharacters(in: .whitespacesAndNewlines))
-                    SummaryRow(label: "Auth Mode", value: authMode.rawValue.capitalized)
-                    SummaryRow(label: "Selected Keys", value: "\(selectedKeyIDs.count)")
-                    SummaryRow(label: "Selected Certificates", value: "\(selectedCertificateIDs.count)")
-                    SummaryRow(label: "Port Forwards", value: "\(portForwards.count)")
-                    SummaryRow(label: "Persistent tmux", value: usePersistentTmux ? "Enabled" : "Disabled")
-                    if usePersistentTmux {
-                        SummaryRow(
-                            label: "Directory",
-                            value: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? "Default (~)"
-                                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-                        )
-                    }
-                    SummaryRow(label: "Jump Host", value: jumpHostSummary)
-                    if jumpHostMode == .custom {
-                        SummaryRow(label: "Jump Auth", value: jumpAuthSummary)
-                    }
-                }
-
-                OnboardingSection(title: "Next") {
-                    Text("Termex will create this server profile and finish onboarding.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 16) {
+                OnboardingStepHeader(title: title)
+                content()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
             .padding(.bottom, 6)
         }
+        .scrollDismissesKeyboard(.interactively)
         .scrollIndicators(.hidden)
     }
 
     private var footer: some View {
-        VStack(spacing: 10) {
+        TermexPinnedCTA {
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+            }
+
             Button {
                 if step == .review {
-                    submitServerAfterConnectionCheck()
+                    submitServer()
                 } else {
                     advance()
                 }
             } label: {
                 Text(footerPrimaryButtonTitle)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(OnboardingPrimaryButtonStyle())
-            .disabled(isTestingConnection)
+            .buttonStyle(TermexPrimaryButtonStyle())
             .accessibilityIdentifier(primaryButtonAccessibilityIdentifier)
 
-            HStack(spacing: 12) {
-                if step == .welcome {
-                    if let onDemoMode {
-                        Button(isDemoModeEnabled ? "Demo Mode Enabled" : "Enable Demo Mode") {
-                            onDemoMode()
+            if !isKeyboardVisible {
+                HStack(spacing: 12) {
+                    if step == .welcome {
+                        if let onDemoMode {
+                            Button(isDemoModeEnabled ? "Demo Mode Enabled" : "Enable Demo Mode") {
+                                onDemoMode()
+                            }
+                            .buttonStyle(TermexSecondaryButtonStyle(isEmphasized: isDemoModeEnabled))
                         }
-                        .buttonStyle(OnboardingSecondaryButtonStyle(isEmphasized: isDemoModeEnabled))
-                        .disabled(isTestingConnection)
+                    } else {
+                        Button("Back") {
+                            retreat()
+                        }
+                        .buttonStyle(TermexSecondaryButtonStyle())
                     }
-                } else {
-                    Button("Back") {
-                        retreat()
+
+                    Button("Add Later") {
+                        onComplete(nil)
                     }
-                    .buttonStyle(OnboardingSecondaryButtonStyle())
-                    .disabled(isTestingConnection)
+                    .buttonStyle(TermexSecondaryButtonStyle())
+                    .accessibilityIdentifier("onboarding.addLater")
                 }
-
-                Spacer()
-
-                Button("Add Later") {
-                    onComplete(nil)
-                }
-                .buttonStyle(OnboardingSecondaryButtonStyle())
-                .disabled(isTestingConnection)
-                .accessibilityIdentifier("onboarding.addLater")
             }
         }
-        .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color(.separator).opacity(0.2), lineWidth: 1)
-        )
-    }
-
-    private var progressLabel: String {
-        "Step \(step.progressIndex) of \(OnboardingStep.allCases.count)"
     }
 
     private func setStep(_ newStep: OnboardingStep, forward: Bool, focus: Field? = nil) {
@@ -1087,8 +941,6 @@ struct OnboardingView: View {
         case .authentication:
             guard validateAuthentication() else { return }
             setStep(.jumpHost, forward: true)
-        case .identities:
-            setStep(.jumpHost, forward: true)
         case .jumpHost:
             guard validateJumpHost() else { return }
             setStep(.forwarding, forward: true)
@@ -1096,7 +948,7 @@ struct OnboardingView: View {
             guard validatePortForwards() else { return }
             setStep(.review, forward: true)
         case .review:
-            submitServerAfterConnectionCheck()
+            submitServer()
         }
     }
 
@@ -1109,8 +961,6 @@ struct OnboardingView: View {
             setStep(.welcome, forward: false)
         case .authentication:
             setStep(.connection, forward: false)
-        case .identities:
-            setStep(.authentication, forward: false)
         case .jumpHost:
             setStep(.authentication, forward: false)
         case .forwarding:
@@ -1217,7 +1067,7 @@ struct OnboardingView: View {
         return true
     }
 
-    private func submitServerAfterConnectionCheck() {
+    private func submitServer() {
         guard validateConnection(), validateAuthentication(), validateJumpHost(), validatePortForwards() else {
             return
         }
@@ -1226,37 +1076,7 @@ struct OnboardingView: View {
         }
 
         errorMessage = nil
-        statusMessage = isDemoModeEnabled ? "Demo Mode: using mocked SSH connection." : "Testing SSH connection…"
-        isTestingConnection = true
-
-        if isDemoModeEnabled {
-            Task {
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                await MainActor.run {
-                    isTestingConnection = false
-                    statusMessage = nil
-                    onComplete(draft)
-                }
-            }
-            return
-        }
-
-        Task {
-            do {
-                try await verifyConnection(for: draft)
-                await MainActor.run {
-                    isTestingConnection = false
-                    statusMessage = nil
-                    onComplete(draft)
-                }
-            } catch {
-                await MainActor.run {
-                    isTestingConnection = false
-                    statusMessage = nil
-                    errorMessage = friendlyConnectionErrorMessage(error, for: draft)
-                }
-            }
-        }
+        onComplete(draft)
     }
 
     private var isDemoModeEnabled: Bool {
@@ -1318,149 +1138,6 @@ struct OnboardingView: View {
             startupCommand: startupCommand,
             customJumpHost: customJump
         )
-    }
-
-    private func verifyConnection(for draft: OnboardingServerDraft) async throws {
-        Log.sshDebug("onboarding verifyConnection start host=\(draft.hostname):\(draft.port) auth=\(draft.authMode.rawValue)")
-        let context = modelContext
-        let snapshot = ServerSnapshot(
-            id: UUID(),
-            name: draft.name,
-            hostname: draft.hostname,
-            port: draft.port,
-            username: draft.username,
-            passwordKeychainID: nil,
-            authMode: draft.authMode,
-            preferredKeyIDs: draft.preferredKeyIDs,
-            preferredCertificateIDs: draft.preferredCertificateIDs,
-            identitiesOnly: draft.identitiesOnly,
-            portForwards: draft.portForwards,
-            jumpHostID: draft.jumpHostID
-        )
-        let keyResolver = KeyMaterialResolver(requestPassphrase: { _ in nil })
-        let config = try resolveConfig(for: snapshot)
-        let targetHost = SSHHost(
-            hostname: config?.hostName ?? snapshot.hostname,
-            port: config?.port ?? snapshot.port,
-            username: config?.user ?? snapshot.username
-        )
-        Log.sshDebug("onboarding verifyConnection resolved target host=\(targetHost.hostname):\(targetHost.port) user=\(targetHost.username)")
-        let targetAuth = try await resolveAuthentication(
-            server: snapshot,
-            config: config,
-            context: context,
-            keyResolver: keyResolver,
-            passwordOverride: draft.password
-        )
-        Log.sshDebug("onboarding verifyConnection resolved destination auth")
-        var proxyHops = try await resolveProxyHops(
-            from: config,
-            server: snapshot,
-            context: context,
-            keyResolver: keyResolver
-        ).hops
-        Log.sshDebug("onboarding verifyConnection resolved config proxy hops count=\(proxyHops.count)")
-
-        if let jumpHostID = draft.jumpHostID {
-            let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == jumpHostID })
-            guard let profile = try? context.fetch(descriptor).first else {
-                throw OnboardingConnectionError.jumpHostNotFound
-            }
-            let jumpSnapshot = ServerSnapshot(server: profile)
-            let jumpConfig = try resolveConfig(for: jumpSnapshot)
-            let jumpAuth = try await resolveAuthentication(
-                server: jumpSnapshot,
-                config: jumpConfig,
-                context: context,
-                keyResolver: keyResolver
-            )
-            let jumpHost = SSHHost(
-                hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
-                port: jumpConfig?.port ?? jumpSnapshot.port,
-                username: jumpConfig?.user ?? jumpSnapshot.username
-            )
-            proxyHops.insert(
-                SSHProxyHop(
-                    host: jumpHost,
-                    authentication: jumpAuth.auth,
-                    forwardAgent: jumpConfig?.forwardAgent ?? false
-                ),
-                at: 0
-            )
-            Log.sshDebug("onboarding verifyConnection inserted existing jump host \(jumpHost.hostname):\(jumpHost.port)")
-        } else if let custom = draft.customJumpHost {
-            let jumpSnapshot = ServerSnapshot(
-                id: UUID(),
-                name: custom.name,
-                hostname: custom.hostname,
-                port: custom.port,
-                username: custom.username,
-                passwordKeychainID: nil,
-                authMode: custom.authMode,
-                preferredKeyIDs: custom.preferredKeyIDs,
-                preferredCertificateIDs: custom.preferredCertificateIDs,
-                identitiesOnly: custom.identitiesOnly,
-                portForwards: [],
-                jumpHostID: nil
-            )
-            let jumpConfig = try resolveConfig(for: jumpSnapshot)
-            let jumpAuth = try await resolveAuthentication(
-                server: jumpSnapshot,
-                config: jumpConfig,
-                context: context,
-                keyResolver: keyResolver,
-                passwordOverride: custom.password
-            )
-            let jumpHost = SSHHost(
-                hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
-                port: jumpConfig?.port ?? jumpSnapshot.port,
-                username: jumpConfig?.user ?? jumpSnapshot.username
-            )
-            proxyHops.insert(
-                SSHProxyHop(
-                    host: jumpHost,
-                    authentication: jumpAuth.auth,
-                    forwardAgent: jumpConfig?.forwardAgent ?? false
-                ),
-                at: 0
-            )
-            Log.sshDebug("onboarding verifyConnection inserted custom jump host \(jumpHost.hostname):\(jumpHost.port)")
-        }
-
-        Log.sshDebug("onboarding verifyConnection opening shell")
-        let session = try await SSHClient.shared.openShell(
-            on: targetHost,
-            auth: targetAuth.auth,
-            proxyHops: proxyHops,
-            timeout: 10
-        )
-        Log.sshDebug("onboarding verifyConnection openShell succeeded")
-        Log.sshDebug("onboarding verifyConnection closing shell session")
-        await session.close()
-        Log.sshDebug("onboarding verifyConnection shell session closed")
-        Log.sshDebug("onboarding verifyConnection disconnecting shared client")
-        await SSHClient.shared.disconnect(host: targetHost, proxyHops: proxyHops)
-        Log.sshDebug("onboarding verifyConnection disconnect finished")
-    }
-
-    private func friendlyConnectionErrorMessage(_ error: Error, for draft: OnboardingServerDraft) -> String {
-        if let knownHostsError = error as? KnownHostsError {
-            switch knownHostsError {
-            case .trustDenied(let hostname, let port):
-                return "Connection blocked: host \(hostname):\(port) is not trusted yet. Retry and approve the host key prompt."
-            case .keyMismatch(let hostname, let port, _, let received):
-                return "Security warning for \(hostname):\(port). Host key changed (\(received)). Check the server identity before continuing."
-            case .persistenceFailed:
-                return "Couldn't update the trusted-host record. Retry the connection and trust prompt."
-            }
-        }
-
-        if let onboardingError = error as? OnboardingConnectionError {
-            return onboardingError.errorDescription ?? "Connection setup is incomplete."
-        }
-
-        let serverName = draft.name.ifEmpty(draft.hostname)
-        return UserFacingMessage.ssh(error, context: "Couldn't connect to \(serverName)")
     }
 
     private func loadConfigHosts() {
@@ -1731,9 +1408,6 @@ struct OnboardingView: View {
     }
 
     private var footerPrimaryButtonTitle: String {
-        if isTestingConnection {
-            return "Testing Connection…"
-        }
         return step == .review ? "Create Server & Continue" : (step == .welcome ? "Start Setup" : "Continue")
     }
 
@@ -1741,6 +1415,8 @@ struct OnboardingView: View {
         switch step {
         case .welcome:
             return "onboarding.startSetup"
+        case .connection:
+            return "onboarding.connection.continue"
         case .review:
             return "onboarding.createServer"
         default:
@@ -1753,7 +1429,6 @@ private enum OnboardingStep: Hashable, CaseIterable {
     case welcome
     case connection
     case authentication
-    case identities
     case jumpHost
     case forwarding
     case review
@@ -1763,67 +1438,9 @@ private enum OnboardingStep: Hashable, CaseIterable {
         case .welcome: return "Welcome to Termex"
         case .connection: return "Connection"
         case .authentication: return "Authentication"
-        case .identities: return "Keys & Certificates"
         case .jumpHost: return "Jump Host"
         case .forwarding: return "Port Forwarding"
         case .review: return "Review"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .welcome:
-            return "Let's set up your first server."
-        case .connection:
-            return "Server details and optional ssh_config import."
-        case .authentication:
-            return "Choose how this server should authenticate."
-        case .identities:
-            return "Import and select keys and certificates in place."
-        case .jumpHost:
-            return "Direct, existing jump host, or create one now."
-        case .forwarding:
-            return "Configure tunnels if you need them."
-        case .review:
-            return "Confirm setup before creating the server profile."
-        }
-    }
-
-    var progressIndex: Int {
-        switch self {
-        case .welcome:
-            return 1
-        case .connection:
-            return 2
-        case .authentication:
-            return 3
-        case .identities:
-            return 4
-        case .jumpHost:
-            return 5
-        case .forwarding:
-            return 6
-        case .review:
-            return 7
-        }
-    }
-
-    var progressTitle: String {
-        switch self {
-        case .welcome:
-            return "Start"
-        case .connection:
-            return "Connection"
-        case .authentication:
-            return "Auth"
-        case .identities:
-            return "Keys"
-        case .jumpHost:
-            return "Jump"
-        case .forwarding:
-            return "Tunnels"
-        case .review:
-            return "Review"
         }
     }
 }
@@ -1859,17 +1476,10 @@ private enum Field: Hashable {
     case name
     case host
     case username
-}
-
-private enum OnboardingConnectionError: LocalizedError {
-    case jumpHostNotFound
-
-    var errorDescription: String? {
-        switch self {
-        case .jumpHostNotFound:
-            return "Selected jump host could not be loaded. Re-select it and try again."
-        }
-    }
+    case jumpName
+    case jumpHost
+    case jumpPort
+    case jumpUsername
 }
 
 private struct OnboardingLayoutMetrics {
@@ -1889,22 +1499,66 @@ private struct OnboardingLayoutMetrics {
     }
 }
 
+private enum OnboardingSectionStyle {
+    case regular
+    case compact
+
+    var spacing: CGFloat {
+        switch self {
+        case .regular:
+            return 12
+        case .compact:
+            return 10
+        }
+    }
+
+    var padding: CGFloat {
+        switch self {
+        case .regular:
+            return 16
+        case .compact:
+            return 14
+        }
+    }
+
+    var titleFont: Font {
+        switch self {
+        case .regular:
+            return .headline
+        case .compact:
+            return .subheadline.weight(.semibold)
+        }
+    }
+}
+
 private struct OnboardingField: View {
     let title: String
     let placeholder: String
     @Binding var text: String
     let accessibilityID: String?
+    let focusedField: FocusState<Field?>.Binding?
+    let focusValue: Field?
+    let submitLabel: SubmitLabel
+    let onSubmit: (() -> Void)?
 
     init(
         title: String,
         placeholder: String,
         text: Binding<String>,
-        accessibilityID: String? = nil
+        accessibilityID: String? = nil,
+        focusedField: FocusState<Field?>.Binding? = nil,
+        focusValue: Field? = nil,
+        submitLabel: SubmitLabel = .done,
+        onSubmit: (() -> Void)? = nil
     ) {
         self.title = title
         self.placeholder = placeholder
         _text = text
         self.accessibilityID = accessibilityID
+        self.focusedField = focusedField
+        self.focusValue = focusValue
+        self.submitLabel = submitLabel
+        self.onSubmit = onSubmit
     }
 
     var body: some View {
@@ -1913,6 +1567,20 @@ private struct OnboardingField: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
+            field
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                guard let focusedField, let focusValue else { return }
+                focusedField.wrappedValue = focusValue
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        if let focusedField, let focusValue {
             TextField(placeholder, text: $text)
                 .textContentType(.none)
                 .padding(.horizontal, 12)
@@ -1923,32 +1591,61 @@ private struct OnboardingField: View {
                         .stroke(Color(.separator), lineWidth: 1)
                 )
                 .accessibilityIdentifier(accessibilityID ?? placeholder)
+                .focused(focusedField, equals: focusValue)
+                .submitLabel(submitLabel)
+                .onSubmit {
+                    onSubmit?()
+                }
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        focusedField.wrappedValue = focusValue
+                    }
+                )
+        } else {
+            TextField(placeholder, text: $text)
+                .textContentType(.none)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color(.separator), lineWidth: 1)
+                )
+                .accessibilityIdentifier(accessibilityID ?? placeholder)
+                .submitLabel(submitLabel)
+                .onSubmit {
+                    onSubmit?()
+                }
         }
     }
 }
 
 private struct OnboardingSection<Content: View>: View {
     let title: String
+    let style: OnboardingSectionStyle
     @ViewBuilder let content: () -> Content
 
     @State private var isVisible = false
 
+    init(
+        title: String,
+        style: OnboardingSectionStyle = .regular,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.style = style
+        self.content = content
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.headline)
-            content()
+        TermexGlassCard(padding: style.padding) {
+            VStack(alignment: .leading, spacing: style.spacing) {
+                Text(title)
+                    .font(style.titleFont)
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(
-            Color(.secondarySystemBackground),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color(.separator), lineWidth: 1)
-        )
         .opacity(isVisible ? 1 : 0.001)
         .offset(y: isVisible ? 0 : 10)
         .onAppear {
@@ -1956,6 +1653,23 @@ private struct OnboardingSection<Content: View>: View {
                 isVisible = true
             }
         }
+    }
+}
+
+private struct OnboardingStepHeader: View {
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(title)
+                .font(.system(.title, design: .rounded).weight(.bold))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 4)
     }
 }
 
@@ -1992,11 +1706,74 @@ private struct SummaryRow: View {
         HStack(alignment: .firstTextBaseline) {
             Text(label)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             Spacer()
             Text(value)
                 .multilineTextAlignment(.trailing)
         }
-        .font(.subheadline)
+        .font(.footnote)
+    }
+}
+
+private struct ReviewMetric: Identifiable {
+    let label: String
+    let value: String
+
+    var id: String { label }
+}
+
+private struct ReviewMetricStrip: View {
+    let metrics: [ReviewMetric]
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(metrics) { metric in
+                ReviewMetricPill(metric: metric)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ReviewMetricPill: View {
+    let metric: ReviewMetric
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(metric.value)
+                .font(.system(.footnote, design: .rounded).weight(.semibold))
+                .foregroundStyle(.primary)
+            Text(metric.label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            Color(.systemBackground),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color(.separator), lineWidth: 1)
+        )
+    }
+}
+
+private struct ReviewToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+            Spacer()
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+        }
     }
 }
 
@@ -2006,31 +1783,25 @@ private struct FeatureRow: View {
     let description: String
 
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 32, height: 32)
-                .background(
-                    Color(.systemBackground),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color(.separator), lineWidth: 1)
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+        TermexGlassCard(padding: TermexDesign.Spacing.m) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text(description)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -2074,6 +1845,7 @@ private struct JumpHostModeCard: View {
         }
         .buttonStyle(.plain)
         .animation(.spring(response: 0.26, dampingFraction: 0.84), value: isSelected)
+        .accessibilityIdentifier("onboarding.jump.mode.\(mode.rawValue)")
     }
 
     private var selectedBackground: Color {
@@ -2086,50 +1858,6 @@ private struct JumpHostModeCard: View {
 
     private var selectedBorder: Color {
         colorScheme == .dark ? Color.white : Color.black
-    }
-}
-
-private struct OnboardingPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeBody(configuration: Configuration) -> some View {
-        let background = colorScheme == .dark ? Color.white : Color.black
-        let foreground = colorScheme == .dark ? Color.black : Color.white
-
-        configuration.label
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .foregroundStyle(foreground)
-            .background(
-                background,
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .opacity(configuration.isPressed ? 0.9 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-private struct OnboardingSecondaryButtonStyle: ButtonStyle {
-    let isEmphasized: Bool
-
-    init(isEmphasized: Bool = false) {
-        self.isEmphasized = isEmphasized
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(isEmphasized ? Color.green : .primary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(.secondarySystemBackground))
-            )
-            .opacity(configuration.isPressed ? 0.78 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

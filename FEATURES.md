@@ -11,7 +11,7 @@ Termex 2 provides a reliability-first SSH workflow for iPhone and iPad.
 
 ## SSH and authentication
 
-- password, key, certificate, and auto authentication modes
+- password and key authentication modes, with optional SSH certificates
 - inline key and certificate import during onboarding and server editing
 - jump-host support and `ssh_config` host import
 - known-host verification with trust prompts and mismatch protection
@@ -21,8 +21,8 @@ Termex 2 provides a reliability-first SSH workflow for iPhone and iPad.
 
 - single-server terminals and multi-terminal workspaces
 - local, remote, and dynamic port forwarding
-- extra-key presets, explicit URL handling, and terminal transcript export
-- black-on-white and white-on-black terminal themes
+- extra-key presets, explicit URL handling, terminal transcript export, and save-then-connect onboarding
+- ten curated terminal themes
 
 ## Server portability and discovery
 

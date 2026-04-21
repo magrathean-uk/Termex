@@ -161,6 +161,7 @@ struct RootView: View {
                                         }
                                     }
                                 }
+                                .accessibilityIdentifier("root.server.\(server.displayName)")
                                 .swipeActions(edge: .leading) {
                                     Button {
                                         serverToEdit = server
@@ -225,11 +226,10 @@ struct RootView: View {
                     }
 
                     Section {
-                        NavigationLink {
+                        NavigationLink("Settings") {
                             SettingsView()
-                        } label: {
-                            Label("Settings", systemImage: "gear")
                         }
+                        .accessibilityIdentifier("root.settings")
                     }
                 }
                 .navigationTitle("Termex")
@@ -338,6 +338,12 @@ struct RootView: View {
                 return
             }
 
+            guard !shouldDelayInitialRouteRestore else { return }
+            restoreLastRoute()
+            didRestoreLastRoute = true
+        }
+        .onChange(of: servers.map(\.id)) { _, _ in
+            guard !didRestoreLastRoute, !servers.isEmpty, pendingAutoOpenServerID == nil else { return }
             restoreLastRoute()
             didRestoreLastRoute = true
         }
@@ -368,7 +374,6 @@ struct RootView: View {
             guard isConnected, !previousConnection, scenePhase == .active, !appLock.isLocked else { return }
             sessionStore.networkDidRestore(using: modelContext)
         }
-        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
     }
 
     private func deleteServer(_ server: ServerProfile) {
@@ -547,6 +552,11 @@ struct RootView: View {
         }
     }
 
+    private var shouldDelayInitialRouteRestore: Bool {
+        guard servers.isEmpty else { return false }
+        return SessionResumeStore.load() != nil || RootRoutePersistence.load().kind != .none
+    }
+
     private func restoreResumableSessionsIfNeeded(target: ResumeTarget? = nil) {
         guard let target = target ?? sessionStore.persistedResumeTarget(validServers: servers) else {
             RootRoutePersistence.clear()
@@ -608,7 +618,6 @@ private struct ServerRouteView: View {
         Group {
             if let server {
                 TerminalScreen(server: server)
-                    .accessibilityIdentifier("serverRoute.loaded")
                     .onAppear {
                         Log.sessionDebug("server route loaded server id=\(serverID.uuidString) name=\(server.displayName)")
                     }

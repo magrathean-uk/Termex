@@ -48,4 +48,20 @@ final class TmuxAttachMonitorTests: XCTestCase {
         XCTAssertEqual(resolution.attachResult, .attached)
         XCTAssertTrue(resolution.startupCommandFailed)
     }
+
+    func testResolveDoesNotInferAttachSuccessFromGenericTerminalOutput() {
+        let cases = [
+            "\u{1b}[?1049h$ ",
+            "Last login: today\r\n$ ",
+            "bash: tmux: command not found\r\n"
+        ]
+
+        for output in cases {
+            let resolution = TmuxAttachMonitor.resolve(buffer: Array(output.utf8))
+
+            XCTAssertNil(resolution.attachResult, "output: \(output)")
+            XCTAssertEqual(String(decoding: resolution.cleanedBuffer, as: UTF8.self), output)
+            XCTAssertFalse(resolution.startupCommandFailed)
+        }
+    }
 }

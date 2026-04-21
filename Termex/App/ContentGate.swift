@@ -59,6 +59,7 @@ struct ContentGate: View {
             }
         }
         .animation(.easeInOut, value: subscriptionManager.hasAccess)
+        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
         .alert(item: $startupMaintenanceAlert) { alert in
             Alert(
                 title: Text(alert.title),
@@ -186,19 +187,6 @@ struct ContentGate: View {
         let hostname = draft.hostname
         let port = draft.port
         let username = draft.username
-
-        let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate {
-                $0.hostname == hostname && $0.port == port && $0.username == username
-            }
-        )
-
-        if let existing = try? modelContext.fetch(descriptor), !existing.isEmpty {
-            Log.sessionDebug(
-                "onboarding createPendingOnboardingServerIfNeeded reusing existing server id=\(existing[0].id.uuidString) name=\(existing[0].displayName)"
-            )
-            return existing[0].id
-        }
 
         let passwordKeychainID: String?
         do {

@@ -25,7 +25,7 @@ final class MarketingScreenshotTests: XCTestCase {
         tap(app.buttons["onboarding.startSetup"])
 
         fillConnectionFields(in: app)
-        tap(app.buttons["onboarding.continue"])
+        tap(app.buttons["onboarding.connection.continue"])
 
         waitFor(app.staticTexts["Authentication Mode"], timeout: 10)
         selectKeyAuthMode(in: app)
@@ -37,6 +37,7 @@ final class MarketingScreenshotTests: XCTestCase {
         waitFor(app.staticTexts["Connection Path"], timeout: 10)
         try saveScreenshot(named: "03-jump-host", to: outputDirectory)
 
+        tap(app.buttons["onboarding.continue"])
         tap(app.buttons["onboarding.continue"])
 
         waitFor(app.switches["onboarding.tmux.enabled"], timeout: 10)

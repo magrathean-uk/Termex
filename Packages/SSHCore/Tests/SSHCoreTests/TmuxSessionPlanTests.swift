@@ -122,14 +122,16 @@ final class TmuxSessionPlanTests: XCTestCase {
         let script = TmuxSessionPlan.attachCommand(for: config)
 
         XCTAssertTrue(script.contains(#"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#))
+        XCTAssertTrue(script.contains("termex_tmux_marker_attached=\"${termex_tmux_marker_prefix}ATTACHED__\""))
         XCTAssertTrue(script.contains("tmux set-hook -t"))
-        XCTAssertTrue(script.contains("attach_hook='run-shell \"printf %s \(TmuxSessionPlan.attachSuccessMarker) > #{client_tty}; tmux set-hook -u -t bolyki-example-com-tmux-cccccccc client-attached >/dev/null 2>&1 || true\"'"))
+        XCTAssertTrue(script.contains(#"attach_hook="run-shell \"printf %s $termex_tmux_marker_attached > #{client_tty}; tmux set-hook -u -t bolyki-example-com-tmux-cccccccc client-attached >/dev/null 2>&1 || true\"""#))
         XCTAssertFalse(script.contains("client-attached \"run-shell \"printf"))
         XCTAssertTrue(script.contains("client-attached"))
-        XCTAssertTrue(script.contains(TmuxSessionPlan.attachSuccessMarker))
+        XCTAssertFalse(script.contains(TmuxSessionPlan.attachSuccessMarker))
         XCTAssertTrue(script.contains("tmux set-hook -u -t"))
         XCTAssertTrue(script.contains("exec tmux attach-session -t"))
-        XCTAssertTrue(script.contains(TmuxSessionPlan.attachFailureMarker))
+        XCTAssertFalse(script.contains(TmuxSessionPlan.attachFailureMarker))
+        XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_attach_failed""#))
         XCTAssertTrue(script.contains("printf"))
     }
 
@@ -146,7 +148,8 @@ final class TmuxSessionPlanTests: XCTestCase {
         let script = TmuxSessionPlan.attachCommand(for: config)
 
         XCTAssertTrue(script.contains("ERROR: Working directory does not exist"))
-        XCTAssertTrue(script.contains(TmuxAttachResult.workingDirectoryMissing.marker))
+        XCTAssertFalse(script.contains(TmuxAttachResult.workingDirectoryMissing.marker))
+        XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_working_directory_missing""#))
     }
 
     func testAttachCommandPrintsFailureMarkerWhenTmuxIsUnavailable() {
@@ -162,8 +165,11 @@ final class TmuxSessionPlanTests: XCTestCase {
         let script = TmuxSessionPlan.attachCommand(for: config)
 
         XCTAssertTrue(script.contains("command -v tmux"))
+        XCTAssertTrue(script.contains("tmux -V"))
+        XCTAssertTrue(script.contains("grep -Eq '^tmux[[:space:]]+'"))
         XCTAssertTrue(script.contains("ERROR: tmux is required on the remote host. Install tmux and reconnect."))
-        XCTAssertTrue(script.contains(TmuxAttachResult.tmuxMissing.marker))
+        XCTAssertFalse(script.contains(TmuxAttachResult.tmuxMissing.marker))
+        XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_missing""#))
     }
 
     func testAttachCommandPrintsFailureMarkerWhenStartupCommandFails() {
@@ -179,7 +185,32 @@ final class TmuxSessionPlanTests: XCTestCase {
         let script = TmuxSessionPlan.attachCommand(for: config)
 
         XCTAssertTrue(script.contains("if [ $? -ne 0 ]; then"))
-        XCTAssertTrue(script.contains(TmuxAttachResult.startupCommandFailed.marker))
+        XCTAssertFalse(script.contains(TmuxAttachResult.startupCommandFailed.marker))
+        XCTAssertTrue(script.contains("$termex_tmux_marker_startup_failed"))
+    }
+
+    func testAttachCommandDoesNotContainRawRuntimeMarkers() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "aaaaaaaa-0000-1111-2222-333333333333")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            workingDirectory: "/work/project",
+            startupCommand: "false"
+        )
+
+        let script = TmuxSessionPlan.attachCommand(for: config)
+        let markers = [
+            TmuxAttachResult.attached.marker,
+            TmuxAttachResult.tmuxMissing.marker,
+            TmuxAttachResult.attachFailed.marker,
+            TmuxAttachResult.workingDirectoryMissing.marker,
+            TmuxAttachResult.startupCommandFailed.marker
+        ]
+
+        for marker in markers {
+            XCTAssertFalse(script.contains(marker), "Attach script should not echo raw marker \(marker)")
+        }
     }
 
     func testAttachResultParsesKnownMarkers() {

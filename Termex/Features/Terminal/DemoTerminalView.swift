@@ -5,14 +5,14 @@ struct DemoTerminalView: View {
     @Environment(\.dismiss) private var dismiss
     private var settings = AppSettings.shared
     @State private var terminalController = TerminalController()
-    @State private var ctrlActive = false
-    @State private var altActive = false
+    @State private var modifierState = TerminalInputModifierState()
     @State private var didSeed = false
     @State private var currentCommand = ""
     @State private var ignoreNextLineFeed = false
 
     private let prompt = "$ "
     private let supportedCommands: Set<String> = ["help", "status", "version"]
+    private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,28 +23,43 @@ struct DemoTerminalView: View {
                     fontSize: CGFloat(settings.terminalFontSize),
                     foregroundColor: settings.terminalColorScheme.foregroundColor,
                     backgroundColor: settings.terminalColorScheme.backgroundColor,
-                    onInput: handleInput,
+                    onInput: handleTerminalInput,
                     onResize: { _, _ in }
                 )
                 .background(Color(settings.terminalColorScheme.backgroundColor))
+                .highPriorityGesture(
+                    TapGesture(count: 2)
+                        .exclusively(before: TapGesture())
+                        .onEnded { value in
+                            switch value {
+                            case .first:
+                                settings.terminalFontSize = 14
+                            case .second:
+                                toggleTerminalKeyboard()
+                            }
+                        }
+                )
 
                 VStack {
                     Text("Demo Mode - no live connection")
                         .font(.footnote)
                         .padding(8)
-                        .background(Color.black.opacity(0.6))
-                        .foregroundStyle(.white)
+                        .background(Color(uiColor: theme.chromeOverlayColor))
+                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     Spacer()
                 }
                 .padding()
+                .allowsHitTesting(false)
             }
+            .contentShape(Rectangle())
+            .accessibilityIdentifier("demoTerminal.screen")
+            .accessibilityValue(terminalController.isKeyboardFocused ? "focused" : "unfocused")
 
-            ExtraKeysView(ctrlActive: $ctrlActive, altActive: $altActive) { key in
-                handleExtraKey(key)
+            ExtraKeysView(ctrlMode: modifierState.ctrlMode, altMode: modifierState.altMode) { key, lock in
+                handleExtraKey(key, lock: lock)
             }
         }
-        .accessibilityIdentifier("demoTerminal.screen")
         .navigationTitle("Demo Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -78,6 +93,11 @@ struct DemoTerminalView: View {
         feed(demoLines.joined(separator: "\r\n"))
     }
 
+    private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
+        let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState)
+        handleInput(transformed)
+    }
+
     private func handleInput(_ data: ArraySlice<UInt8>) {
         for byte in data {
             switch byte {
@@ -103,31 +123,18 @@ struct DemoTerminalView: View {
         }
     }
 
-    private func handleExtraKey(_ key: ExtraKey) {
-        if key == .ctrl {
-            ctrlActive.toggle()
-            return
-        }
+    private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
+        guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState),
+              !bytes.isEmpty else { return }
+        terminalController.feed(bytes: bytes)
+    }
 
-        if key == .alt {
-            altActive.toggle()
-            return
-        }
-
-        let bytes: [UInt8]
-        if ctrlActive, let ctrlByte = key.ctrlModifiedByte {
-            bytes = [ctrlByte]
-            ctrlActive = false
-            altActive = false
-        } else if altActive {
-            bytes = [0x1B] + key.escapeSequence
-            altActive = false
+    private func toggleTerminalKeyboard() {
+        if terminalController.isFirstResponder {
+            terminalController.resignFirstResponder()
         } else {
-            bytes = key.escapeSequence
+            terminalController.becomeFirstResponder()
         }
-
-        guard !bytes.isEmpty else { return }
-        terminalController.feed(bytes: bytes[bytes.startIndex...])
     }
 
     private func feed(_ text: String) {

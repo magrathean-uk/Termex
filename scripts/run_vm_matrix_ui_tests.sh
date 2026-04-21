@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source /Users/bolyki/dev/source/build-env.sh
+
+LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-/Users/bolyki/dev/test/termex-vms/login.json}"
+DESTINATION="${TERMEX_UI_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
+VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
+TEST_SET="${TERMEX_UI_TEST_SET:-full}"
+PREPARE_PLAIN_KEYS="${TERMEX_VM_PREPARE_PLAIN_KEYS:-1}"
+PREPARE_TMUX="${TERMEX_VM_PREPARE_TMUX:-1}"
+
+if [[ -n "${TERMEX_UI_TEST_ONLY:-}" ]]; then
+  read -r -a ONLY_TESTING <<< "$TERMEX_UI_TEST_ONLY"
+else
+  case "$TEST_SET" in
+    smoke)
+      ONLY_TESTING=(
+      "TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingConnectsWithPasswordAgainstLiveSSHWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingConnectsWithOpenSSHCertificateWhenConfigured"
+      )
+      ;;
+    full)
+      ONLY_TESTING=(
+      "TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingConnectsWithPasswordAgainstLiveSSHWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingConnectsWithOpenSSHCertificateWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingConnectsThroughJumpHostWhenConfigured"
+      "TermexUITests/TermexUITests/testManualLocalPortForwardStartsAgainstLiveSSHWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingBadPasswordDoesNotCrashAgainstLiveSSH"
+      "TermexUITests/TermexUITests/testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingCreatesPersistentTmuxSessionAgainstLiveSSHWhenConfigured"
+      "TermexUITests/TermexUITests/testPersistentTmuxSessionRestoresAfterRelaunchWhenConfigured"
+      "TermexUITests/TermexUITests/testWorkspacePaneCloseDisconnectsAgainstLiveSSHWhenConfigured"
+      )
+      ;;
+    *)
+      echo "unknown TERMEX_UI_TEST_SET=$TEST_SET" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+ARGS=()
+for test_name in "${ONLY_TESTING[@]}"; do
+  ARGS+=("-only-testing:$test_name")
+done
+
+cd "$ROOT"
+
+for vm in $VM_LIST; do
+  echo "=== Termex VM UI matrix: $vm ==="
+  eval "$(
+    python3 - "$LOGIN_JSON" "$vm" <<'PY'
+import json
+import plistlib
+import shlex
+import sys
+
+login_json, vm = sys.argv[1], sys.argv[2]
+with open(login_json, encoding="utf-8") as f:
+    matrix = json.load(f)
+
+item = matrix[vm]
+password = item["password_logins"][1]
+root = item["password_logins"][0]
+cert = item["cert_logins"][0]
+key = item["cert_logins"][1]
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+values = {
+    "TERMEX_UI_TEST_LIVE_HOST": item["host"],
+    "TERMEX_UI_TEST_LIVE_PORT": str(item["port"]),
+    "TERMEX_UI_TEST_LIVE_USERNAME": key["username"],
+    "TERMEX_UI_TEST_LIVE_NAME": f"{item['name']} key",
+    "TERMEX_UI_TEST_KEY_NAME": f"{vm}-user3",
+    "TERMEX_UI_TEST_KEY_TEXT": read(key["key"]),
+    "TERMEX_UI_TEST_PASSWORD_HOST": item["host"],
+    "TERMEX_UI_TEST_PASSWORD_PORT": str(item["port"]),
+    "TERMEX_UI_TEST_PASSWORD_USERNAME": password["username"],
+    "TERMEX_UI_TEST_PASSWORD": password["password"],
+    "TERMEX_UI_TEST_PASSWORD_NAME_FOR_SERVER": f"{item['name']} password",
+    "TERMEX_UI_TEST_CERT_HOST": item["host"],
+    "TERMEX_UI_TEST_CERT_PORT": str(item["port"]),
+    "TERMEX_UI_TEST_CERT_USERNAME": cert["username"],
+    "TERMEX_UI_TEST_CERT_NAME_FOR_SERVER": f"{item['name']} cert",
+    "TERMEX_UI_TEST_CERT_KEY_NAME": f"{vm}-user2",
+    "TERMEX_UI_TEST_CERT_KEY_TEXT": read(cert["key"]),
+    "TERMEX_UI_TEST_CERT_NAME": f"{vm}-user2-cert",
+    "TERMEX_UI_TEST_CERT_TEXT": read(cert["cert"]),
+    "TERMEX_UI_TEST_JUMP_HOST": item["host"],
+    "TERMEX_UI_TEST_JUMP_PORT": str(item["port"]),
+    "TERMEX_UI_TEST_JUMP_USERNAME": key["username"],
+    "TERMEX_UI_TEST_JUMP_NAME": f"{item['name']} jump",
+    "TERMEX_UI_TEST_JUMP_TARGET_HOST": "127.0.0.1",
+    "TERMEX_UI_TEST_JUMP_TARGET_PORT": str(item["guest_ssh_port"]),
+    "TERMEX_VM_KEY_PATH": key["key"],
+    "TERMEX_VM_KEY_USERNAME": key["username"],
+    "TERMEX_VM_ROOT_PASSWORD": root["password"],
+}
+
+for k, v in values.items():
+    print(f"export {k}={shlex.quote(v)}")
+
+with open("/tmp/termex-ui-test-config.plist", "wb") as f:
+    plistlib.dump(values, f)
+PY
+  )"
+
+  root_ssh() {
+    sshpass -p "$TERMEX_VM_ROOT_PASSWORD" ssh \
+      -o PubkeyAuthentication=no \
+      -o PreferredAuthentications=password \
+      -o StrictHostKeyChecking=no \
+      -o UserKnownHostsFile=/tmp/termex-vm-matrix-known-hosts \
+      -p "$TERMEX_UI_TEST_LIVE_PORT" \
+      "root@$TERMEX_UI_TEST_LIVE_HOST" \
+      "$@"
+  }
+
+  if [[ "$PREPARE_PLAIN_KEYS" == "1" ]]; then
+    public_key="$(ssh-keygen -y -f "$TERMEX_VM_KEY_PATH")"
+    public_key_b64="$(printf '%s' "$public_key" | base64)"
+    root_ssh \
+      "user='$TERMEX_VM_KEY_USERNAME'; key=\"\$(printf '%s' '$public_key_b64' | base64 -d)\"; home=\"\$(getent passwd \"\$user\" | cut -d: -f6)\"; install -d -m 700 -o \"\$user\" -g \"\$user\" \"\$home/.ssh\"; touch \"\$home/.ssh/authorized_keys\"; chown \"\$user:\$user\" \"\$home/.ssh/authorized_keys\"; chmod 600 \"\$home/.ssh/authorized_keys\"; grep -qxF \"\$key\" \"\$home/.ssh/authorized_keys\" || printf '%s\n' \"\$key\" >> \"\$home/.ssh/authorized_keys\""
+  fi
+
+  if [[ "$PREPARE_TMUX" == "1" ]]; then
+    root_ssh 'set -e
+      valid_tmux() { command -v tmux >/dev/null 2>&1 && tmux -V 2>/dev/null | grep -Eq "^tmux[[:space:]]+"; }
+      if command -v tmux >/dev/null 2>&1 && ! tmux -V 2>/dev/null | grep -Eq "^tmux[[:space:]]+"; then
+        rm -f "$(command -v tmux)"
+      fi
+      if ! valid_tmux; then
+        . /etc/os-release
+        case "$ID" in
+          debian|ubuntu)
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y tmux
+            ;;
+          fedora|almalinux|rocky|rhel|centos)
+            dnf install -y tmux
+            ;;
+          opensuse*|suse|sles)
+            zypper --non-interactive refresh
+            zypper --non-interactive install tmux
+            ;;
+          *)
+            echo "unsupported distro for tmux install: $ID" >&2
+            exit 2
+            ;;
+        esac
+      fi
+      valid_tmux'
+  fi
+
+  xcodebuild \
+    -project Termex.xcodeproj \
+    -scheme "Termex (Dev)" \
+    -destination "$DESTINATION" \
+    -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
+    -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
+    "${ARGS[@]}" \
+    test
+done

@@ -541,6 +541,10 @@ func orderedKeyRecords(
         ordered.append(record)
     }
 
+    guard preferredKeyIDs.isEmpty else {
+        return ordered
+    }
+
     guard !identitiesOnly else {
         return ordered
     }

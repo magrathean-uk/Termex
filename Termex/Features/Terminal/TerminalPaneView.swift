@@ -4,6 +4,7 @@ import SwiftData
 struct TerminalPaneView: View {
     @Environment(\.modelContext) private var modelContext
     private var viewModel: TerminalSessionViewModel
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
     let server: ServerProfile
     let onClose: () -> Void
@@ -29,7 +30,7 @@ struct TerminalPaneView: View {
                     .frame(width: 6, height: 6)
                 Text(server.displayName)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.85))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
@@ -38,16 +39,17 @@ struct TerminalPaneView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.6))
                         .frame(width: 18, height: 18)
-                        .background(Color.white.opacity(0.1))
+                        .background(Color(uiColor: theme.chromeElevatedColor))
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("terminal.pane.close")
             }
             .padding(.horizontal, 10)
             .frame(height: 26)
-            .background(Color(white: 0.08))
+            .background(Color(uiColor: theme.chromeBackgroundColor))
 
             TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, onReconnect: {
                 viewModel.connect(using: modelContext)
@@ -56,7 +58,7 @@ struct TerminalPaneView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
         )
         .onAppear {
             viewModel.connect(using: modelContext)

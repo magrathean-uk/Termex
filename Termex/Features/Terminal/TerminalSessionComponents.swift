@@ -8,29 +8,46 @@ import UIKit
 struct TerminalSurfaceView: View {
     var viewModel: TerminalSessionViewModel
     private var settings = AppSettings.shared
-    @State private var ctrlActive = false
-    @State private var altActive = false
+    @State private var modifierState = TerminalInputModifierState()
     @State private var pinchBaseFontSize: Double?
     @State private var pendingExternalURL: URL?
+    @State private var showingForwards = false
+    @State private var awakeToken = UUID()
     var showExtraKeys: Bool = true
     var onReconnect: (() -> Void)?
     var onReconnectWithoutTmux: (() -> Void)?
+    var onClose: (() -> Void)?
+    var onShowForwards: (() -> Void)?
+    var onShowSearch: (() -> Void)?
+    var onShowActions: (() -> Void)?
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
     init(
         viewModel: TerminalSessionViewModel,
         showExtraKeys: Bool = true,
         onReconnect: (() -> Void)? = nil,
-        onReconnectWithoutTmux: (() -> Void)? = nil
+        onReconnectWithoutTmux: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil,
+        onShowForwards: (() -> Void)? = nil,
+        onShowSearch: (() -> Void)? = nil,
+        onShowActions: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
         self.onReconnect = onReconnect
         self.onReconnectWithoutTmux = onReconnectWithoutTmux
+        self.onClose = onClose
+        self.onShowForwards = onShowForwards
+        self.onShowSearch = onShowSearch
+        self.onShowActions = onShowActions
     }
 
     var body: some View {
         VStack(spacing: 0) {
+            if onClose != nil {
+                terminalOverlayChrome
+            }
+
             ZStack(alignment: .bottom) {
                 TerminalEmulatorView(
                     controller: viewModel.terminalController,
@@ -41,7 +58,8 @@ struct TerminalSurfaceView: View {
                     onBell: handleBell,
                     onOpenLink: handleOpenLink,
                     onScroll: { _ in },
-                    onInput: viewModel.send,
+                    shouldForwardInput: viewModel.shouldForwardTerminalInput,
+                    onInput: handleTerminalInput,
                     onResize: viewModel.resize
                 )
                 .background(Color(settings.terminalColorScheme.backgroundColor))
@@ -54,11 +72,17 @@ struct TerminalSurfaceView: View {
                             pinchBaseFontSize = nil
                         }
                 )
-                .simultaneousGesture(
+                .highPriorityGesture(
                     TapGesture(count: 2)
-                        .onEnded {
-                            settings.terminalFontSize = 14
-                            pinchBaseFontSize = nil
+                        .exclusively(before: TapGesture())
+                        .onEnded { value in
+                            switch value {
+                            case .first:
+                                settings.terminalFontSize = 14
+                                pinchBaseFontSize = nil
+                            case .second:
+                                toggleTerminalKeyboard()
+                            }
                         }
                 )
 
@@ -96,6 +120,7 @@ struct TerminalSurfaceView: View {
                         Spacer()
                     }
                     .padding()
+                    .allowsHitTesting(false)
                 }
 
                 if viewModel.showReconnectPrompt || viewModel.pendingTmuxFailure != nil {
@@ -151,11 +176,19 @@ struct TerminalSurfaceView: View {
                     }
                 }
 
-                TerminalStatusBar(viewModel: viewModel)
-            }
+                VStack(spacing: 0) {
+                    Spacer()
 
-            ExtraKeysView(ctrlActive: $ctrlActive, altActive: $altActive) { key in
-                handleExtraKey(key)
+                    TerminalStatusBar(viewModel: viewModel)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .accessibilityIdentifier("terminal.screen")
+            .accessibilityValue(viewModel.terminalController.isKeyboardFocused ? "focused" : "unfocused")
+
+            ExtraKeysView(ctrlMode: modifierState.ctrlMode, altMode: modifierState.altMode) { key, lock in
+                handleExtraKey(key, lock: lock)
             }
             .opacity(showExtraKeys ? 1 : 0)
             .frame(height: showExtraKeys ? nil : 0)
@@ -179,33 +212,119 @@ struct TerminalSurfaceView: View {
         } message: {
             Text(pendingExternalURL?.absoluteString ?? "")
         }
+        .sheet(isPresented: $showingForwards) {
+            ForwardsView(viewModel: viewModel)
+        }
+        .onAppear {
+            updateScreenAwakeState()
+        }
+        .onDisappear {
+            TerminalScreenAwakeCoordinator.shared.setActive(false, for: awakeToken)
+        }
+        .onChange(of: settings.keepScreenAwakeDuringSession) { _, _ in
+            updateScreenAwakeState()
+        }
     }
 
-    private func handleExtraKey(_ key: ExtraKey) {
-        if key == .ctrl {
-            ctrlActive.toggle()
-            return
-        }
+    private var terminalOverlayChrome: some View {
+        HStack(spacing: 10) {
+            Button(role: .destructive) {
+                onClose?()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.red)
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
+            }
+            .accessibilityLabel(viewModel.isConnected ? "Disconnect" : "Close")
+            .accessibilityIdentifier("terminal.disconnect")
+            .buttonStyle(.plain)
 
-        if key == .alt {
-            altActive.toggle()
-            return
-        }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(viewModel.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .lineLimit(1)
+                if viewModel.isDemoSession {
+                    Text("Simulated session")
+                        .font(.caption2)
+                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-        let bytes: [UInt8]
-        if ctrlActive, let ctrlByte = key.ctrlModifiedByte {
-            bytes = [ctrlByte]
-            ctrlActive = false
-            altActive = false
-        } else if altActive {
-            bytes = [0x1B] + key.escapeSequence
-            altActive = false
+            Button {
+                if let onShowForwards {
+                    onShowForwards()
+                } else {
+                    showingForwards = true
+                }
+            } label: {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
+            }
+            .accessibilityLabel("Port Forwards")
+            .accessibilityIdentifier("terminal.portForwards")
+            .buttonStyle(.plain)
+
+            Button {
+                onShowSearch?()
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
+            }
+            .accessibilityLabel("Search")
+            .accessibilityIdentifier("terminal.search")
+            .buttonStyle(.plain)
+
+            Button {
+                onShowActions?()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .frame(width: 34, height: 34)
+                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
+            }
+            .accessibilityLabel("More")
+            .accessibilityIdentifier("terminal.more")
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .safeAreaPadding(.top, 4)
+        .background(Color(uiColor: theme.chromeBackgroundColor).opacity(0.92))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(uiColor: theme.chromeBorderColor))
+                .frame(height: 1)
+        }
+        .zIndex(10)
+    }
+
+    private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
+        guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState),
+              !bytes.isEmpty else { return }
+        viewModel.send(bytes)
+    }
+
+    private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
+        let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState)
+        viewModel.send(transformed)
+    }
+
+    private func toggleTerminalKeyboard() {
+        if viewModel.terminalController.isFirstResponder {
+            viewModel.terminalController.resignFirstResponder()
         } else {
-            bytes = key.escapeSequence
-        }
-
-        if !bytes.isEmpty {
-            viewModel.send(bytes[bytes.startIndex...])
+            viewModel.terminalController.becomeFirstResponder()
         }
     }
 
@@ -217,6 +336,10 @@ struct TerminalSurfaceView: View {
         let proposed = min(max(base * Double(scale), 6), 32)
         guard abs(proposed - settings.terminalFontSize) >= 0.5 else { return }
         settings.terminalFontSize = proposed
+    }
+
+    private func updateScreenAwakeState() {
+        TerminalScreenAwakeCoordinator.shared.setActive(settings.keepScreenAwakeDuringSession, for: awakeToken)
     }
 
     private func handleBell() {

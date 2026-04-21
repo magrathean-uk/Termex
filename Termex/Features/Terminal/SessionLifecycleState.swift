@@ -13,6 +13,46 @@ enum SessionLifecycleState: String, Codable, Hashable, Sendable {
     case failed
 }
 
+enum ConnectionPhase: String, Codable, Hashable, Sendable {
+    case idle
+    case resolvingConfig
+    case connectingTransport
+    case awaitingTrust
+    case authenticating
+    case openingShell
+    case checkingTmux
+    case attachingTmux
+    case connected
+    case reconnecting
+    case suspended
+    case failed
+
+    var statusText: String? {
+        switch self {
+        case .idle, .connected, .failed:
+            return nil
+        case .resolvingConfig:
+            return "Resolving connection..."
+        case .connectingTransport:
+            return "Connecting..."
+        case .awaitingTrust:
+            return "Waiting for host trust..."
+        case .authenticating:
+            return "Authenticating..."
+        case .openingShell:
+            return "Opening shell..."
+        case .checkingTmux:
+            return "Checking tmux..."
+        case .attachingTmux:
+            return "Attaching tmux session..."
+        case .reconnecting:
+            return "Reconnecting..."
+        case .suspended:
+            return "Session paused in background. Reconnecting when the app becomes active..."
+        }
+    }
+}
+
 struct TmuxAttachMonitor {
     struct Resolution: Equatable {
         var attachResult: TmuxAttachResult?

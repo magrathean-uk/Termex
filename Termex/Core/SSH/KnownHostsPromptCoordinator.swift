@@ -8,6 +8,8 @@ final class KnownHostsPromptCoordinator {
 
     var pendingRequest: KnownHostPromptRequest?
     private var queue: [KnownHostPromptRequest] = []
+    var isPresentingPrompt: Bool { pendingRequest != nil }
+    var queuedRequestCount: Int { queue.count }
 
     private init() {}
 
@@ -88,6 +90,19 @@ final class KnownHostsPromptCoordinator {
             removed.continuation = nil
         }
     }
+
+    func resetForTesting() {
+        if let pendingRequest {
+            pendingRequest.continuation?.resume(returning: false)
+            pendingRequest.continuation = nil
+            self.pendingRequest = nil
+        }
+        for request in queue {
+            request.continuation?.resume(returning: false)
+            request.continuation = nil
+        }
+        queue.removeAll()
+    }
 }
 
 @MainActor
@@ -116,50 +131,29 @@ final class KnownHostPromptRequest: Identifiable {
 
 struct KnownHostsPromptPresenter: View {
     @Bindable var coordinator: KnownHostsPromptCoordinator
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             if let request = coordinator.pendingRequest {
                 Color.black
-                    .opacity(colorScheme == .dark ? 0.28 : 0.18)
+                    .opacity(0.22)
                     .ignoresSafeArea()
 
                 VStack {
                     Spacer()
 
-                    VStack(alignment: .leading, spacing: 18) {
+                    TermexGlassCard(padding: TermexDesign.Spacing.l) {
                         Capsule()
                             .fill(Color.secondary.opacity(0.24))
-                            .frame(width: 36, height: 5)
+                            .frame(width: 34, height: 5)
                             .frame(maxWidth: .infinity)
 
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 24, weight: .semibold))
-                                .foregroundStyle(promptIconForeground)
-                                .frame(width: 44, height: 44)
-                                .background(
-                                    promptIconBackground,
-                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                )
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Verify Host Key")
-                                    .font(.title3.weight(.semibold))
-
-                                Text("Termex has not seen this server before. Compare the fingerprint before you trust it.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Verify Host Key")
+                                .font(.title3.weight(.bold))
                         }
 
-                        HStack(spacing: 8) {
-                            promptPill("New Host Key", systemImage: "shield")
-                            promptPill(request.keyType, systemImage: "key")
-                        }
-
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 10) {
                             promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
                             promptDetailRow(
                                 label: "Fingerprint",
@@ -167,44 +161,29 @@ struct KnownHostsPromptPresenter: View {
                                 monospaced: true
                             )
                         }
-                        .padding(16)
+                        .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             Color(.secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                         )
 
-                        Text("Trust only if this fingerprint matches the value shown by your server, admin, or provider.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-
-                        VStack(spacing: 10) {
+                        HStack(spacing: 12) {
                             Button("Cancel", role: .cancel) {
                                 coordinator.respond(to: request, approved: false)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity)
+                            .buttonStyle(TermexSecondaryButtonStyle())
                             .accessibilityIdentifier("knownHostsPrompt.cancel")
 
-                            Button("Trust Host Key") {
+                            Button("Trust") {
                                 coordinator.respond(to: request, approved: true)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity)
+                            .buttonStyle(TermexPrimaryButtonStyle())
                             .accessibilityIdentifier("knownHostsPrompt.trust")
                         }
-                        .frame(maxWidth: .infinity)
                     }
-                    .padding(22)
-                    .frame(maxWidth: 460, alignment: .leading)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 1)
-                    )
-                    .shadow(color: .black.opacity(0.12), radius: 24, x: 0, y: 12)
+                    .frame(maxWidth: 420, alignment: .leading)
+                    .shadow(color: .black.opacity(0.12), radius: 18, x: 0, y: 10)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                 }
@@ -214,23 +193,6 @@ struct KnownHostsPromptPresenter: View {
         .animation(.snappy(duration: 0.2), value: coordinator.pendingRequest?.id)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("knownHostsPrompt")
-    }
-
-    private var promptIconForeground: Color {
-        colorScheme == .dark ? .black : .white
-    }
-
-    private var promptIconBackground: Color {
-        colorScheme == .dark ? .white : .black
-    }
-
-    private func promptPill(_ text: String, systemImage: String) -> some View {
-        Label(text, systemImage: systemImage)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(.secondarySystemBackground), in: Capsule())
     }
 
     @ViewBuilder

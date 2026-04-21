@@ -14,6 +14,7 @@ EOF
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 project_path="$repo_root/Termex.xcodeproj"
 scheme_name="Termex (Release)"
+source "$repo_root/../build-env.sh"
 
 api_key_path="${TERMEX_ASC_KEY_PATH:-$HOME/dev/creds/AuthKey_96SRQR4URV.p8}"
 api_key_id="${TERMEX_ASC_KEY_ID:-96SRQR4URV}"
@@ -65,7 +66,7 @@ done
   exit 1
 }
 
-build_settings="$(xcodebuild -project "$project_path" -scheme "$scheme_name" -configuration Release -showBuildSettings 2>/dev/null)"
+build_settings="$(xcodebuild -project "$project_path" -scheme "$scheme_name" -configuration Release -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -showBuildSettings 2>/dev/null)"
 build_setting_value() {
   local key="$1"
   printf '%s\n' "$build_settings" | awk -F'= ' -v key="$key" '$1 ~ "^[[:space:]]*" key "[[:space:]]*$" {print $2; exit}'
@@ -149,6 +150,8 @@ xcodebuild \
   -project "$project_path" \
   -scheme "$scheme_name" \
   -destination 'generic/platform=iOS' \
+  -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
+  -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
   -archivePath "$archive_path" \
   -authenticationKeyPath "$api_key_path" \
   -authenticationKeyID "$api_key_id" \

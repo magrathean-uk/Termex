@@ -2,7 +2,56 @@ import ConfigKit
 import XCTest
 @testable import Termex
 
+@MainActor
 final class SSHTrustAndConfigImportTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        KnownHostsPromptCoordinator.shared.resetForTesting()
+    }
+
+    func testKnownHostsPromptCoordinatorQueuesOneVisibleRequestAtATime() async {
+        let coordinator = KnownHostsPromptCoordinator.shared
+
+        let firstDecision = Task {
+            await coordinator.requestDecision(
+                hostname: "alpha.local",
+                port: 22,
+                fingerprint: "SHA256:first",
+                keyType: "ssh-ed25519"
+            )
+        }
+
+        await Task.yield()
+
+        let firstRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        XCTAssertEqual(firstRequest.hostname, "alpha.local")
+
+        let secondDecision = Task {
+            await coordinator.requestDecision(
+                hostname: "beta.local",
+                port: 22,
+                fingerprint: "SHA256:second",
+                keyType: "ssh-ed25519"
+            )
+        }
+
+        await Task.yield()
+        XCTAssertEqual(coordinator.queuedRequestCount, 1)
+
+        coordinator.respond(to: firstRequest, approved: true)
+        let resolvedFirst = await firstDecision.value
+        XCTAssertTrue(resolvedFirst)
+
+        let secondRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        XCTAssertEqual(secondRequest.hostname, "beta.local")
+        XCTAssertEqual(coordinator.queuedRequestCount, 0)
+
+        coordinator.respond(to: secondRequest, approved: false)
+        let resolvedSecond = await secondDecision.value
+        XCTAssertFalse(resolvedSecond)
+        XCTAssertNil(coordinator.pendingRequest)
+    }
+
     func testResolveEndpointRecordsRejectsMatchingDuplicateWhenCanonicalFingerprintDiffers() {
         let canonical = KnownHostRecord(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
@@ -31,7 +80,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertEqual(resolution.duplicateRecords.map(\.id), [duplicate.id])
     }
 
-    func testOrderedKeyRecordsAddsFallbackKeysWhenIdentitiesOnlyIsDisabled() {
+    func testOrderedKeyRecordsKeepsExplicitSelectionExclusive() {
         let records = makeKeyRecords(names: ["a", "b", "c", "d", "e"])
 
         XCTAssertEqual(
@@ -48,7 +97,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 identitiesOnly: false,
                 preferredKeyIDs: ["b"]
             ).map(\.keychainID),
-            ["b", "a", "c", "d"]
+            ["b"]
         )
         XCTAssertEqual(
             orderedKeyRecords(

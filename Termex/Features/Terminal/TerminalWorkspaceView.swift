@@ -10,6 +10,7 @@ struct TerminalWorkspaceView: View {
     @State private var showingPicker = false
     @State private var showingAddServer = false
     @State private var selectionError: String?
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
     /// Whether this workspace is backed by a saved Workplace (names won't be auto-saved as recent)
     private let isWorkplaceBacked: Bool
     private let workplaceID: UUID?
@@ -57,10 +58,13 @@ struct TerminalWorkspaceView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
+            .background(Color(uiColor: theme.backgroundColor))
         }
         .navigationTitle(workspaceTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(Color(uiColor: theme.chromeBackgroundColor), for: .navigationBar)
+        .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -144,17 +148,17 @@ struct TerminalWorkspaceView: View {
                 .foregroundStyle(.yellow)
             Text("Demo mode active. Live SSH connections are disabled.")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
                 .lineLimit(2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.08))
+        .background(Color(uiColor: theme.chromeElevatedColor))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
         )
     }
 
@@ -194,6 +198,7 @@ struct TerminalWorkspaceView: View {
     }
 
     private func remove(_ server: ServerProfile) {
+        SessionStore.shared.remove(serverID: server.id)
         if let index = activeServers.firstIndex(where: { $0.id == server.id }) {
             activeServers.remove(at: index)
         }
@@ -211,13 +216,13 @@ struct TerminalWorkspaceView: View {
         VStack(spacing: 12) {
             Image(systemName: "rectangle.split.2x2")
                 .font(.system(size: 32, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.8))
             Text("No servers yet")
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
             Text("Add a server to start a workspace.")
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
             Button("Add Server") {
                 showingAddServer = true
             }
@@ -259,6 +264,7 @@ private struct WorkspaceLayout {
 
 private struct AddPaneTile: View {
     let action: () -> Void
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
     var body: some View {
         Button(action: action) {
@@ -268,17 +274,18 @@ private struct AddPaneTile: View {
                 Text("Add Session")
                     .font(.caption.weight(.semibold))
             }
-            .foregroundStyle(.white.opacity(0.9))
+            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.white.opacity(0.08))
+            .background(Color(uiColor: theme.chromeElevatedColor))
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(
-                        Color.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+                        Color(uiColor: theme.chromeBorderColor), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
             )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("workspace.addSession")
     }
 }
 
@@ -304,6 +311,7 @@ private struct WorkspaceServerPicker: View {
                     }
                 }
                 .disabled(activeIDs.contains(server.id))
+                .accessibilityIdentifier("workspace.server.\(server.displayName)")
             }
             .navigationTitle("Add Session")
             .toolbar {
