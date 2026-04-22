@@ -841,10 +841,17 @@ final class TermexUITests: XCTestCase {
         demoButton.tap()
 
         let addLaterButton = app.buttons["onboarding.addLater"]
-        XCTAssertTrue(addLaterButton.waitForExistence(timeout: 10))
-        addLaterButton.tap()
+        if addLaterButton.waitForExistence(timeout: 10) {
+            addLaterButton.tap()
+        } else if app.navigationBars["Termex"].waitForExistence(timeout: 5) {
+            // Demo mode may already have advanced to the main shell surface.
+        } else {
+            XCTFail("Expected onboarding add-later button or main shell after enabling demo mode")
+        }
 
-        let demoTerminalButton = app.buttons["Demo Terminal"]
+        let demoTerminalButton = app.buttons["root.openDemoTerminal"].firstMatch.exists
+            ? app.buttons["root.openDemoTerminal"]
+            : app.buttons["Demo Terminal"]
         XCTAssertTrue(demoTerminalButton.waitForExistence(timeout: 10))
         demoTerminalButton.tap()
 

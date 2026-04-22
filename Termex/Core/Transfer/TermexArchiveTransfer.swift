@@ -671,6 +671,9 @@ enum TermexArchiveTransfer {
                 let existingRecord: KnownHostRecord?
                 if let existingRecordByID {
                     existingRecord = existingRecordByID
+                } else if let existingRecordByEndpoint,
+                          countedKnownHostInsertIDs.contains(existingRecordByEndpoint.id) {
+                    existingRecord = existingRecordByEndpoint
                 } else if let existingRecordByEndpoint, existingRecordByEndpoint.keyFingerprint == knownHost.keyFingerprint {
                     existingRecord = existingRecordByEndpoint
                 } else {

@@ -510,7 +510,7 @@ struct RootView: View {
     private func restoreLastRoute() {
         let resumeTarget = sessionStore.persistedResumeTarget(validServers: servers)
         let persistedRoute = RootRoutePersistence.load()
-        if shouldRestoreResumeTarget(resumeTarget, over: persistedRoute) {
+        if RootRouteRestoreCoordinator.shouldRestoreResumeTarget(resumeTarget, over: persistedRoute) {
             restoreResumableSessionsIfNeeded(target: resumeTarget)
             return
         }
@@ -553,8 +553,11 @@ struct RootView: View {
     }
 
     private var shouldDelayInitialRouteRestore: Bool {
-        guard servers.isEmpty else { return false }
-        return SessionResumeStore.load() != nil || RootRoutePersistence.load().kind != .none
+        RootRouteRestoreCoordinator.shouldDelayInitialRouteRestore(
+            hasServers: !servers.isEmpty,
+            resumeTarget: SessionResumeStore.load(),
+            route: RootRoutePersistence.load()
+        )
     }
 
     private func restoreResumableSessionsIfNeeded(target: ResumeTarget? = nil) {
@@ -572,27 +575,6 @@ struct RootView: View {
 
         RootRoutePersistence.save(.workspace(resumableIDs))
         path.append(Route.workspace(resumableIDs))
-    }
-
-    private func shouldRestoreResumeTarget(_ target: ResumeTarget?, over route: PersistedRootRoute) -> Bool {
-        guard let target else { return false }
-        if route.kind == .none { return true }
-        guard target.lastUpdatedAt > route.updatedAt else { return false }
-        if route.kind == .workplace { return true }
-        return !routeMatchesResumeTarget(route, target: target)
-    }
-
-    private func routeMatchesResumeTarget(_ route: PersistedRootRoute, target: ResumeTarget) -> Bool {
-        switch route.kind {
-        case .server:
-            guard target.serverIDs.count == 1 else { return false }
-            let expectedID = target.primaryServerID ?? target.serverIDs.first
-            return (route.id ?? route.serverIDs.first) == expectedID
-        case .workspace:
-            return route.serverIDs == target.serverIDs
-        case .workplace, .none:
-            return false
-        }
     }
 
     private func orderedServers(from ids: [UUID]) -> [ServerProfile] {

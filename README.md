@@ -1,72 +1,35 @@
 # Termex
 
-Termex 2 is an iOS SSH client built for reliable terminal work on real servers. The release focus is tmux-backed continuity: start a remote session, disconnect, reopen the app, and get back to the shell you left running.
-
-## What's new in v2
-
-- tmux-first continuity with persistent per-server sessions and deterministic reattach
-- better cold-launch restore back into the active server or workspace
-- SSH diagnostics, connection reports, transcripts, and shareable debug bundles
-- encrypted Termex archive import/export for servers, keys, certificates, known hosts, and workplaces
-- Bonjour Shared Servers discovery for nearby SSH hosts
-- inline onboarding key and certificate import, plus a root-level host-key trust flow
-- keyboard and terminal polish: explicit URL handling, extra-key presets, ten curated terminal themes, and better terminal controls
-- Face ID / App Lock support and optional iCloud metadata sync
-
-## Core capabilities
-
-- direct SSH sessions and persistent tmux sessions
-- password and key authentication modes, with optional SSH certificates
-- jump hosts, `ssh_config` import, and identities-only auth
-- local, remote, and dynamic port forwarding
-- multi-terminal workspaces
-- encrypted server transfer archives
-- built-in known-host verification and mismatch protection
-- diagnostics export and live connection reporting
+Termex is an iOS SSH client built around reliable terminal work on real servers. The core promise is tmux-backed continuity: connect, disconnect, relaunch, and reattach without losing the session.
 
 ## Canonical docs
 
 - [Agent guide](./AGENTS.md)
-- [Features](./FEATURES.md)
-- [How it works](./HOW_IT_WORKS.md)
-- [Release notes](./RELEASE_NOTES.md)
+- [Runbook](./RUNBOOK.md)
 
-## Tech stack
+## Repo map
 
-- SwiftUI for UI
-- SwiftData for app metadata and syncable models
-- Keychain-backed secure storage for passwords, private keys, and passphrases
-- StoreKit 2 for subscription gating
-- SSHCore, TerminalKit, ConfigKit, AgentKit, and vendored `swift-nio-ssh` in local packages
+- `Termex/App/` - app entry, gating, scene wiring
+- `Termex/Core/` - SSH, security, storage, sync, diagnostics, transfer
+- `Termex/Features/` - onboarding, terminal, servers, settings, keys, known hosts, paywall, snippets
+- `Termex/UI/` - shared design system and common UI
+- `Packages/SSHCore/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/` - local packages
+- `TermexTests/` - unit and integration coverage
+- `TermexUITests/` - UI and marketing screenshot flows
+- `scripts/` - live SSH, release, and gate helpers
 
-## Credentials
+## Runtime shape
 
-- App Store Connect uploads use `~/dev/creds/AuthKey_96SRQR4URV.p8`.
-- That ASC key is shared with Termex, Nodex, and Teslatlas.
-- Any GitHub auth notes should point at `~/dev/creds/git.key`.
-- Do not commit files from `~/dev/creds/`.
+1. `TermexApp` initializes SwiftData, secure storage, sync mode, crypto, and the shared SSH client.
+2. `ContentGate` chooses onboarding, paywall, or the main shell.
+3. `RootView` restores the last route when possible.
+4. `TerminalScreen` and `TerminalSessionViewModel` resolve auth, tmux attach, and forwards before opening the shell.
+5. `KnownHostsPromptCoordinator` serializes host-key trust prompts while `KnownHostsStore` enforces trust at the SSH layer.
+6. `DiagnosticsArchiveBuilder` and `TermexArchiveTransfer` package support and migration data.
 
-## Build and test
+## Notes
 
-```bash
-source ../build-env.sh
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
-cd Packages/SSHCore && swift test
-cd Packages/TerminalKit && swift test
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,id=SIMULATOR_ID' -only-testing:'TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
-```
-
-## Release upload
-
-Use the shared App Store Connect key locally. Do not copy it into the repo.
-
-```bash
-./scripts/test_release_dispatch.sh
-./scripts/release_to_asc.sh --skip-upload
-./scripts/release_to_asc.sh
-```
-
-The release script handles the current Xcode `exportArchive` rsync failure on this
-Mac by packaging the IPA from Xcode's already re-signed export payload before
-uploading. It also checks the bundle id, marketing version, and build number
-before upload, then cleans up its temp release files.
+- Secrets stay in Keychain-backed storage. Syncable metadata is separate from device-local secrets.
+- Known-host validation is required before connect.
+- The checked-in StoreKit config lives at `Termex/Resources/Products.storekit`.
+- Local development usually runs the `Termex (Dev)` scheme.
