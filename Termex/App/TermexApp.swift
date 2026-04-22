@@ -1,6 +1,9 @@
 import SSHCore
 import SwiftData
 import SwiftUI
+#if canImport(Sentry)
+import Sentry
+#endif
 
 @main
 struct TermexApp: App {
@@ -10,6 +13,7 @@ struct TermexApp: App {
 
     init() {
         UITestBootstrap.prepareProcess()
+        Self.startSentryIfConfigured()
         syncMode = SyncMode.current
         let schema = Schema([
             ServerProfile.self,
@@ -55,6 +59,31 @@ struct TermexApp: App {
                 FatalErrorView(message: initError ?? "Unknown initialization error")
             }
         }
+    }
+
+    private static func startSentryIfConfigured() {
+        #if canImport(Sentry)
+        guard ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else {
+            return
+        }
+
+        let rawDSN = (Bundle.main.object(forInfoDictionaryKey: "SENTRY_DSN") as? String)
+            ?? ProcessInfo.processInfo.environment["SENTRY_DSN"]
+            ?? ""
+        let dsn = rawDSN.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard dsn.isEmpty == false else {
+            return
+        }
+
+        SentrySDK.start { options in
+            options.dsn = dsn
+            options.debug = false
+            options.enableSwizzling = false
+            options.sendDefaultPii = false
+            options.tracesSampleRate = 0
+            options.profilesSampleRate = 0
+        }
+        #endif
     }
 }
 
