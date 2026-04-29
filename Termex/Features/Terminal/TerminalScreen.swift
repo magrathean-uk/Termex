@@ -1,6 +1,8 @@
+import SSHCore
 import SwiftData
 import SwiftUI
 import TerminalKit
+import UniformTypeIdentifiers
 
 struct TerminalScreen: View {
     @Environment(\.modelContext) private var modelContext
@@ -11,10 +13,33 @@ struct TerminalScreen: View {
     @State private var showingConnectionReport = false
     @State private var showingSearch = false
     @State private var showingActions = false
+    @State private var showingTransfersSheet = false
+    @State private var showingUploadImporter = false
+    @State private var showingDownloadPrompt = false
+    @State private var showingShellIntegrationOffer = false
+    @State private var downloadPath = ""
+    @State private var uploadWarningPrompt: UploadPickerCoordinator.WarningPrompt?
     @State private var exportURL: URL?
+    @State private var isClosing = false
+    private let closeNavigation: (() -> Void)?
     private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
+    private var transferEngine: TransferEngine {
+        let fallback = fallbackTransferConnectionContext()
+        let context = viewModel.transferConnectionContext ?? fallback
+        return TransferEngineRegistry.shared.engine(
+            forServerID: viewModel.server.id.uuidString,
+            host: context.host,
+            auth: context.auth,
+            proxyHops: context.proxyHops,
+            forwardAgent: context.forwardAgent,
+            agentProvider: context.agentProvider,
+            keepAliveInterval: context.keepAliveInterval,
+            modelContext: modelContext
+        )
+    }
 
-    init(server: ServerProfile) {
+    init(server: ServerProfile, closeNavigation: (() -> Void)? = nil) {
+        self.closeNavigation = closeNavigation
         if let vm = SessionStore.shared.viewModel(for: server) {
             self.viewModel = vm
         } else {
@@ -25,20 +50,39 @@ struct TerminalScreen: View {
     }
 
     var body: some View {
-        TerminalSurfaceView(viewModel: viewModel, onReconnect: {
-                viewModel.requestReconnect(using: modelContext)
-            }, onReconnectWithoutTmux: {
-                viewModel.requestReconnectWithoutTmux(using: modelContext)
-            }, onClose: {
-                disconnectAndClose()
-            }, onShowSearch: {
-                showingSearch = true
-            }, onShowActions: {
-                showingActions = true
-            })
-            .navigationTitle(viewModel.title)
+        Group {
+            if isClosing {
+                Color.clear
+                    .accessibilityIdentifier("terminal.closing")
+            } else {
+                TerminalSurfaceView(viewModel: viewModel, onReconnect: {
+                    viewModel.requestReconnect(using: modelContext)
+                }, onReconnectWithoutTmux: {
+                    viewModel.requestReconnectWithoutTmux(using: modelContext)
+                }, onClose: {
+                    disconnectAndClose()
+                }, onShowSearch: {
+                    showingSearch = true
+                }, onShowActions: {
+                    showingActions = true
+                })
+            }
+        }
+        .navigationTitle(viewModel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom) {
+                if !isClosing {
+                    TerminalTransferChrome(
+                        engine: transferEngine,
+                        remoteCWD: currentRemoteCWD,
+                        onPlus: { showingUploadImporter = true },
+                        onDownload: { showingDownloadPrompt = true },
+                        onCWDInfoTap: { showingShellIntegrationOffer = true },
+                        onProgressTap: { showingTransfersSheet = true }
+                    )
+                }
+            }
             .onAppear {
                 Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
                 RootRoutePersistence.save(.server(viewModel.server.id))
@@ -63,6 +107,67 @@ struct TerminalScreen: View {
                     TerminalSearchView(controller: viewModel.terminalController)
                 }
                 .preferredColorScheme(theme.preferredChromeColorScheme)
+            }
+            .sheet(isPresented: $showingTransfersSheet) {
+                TransfersSheet(registry: .shared, serverFilter: viewModel.server.id.uuidString)
+            }
+            .sheet(isPresented: $showingDownloadPrompt) {
+                NavigationStack {
+                    Form {
+                        TextField("Remote path", text: $downloadPath)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("terminal.transfer.downloadPath")
+                    }
+                    .navigationTitle("Download")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") {
+                                showingDownloadPrompt = false
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Download") {
+                                startDownload()
+                            }
+                            .disabled(downloadPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
+            }
+            .sheet(item: $uploadWarningPrompt) { prompt in
+                PreTransferWarningSheet(
+                    fileName: prompt.fileName,
+                    bytesTotal: prompt.bytesTotal,
+                    serverID: prompt.serverID,
+                    onProceed: { dontShowAgain in
+                        if dontShowAgain {
+                            UserDefaults.standard.set(true, forKey: "TermexHideLargeTransferWarning")
+                        }
+                        uploadWarningPrompt = nil
+                        transferEngine.enqueueUpload(localFiles: prompt.urls, to: resolvedRemoteCWD)
+                    },
+                    onCancel: {
+                        uploadWarningPrompt = nil
+                    }
+                )
+            }
+            .fileImporter(
+                isPresented: $showingUploadImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                if case .success(let urls) = result {
+                    enqueueUpload(urls)
+                }
+            }
+            .sheet(isPresented: $showingShellIntegrationOffer) {
+                ShellIntegrationOfferSheet { rcPath, snippet in
+                    try await installShellIntegration(rcPath: rcPath, snippet: snippet)
+                } onUninstall: { rcPath in
+                    try await uninstallShellIntegration(rcPath: rcPath)
+                }
             }
             .confirmationDialog("Terminal Actions", isPresented: $showingActions, titleVisibility: .visible) {
                 Button("Connection Report") {
@@ -123,6 +228,90 @@ struct TerminalScreen: View {
                 }
                 .opacity(0)
             }
+    }
+
+    private var currentRemoteCWD: String? {
+        viewModel.terminalController.remoteCWD
+    }
+
+    private var resolvedRemoteCWD: String {
+        currentRemoteCWD ?? "~"
+    }
+
+    private var downloadsDirectory: URL {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+    }
+
+    private func enqueueUpload(_ urls: [URL]) {
+        let coordinator = UploadPickerCoordinator(engine: transferEngine, resolveCWD: { resolvedRemoteCWD })
+        coordinator.enqueue(urls)
+        if let prompt = coordinator.warningPrompt {
+            uploadWarningPrompt = prompt
+        }
+    }
+
+    private func startDownload() {
+        let coordinator = DownloadCoordinator(engine: transferEngine, resolveCWD: { resolvedRemoteCWD })
+        guard coordinator.start(remotePath: downloadPath, defaultLocalDir: downloadsDirectory) else { return }
+        downloadPath = ""
+        showingDownloadPrompt = false
+        showingTransfersSheet = true
+    }
+
+    private func installShellIntegration(rcPath: String, snippet: String) async throws -> String {
+        guard let context = viewModel.transferConnectionContext else {
+            throw ShellIntegrationInstallerError.missingAuthentication
+        }
+        let installer = ShellIntegrationInstaller(
+            client: .shared,
+            host: context.host,
+            auth: context.auth,
+            proxyHops: context.proxyHops,
+            forwardAgent: context.forwardAgent,
+            agentProvider: context.agentProvider,
+            keepAliveInterval: context.keepAliveInterval
+        )
+        return try await installer.installIdempotent(rcPath: rcPath, snippet: snippet)
+    }
+
+    private func uninstallShellIntegration(rcPath: String) async throws -> String {
+        guard let context = viewModel.transferConnectionContext else {
+            throw ShellIntegrationInstallerError.missingAuthentication
+        }
+        let installer = ShellIntegrationInstaller(
+            client: .shared,
+            host: context.host,
+            auth: context.auth,
+            proxyHops: context.proxyHops,
+            forwardAgent: context.forwardAgent,
+            agentProvider: context.agentProvider,
+            keepAliveInterval: context.keepAliveInterval
+        )
+        return try await installer.uninstall(rcPath: rcPath)
+    }
+
+    private func fallbackTransferConnectionContext() -> TransferConnectionContext {
+        let snapshot = ServerSnapshot(server: viewModel.server)
+        let host = SSHHost(hostname: snapshot.hostname, port: snapshot.port, username: snapshot.username)
+        if let password = loadPassword(from: snapshot) {
+            return TransferConnectionContext(
+                host: host,
+                auth: .password(password),
+                proxyHops: [],
+                forwardAgent: false,
+                agentProvider: nil,
+                keepAliveInterval: nil
+            )
+        }
+        return TransferConnectionContext(
+            host: host,
+            auth: .none,
+            proxyHops: [],
+            forwardAgent: false,
+            agentProvider: nil,
+            keepAliveInterval: nil
+        )
     }
 
     private var terminalChromeBar: some View {
@@ -198,8 +387,20 @@ struct TerminalScreen: View {
     }
 
     private func disconnectAndClose() {
-        SessionStore.shared.remove(serverID: viewModel.server.id)
-        dismiss()
+        guard !isClosing else { return }
+        isClosing = true
+        let serverID = viewModel.server.id
+        let dismissAction = dismiss
+        let removeSession = {
+            Task { @MainActor in
+                await Task.yield()
+                SessionStore.shared.remove(serverID: serverID)
+            }
+        }
+
+        dismissAction()
+        closeNavigation?()
+        removeSession()
     }
 
     private func prepareTranscriptExport() {

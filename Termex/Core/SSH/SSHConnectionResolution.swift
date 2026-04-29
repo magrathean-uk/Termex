@@ -127,7 +127,20 @@ struct AuthResolutionOutcome: Sendable {
 }
 
 struct KeyMaterialResolver {
+    let secureStore: SecureStoreAdapter
     let requestPassphrase: (KeyPrompt) async -> String?
+
+    init(
+        secureStore: SecureStoreAdapter = .live,
+        _ requestPassphrase: @escaping (KeyPrompt) async -> String?
+    ) {
+        self.secureStore = secureStore
+        self.requestPassphrase = requestPassphrase
+    }
+
+    func usingSecureStore(_ secureStore: SecureStoreAdapter) -> KeyMaterialResolver {
+        KeyMaterialResolver(secureStore: secureStore, requestPassphrase)
+    }
 
     func loadKeyMaterials(
         records: [KeyRecord],
@@ -145,12 +158,15 @@ struct KeyMaterialResolver {
         var materials: [SSHKeyMaterial] = []
         var failures: [KeyUnlockFailure] = []
         for record in orderedKeys {
-            guard let keyData = LocalSecureStore.read(id: record.keychainID) else {
+            guard let keyData = secureStore.read(record.keychainID) else {
                 continue
             }
 
             let prompt = KeyPrompt(keychainID: record.keychainID, displayName: record.displayName)
-            let storedPassphrase = loadSecureString(id: record.passphraseKeychainID)
+            let storedPassphrase = loadSecureString(
+                id: record.passphraseKeychainID,
+                secureStore: secureStore
+            )
             let (privateKeys, didFailPassphrase) = await resolvePrivateKeys(
                 from: keyData,
                 prompt: prompt,
@@ -288,13 +304,13 @@ func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
     }
 }
 
-func loadPassword(from server: ServerSnapshot) -> String? {
-    loadSecureString(id: server.passwordKeychainID)
+func loadPassword(from server: ServerSnapshot, secureStore: SecureStoreAdapter = .live) -> String? {
+    loadSecureString(id: server.passwordKeychainID, secureStore: secureStore)
 }
 
-func loadSecureString(id: String?) -> String? {
+func loadSecureString(id: String?, secureStore: SecureStoreAdapter = .live) -> String? {
     guard let id,
-          let data = LocalSecureStore.read(id: id),
+          let data = secureStore.read(id),
           let value = String(data: data, encoding: .utf8),
           !value.isEmpty else {
         return nil
@@ -307,10 +323,11 @@ func resolveAuthentication(
     config: ResolvedHostConfig?,
     context: ModelContext,
     keyResolver: KeyMaterialResolver,
-    passwordOverride: String? = nil
+    passwordOverride: String? = nil,
+    secureStore: SecureStoreAdapter = .live
 ) async throws -> AuthResolutionOutcome {
     let password = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        ?? loadPassword(from: server)
+        ?? loadPassword(from: server, secureStore: secureStore)
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
     let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
@@ -384,6 +401,7 @@ func resolveProxyHops(
     server: ServerSnapshot,
     context: ModelContext,
     keyResolver: KeyMaterialResolver,
+    secureStore: SecureStoreAdapter = .live,
     visited: Set<UUID> = []
 ) async throws -> (hops: [SSHProxyHop], unlockFailures: [KeyUnlockFailure]) {
     var hops: [SSHProxyHop] = []
@@ -408,6 +426,7 @@ func resolveProxyHops(
             server: jumpSnapshot,
             context: context,
             keyResolver: keyResolver,
+            secureStore: secureStore,
             visited: visited
         )
         failures.append(contentsOf: jumpProxyOutcome.unlockFailures)
@@ -423,7 +442,8 @@ func resolveProxyHops(
             server: jumpSnapshot,
             config: jumpConfig,
             context: context,
-            keyResolver: keyResolver
+            keyResolver: keyResolver,
+            secureStore: secureStore
         )
         failures.append(contentsOf: jumpOutcome.unlockFailures)
         let forwardAgent = jumpConfig?.forwardAgent ?? false
@@ -450,7 +470,8 @@ func resolveProxyHops(
                 server: hopSnapshot,
                 config: hopConfig,
                 context: context,
-                keyResolver: keyResolver
+                keyResolver: keyResolver,
+                secureStore: secureStore
             )
             failures.append(contentsOf: hopOutcome.unlockFailures)
             let host = SSHHost(hostname: hostname, port: port, username: username)

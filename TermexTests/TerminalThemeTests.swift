@@ -6,10 +6,10 @@ import UIKit
 final class TerminalThemeTests: XCTestCase {
     private let terminalColorSchemeKey = "terminalColorScheme"
 
-    override func tearDown() {
+    override func tearDown() async throws {
         UserDefaults.standard.removeObject(forKey: terminalColorSchemeKey)
         TerminalScreenAwakeCoordinator.shared.resetForTesting()
-        super.tearDown()
+        try await super.tearDown()
     }
 
     func testThemePackHasTenCuratedThemes() {

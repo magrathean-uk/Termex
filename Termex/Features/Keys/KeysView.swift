@@ -212,9 +212,8 @@ struct KeysView: View {
                 for server in servers {
                     _ = server.removeStaleKeyID(key.keychainID)
                 }
-                LocalSecureStore.delete(id: key.keychainID)
-                if let passphraseID = key.passphraseKeychainID {
-                    LocalSecureStore.delete(id: passphraseID)
+                for id in SecretInventory.forKey(key).ownedSecretIDs {
+                    LocalSecureStore.delete(id: id)
                 }
                 unlockCache.clear(id: key.keychainID)
                 modelContext.delete(key)
@@ -275,10 +274,9 @@ struct KeysView: View {
     }
 
     private func localSecretIssue(for key: KeyRecord) -> LocalSecretIssue? {
-        let isKeyMissing = LocalSecureStore.presenceStatus(id: key.keychainID) == .missing
-        let isPassphraseMissing = key.passphraseKeychainID.map {
-            LocalSecureStore.presenceStatus(id: $0) == .missing
-        } ?? false
+        let inventory = SecretInventory.forKey(key)
+        let isKeyMissing = !inventory.missingEntries(kind: .privateKey).isEmpty
+        let isPassphraseMissing = !inventory.missingEntries(kind: .keyPassphrase).isEmpty
 
         switch (isKeyMissing, isPassphraseMissing) {
         case (true, true):

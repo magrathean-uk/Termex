@@ -10,6 +10,13 @@ VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 TEST_SET="${TERMEX_UI_TEST_SET:-full}"
 PREPARE_PLAIN_KEYS="${TERMEX_VM_PREPARE_PLAIN_KEYS:-1}"
 PREPARE_TMUX="${TERMEX_VM_PREPARE_TMUX:-1}"
+XCODEBUILD_FLAGS=()
+if [[ "${TERMEX_XCODEBUILD_QUIET:-0}" == "1" ]]; then
+  XCODEBUILD_FLAGS+=("-quiet")
+fi
+if [[ "${TERMEX_COLLECT_TEST_DIAGNOSTICS:-never}" != "default" ]]; then
+  XCODEBUILD_FLAGS+=("-collect-test-diagnostics" "${TERMEX_COLLECT_TEST_DIAGNOSTICS:-never}")
+fi
 
 if [[ -n "${TERMEX_UI_TEST_ONLY:-}" ]]; then
   read -r -a ONLY_TESTING <<< "$TERMEX_UI_TEST_ONLY"
@@ -160,6 +167,7 @@ PY
   fi
 
   xcodebuild \
+    "${XCODEBUILD_FLAGS[@]}" \
     -project Termex.xcodeproj \
     -scheme "Termex (Dev)" \
     -destination "$DESTINATION" \

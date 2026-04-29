@@ -11,9 +11,11 @@ actor TermexAgentProvider: AgentIdentityProvider {
     }
 
     private let entries: [Entry]
+    private let secureStore: SecureStoreAdapter
 
-    init(entries: [Entry]) {
+    init(entries: [Entry], secureStore: SecureStoreAdapter = .live) {
         self.entries = entries
+        self.secureStore = secureStore
     }
 
     func listIdentities() async throws -> [AgentIdentity] {
@@ -24,7 +26,7 @@ actor TermexAgentProvider: AgentIdentityProvider {
         guard let entry = entries.first(where: { $0.publicKey == publicKey }) else {
             throw AgentProviderError.keyNotFound
         }
-        guard let keyData = LocalSecureStore.read(id: entry.keychainID) else {
+        guard let keyData = secureStore.read(entry.keychainID) else {
             throw AgentProviderError.keyNotFound
         }
 

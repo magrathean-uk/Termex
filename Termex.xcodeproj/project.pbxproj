@@ -16,18 +16,19 @@
 		C1C5D2E3F4B5A6C7D8E9F023 /* TerminalKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */; };
 		C1C5D2E3F4B5A6C7D8E9F024 /* AgentKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */; };
 		C1F87C75010B472A8AC80054 /* Crypto in Frameworks */ = {isa = PBXBuildFile; productRef = DA9151A23CD84D078C652F6A /* Crypto */; };
+		D382F8198F222D989AD28D86 /* Sentry in Frameworks */ = {isa = PBXBuildFile; productRef = 1473CA172A92C858B1933D14 /* Sentry */; };
 		E194DD52CD6D46F1AD7334AD /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		F20000100000000000000001 /* PBXContainerItemProxy */ = {
+		F10000100000000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 5036BA172EFD49F000F25F10 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = 5036BA1E2EFD49F000F25F10;
 			remoteInfo = Termex;
 		};
-		F10000100000000000000001 /* PBXContainerItemProxy */ = {
+		F20000100000000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 5036BA172EFD49F000F25F10 /* Project object */;
 			proxyType = 1;
@@ -38,24 +39,30 @@
 
 /* Begin PBXFileReference section */
 		5036BA1F2EFD49F000F25F10 /* Termex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Termex.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		F20000010000000000000001 /* TermexTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TermexTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000010000000000000001 /* TermexUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TermexUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F20000010000000000000001 /* TermexTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TermexTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		5036BA212EFD49F000F25F10 /* Termex */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
 			path = Termex;
-			sourceTree = "<group>";
-		};
-		F20000020000000000000001 /* TermexTests */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = TermexTests;
 			sourceTree = "<group>";
 		};
 		F10000020000000000000001 /* TermexUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
 			path = TermexUITests;
+			sourceTree = "<group>";
+		};
+		F20000020000000000000001 /* TermexTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			path = TermexTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -75,6 +82,7 @@
 				C1F87C75010B472A8AC80054 /* Crypto in Frameworks */,
 				B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */,
 				5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */,
+				D382F8198F222D989AD28D86 /* Sentry in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -145,6 +153,7 @@
 				DA9151A23CD84D078C652F6A /* Crypto */,
 				1C375ED7B561422CA4FF42EC /* SwiftTerm */,
 				F73C5724CA9B4877A09B8DA8 /* SshConfig */,
+				1473CA172A92C858B1933D14 /* Sentry */,
 			);
 			productName = Termex;
 			productReference = 5036BA1F2EFD49F000F25F10 /* Termex.app */;
@@ -167,8 +176,6 @@
 				F10000020000000000000001 /* TermexUITests */,
 			);
 			name = TermexUITests;
-			packageProductDependencies = (
-			);
 			productName = TermexUITests;
 			productReference = F10000010000000000000001 /* TermexUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
@@ -190,8 +197,6 @@
 				F20000020000000000000001 /* TermexTests */,
 			);
 			name = TermexTests;
-			packageProductDependencies = (
-			);
 			productName = TermexTests;
 			productReference = F20000010000000000000001 /* TermexTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
@@ -209,12 +214,12 @@
 					5036BA1E2EFD49F000F25F10 = {
 						CreatedOnToolsVersion = 26.2;
 					};
-					F20000060000000000000001 = {
-						CreatedOnToolsVersion = 26.4;
-						TestTargetID = 5036BA1E2EFD49F000F25F10;
-					};
 					F10000060000000000000001 = {
 						CreatedOnToolsVersion = 26.2;
+						TestTargetID = 5036BA1E2EFD49F000F25F10;
+					};
+					F20000060000000000000001 = {
+						CreatedOnToolsVersion = 26.4;
 						TestTargetID = 5036BA1E2EFD49F000F25F10;
 					};
 				};
@@ -229,15 +234,16 @@
 			mainGroup = 5036BA162EFD49F000F25F10;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "Packages/SSHCore" */,
-				A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "Packages/ConfigKit" */,
-				A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "Packages/TerminalKit" */,
-				A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */,
+				A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "SSHCore" */,
+				A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "ConfigKit" */,
+				A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "TerminalKit" */,
+				A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "AgentKit" */,
 				FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */,
-				A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Packages/swift-nio-ssh" */,
+				A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "swift-nio-ssh" */,
 				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 				FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
+				C3DF110FF4631383D5F8EDEB /* XCRemoteSwiftPackageReference "sentry-cocoa" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5036BA202EFD49F000F25F10 /* Products */;
@@ -300,15 +306,15 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		F20000110000000000000001 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = 5036BA1E2EFD49F000F25F10 /* Termex */;
-			targetProxy = F20000100000000000000001 /* PBXContainerItemProxy */;
-		};
 		F10000110000000000000001 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 5036BA1E2EFD49F000F25F10 /* Termex */;
 			targetProxy = F10000100000000000000001 /* PBXContainerItemProxy */;
+		};
+		F20000110000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5036BA1E2EFD49F000F25F10 /* Termex */;
+			targetProxy = F20000100000000000000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -447,7 +453,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
@@ -455,11 +461,12 @@
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_CFBundleDisplayName = Termex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
+				INFOPLIST_KEY_SENTRY_DSN = "https://61fad00fbbfde9220b1d522facaa1437@o4511264196788224.ingest.de.sentry.io/4511291411923024";
+				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -478,7 +485,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MARKETING_VERSION = 2.1;
+				MARKETING_VERSION = 3.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -505,7 +512,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
@@ -513,11 +520,12 @@
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_CFBundleDisplayName = Termex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
+				INFOPLIST_KEY_SENTRY_DSN = "https://61fad00fbbfde9220b1d522facaa1437@o4511264196788224.ingest.de.sentry.io/4511291411923024";
+				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -536,7 +544,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MARKETING_VERSION = 2.1;
+				MARKETING_VERSION = 3.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -555,12 +563,56 @@
 			};
 			name = Release;
 		};
+		F10000070000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 3.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Termex;
+			};
+			name = Debug;
+		};
+		F10000080000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 3.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Termex;
+			};
+			name = Release;
+		};
 		F20000070000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -569,7 +621,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1;
+				MARKETING_VERSION = 3.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -589,7 +641,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -598,7 +650,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1;
+				MARKETING_VERSION = 3.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -609,50 +661,6 @@
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Termex.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Termex";
-				TEST_TARGET_NAME = Termex;
-			};
-			name = Release;
-		};
-		F10000070000000000000001 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				DEVELOPMENT_TEAM = NPSQV9WYS5;
-				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexUITests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				STRING_CATALOG_GENERATE_SYMBOLS = NO;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = Termex;
-			};
-			name = Debug;
-		};
-		F10000080000000000000001 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				DEVELOPMENT_TEAM = NPSQV9WYS5;
-				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexUITests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				STRING_CATALOG_GENERATE_SYMBOLS = NO;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = Termex;
 			};
 			name = Release;
@@ -678,15 +686,6 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		F20000090000000000000001 /* Build configuration list for PBXNativeTarget "TermexTests" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				F20000070000000000000001 /* Debug */,
-				F20000080000000000000001 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
 		F10000090000000000000001 /* Build configuration list for PBXNativeTarget "TermexUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -696,26 +695,35 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		F20000090000000000000001 /* Build configuration list for PBXNativeTarget "TermexTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000070000000000000001 /* Debug */,
+				F20000080000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "Packages/SSHCore" */ = {
+		A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "SSHCore" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/SSHCore;
 		};
-		A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "Packages/ConfigKit" */ = {
+		A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "ConfigKit" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/ConfigKit;
 		};
-		A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "Packages/TerminalKit" */ = {
+		A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "TerminalKit" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/TerminalKit;
 		};
-		A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */ = {
+		A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "AgentKit" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/AgentKit;
 		};
-		A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Packages/swift-nio-ssh" */ = {
+		A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "swift-nio-ssh" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "Packages/swift-nio-ssh";
 		};
@@ -736,6 +744,14 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 1.0.1;
+			};
+		};
+		C3DF110FF4631383D5F8EDEB /* XCRemoteSwiftPackageReference "sentry-cocoa" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/getsentry/sentry-cocoa.git";
+			requirement = {
+				kind = exactVersion;
+				version = 8.58.0;
 			};
 		};
 		FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
@@ -759,8 +775,13 @@
 /* Begin XCSwiftPackageProductDependency section */
 		0C297FB9CD2A4F268BFF87A4 /* NIOSSH */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "Packages/swift-nio-ssh" */;
+			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "swift-nio-ssh" */;
 			productName = NIOSSH;
+		};
+		1473CA172A92C858B1933D14 /* Sentry */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C3DF110FF4631383D5F8EDEB /* XCRemoteSwiftPackageReference "sentry-cocoa" */;
+			productName = Sentry;
 		};
 		1C375ED7B561422CA4FF42EC /* SwiftTerm */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -774,22 +795,22 @@
 		};
 		B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "Packages/SSHCore" */;
+			package = A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "SSHCore" */;
 			productName = SSHCore;
 		};
 		B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "Packages/ConfigKit" */;
+			package = A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "ConfigKit" */;
 			productName = ConfigKit;
 		};
 		B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "Packages/TerminalKit" */;
+			package = A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "TerminalKit" */;
 			productName = TerminalKit;
 		};
 		B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "Packages/AgentKit" */;
+			package = A1C5D2E3F4B5A6C7D8E9F004 /* XCLocalSwiftPackageReference "AgentKit" */;
 			productName = AgentKit;
 		};
 		DA9151A23CD84D078C652F6A /* Crypto */ = {

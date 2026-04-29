@@ -23,6 +23,7 @@ struct DemoTerminalView: View {
                     fontSize: CGFloat(settings.terminalFontSize),
                     foregroundColor: settings.terminalColorScheme.foregroundColor,
                     backgroundColor: settings.terminalColorScheme.backgroundColor,
+                    rendererBackend: settings.terminalRenderingBackend,
                     onInput: handleTerminalInput,
                     onResize: { _, _ in }
                 )
@@ -35,7 +36,7 @@ struct DemoTerminalView: View {
                             case .first:
                                 settings.terminalFontSize = 14
                             case .second:
-                                toggleTerminalKeyboard()
+                                focusTerminalKeyboard()
                             }
                         }
                 )
@@ -56,7 +57,11 @@ struct DemoTerminalView: View {
             .accessibilityIdentifier("demoTerminal.screen")
             .accessibilityValue(terminalController.isKeyboardFocused ? "focused" : "unfocused")
 
-            ExtraKeysView(ctrlMode: modifierState.ctrlMode, altMode: modifierState.altMode) { key, lock in
+            ExtraKeysView(
+                ctrlMode: modifierState.ctrlMode,
+                altMode: modifierState.altMode,
+                onHideKeyboard: { terminalController.resignFirstResponder() }
+            ) { key, lock in
                 handleExtraKey(key, lock: lock)
             }
         }
@@ -129,7 +134,7 @@ struct DemoTerminalView: View {
         terminalController.feed(bytes: bytes)
     }
 
-    private func toggleTerminalKeyboard() {
+    private func focusTerminalKeyboard() {
         if terminalController.isFirstResponder {
             terminalController.resignFirstResponder()
         } else {

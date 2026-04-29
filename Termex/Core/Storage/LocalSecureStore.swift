@@ -4,7 +4,7 @@ import os
 
 /// Keychain-backed storage for sensitive data (migrates legacy local files).
 enum LocalSecureStore {
-    enum SecretPresenceStatus: Equatable {
+    enum SecretPresenceStatus: Equatable, Sendable {
         case present
         case missing
         case unavailable(OSStatus)

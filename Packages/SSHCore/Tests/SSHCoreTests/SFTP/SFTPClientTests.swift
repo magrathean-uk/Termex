@@ -1,0 +1,254 @@
+import Crypto
+import Foundation
+@testable import SSHCore
+import XCTest
+
+final class SFTPClientTests: XCTestCase {
+    func testUploadPipelinesWritesAndReportsProgress() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let source = try makePayload(size: 96 * 1024)
+        let progress = ProgressRecorder()
+
+        let task = Task {
+            try await sftp.upload(
+                localURL: source,
+                remotePath: "/remote/file.bin",
+                chunkSize: 32 * 1024,
+                inFlightWindow: 2
+            ) { event in
+                progress.append(event)
+            }
+        }
+
+        let open = try await writer.nextPacket()
+        guard case .open(let openID, let path, _, _) = open else {
+            return XCTFail("Expected OPEN")
+        }
+        XCTAssertTrue(path.hasPrefix("/remote/.termex-tmp-"))
+        await session.receive(.handle(requestID: openID, handle: Data([7])))
+
+        let firstWrite = try await writer.nextPacket()
+        let secondWrite = try await writer.nextPacket()
+        guard case .write(let firstID, _, let firstOffset, _) = firstWrite,
+              case .write(let secondID, _, let secondOffset, _) = secondWrite
+        else {
+            return XCTFail("Expected two pipelined WRITEs")
+        }
+        XCTAssertEqual(firstOffset, 0)
+        XCTAssertEqual(secondOffset, 32 * 1024)
+
+        await session.receive(.status(requestID: firstID, code: .ok, message: "", language: ""))
+        await session.receive(.status(requestID: secondID, code: .ok, message: "", language: ""))
+
+        let thirdWrite = try await writer.nextPacket()
+        guard case .write(let thirdID, _, let thirdOffset, _) = thirdWrite else {
+            return XCTFail("Expected third WRITE")
+        }
+        XCTAssertEqual(thirdOffset, 64 * 1024)
+        await session.receive(.status(requestID: thirdID, code: .ok, message: "", language: ""))
+
+        let close = try await writer.nextPacket()
+        guard case .close(let closeID, _) = close else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        let rename = try await writer.nextPacket()
+        guard case .rename(let renameID, let oldPath, let newPath) = rename else {
+            return XCTFail("Expected RENAME")
+        }
+        XCTAssertTrue(oldPath.hasPrefix("/remote/.termex-tmp-"))
+        XCTAssertEqual(newPath, "/remote/file.bin")
+        await session.receive(.status(requestID: renameID, code: .ok, message: "", language: ""))
+
+        let hash = try await task.value
+        XCTAssertEqual(hash, SHA256.hash(data: try Data(contentsOf: source)).hexString)
+        let events = progress.events
+        let transferred = events.map(\.bytesTransferred)
+        let totals = events.map(\.bytesTotal)
+        XCTAssertEqual(transferred, [32 * 1024, 64 * 1024, 96 * 1024])
+        XCTAssertEqual(totals, [96 * 1024, 96 * 1024, 96 * 1024])
+    }
+
+    func testCancelledUploadClosesHandleAndRemovesRemoteTemp() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let source = try makePayload(size: 64 * 1024)
+
+        let task = Task {
+            try await sftp.upload(
+                localURL: source,
+                remotePath: "/remote/cancel.bin",
+                chunkSize: 32 * 1024,
+                inFlightWindow: 1
+            )
+        }
+
+        let open = try await writer.nextPacket()
+        guard case .open(let openID, _, _, _) = open else {
+            return XCTFail("Expected OPEN")
+        }
+        await session.receive(.handle(requestID: openID, handle: Data([9])))
+
+        let write = try await writer.nextPacket()
+        guard case .write = write else {
+            return XCTFail("Expected WRITE")
+        }
+
+        task.cancel()
+
+        let close = try await writer.nextPacket()
+        guard case .close(let closeID, let handle) = close else {
+            return XCTFail("Expected cleanup CLOSE")
+        }
+        XCTAssertEqual(handle, Data([9]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        let remove = try await writer.nextPacket()
+        guard case .remove(let removeID, let tmpPath) = remove else {
+            return XCTFail("Expected cleanup REMOVE")
+        }
+        XCTAssertTrue(tmpPath.hasPrefix("/remote/.termex-tmp-"))
+        await session.receive(.status(requestID: removeID, code: .ok, message: "", language: ""))
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // expected
+        }
+
+        let sawRename = await writer.didSeeRename()
+        XCTAssertFalse(sawRename)
+    }
+
+    func testCancelledDownloadClosesHandleAndRemovesLocalTemp() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent("download.bin")
+
+        let task = Task {
+            try await sftp.download(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                chunkSize: 32 * 1024
+            )
+        }
+
+        let stat = try await writer.nextPacket()
+        guard case .stat(let statID, let statPath) = stat else {
+            return XCTFail("Expected STAT")
+        }
+        XCTAssertEqual(statPath, "/remote/source.bin")
+        await session.receive(.attrs(requestID: statID, attrs: .init(size: 64 * 1024)))
+
+        let open = try await writer.nextPacket()
+        guard case .open(let openID, _, _, _) = open else {
+            return XCTFail("Expected OPEN")
+        }
+        await session.receive(.handle(requestID: openID, handle: Data([10])))
+
+        let read = try await writer.nextPacket()
+        guard case .read = read else {
+            return XCTFail("Expected READ")
+        }
+
+        task.cancel()
+
+        let close = try await writer.nextPacket()
+        guard case .close(let closeID, let handle) = close else {
+            return XCTFail("Expected cleanup CLOSE")
+        }
+        XCTAssertEqual(handle, Data([10]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // expected
+        }
+
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    private func makePayload(size: Int) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-sftp-test-\(UUID().uuidString).bin")
+        let bytes = Data((0..<size).map { UInt8($0 & 0xff) })
+        try bytes.write(to: url)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: url)
+        }
+        return url
+    }
+}
+
+private actor ManualSFTPWriter: SFTPWriter {
+    private weak var session: SFTPSession?
+    private var packets: [SFTPPacket] = []
+    private var waiters: [CheckedContinuation<SFTPPacket, Error>] = []
+    private(set) var sawRename = false
+
+    func attach(_ session: SFTPSession) {
+        self.session = session
+    }
+
+    func write(_ packet: SFTPPacket) async throws {
+        if case .rename = packet {
+            sawRename = true
+        }
+        if waiters.isEmpty {
+            packets.append(packet)
+        } else {
+            waiters.removeFirst().resume(returning: packet)
+        }
+    }
+
+    func nextPacket() async throws -> SFTPPacket {
+        if !packets.isEmpty {
+            return packets.removeFirst()
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func didSeeRename() -> Bool {
+        sawRename
+    }
+}
+
+private final class ProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedEvents: [SFTPClient.Progress] = []
+
+    var events: [SFTPClient.Progress] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedEvents
+    }
+
+    func append(_ event: SFTPClient.Progress) {
+        lock.lock()
+        recordedEvents.append(event)
+        lock.unlock()
+    }
+}
+
+private extension Digest {
+    var hexString: String {
+        map { String(format: "%02x", $0) }.joined()
+    }
+}

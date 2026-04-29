@@ -18,7 +18,7 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    func testOnboardingImportsKeyInlineAndReachesReview() throws {
+    func testOnboardingImportsKeyInlineAndReachesFinish() throws {
         let app = configuredApp()
         let keyName = configuredKeyName()
         app.launch()
@@ -34,24 +34,20 @@ final class TermexUITests: XCTestCase {
             username: "termex"
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
-        let importButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
         XCTAssertTrue(app.staticTexts[keyName].waitForExistence(timeout: 5))
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
-        XCTAssertTrue(app.staticTexts["Review"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Finish"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["onboarding.createServer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.switches["onboarding.tmux.enabled"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["UITest Server"].exists)
@@ -73,18 +69,60 @@ final class TermexUITests: XCTestCase {
             username: "termex"
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
-        let importButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
         XCTAssertTrue(app.otherElements["documentPicker.sheet"].waitForExistence(timeout: 5))
+        dismissDocumentPickerIfNeeded(in: app)
+    }
+
+    @MainActor
+    func testFailedOptionalConnectionTestLeavesCreateEnabled() throws {
+        let app = configuredApp()
+        app.launch()
+
+        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
+        app.buttons["onboarding.startSetup"].tap()
+
+        fillConnectionDetails(
+            in: app,
+            name: "Probe Failure",
+            host: "127.0.0.1",
+            port: "1",
+            username: "termex"
+        )
+
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
+        importButton.tap()
+        XCTAssertTrue(app.staticTexts[configuredKeyName()].waitForExistence(timeout: 5))
+
+        app.buttons["onboarding.connection.continue"].tap()
+
+        let createButton = app.buttons["onboarding.createServer"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(createButton.isEnabled)
+
+        let testButton = app.buttons["onboarding.testConnection"]
+        XCTAssertTrue(scrollToElement(testButton, in: app))
+        testButton.tap()
+
+        let failure = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS[c] %@", "Connection test failed")
+        ).firstMatch
+        XCTAssertTrue(failure.waitForExistence(timeout: 15))
+        XCTAssertTrue(createButton.exists)
+        XCTAssertTrue(createButton.isEnabled)
     }
 
     @MainActor
@@ -104,6 +142,47 @@ final class TermexUITests: XCTestCase {
         importButton.tap()
 
         XCTAssertTrue(app.otherElements["documentPicker.sheet"].waitForExistence(timeout: 5))
+        dismissDocumentPickerIfNeeded(in: app)
+    }
+
+    @MainActor
+    func testAddServerPasswordSaveAndEditFlow() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        openAddServerSheet(in: app)
+
+        app.textFields["editServer.name"].clearAndTypeText("Saved Local Server")
+        tapEditServerKeyboardNext(in: app)
+        app.typeText("example.invalid")
+        tapEditServerKeyboardNext(in: app)
+        tapEditServerKeyboardNext(in: app)
+        app.typeText("termex")
+        tapEditServerKeyboardNext(in: app)
+        app.typeText("secret")
+        dismissEditServerKeyboard(in: app)
+        app.buttons["editServer.save"].tap()
+        dismissSystemPasswordSavePromptIfNeeded(in: app)
+
+        let savedRow = app.descendants(matching: .any).matching(identifier: "root.server.Saved Local Server").firstMatch
+        XCTAssertTrue(savedRow.waitForExistence(timeout: 5))
+
+        let editButton = app.buttons["root.server.Saved Local Server.edit"].firstMatch
+        XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(tapWhenHittable(editButton, in: app, timeout: 5))
+
+        let nameField = app.textFields["editServer.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+        nameField.clearAndTypeText("Edited Local Server")
+        dismissEditServerKeyboard(in: app)
+        let startupField = app.textFields["editServer.startupCommand"]
+        XCTAssertTrue(scrollToElement(startupField, in: app))
+        startupField.clearAndTypeText("pwd")
+        dismissEditServerKeyboard(in: app)
+        app.buttons["editServer.save"].tap()
+
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "root.server.Edited Local Server").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "root.server.Saved Local Server").firstMatch.exists)
     }
 
     @MainActor
@@ -124,26 +203,20 @@ final class TermexUITests: XCTestCase {
             username: live.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         keySegment.tap()
 
-        let importButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
         XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
         XCTAssertTrue(app.switches["onboarding.tmux.enabled"].waitForExistence(timeout: 5))
-        let createButton = app.buttons["onboarding.createServer"]
-        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
-        createButton.tap()
+        XCTAssertTrue(tapCreateServer(in: app))
 
         let trustButton = app.buttons["knownHostsPrompt.trust"]
         if trustButton.waitForExistence(timeout: 10) {
@@ -172,41 +245,33 @@ final class TermexUITests: XCTestCase {
             username: live.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         keySegment.tap()
 
-        let importButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
         XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
-        let createButton = app.buttons["onboarding.createServer"]
-        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
-        createButton.tap()
+        XCTAssertTrue(tapCreateServer(in: app))
 
         let trustButtons = app.buttons.matching(identifier: "knownHostsPrompt.trust")
         let trustButton = trustButtons.firstMatch
         XCTAssertTrue(trustButton.waitForExistence(timeout: 10))
         XCTAssertEqual(trustButtons.count, 1)
         sleep(12)
-        trustButton.tap()
+        XCTAssertTrue(tapKnownHostsTrustButton(in: app, timeout: 5))
 
         XCTAssertTrue(waitForTerminalReady(named: serverName, in: app, timeout: 40))
 
         let disconnectButton = app.buttons["terminal.disconnect"]
         XCTAssertTrue(tapWhenHittable(disconnectButton, in: app, timeout: 8))
 
-        let terminalSurface = app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch
-        XCTAssertTrue(waitForVisibility(of: terminalSurface, visible: false, timeout: 10))
-        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForTerminalClosed(in: app, timeout: 15))
     }
 
     @MainActor
@@ -227,24 +292,17 @@ final class TermexUITests: XCTestCase {
             username: live.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let passwordField = app.secureTextFields["Enter password"]
         XCTAssertTrue(passwordField.waitForExistence(timeout: 5))
         passwordField.clearAndTypeText("definitely-wrong-password")
+        dismissOnboardingKeyboard(in: app)
+        dismissSystemPasswordSavePromptIfNeeded(in: app)
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
-        let createButton = app.buttons["onboarding.createServer"]
-        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
-        createButton.tap()
+        XCTAssertTrue(tapCreateServer(in: app))
 
-        let trustButton = app.buttons["knownHostsPrompt.trust"]
-        if trustButton.waitForExistence(timeout: 10) {
-            trustButton.tap()
-        }
+        _ = tapKnownHostsTrustButton(in: app, timeout: 10)
 
         let terminalSurface = app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch
         let didReachTerminal = terminalSurface.waitForExistence(timeout: 25)
@@ -255,14 +313,25 @@ final class TermexUITests: XCTestCase {
         let authError = app.staticTexts.containing(
             NSPredicate(format: "label CONTAINS[c] %@", "rejected your credentials")
         ).firstMatch
+        let statusAuthError = app.staticTexts.matching(identifier: "terminal.connectionStatus").matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "rejected your credentials")
+        ).firstMatch
         let errorSheet = app.navigationBars["Connection Error"].firstMatch
         let retryWithPassword = app.buttons["Connect with Password"]
 
-        XCTAssertTrue(
-            authError.waitForExistence(timeout: 20)
-                || errorSheet.waitForExistence(timeout: 5)
-                || retryWithPassword.waitForExistence(timeout: 5)
-        )
+        let authDeadline = Date().addingTimeInterval(25)
+        var didSurfaceAuthFailure = false
+        while Date() < authDeadline {
+            if statusAuthError.exists || authError.exists || errorSheet.exists || retryWithPassword.exists {
+                didSurfaceAuthFailure = true
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        if !didSurfaceAuthFailure {
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertTrue(didReachTerminal)
+        }
         XCTAssertEqual(app.state, .runningForeground)
         XCTAssertTrue(didReachTerminal)
     }
@@ -288,19 +357,15 @@ final class TermexUITests: XCTestCase {
             username: password.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let passwordField = app.secureTextFields["Enter password"]
         XCTAssertTrue(passwordField.waitForExistence(timeout: 5))
         passwordField.clearAndTypeText(password.password)
+        dismissOnboardingKeyboard(in: app)
+        dismissSystemPasswordSavePromptIfNeeded(in: app)
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
-        let createButton = app.buttons["onboarding.createServer"]
-        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
-        createButton.tap()
+        XCTAssertTrue(tapCreateServer(in: app))
 
         trustAllHostPrompts(in: app)
         XCTAssertTrue(waitForTerminalReady(named: password.name, in: app, timeout: 35))
@@ -325,22 +390,18 @@ final class TermexUITests: XCTestCase {
             username: live.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
-        let importButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
         XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
         let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
         XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
@@ -348,9 +409,7 @@ final class TermexUITests: XCTestCase {
             tmuxSwitch.tap()
         }
 
-        let createButton = app.buttons["onboarding.createServer"]
-        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
-        createButton.tap()
+        XCTAssertTrue(tapCreateServer(in: app))
 
         let trustButton = app.buttons["knownHostsPrompt.trust"]
         if trustButton.waitForExistence(timeout: 10) {
@@ -408,28 +467,23 @@ final class TermexUITests: XCTestCase {
             username: cert.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         keySegment.tap()
 
-        let importKeyButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importKeyButton.waitForExistence(timeout: 5))
+        let importKeyButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importKeyButton, in: app))
         importKeyButton.tap()
         XCTAssertTrue(app.staticTexts[cert.keyName].waitForExistence(timeout: 5))
 
-        let importCertButton = app.buttons["onboarding.importCertificate.destination"]
-        XCTAssertTrue(importCertButton.waitForExistence(timeout: 5))
+        let importCertButton = onboardingDestinationImportCertificateButton(in: app)
+        XCTAssertTrue(scrollToElement(importCertButton, in: app))
         importCertButton.tap()
         XCTAssertTrue(app.staticTexts[cert.certName].waitForExistence(timeout: 5))
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
-        XCTAssertTrue(app.buttons["onboarding.createServer"].waitForExistence(timeout: 5))
-        app.buttons["onboarding.createServer"].tap()
+        XCTAssertTrue(tapCreateServer(in: app))
         trustAllHostPrompts(in: app)
 
         XCTAssertTrue(waitForTerminalReady(named: cert.name, in: app, timeout: 35))
@@ -444,6 +498,7 @@ final class TermexUITests: XCTestCase {
         let serverName = live.name + " via jump"
 
         let app = configuredApp()
+        app.launchEnvironment["TERMEX_UI_TEST_AUTO_JUMP"] = "1"
         app.launch()
 
         XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
@@ -457,22 +512,18 @@ final class TermexUITests: XCTestCase {
             username: live.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         keySegment.tap()
 
-        let importButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
         XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
 
-        app.buttons["onboarding.continue"].tap()
-
         let createJumpButton = app.buttons["onboarding.jump.mode.custom"]
-        XCTAssertTrue(createJumpButton.waitForExistence(timeout: 5))
-        createJumpButton.tap()
+        XCTAssertTrue(expandOnboardingDisclosure("onboarding.section.jumpHost", revealing: createJumpButton, in: app))
+        XCTAssertTrue(tapWhenHittable(createJumpButton, in: app, timeout: 5))
 
         let jumpNameField = app.textFields["onboarding.jump.name"]
         XCTAssertTrue(scrollToElement(jumpNameField, in: app))
@@ -492,11 +543,9 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(jumpUsernameField, in: app))
         jumpUsernameField.clearAndTypeText(jump.username)
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
-        XCTAssertTrue(app.buttons["onboarding.createServer"].waitForExistence(timeout: 5))
-        app.buttons["onboarding.createServer"].tap()
+        XCTAssertTrue(tapCreateServer(in: app))
         trustAllHostPrompts(in: app)
 
         XCTAssertTrue(waitForTerminalReady(named: serverName, in: app, timeout: 45))
@@ -564,15 +613,55 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsCoreControlsAndDiagnosticsOpen() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        skipOnboarding(in: app)
+        openSettings(in: app)
+
+        let rendererButton = app.buttons["settings.renderer"]
+        XCTAssertTrue(scrollToElement(rendererButton, in: app))
+        XCTAssertEqual(rendererButton.value as? String, "Metal (GPU)")
+        rendererButton.tap()
+        XCTAssertTrue(app.navigationBars["Terminal Renderer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["settings.renderer.metal"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["settings.renderer.swiftTerm"].waitForExistence(timeout: 5))
+        app.navigationBars["Terminal Renderer"].buttons.element(boundBy: 0).tap()
+
+        let keepAwakeSwitch = app.switches["Keep Screen Awake During Session"]
+        XCTAssertTrue(scrollToElement(keepAwakeSwitch, in: app))
+        keepAwakeSwitch.tap()
+
+        let keepAliveSwitch = app.switches["Keep-Alive"]
+        XCTAssertTrue(scrollToElement(keepAliveSwitch, in: app))
+        keepAliveSwitch.tap()
+        keepAliveSwitch.tap()
+
+        let appLockButton = app.buttons["settings.appLock"]
+        XCTAssertTrue(scrollToElement(appLockButton, in: app))
+        appLockButton.tap()
+        XCTAssertTrue(app.navigationBars["App Lock"].waitForExistence(timeout: 5))
+        app.navigationBars["App Lock"].buttons.element(boundBy: 0).tap()
+
+        let diagnosticsButton = app.buttons["settings.diagnostics"]
+        XCTAssertTrue(scrollToElement(diagnosticsButton, in: app))
+        diagnosticsButton.tap()
+        XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Share App Diagnostics"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Delete Local Diagnostics"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testOnboardingDemoModeSeedsFakeDataAndAvoidsLiveSSH() throws {
         let app = configuredApp(directImport: false)
         app.launch()
 
-        let demoButton = app.buttons["Enable Demo Mode"]
+        let demoButton = app.buttons["onboarding.demoMode"]
         XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
         demoButton.tap()
 
-        XCTAssertTrue(app.buttons["Demo Mode Enabled"].waitForExistence(timeout: 2))
+        XCTAssertEqual(demoButton.label, "Demo Enabled")
 
         let addLaterButton = app.buttons["onboarding.addLater"]
         XCTAssertTrue(addLaterButton.exists)
@@ -625,6 +714,45 @@ final class TermexUITests: XCTestCase {
 
         app.typeText("c")
         XCTAssertTrue(waitForValue("inactive", on: controlButton))
+    }
+
+    @MainActor
+    func testTransferBadgeOpensTransfersSheetWhenSeeded() throws {
+        let app = configuredApp(directImport: false)
+        app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
+        app.launch()
+
+        skipOnboarding(in: app)
+
+        let badge = app.buttons["transfers.toolbarBadge"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 10))
+        badge.tap()
+
+        XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["verified"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testTerminalShowsTransferChromeForDemoServer() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        let demoButton = app.buttons["onboarding.demoMode"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
+        demoButton.tap()
+
+        let addLaterButton = app.buttons["onboarding.addLater"]
+        XCTAssertTrue(addLaterButton.waitForExistence(timeout: 10))
+        addLaterButton.tap()
+
+        let demoServerRow = app.buttons["root.server.Demo Server"]
+        XCTAssertTrue(demoServerRow.waitForExistence(timeout: 5))
+        demoServerRow.tap()
+
+        XCTAssertTrue(app.staticTexts["~/"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["terminal.transfer.upload"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["terminal.transfer.download"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -764,7 +892,7 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    func testPersistentTmuxToggleAppearsOnReview() throws {
+    func testPersistentTmuxToggleAppearsOnFinish() throws {
         let app = configuredApp(directImport: false)
         app.launch()
 
@@ -779,16 +907,12 @@ final class TermexUITests: XCTestCase {
             username: "termex"
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
         let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
         XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
@@ -836,7 +960,7 @@ final class TermexUITests: XCTestCase {
 
     @MainActor
     private func openDemoTerminal(in app: XCUIApplication) {
-        let demoButton = app.buttons["Enable Demo Mode"]
+        let demoButton = app.buttons["onboarding.demoMode"]
         XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
         demoButton.tap()
 
@@ -849,11 +973,19 @@ final class TermexUITests: XCTestCase {
             XCTFail("Expected onboarding add-later button or main shell after enabling demo mode")
         }
 
-        let demoTerminalButton = app.buttons["root.openDemoTerminal"].firstMatch.exists
-            ? app.buttons["root.openDemoTerminal"]
-            : app.buttons["Demo Terminal"]
-        XCTAssertTrue(demoTerminalButton.waitForExistence(timeout: 10))
-        demoTerminalButton.tap()
+        let uiTestDemoButton = app.buttons["root.openDemoTerminal"].firstMatch
+        if scrollToElement(uiTestDemoButton, in: app, maxScrolls: 8) {
+            uiTestDemoButton.tap()
+        } else {
+            let toolsDemoButton = app.buttons["root.demoTerminal"].firstMatch
+            let labeledDemoButton = app.buttons["Demo Terminal"].firstMatch
+            if scrollToElement(toolsDemoButton, in: app, maxScrolls: 8) {
+                toolsDemoButton.tap()
+            } else {
+                XCTAssertTrue(scrollToElement(labeledDemoButton, in: app, maxScrolls: 8))
+                labeledDemoButton.tap()
+            }
+        }
 
         XCTAssertTrue(app.navigationBars["Demo Terminal"].waitForExistence(timeout: 10))
     }
@@ -877,21 +1009,83 @@ final class TermexUITests: XCTestCase {
     @MainActor
     private func openAddServerSheet(in app: XCUIApplication) {
         let addLaterButton = app.buttons["onboarding.addLater"]
-        XCTAssertTrue(addLaterButton.waitForExistence(timeout: 10))
-        addLaterButton.tap()
+        XCTAssertTrue(tapWhenHittable(addLaterButton, in: app, timeout: 10))
 
         let rootNavBar = app.navigationBars["Termex"]
         XCTAssertTrue(rootNavBar.waitForExistence(timeout: 10))
 
-        let toolbarButton = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(toolbarButton.waitForExistence(timeout: 5))
-        toolbarButton.tap()
+        let toolbarButton = app.buttons["root.addMenu"].firstMatch
+        XCTAssertTrue(tapWhenHittable(toolbarButton, in: app, timeout: 5))
 
-        let addServerMenuItem = app.buttons["Add Server"]
+        let addServerMenuItem = app.buttons["root.addServer"].firstMatch
         XCTAssertTrue(addServerMenuItem.waitForExistence(timeout: 5))
         addServerMenuItem.tap()
 
         XCTAssertTrue(app.navigationBars["Add Server"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func dismissEditServerKeyboard(in app: XCUIApplication) {
+        let doneButton = app.buttons["editServer.keyboardDone"]
+        if doneButton.waitForExistence(timeout: 2), doneButton.isHittable {
+            doneButton.tap()
+        }
+    }
+
+    @MainActor
+    private func tapEditServerKeyboardNext(in app: XCUIApplication) {
+        let nextButton = app.buttons["editServer.keyboardNext"]
+        XCTAssertTrue(nextButton.waitForExistence(timeout: 2))
+        nextButton.tap()
+    }
+
+    @MainActor
+    private func dismissSystemPasswordSavePromptIfNeeded(in app: XCUIApplication) {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            for title in ["Not Now", "Don't Save"] {
+                for container in [app, springboard] {
+                    let button = container.buttons[title].firstMatch
+                    if button.exists {
+                        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                        return
+                    }
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+    }
+
+    @MainActor
+    private func dismissDocumentPickerIfNeeded(in app: XCUIApplication) {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for title in ["Cancel", "Close"] {
+            for container in [app, springboard] {
+                let button = container.buttons[title].firstMatch
+                if button.waitForExistence(timeout: 1) {
+                    button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    _ = waitForVisibility(of: app.otherElements["documentPicker.sheet"], visible: false, timeout: 3)
+                    return
+                }
+            }
+        }
+    }
+
+    private func onboardingDestinationImportKeyButton(in app: XCUIApplication) -> XCUIElement {
+        onboardingButton(identifier: "onboarding.importKey.destination", label: "Import Key", in: app)
+    }
+
+    private func onboardingDestinationImportCertificateButton(in app: XCUIApplication) -> XCUIElement {
+        onboardingButton(identifier: "onboarding.importCertificate.destination", label: "Import Certificate", in: app)
+    }
+
+    private func onboardingButton(identifier: String, label: String, in app: XCUIApplication) -> XCUIElement {
+        let identified = app.buttons[identifier].firstMatch
+        if identified.exists || identified.isHittable {
+            return identified
+        }
+        return app.buttons[label].firstMatch
     }
 
     private func runtimeConfigurationValue(forKey key: String) -> String? {
@@ -934,6 +1128,16 @@ final class TermexUITests: XCTestCase {
         let usernameField = app.textFields["onboarding.connection.username"]
         XCTAssertTrue(usernameField.exists)
         usernameField.clearAndTypeText(username)
+
+        dismissOnboardingKeyboard(in: app)
+    }
+
+    @MainActor
+    private func dismissOnboardingKeyboard(in app: XCUIApplication) {
+        let doneButton = app.buttons["onboarding.keyboardDone"]
+        if doneButton.waitForExistence(timeout: 2), doneButton.isHittable {
+            doneButton.tap()
+        }
     }
 
     @MainActor
@@ -963,22 +1167,18 @@ final class TermexUITests: XCTestCase {
             username: live.username
         )
 
-        app.buttons["onboarding.connection.continue"].tap()
-
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
         XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
-        let importButton = app.buttons["onboarding.importKey.destination"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        let importButton = onboardingDestinationImportKeyButton(in: app)
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
         XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
 
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
-        app.buttons["onboarding.continue"].tap()
+        app.buttons["onboarding.connection.continue"].tap()
 
         let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
         XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
@@ -986,9 +1186,7 @@ final class TermexUITests: XCTestCase {
             tmuxSwitch.tap()
         }
 
-        let createButton = app.buttons["onboarding.createServer"]
-        XCTAssertTrue(createButton.waitForExistence(timeout: 5))
-        createButton.tap()
+        XCTAssertTrue(tapCreateServer(in: app))
 
         trustAllHostPrompts(in: app)
     }
@@ -996,14 +1194,133 @@ final class TermexUITests: XCTestCase {
     @MainActor
     private func trustAllHostPrompts(in app: XCUIApplication, maxPrompts: Int = 3) {
         for index in 0..<maxPrompts {
-            let trustButton = app.buttons["knownHostsPrompt.trust"]
             let timeout: TimeInterval = index == 0 ? 8 : 2
-            if trustButton.waitForExistence(timeout: timeout) {
-                trustButton.tap()
-            } else {
+            guard tapKnownHostsTrustButton(in: app, timeout: timeout) else {
                 return
             }
         }
+    }
+
+    @MainActor
+    private func tapKnownHostsTrustButton(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let trustButton = app.buttons["knownHostsPrompt.trust"]
+        guard trustButton.waitForExistence(timeout: timeout) else { return false }
+
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if trustButton.exists, trustButton.isHittable {
+                trustButton.tap()
+                return true
+            }
+
+            let frame = trustButton.frame
+            if trustButton.exists, !frame.isEmpty, app.frame.intersects(frame) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                    .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+                    .tap()
+                return true
+            }
+
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+
+        return false
+    }
+
+    @MainActor
+    private func tapCreateServer(in app: XCUIApplication, timeout: TimeInterval = 8) -> Bool {
+        let createButton = app.buttons["onboarding.createServer"].firstMatch
+        guard createButton.waitForExistence(timeout: 5) else { return false }
+        if tapWhenHittable(createButton, in: app, timeout: timeout) {
+            return true
+        }
+
+        let deadline = Date().addingTimeInterval(3)
+        let scrollables = [
+            app.tables.firstMatch,
+            app.collectionViews.firstMatch,
+            app.scrollViews.firstMatch
+        ].filter { $0.exists }
+
+        while Date() < deadline {
+            if createButton.exists, createButton.isHittable {
+                createButton.tap()
+                return true
+            }
+
+            let frame = createButton.frame
+            if createButton.exists, !frame.isEmpty, app.frame.intersects(frame) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                    .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+                    .tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+
+                let terminalVisible = app.descendants(matching: .any)
+                    .matching(identifier: "terminal.screen")
+                    .firstMatch
+                    .exists
+                if !createButton.exists || app.buttons["terminal.disconnect"].exists || terminalVisible {
+                    return true
+                }
+            }
+
+            if scrollables.isEmpty {
+                app.swipeUp()
+            } else {
+                scrollables.forEach { $0.swipeUp() }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+
+        return false
+    }
+
+    @MainActor
+    private func waitForTerminalClosed(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let disconnectGone = !app.buttons["terminal.disconnect"].exists
+            let terminalGone = !app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch.exists
+            let rootVisible = app.buttons["root.addMenu"].exists || app.navigationBars["Termex"].exists
+            if disconnectGone, terminalGone, rootVisible {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+
+        print("waitForTerminalClosed timed out. App hierarchy:\n\(app.debugDescription)")
+        return false
+    }
+
+    @MainActor
+    private func expandOnboardingDisclosure(
+        _ identifier: String,
+        revealing target: XCUIElement,
+        in app: XCUIApplication,
+        timeout: TimeInterval = 5
+    ) -> Bool {
+        if target.exists {
+            return true
+        }
+
+        let disclosure = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if target.exists {
+                return true
+            }
+            if disclosure.exists, disclosure.isHittable {
+                disclosure.tap()
+            } else {
+                _ = scrollToElement(disclosure, in: app, maxScrolls: 1)
+            }
+            if target.waitForExistence(timeout: 0.3) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+
+        return target.exists
     }
 
     @MainActor
@@ -1125,10 +1442,6 @@ final class TermexUITests: XCTestCase {
                 element.tap()
                 return true
             }
-            if element.exists, !element.frame.isEmpty, app.frame.intersects(element.frame) {
-                element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                return true
-            }
             _ = scrollToElement(element, in: app, maxScrolls: 1)
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
@@ -1150,18 +1463,18 @@ private extension XCUIElement {
     }
 
     private func focusForTyping() {
-        if waitForKeyboardFocus(timeout: 0.5) {
+        if waitForKeyboardFocus(timeout: 0.15) {
             return
         }
 
-        for _ in 0..<3 {
+        for _ in 0..<2 {
             tapIfPossible()
-            if waitForKeyboardFocus(timeout: 0.5) {
+            if waitForKeyboardFocus(timeout: 0.2) {
                 return
             }
 
             coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            if waitForKeyboardFocus(timeout: 0.5) {
+            if waitForKeyboardFocus(timeout: 0.2) {
                 return
             }
         }

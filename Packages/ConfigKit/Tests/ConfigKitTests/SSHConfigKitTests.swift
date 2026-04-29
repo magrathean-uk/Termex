@@ -2,6 +2,50 @@ import XCTest
 @testable import ConfigKit
 
 final class SSHConfigKitTests: XCTestCase {
+    func testResolveIncludedHostWithProxyJumpForwardAgentAndIdentities() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let includeURL = directory.appendingPathComponent("hosts.conf")
+        try """
+        Host prod
+          HostName prod.internal
+          User deploy
+          Port 2222
+          ForwardAgent yes
+          ProxyJump bastion,backup
+          IdentityFile ~/.ssh/id_ed25519
+          IdentityFile ./keys/prod_key
+          IdentitiesOnly yes
+          ServerAliveInterval 30
+          ServerAliveCountMax 3
+        """.write(to: includeURL, atomically: true, encoding: .utf8)
+
+        let configURL = directory.appendingPathComponent("config")
+        try """
+        Include hosts.conf
+
+        Host bastion
+          HostName bastion.example.com
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        let host = try XCTUnwrap(resolver.resolve(host: "prod"))
+
+        XCTAssertEqual(host.hostName, "prod.internal")
+        XCTAssertEqual(host.user, "deploy")
+        XCTAssertEqual(host.port, 2222)
+        XCTAssertEqual(host.forwardAgent, true)
+        XCTAssertEqual(host.proxyJump, ["bastion", "backup"])
+        XCTAssertEqual(host.identityFiles.first, ("~/.ssh/id_ed25519" as NSString).expandingTildeInPath)
+        XCTAssertEqual(host.identityFiles.dropFirst().first, "./keys/prod_key")
+        XCTAssertEqual(host.identitiesOnly, true)
+        XCTAssertEqual(host.serverAliveInterval, 30)
+        XCTAssertEqual(host.serverAliveCountMax, 3)
+    }
+
     func testResolveAllHostsParsesIPv6BindAddresses() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

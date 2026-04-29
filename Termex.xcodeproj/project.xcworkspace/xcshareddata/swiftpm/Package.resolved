@@ -1,6 +1,15 @@
 {
-  "originHash" : "b414503b757d8ae43393ccae9bd7772b375cdb4573090fdf783633992dea5d59",
+  "originHash" : "15a76efec5b1e76b112a6e318cf6f6d1df6bce0725168d991c8831fe373fd9dc",
   "pins" : [
+    {
+      "identity" : "sentry-cocoa",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/getsentry/sentry-cocoa.git",
+      "state" : {
+        "revision" : "16cd512711375fa73f25ae5e373f596bdf4251ae",
+        "version" : "8.58.0"
+      }
+    },
     {
       "identity" : "sshconfig",
       "kind" : "remoteSourceControl",

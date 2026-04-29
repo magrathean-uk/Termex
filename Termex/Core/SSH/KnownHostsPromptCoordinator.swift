@@ -2,16 +2,96 @@ import Foundation
 import os
 import SwiftUI
 
+struct KnownHostTrustRequest: Equatable, Hashable, Sendable {
+    let hostname: String
+    let port: Int
+    let fingerprint: String
+    let keyType: String
+}
+
+enum KnownHostTrustEvent: Equatable, Sendable {
+    case queued(KnownHostTrustRequest, queuedCount: Int)
+    case presented(KnownHostTrustRequest, queuedCount: Int)
+    case resolved(KnownHostTrustRequest, approved: Bool, queuedCount: Int)
+    case cancelled(KnownHostTrustRequest, queuedCount: Int)
+}
+
+struct KnownHostTrustSnapshot: Equatable, Sendable {
+    let activePrompt: KnownHostTrustRequest?
+    let queuedRequestCount: Int
+    let latestEvent: KnownHostTrustEvent?
+
+    var isPresentingPrompt: Bool {
+        activePrompt != nil
+    }
+}
+
+struct KnownHostsTrustProgressAdapter: Sendable {
+    private let snapshotsProvider: @MainActor @Sendable () -> AsyncStream<KnownHostTrustSnapshot>
+    private let currentSnapshotProvider: @MainActor @Sendable () -> KnownHostTrustSnapshot
+
+    init(
+        snapshots: @escaping @MainActor @Sendable () -> AsyncStream<KnownHostTrustSnapshot>,
+        currentSnapshot: @escaping @MainActor @Sendable () -> KnownHostTrustSnapshot
+    ) {
+        self.snapshotsProvider = snapshots
+        self.currentSnapshotProvider = currentSnapshot
+    }
+
+    @MainActor
+    func snapshots() -> AsyncStream<KnownHostTrustSnapshot> {
+        snapshotsProvider()
+    }
+
+    @MainActor
+    func currentSnapshot() -> KnownHostTrustSnapshot {
+        currentSnapshotProvider()
+    }
+
+    static let live = KnownHostsTrustProgressAdapter(
+        snapshots: {
+            KnownHostsPromptCoordinator.shared.observeTrustSnapshots()
+        },
+        currentSnapshot: {
+            KnownHostsPromptCoordinator.shared.trustSnapshot
+        }
+    )
+}
+
 @MainActor @Observable
 final class KnownHostsPromptCoordinator {
     static let shared = KnownHostsPromptCoordinator()
 
     var pendingRequest: KnownHostPromptRequest?
     private var queue: [KnownHostPromptRequest] = []
-    var isPresentingPrompt: Bool { pendingRequest != nil }
-    var queuedRequestCount: Int { queue.count }
+    private var observers: [UUID: AsyncStream<KnownHostTrustSnapshot>.Continuation] = [:]
+    private(set) var latestEvent: KnownHostTrustEvent?
+
+    var trustSnapshot: KnownHostTrustSnapshot {
+        KnownHostTrustSnapshot(
+            activePrompt: pendingRequest?.trustRequest,
+            queuedRequestCount: queue.count,
+            latestEvent: latestEvent
+        )
+    }
+
+    var isPresentingPrompt: Bool { trustSnapshot.isPresentingPrompt }
+    var queuedRequestCount: Int { trustSnapshot.queuedRequestCount }
 
     private init() {}
+
+    func observeTrustSnapshots() -> AsyncStream<KnownHostTrustSnapshot> {
+        let observerID = UUID()
+        return AsyncStream { continuation in
+            observers[observerID] = continuation
+            continuation.yield(trustSnapshot)
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor in
+                    self?.observers[observerID] = nil
+                }
+            }
+        }
+    }
 
     func requestDecision(
         hostname: String,
@@ -19,33 +99,47 @@ final class KnownHostsPromptCoordinator {
         fingerprint: String,
         keyType: String
     ) async -> Bool {
-        Log.sshDebug("requestDecision called for \(hostname):\(port)")
-        let request = KnownHostPromptRequest(
-            hostname: hostname,
-            port: port,
-            fingerprint: fingerprint,
-            keyType: keyType
+        await requestDecision(
+            for: KnownHostTrustRequest(
+                hostname: hostname,
+                port: port,
+                fingerprint: fingerprint,
+                keyType: keyType
+            )
         )
-        let requestID = request.id
-        Log.sshDebug("requestDecision created request \(requestID)")
+    }
+
+    func requestDecision(for trustRequest: KnownHostTrustRequest) async -> Bool {
+        Log.sshDebug("requestDecision called for \(trustRequest.hostname):\(trustRequest.port)")
+        let continuationID = UUID()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { continuation in
                 Log.sshDebug("requestDecision setting up continuation")
-                request.continuation = continuation
                 if Task.isCancelled {
                     Log.sshDebug("requestDecision task was cancelled")
-                    request.continuation?.resume(returning: false)
-                    request.continuation = nil
+                    continuation.resume(returning: false)
                     return
                 }
+
+                if let existing = self.matchingRequest(
+                    trustRequest: trustRequest
+                ) {
+                    Log.sshDebug("requestDecision joined duplicate request \(existing.id)")
+                    existing.addContinuation(id: continuationID, continuation)
+                    return
+                }
+
+                let request = KnownHostPromptRequest(trustRequest: trustRequest)
+                request.addContinuation(id: continuationID, continuation)
                 self.queue.append(request)
+                self.publish(.queued(trustRequest, queuedCount: self.queue.count))
                 Log.sshDebug("requestDecision added to queue size=\(self.queue.count)")
                 self.showNextIfNeeded()
             }
         }, onCancel: {
-            Log.sshDebug("requestDecision onCancel for \(requestID)")
+            Log.sshDebug("requestDecision onCancel for \(continuationID)")
             Task { @MainActor in
-                KnownHostsPromptCoordinator.shared.cancel(requestID: requestID)
+                KnownHostsPromptCoordinator.shared.cancel(continuationID: continuationID)
             }
         })
     }
@@ -54,8 +148,8 @@ final class KnownHostsPromptCoordinator {
         Log.sshDebug("respond called approved=\(approved) request=\(request.id)")
         // Use the captured request directly - SwiftUI may have already cleared pendingRequest
         Log.sshDebug("respond resuming continuation approved=\(approved)")
-        request.continuation?.resume(returning: approved)
-        request.continuation = nil
+        request.resumeAll(returning: approved)
+        publish(.resolved(request.trustRequest, approved: approved, queuedCount: queue.count))
         // Clear pendingRequest if it's still the same request (may already be nil due to SwiftUI)
         if pendingRequest?.id == request.id {
             pendingRequest = nil
@@ -72,60 +166,139 @@ final class KnownHostsPromptCoordinator {
             return
         }
         pendingRequest = queue.removeFirst()
+        publish(.presented(pendingRequest!.trustRequest, queuedCount: queue.count))
         Log.sshDebug("showNextIfNeeded set pendingRequest=\(self.pendingRequest?.id.uuidString ?? "nil")")
     }
 
-    private func cancel(requestID: UUID) {
-        if let pending = pendingRequest, pending.id == requestID {
-            pending.continuation?.resume(returning: false)
-            pending.continuation = nil
+    private func matchingRequest(trustRequest: KnownHostTrustRequest) -> KnownHostPromptRequest? {
+        if let pendingRequest,
+           pendingRequest.matches(trustRequest) {
+            return pendingRequest
+        }
+        return queue.first {
+            $0.matches(trustRequest)
+        }
+    }
+
+    private func cancel(continuationID: UUID) {
+        if let pending = pendingRequest,
+           pending.cancelContinuation(id: continuationID) {
+            publish(.cancelled(pending.trustRequest, queuedCount: queue.count))
             pendingRequest = nil
             showNextIfNeeded()
             return
         }
 
-        if let index = queue.firstIndex(where: { $0.id == requestID }) {
-            let removed = queue.remove(at: index)
-            removed.continuation?.resume(returning: false)
-            removed.continuation = nil
+        if let index = queue.firstIndex(where: { $0.containsContinuation(id: continuationID) }) {
+            let removed = queue[index]
+            if removed.cancelContinuation(id: continuationID) {
+                queue.remove(at: index)
+                publish(.cancelled(removed.trustRequest, queuedCount: queue.count))
+            }
         }
     }
 
     func resetForTesting() {
         if let pendingRequest {
-            pendingRequest.continuation?.resume(returning: false)
-            pendingRequest.continuation = nil
+            pendingRequest.resumeAll(returning: false)
             self.pendingRequest = nil
         }
         for request in queue {
-            request.continuation?.resume(returning: false)
-            request.continuation = nil
+            request.resumeAll(returning: false)
         }
         queue.removeAll()
+        latestEvent = nil
+        publishSnapshot()
+    }
+
+    private func publish(_ event: KnownHostTrustEvent) {
+        latestEvent = event
+        publishSnapshot()
+    }
+
+    private func publishSnapshot() {
+        let snapshot = trustSnapshot
+        for continuation in observers.values {
+            continuation.yield(snapshot)
+        }
     }
 }
 
 @MainActor
 final class KnownHostPromptRequest: Identifiable {
     let id = UUID()
-    let hostname: String
-    let port: Int
-    let fingerprint: String
-    let keyType: String
-    var continuation: CheckedContinuation<Bool, Never>?
+    let trustRequest: KnownHostTrustRequest
+    private var continuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
     init(
         hostname: String,
         port: Int,
         fingerprint: String,
-        keyType: String,
-        continuation: CheckedContinuation<Bool, Never>? = nil
+        keyType: String
     ) {
-        self.hostname = hostname
-        self.port = port
-        self.fingerprint = fingerprint
-        self.keyType = keyType
-        self.continuation = continuation
+        self.trustRequest = KnownHostTrustRequest(
+            hostname: hostname,
+            port: port,
+            fingerprint: fingerprint,
+            keyType: keyType
+        )
+    }
+
+    init(trustRequest: KnownHostTrustRequest) {
+        self.trustRequest = trustRequest
+    }
+
+    var hostname: String {
+        trustRequest.hostname
+    }
+
+    var port: Int {
+        trustRequest.port
+    }
+
+    var fingerprint: String {
+        trustRequest.fingerprint
+    }
+
+    var keyType: String {
+        trustRequest.keyType
+    }
+
+    func matches(hostname: String, port: Int, fingerprint: String, keyType: String) -> Bool {
+        matches(
+            KnownHostTrustRequest(
+                hostname: hostname,
+                port: port,
+                fingerprint: fingerprint,
+                keyType: keyType
+            )
+        )
+    }
+
+    func matches(_ trustRequest: KnownHostTrustRequest) -> Bool {
+        self.trustRequest == trustRequest
+    }
+
+    func addContinuation(id: UUID, _ continuation: CheckedContinuation<Bool, Never>) {
+        continuations[id] = continuation
+    }
+
+    func containsContinuation(id: UUID) -> Bool {
+        continuations[id] != nil
+    }
+
+    @discardableResult
+    func cancelContinuation(id: UUID) -> Bool {
+        continuations.removeValue(forKey: id)?.resume(returning: false)
+        return continuations.isEmpty
+    }
+
+    func resumeAll(returning value: Bool) {
+        let continuations = self.continuations.values
+        self.continuations.removeAll()
+        for continuation in continuations {
+            continuation.resume(returning: value)
+        }
     }
 }
 
@@ -133,66 +306,69 @@ struct KnownHostsPromptPresenter: View {
     @Bindable var coordinator: KnownHostsPromptCoordinator
 
     var body: some View {
-        ZStack {
+        Group {
             if let request = coordinator.pendingRequest {
-                Color.black
-                    .opacity(0.22)
-                    .ignoresSafeArea()
+                ZStack {
+                    Color.black
+                        .opacity(0.22)
+                        .ignoresSafeArea()
 
-                VStack {
-                    Spacer()
+                    VStack {
+                        Spacer()
 
-                    TermexGlassCard(padding: TermexDesign.Spacing.l) {
-                        Capsule()
-                            .fill(Color.secondary.opacity(0.24))
-                            .frame(width: 34, height: 5)
-                            .frame(maxWidth: .infinity)
+                        TermexGlassCard(padding: TermexDesign.Spacing.l) {
+                            Capsule()
+                                .fill(Color.secondary.opacity(0.24))
+                                .frame(width: 34, height: 5)
+                                .frame(maxWidth: .infinity)
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Verify Host Key")
-                                .font(.title3.weight(.bold))
-                        }
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Verify Host Key")
+                                    .font(.title3.weight(.bold))
+                            }
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
-                            promptDetailRow(
-                                label: "Fingerprint",
-                                value: request.fingerprint,
-                                monospaced: true
+                            VStack(alignment: .leading, spacing: 10) {
+                                promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
+                                promptDetailRow(
+                                    label: "Fingerprint",
+                                    value: request.fingerprint,
+                                    monospaced: true
+                                )
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                Color(.secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                             )
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            Color(.secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        )
 
-                        HStack(spacing: 12) {
-                            Button("Cancel", role: .cancel) {
-                                coordinator.respond(to: request, approved: false)
-                            }
-                            .buttonStyle(TermexSecondaryButtonStyle())
-                            .accessibilityIdentifier("knownHostsPrompt.cancel")
+                            HStack(spacing: 12) {
+                                Button("Cancel", role: .cancel) {
+                                    coordinator.respond(to: request, approved: false)
+                                }
+                                .buttonStyle(TermexSecondaryButtonStyle())
+                                .accessibilityIdentifier("knownHostsPrompt.cancel")
 
-                            Button("Trust") {
-                                coordinator.respond(to: request, approved: true)
+                                Button("Trust") {
+                                    coordinator.respond(to: request, approved: true)
+                                }
+                                .buttonStyle(TermexPrimaryButtonStyle())
+                                .accessibilityIdentifier("knownHostsPrompt.trust")
                             }
-                            .buttonStyle(TermexPrimaryButtonStyle())
-                            .accessibilityIdentifier("knownHostsPrompt.trust")
                         }
+                        .frame(maxWidth: 420, alignment: .leading)
+                        .shadow(color: .black.opacity(0.12), radius: 18, x: 0, y: 10)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
                     }
-                    .frame(maxWidth: 420, alignment: .leading)
-                    .shadow(color: .black.opacity(0.12), radius: 18, x: 0, y: 10)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
                 }
+                .allowsHitTesting(true)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("knownHostsPrompt")
             }
         }
-        .allowsHitTesting(coordinator.pendingRequest != nil)
         .animation(.snappy(duration: 0.2), value: coordinator.pendingRequest?.id)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("knownHostsPrompt")
+        .allowsHitTesting(coordinator.pendingRequest != nil)
     }
 
     @ViewBuilder

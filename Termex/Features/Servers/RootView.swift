@@ -20,7 +20,7 @@ struct RootView: View {
     @Bindable private var appLock = AppLockCoordinator.shared
     @State private var showingAddServer = false
     @State private var showingAddWorkplace = false
-    @State private var serverToEdit: ServerProfile?
+    @State private var serverIDToEdit: UUID?
     @State private var workplaceToEdit: Workplace?
     @State private var path = NavigationPath()
     @State private var didAutoOpenOnboardingServer = false
@@ -28,13 +28,17 @@ struct RootView: View {
     @State private var pendingAutoOpenServerID: UUID?
     @State private var pendingAutoOpenTask: Task<Void, Never>?
     @State private var routeServerCache: [UUID: ServerProfile] = [:]
-    @State private var onboardingAutoOpenServer: ServerProfile?
     @State private var showingDemoTerminal = false
+    @State private var showingTransfersSheet = false
+    @StateObject private var transferRegistry = TransferEngineRegistry.shared
+    private let onAutoOpenConsumed: (() -> Void)?
 
     init(
-        autoOpenServerID: UUID? = nil
+        autoOpenServerID: UUID? = nil,
+        onAutoOpenConsumed: (() -> Void)? = nil
     ) {
         _pendingAutoOpenServerID = State(initialValue: autoOpenServerID)
+        self.onAutoOpenConsumed = onAutoOpenConsumed
     }
 
     var body: some View {
@@ -140,31 +144,67 @@ struct RootView: View {
                                 .foregroundStyle(.secondary)
                         } else {
                             ForEach(servers) { server in
-                                NavigationLink {
-                                    TerminalScreen(server: server)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Circle()
-                                            .fill(sessionStore.isConnected(serverID: server.id) ? Color.green : Color.clear)
-                                            .frame(width: 8, height: 8)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(server.displayName)
-                                                .font(.headline)
-                                            Text("\(server.username)@\(server.hostname):\(server.port)")
-                                                .font(.subheadline)
-                                                .foregroundStyle(.secondary)
-                                            if let summary = credentialIssueSummary(for: server) {
-                                                Text(summary)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.orange)
+                                HStack(spacing: 10) {
+                                    Button {
+                                        openServer(server)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Circle()
+                                                .fill(sessionStore.isConnected(serverID: server.id) ? Color.green : Color.clear)
+                                                .frame(width: 8, height: 8)
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(server.displayName)
+                                                    .font(.headline)
+                                                Text("\(server.username)@\(server.hostname):\(server.port)")
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                if let summary = credentialIssueSummary(for: server) {
+                                                    Text(summary)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.orange)
+                                                }
                                             }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                         }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("root.server.\(server.displayName)")
+
+                                    Button {
+                                        serverIDToEdit = server.id
+                                    } label: {
+                                        Image(systemName: "pencil.circle")
+                                            .font(.title3)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Edit \(server.displayName)")
+                                    .accessibilityIdentifier("root.server.\(server.displayName).edit")
+                                }
+                                .contextMenu {
+                                    Button {
+                                        serverIDToEdit = server.id
+                                    } label: {
+                                        Label("Edit Server", systemImage: "pencil")
+                                    }
+                                    Button {
+                                        SessionStore.shared.remove(serverID: server.id)
+                                    } label: {
+                                        Label("Disconnect Server", systemImage: "xmark.circle")
+                                    }
+                                    Button(role: .destructive) {
+                                        deleteServer(server)
+                                    } label: {
+                                        Label("Delete Server", systemImage: "trash")
                                     }
                                 }
-                                .accessibilityIdentifier("root.server.\(server.displayName)")
                                 .swipeActions(edge: .leading) {
                                     Button {
-                                        serverToEdit = server
+                                        serverIDToEdit = server.id
                                     } label: {
                                         Label("Edit", systemImage: "pencil")
                                     }
@@ -196,8 +236,8 @@ struct RootView: View {
                         }
                         #if DEBUG
                         if UITestBootstrap.isEnabled {
-                            NavigationLink("Demo Terminal") {
-                                DemoTerminalView()
+                            Button("Demo Terminal") {
+                                showingDemoTerminal = true
                             }
                             .accessibilityIdentifier("root.demoTerminal")
                         }
@@ -234,6 +274,18 @@ struct RootView: View {
                 }
                 .navigationTitle("Termex")
                 .toolbar {
+                    if !(transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active).filter({ $0.state == .running }).isEmpty {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                showingTransfersSheet = true
+                            } label: {
+                                TransferToolbarBadge(registry: transferRegistry)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Transfers")
+                            .accessibilityIdentifier("transfers.toolbarBadge")
+                        }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button {
@@ -241,6 +293,7 @@ struct RootView: View {
                             } label: {
                                 Label("Add Server", systemImage: "server.rack")
                             }
+                            .accessibilityIdentifier("root.addServer")
                             Button {
                                 showingAddWorkplace = true
                             } label: {
@@ -249,6 +302,7 @@ struct RootView: View {
                         } label: {
                             Image(systemName: "plus")
                         }
+                        .accessibilityIdentifier("root.addMenu")
                     }
                 }
                 .navigationDestination(for: Route.self) { route in
@@ -257,7 +311,9 @@ struct RootView: View {
                         ServerRouteView(
                             serverID: serverID,
                             initialServer: routeServerCache[serverID]
-                        )
+                        ) {
+                            closeNavigationPath()
+                        }
                     case .workplace(let workplaceID):
                         if let workplace = resolvedWorkplace(for: workplaceID) {
                             TerminalWorkspaceView(
@@ -285,20 +341,6 @@ struct RootView: View {
                         }
                     }
                 }
-                .navigationDestination(
-                    isPresented: Binding(
-                        get: { onboardingAutoOpenServer != nil },
-                        set: { isPresented in
-                            if !isPresented {
-                                onboardingAutoOpenServer = nil
-                            }
-                        }
-                    )
-                ) {
-                    if let onboardingAutoOpenServer {
-                        TerminalScreen(server: onboardingAutoOpenServer)
-                    }
-                }
             }
             .sheet(isPresented: $showingAddServer) {
                 EditServerView(server: nil)
@@ -306,8 +348,26 @@ struct RootView: View {
             .sheet(isPresented: $showingAddWorkplace) {
                 EditWorkplaceView(workplace: nil)
             }
-            .sheet(item: $serverToEdit) { server in
-                EditServerView(server: server)
+            .sheet(
+                isPresented: Binding(
+                    get: { serverIDToEdit != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            serverIDToEdit = nil
+                        }
+                    }
+                )
+            ) {
+                if let serverID = serverIDToEdit,
+                   let server = resolvedServer(for: serverID) {
+                    EditServerView(server: server)
+                } else {
+                    ContentUnavailableView(
+                        "Server Not Found",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text("The server could not be loaded.")
+                    )
+                }
             }
             .sheet(item: $workplaceToEdit) { workplace in
                 EditWorkplaceView(workplace: workplace)
@@ -316,6 +376,9 @@ struct RootView: View {
                 NavigationStack {
                     DemoTerminalView()
                 }
+            }
+            .sheet(isPresented: $showingTransfersSheet) {
+                TransfersSheet(registry: transferRegistry)
             }
             if appLock.isEnabled, scenePhase != .active {
                 PrivacyShieldOverlay()
@@ -352,6 +415,7 @@ struct RootView: View {
             case .background:
                 appLock.applicationDidEnterBackground()
                 sessionStore.applicationDidEnterBackground()
+                TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
             case .active:
                 appLock.applicationDidBecomeActive()
                 if !appLock.isLocked {
@@ -376,13 +440,19 @@ struct RootView: View {
         }
     }
 
+    private func openServer(_ server: ServerProfile) {
+        routeServerCache[server.id] = server
+        RootRoutePersistence.save(.server(server.id))
+        path.append(Route.server(server.id))
+    }
+
     private func deleteServer(_ server: ServerProfile) {
         do {
             let allServers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
             let workplaces = try modelContext.fetch(FetchDescriptor<Workplace>())
 
             SessionStore.shared.remove(serverID: server.id)
-            if let id = server.passwordKeychainID {
+            for id in SecretInventory.forServer(server, keys: []).ownedSecretIDs {
                 LocalSecureStore.delete(id: id)
             }
 
@@ -453,9 +523,9 @@ struct RootView: View {
                     pendingAutoOpenServerID = nil
                     pendingAutoOpenTask = nil
                     RootRoutePersistence.save(.server(serverID))
-                    DispatchQueue.main.async {
-                        onboardingAutoOpenServer = resolved
-                    }
+                    path = NavigationPath()
+                    path.append(Route.server(serverID))
+                    onAutoOpenConsumed?()
                     return
                 }
 
@@ -472,39 +542,13 @@ struct RootView: View {
         return servers.filter { ids.contains($0.id) }
     }
 
+    private func closeNavigationPath() {
+        RootRoutePersistence.clear()
+        path = NavigationPath()
+    }
+
     private func credentialIssueSummary(for server: ServerProfile) -> String? {
-        if let passwordKeychainID = server.passwordKeychainID,
-           LocalSecureStore.presenceStatus(id: passwordKeychainID) == .missing {
-            return "Password missing on this device"
-        }
-
-        let keyLookup = Dictionary(uniqueKeysWithValues: keys.map { ($0.keychainID, $0) })
-        let missingPreferredKeyCount = server.preferredKeyIDs.reduce(into: 0) { count, keyID in
-            guard let record = keyLookup[keyID] else { return }
-            if LocalSecureStore.presenceStatus(id: record.keychainID) == .missing {
-                count += 1
-            }
-        }
-        if missingPreferredKeyCount > 0 {
-            return missingPreferredKeyCount == 1
-                ? "Preferred key needs re-import"
-                : "\(missingPreferredKeyCount) preferred keys need re-import"
-        }
-
-        let missingPassphraseCount = server.preferredKeyIDs.reduce(into: 0) { count, keyID in
-            guard let record = keyLookup[keyID],
-                  let passphraseKeychainID = record.passphraseKeychainID else { return }
-            if LocalSecureStore.presenceStatus(id: passphraseKeychainID) == .missing {
-                count += 1
-            }
-        }
-        if missingPassphraseCount > 0 {
-            return missingPassphraseCount == 1
-                ? "Saved passphrase missing on this device"
-                : "\(missingPassphraseCount) saved passphrases missing on this device"
-        }
-
-        return nil
+        CredentialHealth.check(server: server, keys: keys)?.summary
     }
 
     private func restoreLastRoute() {
@@ -592,6 +636,7 @@ private struct ServerRouteView: View {
 
     let serverID: UUID
     let initialServer: ServerProfile?
+    let closeNavigation: () -> Void
 
     @State private var server: ServerProfile?
     @State private var didExhaustLookup = false
@@ -599,7 +644,7 @@ private struct ServerRouteView: View {
     var body: some View {
         Group {
             if let server {
-                TerminalScreen(server: server)
+                TerminalScreen(server: server, closeNavigation: closeNavigation)
                     .onAppear {
                         Log.sessionDebug("server route loaded server id=\(serverID.uuidString) name=\(server.displayName)")
                     }

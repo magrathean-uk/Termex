@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import TerminalKit
 import UIKit
 
 enum UITestBootstrap {
@@ -29,6 +30,10 @@ enum UITestBootstrap {
         ProcessInfo.processInfo.arguments.contains(skipLocalNetworkPromptArgument)
     }
 
+    static var autoOpenJumpHostSetup: Bool {
+        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_AUTO_JUMP"] == "1"
+    }
+
     static var keyFixture: IdentityFixture? {
         fixture(nameKey: "TERMEX_UI_TEST_KEY_NAME", textKey: "TERMEX_UI_TEST_KEY_TEXT")
     }
@@ -55,6 +60,7 @@ enum UITestBootstrap {
         defaults.removeObject(forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
         defaults.removeObject(forKey: "com.magrathean.TermexApp.subscriptionStatus")
         defaults.removeObject(forKey: "com.magrathean.Termex.subscriptionStatus")
+        defaults.removeObject(forKey: TerminalRenderingBackend.userDefaultsKey)
     }
 
     @MainActor
@@ -69,6 +75,7 @@ enum UITestBootstrap {
         deleteAll(KnownHostRecord.self, in: context)
         deleteAll(Workplace.self, in: context)
         deleteAll(Snippet.self, in: context)
+        deleteAll(TransferRecord.self, in: context)
 
         try? context.save()
 

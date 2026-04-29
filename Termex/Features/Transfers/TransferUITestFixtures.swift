@@ -1,0 +1,53 @@
+import Foundation
+
+enum TransferUITestFixtures {
+    static var isEnabled: Bool {
+        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_SEED_TRANSFERS"] == "1"
+    }
+
+    @MainActor
+    static var active: [TransferRecord] {
+        guard isEnabled else { return [] }
+        let record = TransferRecord(
+            serverID: "ui-test-demo",
+            kind: .upload,
+            localPath: "/tmp/upload-demo.bin",
+            remotePath: "~/upload-demo.bin",
+            bytesTotal: 100,
+            createdAt: Date()
+        )
+        record.state = .running
+        record.bytesTransferred = 37
+        return [record]
+    }
+
+    @MainActor
+    static var recent: [TransferRecord] {
+        guard isEnabled else { return [] }
+        let verified = TransferRecord(
+            serverID: "ui-test-demo",
+            kind: .download,
+            localPath: "/tmp/verified.log",
+            remotePath: "~/verified.log",
+            bytesTotal: 4096,
+            createdAt: Date().addingTimeInterval(-60)
+        )
+        verified.state = .completedVerified
+        verified.bytesTransferred = 4096
+        verified.finishedAt = Date().addingTimeInterval(-50)
+
+        let failed = TransferRecord(
+            serverID: "ui-test-demo",
+            kind: .upload,
+            localPath: "/tmp/failed.tar",
+            remotePath: "~/failed.tar",
+            bytesTotal: 2048,
+            createdAt: Date().addingTimeInterval(-120)
+        )
+        failed.state = .failed
+        failed.bytesTransferred = 1024
+        failed.failureReason = "network lost"
+        failed.finishedAt = Date().addingTimeInterval(-110)
+        return [verified, failed]
+    }
+}

@@ -1,4 +1,4 @@
-https://github.com/bolyki01/Termex
+https://github.com/magrathean-uk/Termex
 
 # Termex Improvement Plan
 

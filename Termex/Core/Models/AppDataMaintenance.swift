@@ -11,6 +11,7 @@ struct AppDataMaintenanceResult {
     var removedJumpHostCycles = 0
     var removedWorkplaceServerReferences = 0
     var removedKeyCertificateReferences = 0
+    var failedStaleRunningTransfers = 0
     var missingLocalSecrets: [MissingLocalSecretReference] = []
 
     var didMutate: Bool {
@@ -20,6 +21,7 @@ struct AppDataMaintenanceResult {
             || removedJumpHostCycles > 0
             || removedWorkplaceServerReferences > 0
             || removedKeyCertificateReferences > 0
+            || failedStaleRunningTransfers > 0
     }
 
     var hasMissingLocalSecrets: Bool {
@@ -34,6 +36,7 @@ struct AppDataMaintenanceResult {
             removedJumpHostCycles > 0 ? "jump cycles=\(removedJumpHostCycles)" : nil,
             removedWorkplaceServerReferences > 0 ? "workplace refs=\(removedWorkplaceServerReferences)" : nil,
             removedKeyCertificateReferences > 0 ? "key->cert refs=\(removedKeyCertificateReferences)" : nil,
+            failedStaleRunningTransfers > 0 ? "stale transfers=\(failedStaleRunningTransfers)" : nil,
             hasMissingLocalSecrets ? "missing secrets=\(missingLocalSecrets.count)" : nil,
         ]
         .compactMap { $0 }
@@ -135,9 +138,29 @@ enum ServerGraphValidator {
 }
 
 @MainActor
+@discardableResult
+func migrateStaleRunningTransfers(in context: ModelContext) throws -> Int {
+    let records = try context.fetch(FetchDescriptor<TransferRecord>())
+        .filter { $0.state == .running }
+    for record in records {
+        record.state = .failed
+        record.failureReason = "appTerminated"
+        record.finishedAt = .now
+    }
+    if records.isEmpty == false {
+        try context.save()
+    }
+    return records.count
+}
+
+@MainActor
 enum AppDataMaintenance {
-    static func repairDanglingReferences(in context: ModelContext) throws -> AppDataMaintenanceResult {
+    static func repairDanglingReferences(
+        in context: ModelContext,
+        secureStore: SecureStoreAdapter = .live
+    ) throws -> AppDataMaintenanceResult {
         var result = AppDataMaintenanceResult()
+        result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context)
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())
@@ -179,41 +202,10 @@ enum AppDataMaintenance {
             result.removedWorkplaceServerReferences += workplace.retainOnlyServerIDs(validServerIDs)
         }
 
-        for server in servers {
-            if let passwordKeychainID = server.passwordKeychainID,
-               LocalSecureStore.presenceStatus(id: passwordKeychainID) == .missing {
-                result.missingLocalSecrets.append(
-                    MissingLocalSecretReference(
-                        kind: .serverPassword,
-                        recordID: server.id,
-                        recordName: server.displayName
-                    )
-                )
-            }
-        }
-
-        for key in keys {
-            if LocalSecureStore.presenceStatus(id: key.keychainID) == .missing {
-                result.missingLocalSecrets.append(
-                    MissingLocalSecretReference(
-                        kind: .privateKey,
-                        recordID: key.id,
-                        recordName: key.displayName
-                    )
-                )
-            }
-
-            if let passphraseKeychainID = key.passphraseKeychainID,
-               LocalSecureStore.presenceStatus(id: passphraseKeychainID) == .missing {
-                result.missingLocalSecrets.append(
-                    MissingLocalSecretReference(
-                        kind: .keyPassphrase,
-                        recordID: key.id,
-                        recordName: key.displayName
-                    )
-                )
-            }
-        }
+        result.missingLocalSecrets = SecretInventory.catalog(
+            servers: servers,
+            keys: keys
+        ).missingLocalSecretReferences(secureStore: secureStore)
 
         if result.didMutate {
             try context.save()

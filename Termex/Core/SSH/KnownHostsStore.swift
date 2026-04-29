@@ -3,6 +3,15 @@ import SwiftData
 import Crypto
 @preconcurrency import NIOSSH
 
+protocol KnownHostsTrustValidating: Sendable {
+    func validate(
+        hostname: String,
+        port: Int,
+        publicKey: NIOSSHPublicKey,
+        container: ModelContainer
+    ) async throws
+}
+
 enum KnownHostsError: LocalizedError {
     case keyMismatch(hostname: String, port: Int, expected: String, received: String)
     case trustDenied(hostname: String, port: Int)
@@ -20,7 +29,7 @@ enum KnownHostsError: LocalizedError {
     }
 }
 
-actor KnownHostsStore {
+actor KnownHostsStore: KnownHostsTrustValidating {
     static let shared = KnownHostsStore()
 
     struct EndpointResolution {
@@ -33,21 +42,40 @@ actor KnownHostsStore {
         async throws
     {
         let (fingerprint, keyType) = fingerprintDetails(for: publicKey)
+        try await validate(
+            KnownHostTrustRequest(
+                hostname: hostname,
+                port: port,
+                fingerprint: fingerprint,
+                keyType: keyType
+            ),
+            container: container
+        )
+    }
+
+    func validate(_ trustRequest: KnownHostTrustRequest, container: ModelContainer) async throws {
         let context = ModelContext(container)
 
         let existingRecords: [KnownHostRecord]
         do {
-            existingRecords = try fetchRecords(hostname: hostname, port: port, context: context)
+            existingRecords = try fetchRecords(
+                hostname: trustRequest.hostname,
+                port: trustRequest.port,
+                context: context
+            )
         } catch {
             throw KnownHostsError.persistenceFailed(action: "load")
         }
 
-        let resolution = Self.resolveEndpointRecords(existingRecords, receivedFingerprint: fingerprint)
+        let resolution = Self.resolveEndpointRecords(
+            existingRecords,
+            receivedFingerprint: trustRequest.fingerprint
+        )
         if let existing = resolution.matchedRecord {
             try persistResolvedEndpoint(
                 resolution,
                 keep: existing,
-                keyType: keyType,
+                keyType: trustRequest.keyType,
                 action: "save",
                 context: context
             )
@@ -55,22 +83,17 @@ actor KnownHostsStore {
         }
         if let existing = resolution.canonicalRecord {
             throw KnownHostsError.keyMismatch(
-                hostname: hostname,
-                port: port,
+                hostname: trustRequest.hostname,
+                port: trustRequest.port,
                 expected: existing.keyFingerprint,
-                received: fingerprint
+                received: trustRequest.fingerprint
             )
         }
 
-        let decision = await KnownHostsPromptCoordinator.shared.requestDecision(
-            hostname: hostname,
-            port: port,
-            fingerprint: fingerprint,
-            keyType: keyType
-        )
+        let decision = await KnownHostsPromptCoordinator.shared.requestDecision(for: trustRequest)
 
         guard decision else {
-            throw KnownHostsError.trustDenied(hostname: hostname, port: port)
+            throw KnownHostsError.trustDenied(hostname: trustRequest.hostname, port: trustRequest.port)
         }
 
         // Re-fetch after the prompt so another connection can win the TOFU race and
@@ -78,16 +101,23 @@ actor KnownHostsStore {
         // changed-host-key window without inserting a second conflicting record.
         let refreshedRecords: [KnownHostRecord]
         do {
-            refreshedRecords = try fetchRecords(hostname: hostname, port: port, context: context)
+            refreshedRecords = try fetchRecords(
+                hostname: trustRequest.hostname,
+                port: trustRequest.port,
+                context: context
+            )
         } catch {
             throw KnownHostsError.persistenceFailed(action: "load")
         }
-        let refreshedResolution = Self.resolveEndpointRecords(refreshedRecords, receivedFingerprint: fingerprint)
+        let refreshedResolution = Self.resolveEndpointRecords(
+            refreshedRecords,
+            receivedFingerprint: trustRequest.fingerprint
+        )
         if let existing = refreshedResolution.matchedRecord {
             try persistResolvedEndpoint(
                 refreshedResolution,
                 keep: existing,
-                keyType: keyType,
+                keyType: trustRequest.keyType,
                 action: "save",
                 context: context
             )
@@ -95,18 +125,18 @@ actor KnownHostsStore {
         }
         if let existing = refreshedResolution.canonicalRecord {
             throw KnownHostsError.keyMismatch(
-                hostname: hostname,
-                port: port,
+                hostname: trustRequest.hostname,
+                port: trustRequest.port,
                 expected: existing.keyFingerprint,
-                received: fingerprint
+                received: trustRequest.fingerprint
             )
         }
 
         let record = KnownHostRecord(
-            hostname: hostname,
-            port: port,
-            keyFingerprint: fingerprint,
-            keyType: keyType
+            hostname: trustRequest.hostname,
+            port: trustRequest.port,
+            keyFingerprint: trustRequest.fingerprint,
+            keyType: trustRequest.keyType
         )
         context.insert(record)
         do {

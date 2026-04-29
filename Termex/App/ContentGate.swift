@@ -47,7 +47,12 @@ struct ContentGate: View {
                     .interactiveDismissDisabled(true)
                 }
             } else {
-                RootView(autoOpenServerID: onboardingTerminalServerID)
+                RootView(
+                    autoOpenServerID: onboardingTerminalServerID,
+                    onAutoOpenConsumed: {
+                        onboardingTerminalServerID = nil
+                    }
+                )
                 .fullScreenCover(isPresented: $showPaywall) {
                     PaywallView(
                         onSubscribed: { showPaywall = false },
@@ -184,120 +189,17 @@ struct ContentGate: View {
         guard let draft = pendingOnboardingServer else { return nil }
         defer { pendingOnboardingServer = nil }
 
-        let hostname = draft.hostname
-        let port = draft.port
-        let username = draft.username
-
-        let passwordKeychainID: String?
         do {
-            passwordKeychainID = try storePasswordIfNeeded(
-                password: draft.password,
-                authMode: draft.authMode,
-                logContext: "onboarding password"
+            let serverID = try ServerProfileWriter.save(
+                draft,
+                mode: .insert,
+                context: modelContext
             )
-        } catch {
-            Log.general.error("Failed to persist onboarding password: \(error.localizedDescription, privacy: .private)")
-            return nil
-        }
-
-        var resolvedJumpHostID = draft.jumpHostID
-        if let customJump = draft.customJumpHost {
-            resolvedJumpHostID = resolveOrCreateCustomJumpHost(customJump)
-            if resolvedJumpHostID == nil {
-                return nil
-            }
-        }
-
-        let profile = ServerProfile(
-            name: draft.name,
-            hostname: hostname,
-            port: port,
-            username: username,
-            passwordKeychainID: passwordKeychainID,
-            authModeRaw: draft.authMode.rawValue,
-            preferredKeyIDsData: try? JSONEncoder().encode(draft.preferredKeyIDs),
-            preferredCertificateIDsData: try? JSONEncoder().encode(draft.preferredCertificateIDs),
-            identitiesOnly: draft.identitiesOnly,
-            portForwardsData: try? JSONEncoder().encode(draft.portForwards),
-            jumpHostID: resolvedJumpHostID,
-            usePersistentTmux: draft.usePersistentTmux,
-            tmuxWorkingDirectory: draft.tmuxWorkingDirectory,
-            startupCommand: draft.startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : draft.startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-        modelContext.insert(profile)
-
-        do {
-            try modelContext.save()
+            Log.sessionDebug("onboarding createPendingOnboardingServerIfNeeded created server id=\(serverID.uuidString)")
+            return serverID
         } catch {
             Log.general.error("Failed to save onboarding server: \(error.localizedDescription, privacy: .private)")
             return nil
-        }
-
-        Log.sessionDebug(
-            "onboarding createPendingOnboardingServerIfNeeded created server id=\(profile.id.uuidString) name=\(profile.displayName)"
-        )
-        return profile.id
-    }
-
-    private func resolveOrCreateCustomJumpHost(
-        _ jumpDraft: OnboardingJumpHostDraft
-    ) -> UUID? {
-        let host = jumpDraft.hostname
-        let port = jumpDraft.port
-        let username = jumpDraft.username
-
-        let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate {
-                $0.hostname == host && $0.port == port && $0.username == username
-            }
-        )
-
-        if let existing = try? modelContext.fetch(descriptor), let first = existing.first {
-            return first.id
-        }
-
-        let passwordKeychainID: String?
-        do {
-            passwordKeychainID = try storePasswordIfNeeded(
-                password: jumpDraft.password,
-                authMode: jumpDraft.authMode,
-                logContext: "custom jump-host password"
-            )
-        } catch {
-            Log.general.error("Failed to persist custom jump-host password: \(error.localizedDescription, privacy: .private)")
-            return nil
-        }
-
-        let jumpProfile = ServerProfile(
-            name: jumpDraft.name.isEmpty ? jumpDraft.hostname : jumpDraft.name,
-            hostname: host,
-            port: port,
-            username: username,
-            passwordKeychainID: passwordKeychainID,
-            authModeRaw: jumpDraft.authMode.rawValue,
-            preferredKeyIDsData: try? JSONEncoder().encode(jumpDraft.preferredKeyIDs),
-            preferredCertificateIDsData: try? JSONEncoder().encode(jumpDraft.preferredCertificateIDs),
-            identitiesOnly: jumpDraft.identitiesOnly
-        )
-        modelContext.insert(jumpProfile)
-        return jumpProfile.id
-    }
-
-    private func storePasswordIfNeeded(
-        password: String,
-        authMode: AuthMode,
-        logContext: String
-    ) throws -> String? {
-        guard authMode != .key, !password.isEmpty else { return nil }
-        let id = UUID().uuidString
-        do {
-            try LocalSecureStore.save(id: id, data: Data(password.utf8))
-            return id
-        } catch {
-            Log.general.error("Failed to store \(logContext, privacy: .public): \(error.localizedDescription, privacy: .private)")
-            throw error
         }
     }
 }

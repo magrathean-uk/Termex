@@ -1,0 +1,8 @@
+Termex 3.0 adds native SFTP file transfer while keeping the terminal-first workflow intact.
+
+- Upload and download over SFTP from the terminal.
+- Use OSC 7 shell integration to target the current remote folder.
+- Verify transfers with server-side SHA-256 when available.
+- Track active and recent transfers across the app.
+- Choose overwrite, rename, or cancel for existing files.
+- Keep tmux resume, known-host trust, local secrets, and diagnostics intact.

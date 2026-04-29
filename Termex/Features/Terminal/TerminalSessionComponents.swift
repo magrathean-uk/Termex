@@ -55,6 +55,7 @@ struct TerminalSurfaceView: View {
                     fontSize: CGFloat(settings.terminalFontSize),
                     foregroundColor: settings.terminalColorScheme.foregroundColor,
                     backgroundColor: settings.terminalColorScheme.backgroundColor,
+                    rendererBackend: settings.terminalRenderingBackend,
                     onBell: handleBell,
                     onOpenLink: handleOpenLink,
                     onScroll: { _ in },
@@ -81,7 +82,7 @@ struct TerminalSurfaceView: View {
                                 settings.terminalFontSize = 14
                                 pinchBaseFontSize = nil
                             case .second:
-                                toggleTerminalKeyboard()
+                                focusTerminalKeyboard()
                             }
                         }
                 )
@@ -106,6 +107,7 @@ struct TerminalSurfaceView: View {
                             Text(status)
                                 .font(.footnote)
                                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                .accessibilityIdentifier("terminal.connectionStatus")
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(
@@ -187,7 +189,11 @@ struct TerminalSurfaceView: View {
             .accessibilityIdentifier("terminal.screen")
             .accessibilityValue(viewModel.terminalController.isKeyboardFocused ? "focused" : "unfocused")
 
-            ExtraKeysView(ctrlMode: modifierState.ctrlMode, altMode: modifierState.altMode) { key, lock in
+            ExtraKeysView(
+                ctrlMode: modifierState.ctrlMode,
+                altMode: modifierState.altMode,
+                onHideKeyboard: { viewModel.terminalController.resignFirstResponder() }
+            ) { key, lock in
                 handleExtraKey(key, lock: lock)
             }
             .opacity(showExtraKeys ? 1 : 0)
@@ -228,18 +234,24 @@ struct TerminalSurfaceView: View {
 
     private var terminalOverlayChrome: some View {
         HStack(spacing: 10) {
-            Button(role: .destructive) {
-                onClose?()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.red)
-                    .frame(width: 34, height: 34)
-                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
+            ZStack {
+                ZStack {
+                    Circle()
+                        .fill(Color(uiColor: theme.chromeOverlayColor))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.red)
+                }
+                TerminalCloseTapControl(
+                    isConnected: viewModel.isConnected,
+                    onClose: {
+                        onClose?()
+                    }
+                )
+                .frame(width: 64, height: 60)
             }
-            .accessibilityLabel(viewModel.isConnected ? "Disconnect" : "Close")
-            .accessibilityIdentifier("terminal.disconnect")
-            .buttonStyle(.plain)
+            .frame(width: 64, height: 60, alignment: .center)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(viewModel.title)
@@ -320,7 +332,7 @@ struct TerminalSurfaceView: View {
         viewModel.send(transformed)
     }
 
-    private func toggleTerminalKeyboard() {
+    private func focusTerminalKeyboard() {
         if viewModel.terminalController.isFirstResponder {
             viewModel.terminalController.resignFirstResponder()
         } else {
@@ -459,6 +471,41 @@ struct TerminalAlertsModifier: ViewModifier {
         case .retryWithPassword(let password):
             viewModel.connectionError = nil
             viewModel.connectWithPassword(password, using: modelContext)
+        }
+    }
+}
+
+private struct TerminalCloseTapControl: UIViewRepresentable {
+    let isConnected: Bool
+    let onClose: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onClose: onClose)
+    }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.backgroundColor = .clear
+        button.isOpaque = false
+        button.accessibilityIdentifier = "terminal.disconnect"
+        button.addTarget(context.coordinator, action: #selector(Coordinator.close), for: .touchUpInside)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.onClose = onClose
+        button.accessibilityLabel = isConnected ? "Disconnect" : "Close"
+    }
+
+    final class Coordinator: NSObject {
+        var onClose: () -> Void
+
+        init(onClose: @escaping () -> Void) {
+            self.onClose = onClose
+        }
+
+        @objc func close() {
+            onClose()
         }
     }
 }

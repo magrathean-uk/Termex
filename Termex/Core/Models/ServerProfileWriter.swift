@@ -1,0 +1,422 @@
+import Foundation
+import SwiftData
+
+enum ServerProfileWriterMode {
+    case insert
+    case update(ServerProfile)
+}
+
+enum ServerProfileWriterError: LocalizedError, Equatable {
+    case missingHostname
+    case missingUsername
+    case invalidPort
+    case missingPassword
+    case missingKey
+    case invalidPortForward
+    case invalidJumpHost(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingHostname:
+            return "Hostname is required."
+        case .missingUsername:
+            return "Username is required."
+        case .invalidPort:
+            return "Port must be between 1 and 65535."
+        case .missingPassword:
+            return "Password is required for password authentication."
+        case .missingKey:
+            return "Key auth requires at least one imported key that matches this server."
+        case .invalidPortForward:
+            return "Port forwards need valid bind and target ports."
+        case .invalidJumpHost(let message):
+            return message
+        }
+    }
+}
+
+@MainActor
+enum ServerProfileWriter {
+    @discardableResult
+    static func save(
+        _ draft: OnboardingServerDraft,
+        mode: ServerProfileWriterMode,
+        context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        commit: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> UUID {
+        switch mode {
+        case .insert:
+            return try insert(draft, context: context, secureStore: secureStore, commit: commit)
+        case .update(let server):
+            return try update(draft, server: server, context: context, secureStore: secureStore, commit: commit)
+        }
+    }
+
+    private static func insert(
+        _ draft: OnboardingServerDraft,
+        context: ModelContext,
+        secureStore: SecureStoreAdapter,
+        commit: (ModelContext) throws -> Void
+    ) throws -> UUID {
+        try validate(draft, existingPasswordID: nil, serverID: nil, context: context)
+
+        var stagedSecureIDs: [String] = []
+        do {
+            let passwordKeychainID = try storePasswordIfNeeded(
+                password: draft.password,
+                authMode: draft.authMode,
+                secureStore: secureStore,
+                stagedIDs: &stagedSecureIDs
+            )
+
+            let resolvedJumpHostID = try resolveJumpHostID(
+                selectedID: draft.jumpHostID,
+                customJumpHost: draft.customJumpHost,
+                context: context,
+                secureStore: secureStore,
+                stagedIDs: &stagedSecureIDs
+            )
+
+            let profile = ServerProfile(
+                name: normalizedRequired(draft.name),
+                hostname: normalizedRequired(draft.hostname),
+                port: draft.port,
+                username: normalizedRequired(draft.username),
+                passwordKeychainID: passwordKeychainID,
+                authModeRaw: draft.authMode.rawValue,
+                preferredKeyIDsData: try? JSONEncoder().encode(draft.preferredKeyIDs),
+                preferredCertificateIDsData: try? JSONEncoder().encode(draft.preferredCertificateIDs),
+                identitiesOnly: draft.identitiesOnly,
+                portForwardsData: try? JSONEncoder().encode(draft.portForwards),
+                jumpHostID: resolvedJumpHostID,
+                usePersistentTmux: draft.usePersistentTmux,
+                tmuxWorkingDirectory: normalizedOptional(draft.tmuxWorkingDirectory),
+                startupCommand: normalizedOptional(draft.startupCommand)
+            )
+            context.insert(profile)
+            try validateJumpHostSelection(serverID: profile.id, selectedJumpHostID: resolvedJumpHostID, context: context)
+            try commit(context)
+            return profile.id
+        } catch {
+            rollbackSecureIDs(stagedSecureIDs, secureStore: secureStore)
+            context.rollback()
+            throw error
+        }
+    }
+
+    private static func update(
+        _ draft: OnboardingServerDraft,
+        server: ServerProfile,
+        context: ModelContext,
+        secureStore: SecureStoreAdapter,
+        commit: (ModelContext) throws -> Void
+    ) throws -> UUID {
+        try validate(
+            draft,
+            existingPasswordID: server.passwordKeychainID,
+            serverID: server.id,
+            context: context
+        )
+
+        let original = ServerProfileSnapshot(server)
+        var stagedSecureIDs: [String] = []
+        var oldSecureIDsToDeleteAfterCommit: [String] = []
+
+        do {
+            let passwordKeychainID = try resolvedPasswordKeychainID(
+                draft: draft,
+                existingPasswordID: server.passwordKeychainID,
+                secureStore: secureStore,
+                stagedIDs: &stagedSecureIDs,
+                oldIDsToDeleteAfterCommit: &oldSecureIDsToDeleteAfterCommit
+            )
+
+            let resolvedJumpHostID = try resolveJumpHostID(
+                selectedID: draft.jumpHostID,
+                customJumpHost: draft.customJumpHost,
+                context: context,
+                secureStore: secureStore,
+                stagedIDs: &stagedSecureIDs,
+                excludingID: server.id
+            )
+
+            apply(draft, to: server, passwordKeychainID: passwordKeychainID, jumpHostID: resolvedJumpHostID)
+            try validateJumpHostSelection(serverID: server.id, selectedJumpHostID: resolvedJumpHostID, context: context)
+            try commit(context)
+
+            oldSecureIDsToDeleteAfterCommit.forEach { secureStore.delete($0) }
+            return server.id
+        } catch {
+            original.restore(to: server)
+            rollbackSecureIDs(stagedSecureIDs, secureStore: secureStore)
+            context.rollback()
+            throw error
+        }
+    }
+
+    private static func validate(
+        _ draft: OnboardingServerDraft,
+        existingPasswordID: String?,
+        serverID: UUID?,
+        context: ModelContext
+    ) throws {
+        guard !normalizedRequired(draft.hostname).isEmpty else {
+            throw ServerProfileWriterError.missingHostname
+        }
+        guard !normalizedRequired(draft.username).isEmpty else {
+            throw ServerProfileWriterError.missingUsername
+        }
+        guard (1...65_535).contains(draft.port) else {
+            throw ServerProfileWriterError.invalidPort
+        }
+
+        let hasPassword = !normalizedRequired(draft.password).isEmpty || existingPasswordID != nil
+        let hasKey = !draft.preferredKeyIDs.isEmpty
+        switch draft.authMode {
+        case .password where !hasPassword:
+            throw ServerProfileWriterError.missingPassword
+        case .key where !hasKey:
+            throw ServerProfileWriterError.missingKey
+        case .auto where !hasPassword && !hasKey:
+            throw ServerProfileWriterError.missingPassword
+        default:
+            break
+        }
+
+        for forward in draft.portForwards {
+            guard (1...65_535).contains(forward.bindPort) else {
+                throw ServerProfileWriterError.invalidPortForward
+            }
+            if forward.type != .dynamic {
+                guard !normalizedRequired(forward.targetAddress).isEmpty,
+                      (1...65_535).contains(forward.targetPort) else {
+                    throw ServerProfileWriterError.invalidPortForward
+                }
+            }
+        }
+
+        if let customJumpHost = draft.customJumpHost {
+            try validate(customJumpHost)
+        }
+        try validateJumpHostSelection(serverID: serverID, selectedJumpHostID: draft.jumpHostID, context: context)
+    }
+
+    private static func validate(_ draft: OnboardingJumpHostDraft) throws {
+        guard !normalizedRequired(draft.hostname).isEmpty else {
+            throw ServerProfileWriterError.missingHostname
+        }
+        guard !normalizedRequired(draft.username).isEmpty else {
+            throw ServerProfileWriterError.missingUsername
+        }
+        guard (1...65_535).contains(draft.port) else {
+            throw ServerProfileWriterError.invalidPort
+        }
+
+        let hasPassword = !normalizedRequired(draft.password).isEmpty
+        let hasKey = !draft.preferredKeyIDs.isEmpty
+        switch draft.authMode {
+        case .password where !hasPassword:
+            throw ServerProfileWriterError.missingPassword
+        case .key where !hasKey:
+            throw ServerProfileWriterError.missingKey
+        case .auto where !hasPassword && !hasKey:
+            throw ServerProfileWriterError.missingPassword
+        default:
+            break
+        }
+    }
+
+    private static func resolveJumpHostID(
+        selectedID: UUID?,
+        customJumpHost: OnboardingJumpHostDraft?,
+        context: ModelContext,
+        secureStore: SecureStoreAdapter,
+        stagedIDs: inout [String],
+        excludingID: UUID? = nil
+    ) throws -> UUID? {
+        guard let customJumpHost else { return selectedID }
+
+        let host = normalizedRequired(customJumpHost.hostname)
+        let username = normalizedRequired(customJumpHost.username)
+        let port = customJumpHost.port
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate {
+                $0.hostname == host && $0.port == port && $0.username == username
+            }
+        )
+        if let existing = try context.fetch(descriptor).first,
+           existing.id != excludingID {
+            return existing.id
+        }
+
+        let passwordKeychainID = try storePasswordIfNeeded(
+            password: customJumpHost.password,
+            authMode: customJumpHost.authMode,
+            secureStore: secureStore,
+            stagedIDs: &stagedIDs
+        )
+        let profile = ServerProfile(
+            name: normalizedOptional(customJumpHost.name) ?? host,
+            hostname: host,
+            port: port,
+            username: username,
+            passwordKeychainID: passwordKeychainID,
+            authModeRaw: customJumpHost.authMode.rawValue,
+            preferredKeyIDsData: try? JSONEncoder().encode(customJumpHost.preferredKeyIDs),
+            preferredCertificateIDsData: try? JSONEncoder().encode(customJumpHost.preferredCertificateIDs),
+            identitiesOnly: customJumpHost.identitiesOnly
+        )
+        context.insert(profile)
+        return profile.id
+    }
+
+    private static func resolvedPasswordKeychainID(
+        draft: OnboardingServerDraft,
+        existingPasswordID: String?,
+        secureStore: SecureStoreAdapter,
+        stagedIDs: inout [String],
+        oldIDsToDeleteAfterCommit: inout [String]
+    ) throws -> String? {
+        if draft.authMode == .key {
+            if let existingPasswordID {
+                oldIDsToDeleteAfterCommit.append(existingPasswordID)
+            }
+            return nil
+        }
+
+        let newPasswordID = try storePasswordIfNeeded(
+            password: draft.password,
+            authMode: draft.authMode,
+            secureStore: secureStore,
+            stagedIDs: &stagedIDs
+        )
+        if let newPasswordID {
+            if let existingPasswordID {
+                oldIDsToDeleteAfterCommit.append(existingPasswordID)
+            }
+            return newPasswordID
+        }
+        return existingPasswordID
+    }
+
+    private static func apply(
+        _ draft: OnboardingServerDraft,
+        to server: ServerProfile,
+        passwordKeychainID: String?,
+        jumpHostID: UUID?
+    ) {
+        server.name = normalizedRequired(draft.name)
+        server.hostname = normalizedRequired(draft.hostname)
+        server.port = draft.port
+        server.username = normalizedRequired(draft.username)
+        server.passwordKeychainID = passwordKeychainID
+        server.authMode = draft.authMode
+        server.preferredKeyIDs = draft.preferredKeyIDs
+        server.preferredCertificateIDs = draft.preferredCertificateIDs
+        server.identitiesOnly = draft.identitiesOnly
+        server.portForwards = draft.portForwards
+        server.jumpHostID = jumpHostID
+        server.usePersistentTmux = draft.usePersistentTmux
+        server.tmuxWorkingDirectory = normalizedOptional(draft.tmuxWorkingDirectory)
+        server.startupCommand = normalizedOptional(draft.startupCommand)
+    }
+
+    private static func storePasswordIfNeeded(
+        password: String,
+        authMode: AuthMode,
+        secureStore: SecureStoreAdapter,
+        stagedIDs: inout [String]
+    ) throws -> String? {
+        guard authMode != .key else { return nil }
+        let trimmed = normalizedRequired(password)
+        guard !trimmed.isEmpty else { return nil }
+        let id = UUID().uuidString
+        try secureStore.save(id, Data(password.utf8))
+        stagedIDs.append(id)
+        return id
+    }
+
+    private static func validateJumpHostSelection(
+        serverID: UUID?,
+        selectedJumpHostID: UUID?,
+        context: ModelContext
+    ) throws {
+        guard selectedJumpHostID != nil else { return }
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        if let message = ServerGraphValidator.validationMessage(
+            serverID: serverID,
+            selectedJumpHostID: selectedJumpHostID,
+            in: servers
+        ) {
+            throw ServerProfileWriterError.invalidJumpHost(message)
+        }
+    }
+
+    private static func normalizedRequired(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalizedOptional(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = normalizedRequired(value)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func rollbackSecureIDs(_ ids: [String], secureStore: SecureStoreAdapter) {
+        for id in ids.reversed() {
+            secureStore.delete(id)
+        }
+    }
+}
+
+private struct ServerProfileSnapshot {
+    let name: String
+    let hostname: String
+    let port: Int
+    let username: String
+    let passwordKeychainID: String?
+    let authModeRaw: String
+    let preferredKeyIDsData: Data?
+    let preferredCertificateIDsData: Data?
+    let identitiesOnly: Bool
+    let portForwardsData: Data?
+    let jumpHostID: UUID?
+    let usePersistentTmux: Bool
+    let tmuxWorkingDirectory: String?
+    let startupCommand: String?
+
+    init(_ server: ServerProfile) {
+        name = server.name
+        hostname = server.hostname
+        port = server.port
+        username = server.username
+        passwordKeychainID = server.passwordKeychainID
+        authModeRaw = server.authModeRaw
+        preferredKeyIDsData = server.preferredKeyIDsData
+        preferredCertificateIDsData = server.preferredCertificateIDsData
+        identitiesOnly = server.identitiesOnly
+        portForwardsData = server.portForwardsData
+        jumpHostID = server.jumpHostID
+        usePersistentTmux = server.usePersistentTmux
+        tmuxWorkingDirectory = server.tmuxWorkingDirectory
+        startupCommand = server.startupCommand
+    }
+
+    func restore(to server: ServerProfile) {
+        server.name = name
+        server.hostname = hostname
+        server.port = port
+        server.username = username
+        server.passwordKeychainID = passwordKeychainID
+        server.authModeRaw = authModeRaw
+        server.preferredKeyIDsData = preferredKeyIDsData
+        server.preferredCertificateIDsData = preferredCertificateIDsData
+        server.identitiesOnly = identitiesOnly
+        server.portForwardsData = portForwardsData
+        server.jumpHostID = jumpHostID
+        server.usePersistentTmux = usePersistentTmux
+        server.tmuxWorkingDirectory = tmuxWorkingDirectory
+        server.startupCommand = startupCommand
+    }
+}

@@ -1,0 +1,226 @@
+import Foundation
+import NIOCore
+@preconcurrency import NIOSSH
+
+public protocol SFTPWriter: Sendable {
+    func write(_ packet: SFTPPacket) async throws
+}
+
+public struct SFTPHandle: Equatable, Sendable {
+    public let rawValue: Data
+
+    public init(rawValue: Data) {
+        self.rawValue = rawValue
+    }
+}
+
+public actor SFTPSession {
+    private struct Pending {
+        let path: String?
+        let continuation: CheckedContinuation<SFTPPacket, Error>
+    }
+
+    private let writer: SFTPWriter
+    private let channel: Channel?
+    private var nextID: UInt32 = 1
+    private var initializeContinuation: CheckedContinuation<Void, Error>?
+    private var pending: [UInt32: Pending] = [:]
+    private var closed = false
+
+    public init(writer: SFTPWriter, channel: Channel? = nil) {
+        self.writer = writer
+        self.channel = channel
+    }
+
+    public func initialize() async throws {
+        let writer = self.writer
+        try await withCheckedThrowingContinuation { continuation in
+            initializeContinuation = continuation
+            Task {
+                do {
+                    try await writer.write(.initialize(version: 3))
+                } catch {
+                    self.failInitialization(error)
+                }
+            }
+        }
+    }
+
+    public func receive(_ packet: SFTPPacket) {
+        switch packet {
+        case .version(let version):
+            guard let continuation = initializeContinuation else { return }
+            initializeContinuation = nil
+            if version == 3 {
+                continuation.resume()
+            } else {
+                continuation.resume(throwing: SFTPError.unsupportedVersion(received: version))
+            }
+        case .status(let id, let code, let message, _):
+            guard let pendingRequest = pending.removeValue(forKey: id) else { return }
+            if let error = SFTPError.status(code, message: message, path: pendingRequest.path) {
+                pendingRequest.continuation.resume(throwing: error)
+            } else {
+                pendingRequest.continuation.resume(returning: packet)
+            }
+        case .handle(let id, _), .data(let id, _), .name(let id, _), .attrs(let id, _):
+            pending.removeValue(forKey: id)?.continuation.resume(returning: packet)
+        default:
+            break
+        }
+    }
+
+    public func fail(_ error: Error) {
+        initializeContinuation?.resume(throwing: error)
+        initializeContinuation = nil
+        let pendingRequests = pending
+        pending.removeAll()
+        for request in pendingRequests.values {
+            request.continuation.resume(throwing: error)
+        }
+    }
+
+    public func open(path: String, flags: SFTPOpenFlags, attrs: SFTPFileAttributes = .empty) async throws -> Data {
+        try await openHandle(path: path, flags: flags, attrs: attrs).rawValue
+    }
+
+    public func openHandle(path: String, flags: SFTPOpenFlags, attrs: SFTPFileAttributes = .empty) async throws -> SFTPHandle {
+        let id = allocateRequestID()
+        let packet = SFTPPacket.open(requestID: id, path: path, flags: flags, attrs: attrs)
+        let response = try await request(packet, id: id, path: path)
+        guard case .handle(_, let handle) = response else {
+            throw SFTPError.unexpectedPacket
+        }
+        return SFTPHandle(rawValue: handle)
+    }
+
+    public func close(handle: Data) async throws {
+        try await close(handle: SFTPHandle(rawValue: handle))
+    }
+
+    public func close(handle: SFTPHandle) async throws {
+        let id = allocateRequestID()
+        _ = try await request(.close(requestID: id, handle: handle.rawValue), id: id, path: nil)
+    }
+
+    public func read(handle: Data, offset: UInt64, length: UInt32) async throws -> Data {
+        try await read(handle: SFTPHandle(rawValue: handle), offset: offset, length: length)
+    }
+
+    public func read(handle: SFTPHandle, offset: UInt64, length: UInt32) async throws -> Data {
+        let id = allocateRequestID()
+        let response = try await request(
+            .read(requestID: id, handle: handle.rawValue, offset: offset, length: length),
+            id: id,
+            path: nil
+        )
+        guard case .data(_, let data) = response else {
+            throw SFTPError.unexpectedPacket
+        }
+        return data
+    }
+
+    public func write(handle: Data, offset: UInt64, data: Data) async throws {
+        try await write(handle: SFTPHandle(rawValue: handle), offset: offset, data: data)
+    }
+
+    public func write(handle: SFTPHandle, offset: UInt64, data: Data) async throws {
+        let id = allocateRequestID()
+        _ = try await request(.write(requestID: id, handle: handle.rawValue, offset: offset, data: data), id: id, path: nil)
+    }
+
+    public func stat(path: String) async throws -> SFTPFileAttributes {
+        let id = allocateRequestID()
+        let response = try await request(.stat(requestID: id, path: path), id: id, path: path)
+        guard case .attrs(_, let attrs) = response else {
+            throw SFTPError.unexpectedPacket
+        }
+        return attrs
+    }
+
+    public func lstat(path: String) async throws -> SFTPFileAttributes {
+        let id = allocateRequestID()
+        let response = try await request(.lstat(requestID: id, path: path), id: id, path: path)
+        guard case .attrs(_, let attrs) = response else {
+            throw SFTPError.unexpectedPacket
+        }
+        return attrs
+    }
+
+    public func fstat(handle: Data) async throws -> SFTPFileAttributes {
+        try await fstat(handle: SFTPHandle(rawValue: handle))
+    }
+
+    public func fstat(handle: SFTPHandle) async throws -> SFTPFileAttributes {
+        let id = allocateRequestID()
+        let response = try await request(.fstat(requestID: id, handle: handle.rawValue), id: id, path: nil)
+        guard case .attrs(_, let attrs) = response else {
+            throw SFTPError.unexpectedPacket
+        }
+        return attrs
+    }
+
+    public func realpath(_ path: String) async throws -> String {
+        let id = allocateRequestID()
+        let response = try await request(.realpath(requestID: id, path: path), id: id, path: path)
+        guard case .name(_, let items) = response,
+              let first = items.first
+        else {
+            throw SFTPError.unexpectedPacket
+        }
+        return first.filename
+    }
+
+    public func remove(path: String) async throws {
+        let id = allocateRequestID()
+        _ = try await request(.remove(requestID: id, path: path), id: id, path: path)
+    }
+
+    public func rename(oldPath: String, newPath: String) async throws {
+        let id = allocateRequestID()
+        _ = try await request(.rename(requestID: id, oldPath: oldPath, newPath: newPath), id: id, path: oldPath)
+    }
+
+    public func close() async {
+        guard !closed else { return }
+        closed = true
+        fail(SFTPError.channelClosed)
+        try? await channel?.close(mode: .all).get()
+    }
+
+    private func request(_ packet: SFTPPacket, id: UInt32, path: String?) async throws -> SFTPPacket {
+        try Task.checkCancellation()
+        let writer = self.writer
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                pending[id] = Pending(path: path, continuation: continuation)
+                Task {
+                    do {
+                        try await writer.write(packet)
+                    } catch {
+                        await self.failRequest(id: id, error: error)
+                    }
+                }
+            }
+        } onCancel: {
+            Task {
+                await self.failRequest(id: id, error: CancellationError())
+            }
+        }
+    }
+
+    private func failRequest(id: UInt32, error: Error) {
+        pending.removeValue(forKey: id)?.continuation.resume(throwing: error)
+    }
+
+    private func failInitialization(_ error: Error) {
+        initializeContinuation?.resume(throwing: error)
+        initializeContinuation = nil
+    }
+
+    private func allocateRequestID() -> UInt32 {
+        let id = nextID
+        nextID = nextID == UInt32.max ? 1 : nextID + 1
+        return id
+    }
+}

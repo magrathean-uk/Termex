@@ -8,6 +8,7 @@ import os
 
 private let monospaceFallbackChain = ["Menlo", "SF Mono", "Courier New", "Courier"]
 private let fontLogger = Logger(subsystem: "com.magrathean.Termex", category: "TerminalFont")
+private let rendererLogger = Logger(subsystem: "com.magrathean.Termex", category: "TerminalRenderer")
 
 /// Resolves a font name to a guaranteed monospace UIFont, walking a fallback chain.
 private func resolveMonospaceFont(name: String, size: CGFloat) -> UIFont {
@@ -44,28 +45,46 @@ private struct TerminalViewConfiguration {
     let fontSize: CGFloat
     let foregroundColor: UIColor
     let backgroundColor: UIColor
+    let rendererBackend: TerminalRenderingBackend
 
     func matches(_ other: TerminalViewConfiguration) -> Bool {
         delegateID == other.delegateID &&
         fontName == other.fontName &&
         abs(fontSize - other.fontSize) < 0.01 &&
         foregroundColor.isEqual(other.foregroundColor) &&
-        backgroundColor.isEqual(other.backgroundColor)
+        backgroundColor.isEqual(other.backgroundColor) &&
+        rendererBackend == other.rendererBackend
     }
 }
 
 @Observable
 public final class TerminalController {
+    @ObservationIgnored
     fileprivate var terminalView: TerminalView?
+    @ObservationIgnored
     private var transcriptChunks: [Data] = []
+    @ObservationIgnored
     private var transcriptByteCount = 0
     private let maxTranscriptBytes = 2 * 1024 * 1024 // 2 MB
     private let transcriptTrimSlackBytes = 256 * 1024
+    @ObservationIgnored
     private let utf8Decoder = UTF8StreamDecoder()
+    @ObservationIgnored
     private var lastAppliedConfiguration: TerminalViewConfiguration?
+    @ObservationIgnored
     private var searchRefreshWorkItem: DispatchWorkItem?
+    @ObservationIgnored
+    private var pendingRendererActivationWorkItem: DispatchWorkItem?
+    @ObservationIgnored
+    private var pendingRendererActivationAttempts = 0
+    @ObservationIgnored
     private var isLiveSearchActive = false
+    @ObservationIgnored
+    private var osc7Parser = OSC7Parser()
     public private(set) var isKeyboardFocused = false
+    public private(set) var remoteCWD: String?
+    @ObservationIgnored
+    public private(set) var renderMetrics = TerminalRenderMetricsSnapshot()
 
     public private(set) var lastScrollPosition: Double = 1
     public private(set) var lastVisibleRange: ClosedRange<Int> = 0...0
@@ -75,16 +94,36 @@ public final class TerminalController {
 
     public init() {}
 
+    public func ingest(bytes: ArraySlice<UInt8>) {
+        osc7Parser.feed(Data(bytes))
+        if let cwd = osc7Parser.latestCWD, cwd != remoteCWD {
+            remoteCWD = cwd
+        }
+        forwardToEmulator(bytes: bytes)
+    }
+
+    public func ingest(_ data: Data) {
+        let bytes = Array(data)
+        ingest(bytes: bytes[bytes.startIndex...])
+    }
+
     public func feed(bytes: ArraySlice<UInt8>) {
+        ingest(bytes: bytes)
+    }
+
+    public func feed(_ data: Data) {
+        ingest(data)
+    }
+
+    private func forwardToEmulator(bytes: ArraySlice<UInt8>) {
+        let start = ProcessInfo.processInfo.systemUptime
         let validated = utf8Decoder.decode(bytes)
         let slice = validated[validated.startIndex...]
         appendToTranscript(slice)
         terminalView?.feed(byteArray: slice)
-    }
-
-    public func feed(_ data: Data) {
-        let bytes = Array(data)
-        feed(bytes: bytes[bytes.startIndex...])
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        renderMetrics = renderMetrics.recordingFeed(byteCount: slice.count, duration: elapsed)
+        refreshSurfaceMetrics()
     }
 
     public func updateFont(name: String, size: CGFloat) {
@@ -96,7 +135,11 @@ public final class TerminalController {
     }
 
     @MainActor public func becomeFirstResponder() {
-        _ = terminalView?.becomeFirstResponder()
+        if terminalView?.isFirstResponder == true {
+            terminalView?.reloadInputViews()
+        } else {
+            _ = terminalView?.becomeFirstResponder()
+        }
         syncKeyboardFocus()
         syncKeyboardFocusSoon()
     }
@@ -217,6 +260,7 @@ public final class TerminalController {
         let lower = min(startY, endY)
         let upper = max(startY, endY)
         lastVisibleRange = lower...upper
+        refreshSurfaceMetrics()
     }
 
     fileprivate func makeOrReuseView(
@@ -224,7 +268,8 @@ public final class TerminalController {
         fontName: String,
         fontSize: CGFloat,
         foregroundColor: UIColor,
-        backgroundColor: UIColor
+        backgroundColor: UIColor,
+        rendererBackend: TerminalRenderingBackend
     ) -> TerminalView {
         let view: TerminalView
         let isReusingExistingView: Bool
@@ -246,7 +291,8 @@ public final class TerminalController {
             fontName: fontName,
             fontSize: fontSize,
             foregroundColor: foregroundColor,
-            backgroundColor: backgroundColor
+            backgroundColor: backgroundColor,
+            rendererBackend: rendererBackend
         )
 
         if !isReusingExistingView, !transcriptChunks.isEmpty {
@@ -263,11 +309,16 @@ public final class TerminalController {
         transcriptChunks.removeAll(keepingCapacity: true)
         transcriptByteCount = 0
         searchRefreshWorkItem?.cancel()
+        pendingRendererActivationWorkItem?.cancel()
+        pendingRendererActivationAttempts = 0
         resetSearch()
         terminalView?.removeFromSuperview()
         terminalView = nil
+        osc7Parser = OSC7Parser()
+        remoteCWD = nil
         lastAppliedConfiguration = nil
         isKeyboardFocused = false
+        renderMetrics = TerminalRenderMetricsSnapshot()
     }
 
     fileprivate func configure(
@@ -276,18 +327,22 @@ public final class TerminalController {
         fontName: String,
         fontSize: CGFloat,
         foregroundColor: UIColor,
-        backgroundColor: UIColor
+        backgroundColor: UIColor,
+        rendererBackend: TerminalRenderingBackend
     ) {
         let configuration = TerminalViewConfiguration(
             delegateID: ObjectIdentifier(delegate as AnyObject),
             fontName: fontName,
             fontSize: fontSize,
             foregroundColor: foregroundColor,
-            backgroundColor: backgroundColor
+            backgroundColor: backgroundColor,
+            rendererBackend: rendererBackend
         )
 
         if let lastAppliedConfiguration, lastAppliedConfiguration.matches(configuration) {
             isKeyboardFocused = view.isFirstResponder
+            configureRenderingBackend(view: view, requestedBackend: rendererBackend)
+            refreshSurfaceMetrics(for: view)
             return
         }
 
@@ -311,6 +366,127 @@ public final class TerminalController {
 
         lastAppliedConfiguration = configuration
         isKeyboardFocused = view.isFirstResponder
+        configureRenderingBackend(view: view, requestedBackend: rendererBackend)
+        refreshSurfaceMetrics(for: view)
+    }
+
+    private func configureRenderingBackend(
+        view: TerminalView,
+        requestedBackend: TerminalRenderingBackend
+    ) {
+        switch requestedBackend {
+        case .swiftTerm:
+            disableMetalIfNeeded(on: view)
+            renderMetrics = renderMetrics.updatingBackend(
+                requested: .swiftTerm,
+                active: activeRenderingBackend(for: view)
+            )
+        case .metalExperimental:
+            enableMetalIfPossible(on: view)
+        }
+    }
+
+    private func activeRenderingBackend(for view: TerminalView) -> TerminalRenderingBackend {
+        #if canImport(MetalKit)
+        return view.isUsingMetalRenderer ? .metalExperimental : .swiftTerm
+        #else
+        return .swiftTerm
+        #endif
+    }
+
+    private func enableMetalIfPossible(on view: TerminalView) {
+        #if canImport(MetalKit)
+        view.metalBufferingMode = .perRowPersistent
+        guard view.window != nil else {
+            renderMetrics = renderMetrics.updatingBackend(
+                requested: .metalExperimental,
+                active: activeRenderingBackend(for: view)
+            )
+            scheduleMetalActivation(for: view)
+            return
+        }
+
+        pendingRendererActivationWorkItem?.cancel()
+        pendingRendererActivationWorkItem = nil
+        pendingRendererActivationAttempts = 0
+        do {
+            try view.setUseMetal(true)
+            renderMetrics = renderMetrics.updatingBackend(
+                requested: .metalExperimental,
+                active: .metalExperimental
+            )
+        } catch {
+            if view.isUsingMetalRenderer {
+                try? view.setUseMetal(false)
+            }
+            rendererLogger.warning("Metal terminal renderer unavailable: \(String(describing: error), privacy: .public)")
+            renderMetrics = renderMetrics.updatingBackend(
+                requested: .metalExperimental,
+                active: .swiftTerm,
+                errorDescription: String(describing: error)
+            )
+        }
+        #else
+        renderMetrics = renderMetrics.updatingBackend(
+            requested: .metalExperimental,
+            active: .swiftTerm,
+            errorDescription: "MetalKit unavailable"
+        )
+        #endif
+    }
+
+    private func disableMetalIfNeeded(on view: TerminalView) {
+        pendingRendererActivationWorkItem?.cancel()
+        pendingRendererActivationWorkItem = nil
+        pendingRendererActivationAttempts = 0
+        #if canImport(MetalKit)
+        guard view.isUsingMetalRenderer else { return }
+        do {
+            try view.setUseMetal(false)
+        } catch {
+            rendererLogger.warning("Could not disable Metal terminal renderer: \(String(describing: error), privacy: .public)")
+        }
+        #endif
+    }
+
+    private func scheduleMetalActivation(for view: TerminalView) {
+        guard pendingRendererActivationWorkItem == nil else { return }
+        guard pendingRendererActivationAttempts < 20 else { return }
+        pendingRendererActivationAttempts += 1
+        let workItem = DispatchWorkItem { [weak self, weak view] in
+            guard let self else { return }
+            self.pendingRendererActivationWorkItem = nil
+            guard let view, self.terminalView === view else { return }
+            self.enableMetalIfPossible(on: view)
+            self.refreshSurfaceMetrics(for: view)
+        }
+        pendingRendererActivationWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: workItem)
+    }
+
+    private func refreshSurfaceMetrics(for view: TerminalView? = nil) {
+        guard let view = view ?? terminalView else {
+            renderMetrics = renderMetrics.updatingSurface(
+                columns: nil,
+                rows: nil,
+                pixelWidth: nil,
+                pixelHeight: nil,
+                visibleRange: lastVisibleRange,
+                transcriptBytes: transcriptByteCount
+            )
+            return
+        }
+
+        let terminal = view.getTerminal()
+        let frame = view.frame
+        renderMetrics = renderMetrics.updatingSurface(
+            columns: terminal.cols > 0 ? terminal.cols : nil,
+            rows: terminal.rows > 0 ? terminal.rows : nil,
+            pixelWidth: frame.width > 0 ? Int(frame.width) : nil,
+            pixelHeight: frame.height > 0 ? Int(frame.height) : nil,
+            visibleRange: lastVisibleRange,
+            transcriptBytes: transcriptByteCount
+        )
     }
 
     private func appendToTranscript(_ bytes: ArraySlice<UInt8>) {
@@ -376,6 +552,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     private let fontSize: CGFloat
     private let foregroundColor: UIColor
     private let backgroundColor: UIColor
+    private let rendererBackend: TerminalRenderingBackend
     private let onBell: (() -> Void)?
     private let onOpenLink: ((String) -> Void)?
     private let onScroll: ((Double) -> Void)?
@@ -387,6 +564,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         fontSize: CGFloat = 14,
         foregroundColor: UIColor = .green,
         backgroundColor: UIColor = .black,
+        rendererBackend: TerminalRenderingBackend = TerminalRenderingBackend.resolvedDefault(),
         onBell: (() -> Void)? = nil,
         onOpenLink: ((String) -> Void)? = nil,
         onScroll: ((Double) -> Void)? = nil,
@@ -399,6 +577,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         self.fontSize = fontSize
         self.foregroundColor = foregroundColor
         self.backgroundColor = backgroundColor
+        self.rendererBackend = rendererBackend
         self.onBell = onBell
         self.onOpenLink = onOpenLink
         self.onScroll = onScroll
@@ -413,7 +592,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             fontName: fontName,
             fontSize: fontSize,
             foregroundColor: foregroundColor,
-            backgroundColor: backgroundColor
+            backgroundColor: backgroundColor,
+            rendererBackend: rendererBackend
         )
         // Disable SwiftTerm's built-in accessory bar — Termex provides its own ExtraKeysView
         view.inputAccessoryView = nil
@@ -428,7 +608,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             fontName: fontName,
             fontSize: fontSize,
             foregroundColor: foregroundColor,
-            backgroundColor: backgroundColor
+            backgroundColor: backgroundColor,
+            rendererBackend: rendererBackend
         )
     }
 

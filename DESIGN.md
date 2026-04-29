@@ -109,6 +109,13 @@ The main app uses generous rounded rectangles. Terminal overlays, key bars, and 
 ## Components
 Main pieces are setup cards, terminal panes, extra key bars, connection sheets, port-forward rows, and compact action buttons for session control.
 
+## File transfer subsystem
+
+- Wire protocol lives in `Packages/SSHCore/Sources/SSHCore/SFTP/`.
+- Engine lives in `Termex/Core/Transfer/SFTP/` and is per-server.
+- Presentation lives in `Termex/Features/Transfers/`.
+- `TerminalSessionViewModel` exposes `remoteCWD` and forwards button taps but contains no transfer logic.
+
 ## Do's and Don'ts
 - Do keep command content monospaced and visually separate from app chrome.
 - Do allow terminal themes to feel distinct while the outer shell stays coherent.

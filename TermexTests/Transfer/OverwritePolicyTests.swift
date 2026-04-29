@@ -1,0 +1,44 @@
+import XCTest
+@testable import Termex
+
+@MainActor
+final class OverwritePolicyTests: XCTestCase {
+    func testOverwriteWithoutApplyToAllReprompts() async {
+        let policy = OverwritePolicy()
+        var calls = 0
+        policy.uiPresenter = { _, _ in
+            calls += 1
+            return .overwrite(applyToAll: false)
+        }
+
+        let first = await policy.resolve(path: "/a", batchID: UUID(), batchSize: 3)
+        let second = await policy.resolve(path: "/b", batchID: UUID(), batchSize: 3)
+
+        XCTAssertEqual(first, .overwrite)
+        XCTAssertEqual(second, .overwrite)
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testApplyToAllPersistsForBatchOnly() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        var calls = 0
+        policy.uiPresenter = { _, _ in
+            calls += 1
+            return .rename(applyToAll: true)
+        }
+
+        let first = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
+        policy.uiPresenter = { _, _ in
+            calls += 1
+            return .cancel
+        }
+        let second = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3)
+        let third = await policy.resolve(path: "/c", batchID: UUID(), batchSize: 3)
+
+        XCTAssertEqual(first, .rename)
+        XCTAssertEqual(second, .rename)
+        XCTAssertEqual(third, .cancel)
+        XCTAssertEqual(calls, 2)
+    }
+}

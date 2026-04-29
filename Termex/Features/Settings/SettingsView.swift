@@ -1,3 +1,4 @@
+import Foundation
 import SwiftData
 import SwiftUI
 import TerminalKit
@@ -121,171 +122,113 @@ enum LinkHandlingMode: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class AppSettings {
     static let shared = AppSettings()
-
-    private enum Keys {
-        static let terminalFontSize = "terminalFontSize"
-        static let terminalFontName = "terminalFontName"
-        static let terminalColorScheme = "terminalColorScheme"
-        static let keepScreenAwakeDuringSession = "keepScreenAwakeDuringSession"
-        static let keepAliveEnabled = "keepAliveEnabled"
-        static let keepAliveInterval = "keepAliveInterval"
-        static let connectionTimeout = "connectionTimeout"
-        static let extraKeyIDs = "extraKeyIDs"
-        static let passphraseLifetime = "passphraseLifetime"
-        static let idleTimeout = "idleTimeout"
-        static let bellMode = "bellMode"
-        static let linkHandlingMode = "linkHandlingMode"
-        static let syncMode = SyncMode.defaultsKey
-    }
+    private let store: AppSettingsDefaultsStore
 
     var terminalFontSize: Double {
-        didSet { UserDefaults.standard.set(terminalFontSize, forKey: Keys.terminalFontSize) }
+        didSet { store.saveTerminalFontSize(terminalFontSize) }
     }
     var terminalFontName: String {
-        didSet { UserDefaults.standard.set(terminalFontName, forKey: Keys.terminalFontName) }
+        didSet { store.saveTerminalFontName(terminalFontName) }
     }
     var terminalColorScheme: TerminalColorScheme {
-        didSet { UserDefaults.standard.set(terminalColorScheme.rawValue, forKey: Keys.terminalColorScheme) }
+        didSet { store.saveTerminalColorScheme(terminalColorScheme) }
+    }
+    var terminalRenderingBackend: TerminalRenderingBackend {
+        didSet { store.saveTerminalRenderingBackend(terminalRenderingBackend) }
     }
     var keepScreenAwakeDuringSession: Bool {
-        didSet { UserDefaults.standard.set(keepScreenAwakeDuringSession, forKey: Keys.keepScreenAwakeDuringSession) }
+        didSet { store.saveKeepScreenAwakeDuringSession(keepScreenAwakeDuringSession) }
     }
     var keepAliveEnabled: Bool {
-        didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: Keys.keepAliveEnabled) }
+        didSet { store.saveKeepAliveEnabled(keepAliveEnabled) }
     }
     var keepAliveInterval: Int {
-        didSet { UserDefaults.standard.set(keepAliveInterval, forKey: Keys.keepAliveInterval) }
+        didSet { store.saveKeepAliveInterval(keepAliveInterval) }
     }
     var connectionTimeout: Int {
-        didSet { UserDefaults.standard.set(connectionTimeout, forKey: Keys.connectionTimeout) }
+        didSet { store.saveConnectionTimeout(connectionTimeout) }
     }
     var extraKeyIDs: [String] {
-        didSet { UserDefaults.standard.set(extraKeyIDs, forKey: Keys.extraKeyIDs) }
+        didSet { store.saveExtraKeyIDs(extraKeyIDs) }
     }
     var passphraseLifetime: PassphraseLifetime {
-        didSet { UserDefaults.standard.set(passphraseLifetime.rawValue, forKey: Keys.passphraseLifetime) }
+        didSet { store.savePassphraseLifetime(passphraseLifetime) }
     }
     var idleTimeout: IdleTimeout {
-        didSet { UserDefaults.standard.set(idleTimeout.rawValue, forKey: Keys.idleTimeout) }
+        didSet { store.saveIdleTimeout(idleTimeout) }
     }
     var bellMode: BellMode {
-        didSet { UserDefaults.standard.set(bellMode.rawValue, forKey: Keys.bellMode) }
+        didSet { store.saveBellMode(bellMode) }
     }
     var linkHandlingMode: LinkHandlingMode {
-        didSet { UserDefaults.standard.set(linkHandlingMode.rawValue, forKey: Keys.linkHandlingMode) }
+        didSet { store.saveLinkHandlingMode(linkHandlingMode) }
     }
     var syncMode: SyncMode {
-        didSet { UserDefaults.standard.set(syncMode.rawValue, forKey: Keys.syncMode) }
+        didSet { store.saveSyncMode(syncMode) }
     }
 
-    static let minFontSize: Double = 6.0
-    static let maxFontSize: Double = 32.0
-
-    private static let preferredNamedFonts = [
-        "Menlo",
-        "SF Mono",
-        "Monaco",
-        "Courier",
-        "Courier New",
-    ]
-    private static var cachedDetectedMonospacedFonts: [String]?
+    static let minFontSize: Double = TerminalFontCatalog.minFontSize
+    static let maxFontSize: Double = TerminalFontCatalog.maxFontSize
 
     static var availableFonts: [String] {
-        let builtins = TerminalBuiltinFont.allCases.map(\.rawValue)
-        let namedFonts = Array(
-            Set(preferredNamedFonts + detectedMonospacedFonts())
-        )
-        .filter { UIFont(name: $0, size: 14) != nil }
-        .sorted { fontDisplayName(for: $0).localizedCaseInsensitiveCompare(fontDisplayName(for: $1)) == .orderedAscending }
-
-        return builtins + namedFonts.filter { !builtins.contains($0) }
+        TerminalFontCatalog.availableFonts
     }
 
     static func fontDisplayName(for fontName: String) -> String {
-        if let builtin = TerminalBuiltinFont(rawValue: fontName) {
-            return builtin.displayName
-        }
-        return fontName
+        TerminalFontCatalog.fontDisplayName(for: fontName)
     }
 
     static func previewFont(named fontName: String, size: Double) -> Font {
-        let resolvedSize = CGFloat(size)
-        if let builtin = TerminalBuiltinFont(rawValue: fontName) {
-            switch builtin {
-            case .systemMonoRegular:
-                return .system(size: resolvedSize, weight: .regular, design: .monospaced)
-            case .systemMonoMedium:
-                return .system(size: resolvedSize, weight: .medium, design: .monospaced)
-            case .systemMonoSemibold:
-                return .system(size: resolvedSize, weight: .semibold, design: .monospaced)
-            }
-        }
-        return .custom(fontName, size: resolvedSize)
+        TerminalFontCatalog.previewFont(named: fontName, size: size)
     }
 
     static func detectedMonospacedFonts() -> [String] {
-        if let cachedDetectedMonospacedFonts {
-            return cachedDetectedMonospacedFonts
-        }
-
-        let detected = UIFont.familyNames
-            .flatMap(UIFont.fontNames(forFamilyName:))
-            .filter(isMonospacedFont(named:))
-        cachedDetectedMonospacedFonts = detected
-        return detected
+        TerminalFontCatalog.detectedMonospacedFonts()
     }
 
     static func resetDetectedMonospacedFontsCacheForTesting() {
-        cachedDetectedMonospacedFonts = nil
+        TerminalFontCatalog.resetDetectedMonospacedFontsCacheForTesting()
     }
 
     static func isMonospacedFont(named fontName: String) -> Bool {
-        guard let font = UIFont(name: fontName, size: 14) else { return false }
-        if font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) {
-            return true
-        }
-
-        let lowered = fontName.lowercased()
-        return lowered.contains("mono") || lowered.contains("code") || lowered.contains("courier") || lowered.contains("menlo")
+        TerminalFontCatalog.isMonospacedFont(named: fontName)
     }
 
-    private init() {
-        let defaults = UserDefaults.standard
-        self.terminalFontSize = defaults.object(forKey: Keys.terminalFontSize) as? Double ?? 14.0
-        self.terminalFontName = defaults.string(forKey: Keys.terminalFontName) ?? "Menlo"
-        let schemeRaw = defaults.string(forKey: Keys.terminalColorScheme) ?? TerminalColorScheme.whiteOnBlack.rawValue
-        self.terminalColorScheme = TerminalColorScheme(rawValue: schemeRaw) ?? .whiteOnBlack
-        self.keepScreenAwakeDuringSession = defaults.object(forKey: Keys.keepScreenAwakeDuringSession) as? Bool ?? false
-        self.keepAliveEnabled = defaults.object(forKey: Keys.keepAliveEnabled) as? Bool ?? true
-        self.keepAliveInterval = defaults.object(forKey: Keys.keepAliveInterval) as? Int ?? 30
-        self.connectionTimeout = defaults.object(forKey: Keys.connectionTimeout) as? Int ?? 15
-        self.extraKeyIDs = defaults.stringArray(forKey: Keys.extraKeyIDs) ?? ExtraKey.defaultKeys.map(\.rawValue)
-        let passphraseRaw = defaults.string(forKey: Keys.passphraseLifetime) ?? PassphraseLifetime.fiveMinutes.rawValue
-        self.passphraseLifetime = PassphraseLifetime(rawValue: passphraseRaw) ?? .fiveMinutes
-        let idleTimeoutRaw = defaults.string(forKey: Keys.idleTimeout) ?? IdleTimeout.off.rawValue
-        self.idleTimeout = IdleTimeout(rawValue: idleTimeoutRaw) ?? .off
-        let bellModeRaw = defaults.string(forKey: Keys.bellMode) ?? BellMode.haptic.rawValue
-        self.bellMode = BellMode(rawValue: bellModeRaw) ?? .haptic
-        let linkHandlingRaw = defaults.string(forKey: Keys.linkHandlingMode) ?? LinkHandlingMode.automatic.rawValue
-        self.linkHandlingMode = LinkHandlingMode(rawValue: linkHandlingRaw) ?? .automatic
-        let syncModeRaw = defaults.string(forKey: Keys.syncMode) ?? SyncMode.defaultMode.rawValue
-        self.syncMode = SyncMode(rawValue: syncModeRaw) ?? SyncMode.defaultMode
+    private init(store: AppSettingsDefaultsStore = .live) {
+        self.store = store
+        let values = store.load()
+        self.terminalFontSize = values.terminalFontSize
+        self.terminalFontName = values.terminalFontName
+        self.terminalColorScheme = values.terminalColorScheme
+        self.terminalRenderingBackend = values.terminalRenderingBackend
+        self.keepScreenAwakeDuringSession = values.keepScreenAwakeDuringSession
+        self.keepAliveEnabled = values.keepAliveEnabled
+        self.keepAliveInterval = values.keepAliveInterval
+        self.connectionTimeout = values.connectionTimeout
+        self.extraKeyIDs = values.extraKeyIDs
+        self.passphraseLifetime = values.passphraseLifetime
+        self.idleTimeout = values.idleTimeout
+        self.bellMode = values.bellMode
+        self.linkHandlingMode = values.linkHandlingMode
+        self.syncMode = values.syncMode
     }
 
     func resetToDefaults() {
-        terminalFontSize = 14.0
-        terminalFontName = "Menlo"
-        terminalColorScheme = .whiteOnBlack
-        keepScreenAwakeDuringSession = false
-        keepAliveEnabled = true
-        keepAliveInterval = 30
-        connectionTimeout = 15
-        extraKeyIDs = ExtraKey.defaultKeys.map(\.rawValue)
-        passphraseLifetime = .fiveMinutes
-        idleTimeout = .off
-        bellMode = .haptic
-        linkHandlingMode = .automatic
-        syncMode = SyncMode.defaultMode
+        let values = AppSettingsValues.defaults
+        terminalFontSize = values.terminalFontSize
+        terminalFontName = values.terminalFontName
+        terminalColorScheme = values.terminalColorScheme
+        terminalRenderingBackend = values.terminalRenderingBackend
+        keepScreenAwakeDuringSession = values.keepScreenAwakeDuringSession
+        keepAliveEnabled = values.keepAliveEnabled
+        keepAliveInterval = values.keepAliveInterval
+        connectionTimeout = values.connectionTimeout
+        extraKeyIDs = values.extraKeyIDs
+        passphraseLifetime = values.passphraseLifetime
+        idleTimeout = values.idleTimeout
+        bellMode = values.bellMode
+        linkHandlingMode = values.linkHandlingMode
+        syncMode = values.syncMode
     }
 }
 
@@ -538,7 +481,7 @@ struct SettingsView: View {
     @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
     @State private var wipeErrorMessage: String?
-    @State private var wipeSuccess = false
+    @State private var wipeResultMessage: String?
 
     init() {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
@@ -599,6 +542,17 @@ struct SettingsView: View {
                     )
                 }
                 .accessibilityIdentifier("settings.colorScheme")
+
+                NavigationLink {
+                    TerminalRendererPickerView()
+                } label: {
+                    SettingsFeatureRow(
+                        title: "Terminal Renderer",
+                        subtitle: settings.terminalRenderingBackend.displayName
+                    )
+                }
+                .accessibilityIdentifier("settings.renderer")
+                .accessibilityValue(settings.terminalRenderingBackend.displayName)
 
                 Toggle("Keep Screen Awake During Session", isOn: $settings.keepScreenAwakeDuringSession)
 
@@ -666,6 +620,7 @@ struct SettingsView: View {
                         subtitle: AppLockCoordinator.shared.isEnabled ? "Enabled" : "Off"
                     )
                 }
+                .accessibilityIdentifier("settings.appLock")
             }
 
             Section("Data") {
@@ -799,6 +754,23 @@ struct SettingsView: View {
         } message: {
             Text(wipeErrorMessage ?? "Unknown error")
         }
+        .alert(
+            "Reset Complete",
+            isPresented: Binding(
+                get: { wipeResultMessage != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        wipeResultMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button("OK") {
+                wipeResultMessage = nil
+            }
+        } message: {
+            Text(wipeResultMessage ?? "App data was reset.")
+        }
     }
 
     private var terminalPreviewCard: some View {
@@ -832,58 +804,60 @@ struct SettingsView: View {
     }
 
     private func wipeAllAppData() {
-        do {
-            // Disable demo mode first to prevent demo-data reseeding while the UI transitions.
-            subscriptionManager.isDemoMode = false
-            KeyUnlockCache.shared.clearAll()
-            SessionStore.shared.removeAll()
-
-            let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
-            let keys = try modelContext.fetch(FetchDescriptor<KeyRecord>())
-            let certificates = try modelContext.fetch(FetchDescriptor<CertificateRecord>())
-            let knownHosts = try modelContext.fetch(FetchDescriptor<KnownHostRecord>())
-            let workplaces = try modelContext.fetch(FetchDescriptor<Workplace>())
-            let snippets = try modelContext.fetch(FetchDescriptor<Snippet>())
-
-            var secureIDs = Set<String>()
-            secureIDs.formUnion(servers.compactMap(\.passwordKeychainID))
-            secureIDs.formUnion(keys.map(\.keychainID))
-            secureIDs.formUnion(keys.compactMap(\.passphraseKeychainID))
-
-            for id in secureIDs {
-                LocalSecureStore.delete(id: id)
+        Task {
+            do {
+                let result = try await AppDataWipePolicy
+                    .live(subscriptionManager: subscriptionManager)
+                    .wipeAllAppData(in: modelContext)
+                fontSize = settings.terminalFontSize
+                wipeResultMessage = result.message
+            } catch {
+                wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"
             }
-            LocalSecureStore.deleteAll()
-
-            for item in servers { modelContext.delete(item) }
-            for item in keys { modelContext.delete(item) }
-            for item in certificates { modelContext.delete(item) }
-            for item in knownHosts { modelContext.delete(item) }
-            for item in workplaces { modelContext.delete(item) }
-            for item in snippets { modelContext.delete(item) }
-            try modelContext.save()
-
-            ConfigStore.clearBookmark()
-
-            if let bundleID = Bundle.main.bundleIdentifier {
-                UserDefaults.standard.removePersistentDomain(forName: bundleID)
-                UserDefaults.standard.synchronize()
-            }
-
-            settings.resetToDefaults()
-            fontSize = settings.terminalFontSize
-
-            UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
-            UserDefaults.standard.set(false, forKey: SubscriptionManager.demoModeDefaultsKey)
-            UserDefaults.standard.set(false, forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
-            AppLockCoordinator.shared.isEnabled = false
-
-            Task {
-                await subscriptionManager.updateSubscriptionStatus()
-            }
-        } catch {
-            wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"
         }
+    }
+}
+
+private struct TerminalRendererPickerView: View {
+    @Bindable private var settings = AppSettings.shared
+    private let backends: [TerminalRenderingBackend] = [.metalExperimental, .swiftTerm]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(backends, id: \.self) { backend in
+                    Button {
+                        settings.terminalRenderingBackend = backend
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(backend.displayName)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text(backend.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            if settings.terminalRenderingBackend == backend {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.accent)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.renderer.\(backend.accessibilityIdentifierSuffix)")
+                    .accessibilityValue(settings.terminalRenderingBackend == backend ? "Selected" : "Not Selected")
+                }
+            } footer: {
+                Text("Metal is the default. If GPU setup fails, Termex falls back to Compatibility automatically.")
+            }
+        }
+        .navigationTitle("Terminal Renderer")
     }
 }
 

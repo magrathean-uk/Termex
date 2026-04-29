@@ -3,7 +3,7 @@ import NIOCore
 import Crypto
 import _CryptoExtras
 
-public final class AgentServerHandler: ChannelInboundHandler {
+public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendable {
     public typealias InboundIn = ByteBuffer
     public typealias OutboundOut = ByteBuffer
 
@@ -129,9 +129,13 @@ public final class AgentServerHandler: ChannelInboundHandler {
             do {
                 let identities = try await provider.listIdentities()
                 let response = encodeIdentities(identities)
-                writeResponse(response, to: channel)
+                channel.eventLoop.execute {
+                    writeResponse(response, to: channel)
+                }
             } catch {
-                writeFailure(to: channel)
+                channel.eventLoop.execute {
+                    writeFailure(to: channel)
+                }
             }
         }
     }
@@ -147,9 +151,13 @@ public final class AgentServerHandler: ChannelInboundHandler {
             do {
                 let signature = try await provider.sign(publicKey: keyBlob, data: data, flags: flags)
                 let response = encodeSignature(signature)
-                writeResponse(response, to: channel)
+                channel.eventLoop.execute {
+                    writeResponse(response, to: channel)
+                }
             } catch {
-                writeFailure(to: channel)
+                channel.eventLoop.execute {
+                    writeFailure(to: channel)
+                }
             }
         }
     }

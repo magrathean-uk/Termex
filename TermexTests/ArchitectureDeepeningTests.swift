@@ -1,0 +1,493 @@
+import SwiftData
+import SSHCore
+import XCTest
+@testable import Termex
+
+@MainActor
+final class ArchitectureDeepeningTests: XCTestCase {
+    func testSecretInventoryMapsRecordsAndCleanupOwnership() {
+        let passwordID = "password-id"
+        let keyID = "key-id"
+        let passphraseID = "passphrase-id"
+        let server = ServerProfile(
+            name: "Prod",
+            hostname: "prod.example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID,
+            preferredKeyIDsData: try? JSONEncoder().encode([keyID])
+        )
+        let key = KeyRecord(
+            name: "Deploy Key",
+            keyType: "ed25519",
+            keychainID: keyID,
+            passphraseKeychainID: passphraseID
+        )
+
+        let serverInventory = SecretInventory.forServer(server, keys: [key])
+        let keyInventory = SecretInventory.forKey(key)
+        let catalog = SecretInventory.catalog(servers: [server], keys: [key])
+
+        XCTAssertEqual(
+            Set(serverInventory.entries.map(\.kind)),
+            [.serverPassword, .privateKey, .keyPassphrase]
+        )
+        XCTAssertEqual(serverInventory.ownedSecretIDs, [passwordID])
+        XCTAssertEqual(keyInventory.ownedSecretIDs, [keyID, passphraseID])
+        XCTAssertEqual(catalog.ownedSecretIDs, [passwordID, keyID, passphraseID])
+    }
+
+    func testCredentialHealthReportsServerPasswordPreferredKeyAndPassphraseGaps() {
+        let passwordID = "password-id"
+        let keyID = "key-id"
+        let passphraseID = "passphrase-id"
+        let server = ServerProfile(
+            name: "Prod",
+            hostname: "prod.example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID,
+            preferredKeyIDsData: try? JSONEncoder().encode([keyID])
+        )
+        let key = KeyRecord(
+            name: "Deploy Key",
+            keyType: "ed25519",
+            keychainID: keyID,
+            passphraseKeychainID: passphraseID
+        )
+        let store = SecureStoreAdapter(
+            read: { _ in nil },
+            presenceStatus: { id in
+                switch id {
+                case passwordID, keyID, passphraseID:
+                    return .missing
+                default:
+                    return .present
+                }
+            },
+            save: { _, _ in },
+            saveSensitive: { _, _ in },
+            delete: { _ in }
+        )
+
+        let issue = CredentialHealth.check(server: server, keys: [key], secureStore: store)
+
+        XCTAssertEqual(issue?.summary, "Password missing on this device")
+        XCTAssertEqual(
+            CredentialHealth.check(key: key, secureStore: store).map(\.summary),
+            [
+                "Private key missing on this device",
+                "Saved passphrase missing on this device"
+            ]
+        )
+    }
+
+    func testConnectionResolverReadsKeyMaterialThroughSecureStoreAdapter() async throws {
+        let keyID = "adapter-key-id"
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let server = ServerProfile(
+            name: "Adapter Key",
+            hostname: "adapter.example.com",
+            username: "deploy",
+            authModeRaw: AuthMode.key.rawValue
+        )
+        server.preferredKeyIDs = [keyID]
+        let key = KeyRecord(name: "adapter-key", keyType: "ed25519", keychainID: keyID)
+        context.insert(server)
+        context.insert(key)
+        try context.save()
+
+        let store = RecordingSecureStore()
+        store.seed(id: keyID, value: "not-a-real-private-key")
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+
+        let plan = try await ConnectionResolver.resolve(
+            snapshot: ServerSnapshot(server: server),
+            context: context,
+            keyResolver: resolver,
+            secureStore: store.adapter
+        )
+
+        if case .keys(let materials) = plan.auth {
+            XCTAssertEqual(materials.count, 1)
+        } else {
+            XCTFail("Expected key authentication.")
+        }
+        XCTAssertTrue(store.readIDs.contains(keyID))
+    }
+
+    func testArchiveExportReadsSecretsThroughSecureStoreAdapter() throws {
+        let passwordID = "archive-password-id"
+        let sourceContainer = try makeContainer()
+        let sourceContext = ModelContext(sourceContainer)
+        let server = ServerProfile(
+            name: "Archive Source",
+            hostname: "archive.example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID
+        )
+        sourceContext.insert(server)
+        try sourceContext.save()
+
+        let sourceStore = RecordingSecureStore()
+        sourceStore.seed(id: passwordID, value: "adapter-secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext,
+            password: "secret",
+            secureStore: sourceStore.adapter
+        )
+
+        let targetContainer = try makeContainer()
+        let targetContext = ModelContext(targetContainer)
+        let targetStore = RecordingSecureStore()
+        _ = try TermexArchiveTransfer.importArchive(
+            from: archiveURL,
+            password: "secret",
+            into: targetContext,
+            secureStore: targetStore.adapter
+        )
+
+        let importedServer = try XCTUnwrap(
+            try targetContext.fetch(FetchDescriptor<ServerProfile>()).first
+        )
+        XCTAssertEqual(sourceStore.readIDs, [passwordID])
+        XCTAssertEqual(
+            targetStore.savedPayloads[try XCTUnwrap(importedServer.passwordKeychainID)],
+            Data("adapter-secret".utf8)
+        )
+    }
+
+    func testAppDataMaintenanceUsesSecretInventoryForCredentialGaps() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let server = ServerProfile(
+            name: "Prod",
+            hostname: "prod.example.com",
+            username: "deploy",
+            passwordKeychainID: "password-id"
+        )
+        let key = KeyRecord(
+            name: "Deploy Key",
+            keyType: "ed25519",
+            keychainID: "key-id",
+            passphraseKeychainID: "passphrase-id"
+        )
+        context.insert(server)
+        context.insert(key)
+        try context.save()
+
+        let result = try AppDataMaintenance.repairDanglingReferences(
+            in: context,
+            secureStore: RecordingSecureStore().adapter
+        )
+
+        XCTAssertEqual(result.missingLocalSecrets.count, 3)
+        XCTAssertEqual(
+            Set(result.missingLocalSecrets.map(\.kind)),
+            [.serverPassword, .privateKey, .keyPassphrase]
+        )
+        XCTAssertFalse(result.didMutate)
+    }
+
+    func testServerProfileWriterValidatesBeforeSavingSecrets() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let store = RecordingSecureStore()
+        let draft = OnboardingServerDraft(
+            name: "Bad Forward",
+            hostname: "example.com",
+            port: 22,
+            username: "deploy",
+            password: "secret",
+            authMode: .password,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: false,
+            portForwards: [
+                PortForwardConfig(
+                    type: .local,
+                    bindAddress: "127.0.0.1",
+                    bindPort: 22,
+                    targetAddress: "",
+                    targetPort: 0
+                )
+            ],
+            jumpHostID: nil
+        )
+
+        XCTAssertThrowsError(
+            try ServerProfileWriter.save(
+                draft,
+                mode: .insert,
+                context: context,
+                secureStore: store.adapter
+            )
+        )
+        XCTAssertTrue(store.savedIDs.isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
+    }
+
+    func testServerProfileWriterCreatesCustomJumpHostAndNormalizesTerminalFields() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let store = RecordingSecureStore()
+        let draft = OnboardingServerDraft(
+            name: "Prod",
+            hostname: "prod.example.com",
+            port: 22,
+            username: "deploy",
+            password: "main-secret",
+            authMode: .password,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: false,
+            portForwards: [],
+            jumpHostID: nil,
+            usePersistentTmux: true,
+            tmuxWorkingDirectory: "  ~/work  ",
+            startupCommand: "  uptime  ",
+            customJumpHost: OnboardingJumpHostDraft(
+                name: "",
+                hostname: "jump.example.com",
+                port: 2200,
+                username: "jump",
+                password: "jump-secret",
+                authMode: .password,
+                preferredKeyIDs: [],
+                preferredCertificateIDs: [],
+                identitiesOnly: false
+            )
+        )
+
+        let serverID = try ServerProfileWriter.save(
+            draft,
+            mode: .insert,
+            context: context,
+            secureStore: store.adapter
+        )
+
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(servers.count, 2)
+        let saved = try XCTUnwrap(servers.first { $0.id == serverID })
+        let jump = try XCTUnwrap(servers.first { $0.id == saved.jumpHostID })
+        XCTAssertEqual(saved.tmuxWorkingDirectory, "~/work")
+        XCTAssertEqual(saved.startupCommand, "uptime")
+        XCTAssertEqual(jump.name, "jump.example.com")
+        XCTAssertEqual(jump.port, 2200)
+        XCTAssertEqual(store.savedPayloads.count, 2)
+    }
+
+    func testServerProfileWriterReplacesEditedPasswordAfterSave() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let store = RecordingSecureStore()
+        store.seed(id: "old-password", value: "old-secret")
+        let server = ServerProfile(
+            name: "Old",
+            hostname: "old.example.com",
+            username: "deploy",
+            passwordKeychainID: "old-password"
+        )
+        context.insert(server)
+        try context.save()
+
+        let draft = OnboardingServerDraft(
+            name: " Prod ",
+            hostname: " prod.example.com ",
+            port: 2200,
+            username: " admin ",
+            password: "new-secret",
+            authMode: .password,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: false,
+            portForwards: [],
+            jumpHostID: nil,
+            usePersistentTmux: true,
+            tmuxWorkingDirectory: "  ~/prod  ",
+            startupCommand: "  uptime  "
+        )
+
+        let serverID = try ServerProfileWriter.save(
+            draft,
+            mode: .update(server),
+            context: context,
+            secureStore: store.adapter
+        )
+
+        XCTAssertEqual(serverID, server.id)
+        XCTAssertEqual(server.name, "Prod")
+        XCTAssertEqual(server.hostname, "prod.example.com")
+        XCTAssertEqual(server.username, "admin")
+        XCTAssertEqual(server.tmuxWorkingDirectory, "~/prod")
+        XCTAssertEqual(server.startupCommand, "uptime")
+        XCTAssertNotEqual(server.passwordKeychainID, "old-password")
+        XCTAssertEqual(store.deletedIDs, ["old-password"])
+        XCTAssertEqual(store.savedPayloads[server.passwordKeychainID!], Data("new-secret".utf8))
+    }
+
+    func testServerProfileWriterDeletesEditedPasswordWhenSwitchingToKeyAuth() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let store = RecordingSecureStore()
+        store.seed(id: "old-password", value: "old-secret")
+        let server = ServerProfile(
+            name: "Prod",
+            hostname: "prod.example.com",
+            username: "deploy",
+            passwordKeychainID: "old-password",
+            authModeRaw: AuthMode.password.rawValue
+        )
+        context.insert(server)
+        try context.save()
+
+        let draft = OnboardingServerDraft(
+            name: "Prod",
+            hostname: "prod.example.com",
+            port: 22,
+            username: "deploy",
+            password: "",
+            authMode: .key,
+            preferredKeyIDs: ["key-id"],
+            preferredCertificateIDs: [],
+            identitiesOnly: true,
+            portForwards: [],
+            jumpHostID: nil
+        )
+
+        try ServerProfileWriter.save(
+            draft,
+            mode: .update(server),
+            context: context,
+            secureStore: store.adapter
+        )
+
+        XCTAssertNil(server.passwordKeychainID)
+        XCTAssertEqual(server.authMode, .key)
+        XCTAssertEqual(server.preferredKeyIDs, ["key-id"])
+        XCTAssertEqual(store.deletedIDs, ["old-password"])
+        XCTAssertNil(store.savedPayloads["old-password"])
+    }
+
+    func testServerProfileWriterRollsBackEditedPasswordWhenCommitFails() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let store = RecordingSecureStore()
+        store.seed(id: "old-password", value: "old-secret")
+        let server = ServerProfile(
+            name: "Prod",
+            hostname: "prod.example.com",
+            username: "deploy",
+            passwordKeychainID: "old-password"
+        )
+        context.insert(server)
+        try context.save()
+
+        let draft = OnboardingServerDraft(
+            name: "Broken",
+            hostname: "broken.example.com",
+            port: 2022,
+            username: "root",
+            password: "new-secret",
+            authMode: .password,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: false,
+            portForwards: [],
+            jumpHostID: nil
+        )
+
+        XCTAssertThrowsError(
+            try ServerProfileWriter.save(
+                draft,
+                mode: .update(server),
+                context: context,
+                secureStore: store.adapter,
+                commit: { _ in throw CommitFailure() }
+            )
+        )
+
+        XCTAssertEqual(server.name, "Prod")
+        XCTAssertEqual(server.hostname, "prod.example.com")
+        XCTAssertEqual(server.port, 22)
+        XCTAssertEqual(server.username, "deploy")
+        XCTAssertEqual(server.passwordKeychainID, "old-password")
+        XCTAssertEqual(store.savedPayloads["old-password"], Data("old-secret".utf8))
+        XCTAssertEqual(store.deletedIDs.count, 1)
+        XCTAssertNotEqual(store.deletedIDs.first, "old-password")
+    }
+
+    func testTmuxResumeCoordinatorConsumesSplitMarkersAndPreservesCleanOutput() {
+        var coordinator = TmuxResumeCoordinator(mode: .initial)
+
+        XCTAssertNil(coordinator.consume(Array("hello __TERMEX_TMUX_ATT".utf8)).attachResult)
+        let result = coordinator.consume(Array("ACHED__ world".utf8))
+
+        XCTAssertEqual(result.attachResult, .attached)
+        XCTAssertEqual(String(decoding: result.cleanedOutput, as: UTF8.self), "hello  world")
+    }
+
+    func testConnectionReportRecorderOwnsStatusAndErrorMutations() {
+        var report = ConnectionReport(serverName: "Prod")
+        var recorder = ConnectionReportRecorder(report: report)
+
+        recorder.markConnected()
+        recorder.markFailed(summary: "Auth failed")
+        report = recorder.report
+
+        XCTAssertEqual(report.lastStatus, "Failed")
+        XCTAssertEqual(report.lastError, "Auth failed")
+    }
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema([
+            ServerProfile.self,
+            KeyRecord.self,
+            CertificateRecord.self,
+            KnownHostRecord.self,
+            Workplace.self,
+            Snippet.self,
+        ])
+        return try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+        )
+    }
+}
+
+private struct CommitFailure: Error {}
+
+private final class RecordingSecureStore: @unchecked Sendable {
+    private(set) var savedPayloads: [String: Data] = [:]
+    private(set) var deletedIDs: [String] = []
+    private(set) var readIDs: [String] = []
+
+    func seed(id: String, value: String) {
+        savedPayloads[id] = Data(value.utf8)
+    }
+
+    var savedIDs: [String] {
+        Array(savedPayloads.keys)
+    }
+
+    var adapter: SecureStoreAdapter {
+        SecureStoreAdapter(
+            read: { [weak self] id in
+                self?.readIDs.append(id)
+                return self?.savedPayloads[id]
+            },
+            presenceStatus: { [weak self] id in
+                self?.savedPayloads[id] == nil ? .missing : .present
+            },
+            save: { [weak self] id, data in
+                self?.savedPayloads[id] = data
+            },
+            saveSensitive: { [weak self] id, data in
+                self?.savedPayloads[id] = data
+            },
+            delete: { [weak self] id in
+                self?.deletedIDs.append(id)
+                self?.savedPayloads.removeValue(forKey: id)
+            }
+        )
+    }
+}

@@ -1,15 +1,22 @@
 import SSHCore
 import SwiftData
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 #if canImport(Sentry)
 import Sentry
 #endif
 
 @main
 struct TermexApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     private let container: ModelContainer?
     private let initError: String?
     private let syncMode: SyncMode
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(TermexAppDelegate.self) private var appDelegate
+    #endif
 
     init() {
         UITestBootstrap.prepareProcess()
@@ -22,6 +29,7 @@ struct TermexApp: App {
             KnownHostRecord.self,
             Workplace.self,
             Snippet.self,
+            TransferRecord.self,
         ])
         do {
             let configuration = ModelConfiguration(
@@ -38,7 +46,7 @@ struct TermexApp: App {
                 await SSHClient.shared.setHostKeyValidator(
                     KnownHostsValidator(container: modelContainer)
                 )
-                await SSHClient.shared.setNetworkConnectionsAllowed(!demoModeEnabled)
+                await SSHTransportAdapter.live.setNetworkPolicy(!demoModeEnabled)
             }
         } catch {
             container = nil
@@ -54,6 +62,11 @@ struct TermexApp: App {
                     .modelContainer(container)
                     .task {
                         await LocalNetworkPermissionTrigger.requestAtLaunchIfNeeded()
+                    }
+                    .onChange(of: scenePhase) { _, phase in
+                        if phase == .background {
+                            TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
+                        }
                     }
             } else {
                 FatalErrorView(message: initError ?? "Unknown initialization error")
@@ -80,12 +93,20 @@ struct TermexApp: App {
             options.debug = false
             options.enableSwizzling = false
             options.sendDefaultPii = false
-            options.tracesSampleRate = 0
-            options.profilesSampleRate = 0
+            options.tracesSampleRate = 0.1
+            options.profilesSampleRate = 0.01
         }
         #endif
     }
 }
+
+#if os(macOS)
+private final class TermexAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        TransferEngineRegistry.shared.livenessGuard.confirmAndTerminate() ? .terminateNow : .terminateCancel
+    }
+}
+#endif
 
 /// Displayed when app fails to initialize
 private struct FatalErrorView: View {

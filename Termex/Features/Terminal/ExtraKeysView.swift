@@ -5,6 +5,7 @@ import UIKit
 struct ExtraKeysView: View {
     let ctrlMode: TerminalModifierMode
     let altMode: TerminalModifierMode
+    let onHideKeyboard: (() -> Void)?
     let onKey: (ExtraKey, Bool) -> Void
     private var settings = AppSettings.shared
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
@@ -14,10 +15,12 @@ struct ExtraKeysView: View {
     init(
         ctrlMode: TerminalModifierMode,
         altMode: TerminalModifierMode,
+        onHideKeyboard: (() -> Void)? = nil,
         onKey: @escaping (ExtraKey, Bool) -> Void
     ) {
         self.ctrlMode = ctrlMode
         self.altMode = altMode
+        self.onHideKeyboard = onHideKeyboard
         self.onKey = onKey
     }
 
@@ -28,44 +31,61 @@ struct ExtraKeysView: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(activeKeys) { key in
-                    let doubleTap = TapGesture(count: 2)
-                        .onEnded {
-                            hapticGenerator.impactOccurred()
-                            onKey(key, true)
-                        }
-                    let singleTap = TapGesture()
-                        .onEnded {
-                            hapticGenerator.impactOccurred()
-                            onKey(key, false)
-                        }
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(activeKeys) { key in
+                        let doubleTap = TapGesture(count: 2)
+                            .onEnded {
+                                hapticGenerator.impactOccurred()
+                                onKey(key, true)
+                            }
+                        let singleTap = TapGesture()
+                            .onEnded {
+                                hapticGenerator.impactOccurred()
+                                onKey(key, false)
+                            }
 
-                    VStack(spacing: 2) {
-                        Text(key.label)
-                            .font(.system(size: 14, weight: .medium, design: .monospaced))
-                        if modifierMode(for: key) == .locked {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 9, weight: .bold))
+                        VStack(spacing: 2) {
+                            Text(key.label)
+                                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                            if modifierMode(for: key) == .locked {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
                         }
+                        .frame(minWidth: 44, minHeight: 36)
+                        .foregroundStyle(foregroundColor(for: key))
+                        .background(buttonBackground(for: key))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .gesture(doubleTap.exclusively(before: singleTap))
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel(key.accessibilityName)
+                        .accessibilityHint(accessibilityHint(for: key))
+                        .accessibilityValue(accessibilityValue(for: key))
+                        .accessibilityIdentifier("terminal.extraKey.\(key.rawValue)")
                     }
-                    .frame(minWidth: 44, minHeight: 36)
-                    .foregroundStyle(foregroundColor(for: key))
-                    .background(buttonBackground(for: key))
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .gesture(doubleTap.exclusively(before: singleTap))
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel(key.accessibilityName)
-                    .accessibilityHint(accessibilityHint(for: key))
-                    .accessibilityValue(accessibilityValue(for: key))
-                    .accessibilityIdentifier("terminal.extraKey.\(key.rawValue)")
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+
+            if let onHideKeyboard {
+                Button {
+                    hapticGenerator.impactOccurred()
+                    onHideKeyboard()
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 36)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(theme == .whiteOnBlack ? 0.92 : 0.88))
+                .background(buttonBackground(isActive: false))
+                .accessibilityLabel("Hide Keyboard")
+                .accessibilityHint("Hides the keyboard")
+                .accessibilityIdentifier("terminal.extraKey.hideKeyboard")
+            }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(
@@ -93,11 +113,15 @@ struct ExtraKeysView: View {
     }
 
     private func buttonBackground(for key: ExtraKey) -> some View {
+        buttonBackground(isActive: modifierMode(for: key).isActive, isLocked: modifierMode(for: key) == .locked)
+    }
+
+    private func buttonBackground(isActive: Bool, isLocked: Bool = false) -> some View {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(backgroundColor(for: key))
+            .fill(isActive ? .accentColor : Color(uiColor: theme.chromeElevatedColor))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(borderColor(for: key), lineWidth: modifierMode(for: key) == .locked ? 2 : 1)
+                    .stroke(isActive ? .accentColor.opacity(0.9) : Color(uiColor: theme.chromeBorderColor), lineWidth: isLocked ? 2 : 1)
             )
     }
 

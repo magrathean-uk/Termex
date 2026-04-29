@@ -7,6 +7,18 @@ import os
 
 private let log = Logger(subsystem: "com.magrathean.Termex", category: "SSHCore")
 
+public struct SSHExecResult: Sendable, Equatable {
+    public let stdout: Data
+    public let stderr: Data
+    public let exitStatus: Int32
+
+    public init(stdout: Data, stderr: Data, exitStatus: Int32) {
+        self.stdout = stdout
+        self.stderr = stderr
+        self.exitStatus = exitStatus
+    }
+}
+
 public actor SSHClient {
     public static let shared = SSHClient()
 
@@ -90,6 +102,87 @@ public actor SSHClient {
                 )
                 session.bannerMessage = connection.bannerMessage
                 return session
+            } catch {
+                await releaseConnection(key)
+                guard !didRetry, shouldRetryAfterReconnect(error) else {
+                    throw error
+                }
+                didRetry = true
+                await invalidateConnection(for: key)
+            }
+        }
+    }
+
+    public func openSFTP(
+        on host: SSHHost,
+        auth: SSHAuthentication,
+        proxyHops: [SSHProxyHop] = [],
+        forwardAgent: Bool = false,
+        agentProvider: AgentIdentityProvider? = nil,
+        timeouts: SSHConnectionTimeouts = .default,
+        keepAliveInterval: TimeInterval? = nil,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
+    ) async throws -> SFTPSession {
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        var didRetry = false
+
+        while true {
+            let connection = try await connect(
+                host: host,
+                auth: auth,
+                proxyHops: proxyHops,
+                forwardAgent: forwardAgent,
+                agentProvider: agentProvider,
+                timeouts: timeouts,
+                keepAliveInterval: keepAliveInterval,
+                progress: progress
+            )
+            retainConnection(key)
+            do {
+                progress?(.openingShell)
+                return try await openSFTPSession(on: connection, timeout: timeouts.shellChannelOpen)
+            } catch {
+                await releaseConnection(key)
+                guard !didRetry, shouldRetryAfterReconnect(error) else {
+                    throw error
+                }
+                didRetry = true
+                await invalidateConnection(for: key)
+            }
+        }
+    }
+
+    public func executeCommand(
+        _ command: String,
+        on host: SSHHost,
+        auth: SSHAuthentication,
+        proxyHops: [SSHProxyHop] = [],
+        forwardAgent: Bool = false,
+        agentProvider: AgentIdentityProvider? = nil,
+        timeouts: SSHConnectionTimeouts = .default,
+        keepAliveInterval: TimeInterval? = nil,
+        timeout: TimeInterval = 15,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
+    ) async throws -> SSHExecResult {
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        var didRetry = false
+
+        while true {
+            let connection = try await connect(
+                host: host,
+                auth: auth,
+                proxyHops: proxyHops,
+                forwardAgent: forwardAgent,
+                agentProvider: agentProvider,
+                timeouts: timeouts,
+                keepAliveInterval: keepAliveInterval,
+                progress: progress
+            )
+            retainConnection(key)
+            do {
+                let result = try await executeCommand(command, on: connection, timeout: timeout)
+                await releaseConnection(key)
+                return result
             } catch {
                 await releaseConnection(key)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
@@ -387,8 +480,9 @@ public actor SSHClient {
         let bootstrap = ClientBootstrap(group: group)
             .connectTimeout(timeoutAmount)
             .channelInitializer { channel in
+                let channelID = ObjectIdentifier(channel)
                 let authDelegate = makeAuthDelegate(for: host, auth: auth) {
-                    authBox.failIfNeeded(SSHCoreError.authenticationFailed)
+                    authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
 
@@ -400,14 +494,15 @@ public actor SSHClient {
 
                 // Create a promise to wait for auth completion
                 let authPromise = channel.eventLoop.makePromise(of: Void.self)
-                authBox.promise = authPromise
-                let authHandler = AuthCompletionHandler(promise: authPromise, authBox: authBox)
+                authBox.register(authPromise, for: channelID)
+                let authHandler = AuthCompletionHandler(channelID: channelID, authBox: authBox)
 
                 do {
                     try channel.pipeline.syncOperations.addHandler(handler)
                     try channel.pipeline.syncOperations.addHandler(authHandler)
                     return channel.eventLoop.makeSucceededFuture(())
                 } catch {
+                    authBox.failIfNeeded(channelID: channelID, error)
                     return channel.eventLoop.makeFailedFuture(error)
                 }
             }
@@ -415,21 +510,31 @@ public actor SSHClient {
         // TCP connect — NIO handles the connect timeout via .connectTimeout() above.
         // Using .get() avoids the withCheckedThrowingContinuation double-resume race that
         // occurs when the Swift task-group timeout fires at the same moment as NIO's own timer.
-        let channel = try await bootstrap.connect(host: host.hostname, port: host.port).get()
+        let channel: Channel
+        do {
+            channel = try await bootstrap.connect(host: host.hostname, port: host.port).get()
+        } catch {
+            authBox.failAllIfNeeded(error)
+            throw error
+        }
         log.info("SSH: TCP connected to \(host.hostname):\(host.port), waiting for auth...")
 
         // SSH auth has no NIO-native timeout, so guard it with a Swift-level one.
-        if let authPromise = authBox.promise {
+        let channelID = ObjectIdentifier(channel)
+        if let authPromise = authBox.promise(for: channelID) {
             do {
                 progress?(.authenticating)
                 try await withTimeout(seconds: timeouts.interactiveHandshake) {
                     try await authPromise.futureResult.get()
                 }
             } catch {
-                authBox.failIfNeeded(error)
+                authBox.failIfNeeded(channelID: channelID, error)
                 try? await channel.close(mode: .all).get()
                 throw error
             }
+        } else {
+            try? await channel.close(mode: .all).get()
+            throw SSHCoreError.connectionLost
         }
         log.info("SSH: Auth completed for \(host.hostname):\(host.port)")
 
@@ -447,34 +552,47 @@ public actor SSHClient {
         let authBox = AuthPromiseBox()
         let validator = hostKeyValidator
 
-        try await channel.eventLoop.submit {
-            let authDelegate = makeAuthDelegate(for: host, auth: auth) {
-                authBox.failIfNeeded(SSHCoreError.authenticationFailed)
-            }
-            let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
-            let handler = NIOSSHHandler(
-                role: .client(.init(userAuthDelegate: authDelegate, serverAuthDelegate: serverAuth)),
-                allocator: channel.allocator,
-                inboundChildChannelInitializer: connection.inboundChildChannelInitializer
-            )
-            let authPromise = channel.eventLoop.makePromise(of: Void.self)
-            let authHandler = AuthCompletionHandler(promise: authPromise, authBox: authBox)
+        do {
+            try await channel.eventLoop.submit {
+                let channelID = ObjectIdentifier(channel)
+                let authDelegate = makeAuthDelegate(for: host, auth: auth) {
+                    authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
+                }
+                let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
+                let handler = NIOSSHHandler(
+                    role: .client(.init(userAuthDelegate: authDelegate, serverAuthDelegate: serverAuth)),
+                    allocator: channel.allocator,
+                    inboundChildChannelInitializer: connection.inboundChildChannelInitializer
+                )
+                let authPromise = channel.eventLoop.makePromise(of: Void.self)
+                authBox.register(authPromise, for: channelID)
+                let authHandler = AuthCompletionHandler(channelID: channelID, authBox: authBox)
 
-            try channel.pipeline.syncOperations.addHandler(SSHWrapperHandler())
-            try channel.pipeline.syncOperations.addHandler(handler)
-            try channel.pipeline.syncOperations.addHandler(authHandler)
-        }.get()
+                do {
+                    try channel.pipeline.syncOperations.addHandler(SSHWrapperHandler())
+                    try channel.pipeline.syncOperations.addHandler(handler)
+                    try channel.pipeline.syncOperations.addHandler(authHandler)
+                } catch {
+                    authBox.failIfNeeded(channelID: channelID, error)
+                    throw error
+                }
+            }.get()
+        } catch {
+            authBox.failAllIfNeeded(error)
+            throw error
+        }
 
         // Guard proxy-hop auth with timeout — the promise may never resolve if
         // the tunnel breaks or the remote server is unresponsive.
-        if let authPromise = authBox.promise {
+        let channelID = ObjectIdentifier(channel)
+        if let authPromise = authBox.promise(for: channelID) {
             do {
                 progress?(.authenticating)
                 try await withTimeout(seconds: timeouts.interactiveHandshake) {
                     try await authPromise.futureResult.get()
                 }
             } catch {
-                authBox.failIfNeeded(error)
+                authBox.failIfNeeded(channelID: channelID, error)
                 try? await channel.close(mode: .all).get()
                 throw error
             }
@@ -547,6 +665,89 @@ public actor SSHClient {
                             return childChannel.eventLoop.makeFailedFuture(error)
                         }
                     }
+                    return promise.futureResult
+                }.whenFailure { error in
+                    resumeOnce(.failure(error))
+                }
+            }
+        }
+    }
+
+    private func openSFTPSession(on connection: SSHConnection, timeout: TimeInterval) async throws -> SFTPSession {
+        guard let channel = connection.channel, channel.isActive else {
+            throw SSHCoreError.connectionLost
+        }
+
+        return try await withTimeout(seconds: timeout) {
+            try await withCheckedThrowingContinuation { continuation in
+                let resumeLock = NSLock()
+                nonisolated(unsafe) var didResume = false
+
+                @Sendable func resumeOnce(_ result: Result<SFTPSession, Error>) {
+                    resumeLock.lock()
+                    defer { resumeLock.unlock() }
+                    guard !didResume else { return }
+                    didResume = true
+                    continuation.resume(with: result)
+                }
+
+                channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
+                    let promise = channel.eventLoop.makePromise(of: Channel.self)
+
+                    sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
+                        guard case .session = channelType else {
+                            return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                        }
+
+                        let writer = SFTPChannelWriter(channel: childChannel)
+                        let session = SFTPSession(writer: writer, channel: childChannel)
+                        let handler = SFTPChannelHandler(session: session) { result in
+                            resumeOnce(result)
+                        }
+
+                        return childChannel.pipeline.addHandler(handler)
+                    }
+
+                    return promise.futureResult
+                }.whenFailure { error in
+                    resumeOnce(.failure(error))
+                }
+            }
+        }
+    }
+
+    private func executeCommand(_ command: String, on connection: SSHConnection, timeout: TimeInterval) async throws -> SSHExecResult {
+        guard let channel = connection.channel, channel.isActive else {
+            throw SSHCoreError.connectionLost
+        }
+
+        return try await withTimeout(seconds: timeout) {
+            try await withCheckedThrowingContinuation { continuation in
+                let resumeLock = NSLock()
+                nonisolated(unsafe) var didResume = false
+
+                @Sendable func resumeOnce(_ result: Result<SSHExecResult, Error>) {
+                    resumeLock.lock()
+                    defer { resumeLock.unlock() }
+                    guard !didResume else { return }
+                    didResume = true
+                    continuation.resume(with: result)
+                }
+
+                channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
+                    let promise = channel.eventLoop.makePromise(of: Channel.self)
+
+                    sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
+                        guard case .session = channelType else {
+                            return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                        }
+
+                        let handler = ExecCollectingHandler(command: command) { result in
+                            resumeOnce(result)
+                        }
+                        return childChannel.pipeline.addHandler(handler)
+                    }
+
                     return promise.futureResult
                 }.whenFailure { error in
                     resumeOnce(.failure(error))
@@ -1228,21 +1429,61 @@ private func authLogLabel(_ auth: SSHAuthentication) -> String {
     }
 }
 
-/// Simple box to pass a promise and banner out of the channel initializer
+/// Tracks auth promises for every connection attempt NIO may start.
 private final class AuthPromiseBox: @unchecked Sendable {
-    var promise: EventLoopPromise<Void>?
-    var bannerMessage: String?
+    private let lock = NSLock()
+    private var promises: [ObjectIdentifier: EventLoopPromise<Void>] = [:]
+    private var _bannerMessage: String?
 
-    func succeedIfNeeded() {
-        guard let promise else { return }
-        self.promise = nil
-        promise.succeed(())
+    var bannerMessage: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _bannerMessage
     }
 
-    func failIfNeeded(_ error: Error) {
-        guard let promise else { return }
-        self.promise = nil
-        promise.fail(error)
+    func register(_ promise: EventLoopPromise<Void>, for channelID: ObjectIdentifier) {
+        lock.lock()
+        let oldPromise = promises.updateValue(promise, forKey: channelID)
+        lock.unlock()
+        oldPromise?.fail(SSHCoreError.connectionLost)
+    }
+
+    func promise(for channelID: ObjectIdentifier) -> EventLoopPromise<Void>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return promises[channelID]
+    }
+
+    func setBannerMessage(_ message: String) {
+        lock.lock()
+        _bannerMessage = message
+        lock.unlock()
+    }
+
+    func succeedIfNeeded(channelID: ObjectIdentifier) {
+        let promise = removePromise(for: channelID)
+        promise?.succeed(())
+    }
+
+    func failIfNeeded(channelID: ObjectIdentifier, _ error: Error) {
+        let promise = removePromise(for: channelID)
+        promise?.fail(error)
+    }
+
+    func failAllIfNeeded(_ error: Error) {
+        lock.lock()
+        let pending = Array(promises.values)
+        promises.removeAll()
+        lock.unlock()
+        for promise in pending {
+            promise.fail(error)
+        }
+    }
+
+    private func removePromise(for channelID: ObjectIdentifier) -> EventLoopPromise<Void>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return promises.removeValue(forKey: channelID)
     }
 }
 
@@ -1250,12 +1491,13 @@ private final class AuthPromiseBox: @unchecked Sendable {
 private final class AuthCompletionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = Any
 
+    private let channelID: ObjectIdentifier
     private let authBox: AuthPromiseBox
     private var completed = false
 
-    init(promise: EventLoopPromise<Void>, authBox: AuthPromiseBox) {
+    init(channelID: ObjectIdentifier, authBox: AuthPromiseBox) {
+        self.channelID = channelID
         self.authBox = authBox
-        self.authBox.promise = promise
         #if DEBUG
         log.debug("AuthCompletionHandler initialized")
         #endif
@@ -1273,10 +1515,10 @@ private final class AuthCompletionHandler: ChannelInboundHandler, @unchecked Sen
             log.info("SSH: Auth SUCCESS")
             guard !completed else { return }
             completed = true
-            authBox.succeedIfNeeded()
+            authBox.succeedIfNeeded(channelID: channelID)
             _ = context.pipeline.syncOperations.removeHandler(context: context)
         } else if let banner = event as? NIOUserAuthBannerEvent {
-            authBox.bannerMessage = banner.message
+            authBox.setBannerMessage(banner.message)
         }
         context.fireUserInboundEventTriggered(event)
     }
@@ -1288,7 +1530,7 @@ private final class AuthCompletionHandler: ChannelInboundHandler, @unchecked Sen
             return
         }
         completed = true
-        authBox.failIfNeeded(error)
+        authBox.failIfNeeded(channelID: channelID, error)
         context.fireErrorCaught(error)
     }
 
@@ -1300,14 +1542,14 @@ private final class AuthCompletionHandler: ChannelInboundHandler, @unchecked Sen
         }
         completed = true
         // If we reach channelInactive without UserAuthSuccessEvent, auth was rejected.
-        authBox.failIfNeeded(SSHCoreError.authenticationFailed)
+        authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
         context.fireChannelInactive()
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
         guard !completed else { return }
         completed = true
-        authBox.failIfNeeded(SSHCoreError.connectionLost)
+        authBox.failIfNeeded(channelID: channelID, SSHCoreError.connectionLost)
     }
 }
 
@@ -1365,5 +1607,182 @@ private final class ShellChannelHandler: ChannelInboundHandler, @unchecked Senda
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         output.finish()
         context.close(promise: nil)
+    }
+}
+
+private final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
+    private let channel: Channel
+
+    init(channel: Channel) {
+        self.channel = channel
+    }
+
+    func write(_ packet: SFTPPacket) async throws {
+        var buffer = channel.allocator.buffer(capacity: 0)
+        packet.encode(into: &buffer)
+        let data = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
+        try await channel.writeAndFlush(data).get()
+    }
+}
+
+private final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+
+    private let command: String
+    private let completion: @Sendable (Result<SSHExecResult, Error>) -> Void
+    private var stdout = ByteBufferAllocator().buffer(capacity: 256)
+    private var stderr = ByteBufferAllocator().buffer(capacity: 256)
+    private var exitStatus: Int32?
+    private var sentRequest = false
+    private var completed = false
+
+    init(command: String, completion: @escaping @Sendable (Result<SSHExecResult, Error>) -> Void) {
+        self.command = command
+        self.completion = completion
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        guard !sentRequest else { return }
+        sentRequest = true
+        let request = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
+        context.triggerUserOutboundEvent(request, promise: nil)
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        switch event {
+        case is ChannelFailureEvent:
+            complete(.failure(SSHCoreError.invalidChannel))
+            context.close(promise: nil)
+        case let status as SSHChannelRequestEvent.ExitStatus:
+            exitStatus = Int32(status.exitStatus)
+        default:
+            context.fireUserInboundEventTriggered(event)
+        }
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let channelData = unwrapInboundIn(data)
+        guard case .byteBuffer(var buffer) = channelData.data else {
+            return
+        }
+
+        switch channelData.type {
+        case .channel:
+            stdout.writeBuffer(&buffer)
+        case .stdErr:
+            stderr.writeBuffer(&buffer)
+        default:
+            break
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        let result = SSHExecResult(
+            stdout: Data(stdout.readableBytesView),
+            stderr: Data(stderr.readableBytesView),
+            exitStatus: exitStatus ?? -1
+        )
+        complete(.success(result))
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        complete(.failure(error))
+        context.close(promise: nil)
+    }
+
+    private func complete(_ result: Result<SSHExecResult, Error>) {
+        guard !completed else { return }
+        completed = true
+        completion(result)
+    }
+}
+
+private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+
+    private let session: SFTPSession
+    private let completion: @Sendable (Result<SFTPSession, Error>) -> Void
+    private var buffer = ByteBufferAllocator().buffer(capacity: 0)
+    private var startedSubsystem = false
+    private var completed = false
+
+    init(
+        session: SFTPSession,
+        completion: @escaping @Sendable (Result<SFTPSession, Error>) -> Void
+    ) {
+        self.session = session
+        self.completion = completion
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        guard !startedSubsystem else { return }
+        startedSubsystem = true
+        let request = SSHChannelRequestEvent.SubsystemRequest(subsystem: "sftp", wantReply: true)
+        context.triggerUserOutboundEvent(request, promise: nil)
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        switch event {
+        case is ChannelSuccessEvent:
+            Task {
+                do {
+                    try await self.session.initialize()
+                    self.complete(.success(self.session))
+                } catch {
+                    self.complete(.failure(error))
+                    await self.session.close()
+                }
+            }
+        case is ChannelFailureEvent:
+            complete(.failure(SFTPError.subsystemUnavailable))
+            context.close(promise: nil)
+        default:
+            context.fireUserInboundEventTriggered(event)
+        }
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let channelData = unwrapInboundIn(data)
+        guard case .byteBuffer(var incoming) = channelData.data else {
+            return
+        }
+
+        buffer.writeBuffer(&incoming)
+        do {
+            while let packet = try SFTPPacket.decode(framed: &buffer) {
+                Task {
+                    await self.session.receive(packet)
+                }
+            }
+        } catch {
+            Task {
+                await self.session.fail(error)
+            }
+            complete(.failure(error))
+            context.close(promise: nil)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        Task {
+            await self.session.fail(SFTPError.channelClosed)
+        }
+        complete(.failure(SFTPError.channelClosed))
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        Task {
+            await self.session.fail(error)
+        }
+        complete(.failure(error))
+        context.close(promise: nil)
+    }
+
+    private func complete(_ result: Result<SFTPSession, Error>) {
+        guard !completed else { return }
+        completed = true
+        completion(result)
     }
 }

@@ -1,0 +1,83 @@
+import AgentKit
+import ConfigKit
+import Foundation
+import SSHCore
+import SwiftData
+
+struct ConnectionPlan {
+    var config: ResolvedHostConfig?
+    var host: SSHHost
+    var auth: SSHAuthentication
+    var proxyHops: [SSHProxyHop]
+    var forwardAgent: Bool
+    var agentProvider: AgentIdentityProvider?
+    var keepAliveInterval: TimeInterval?
+    var report: ConnectionReport
+    var unlockFailures: [KeyUnlockFailure]
+}
+
+enum ConnectionResolver {
+    static func resolve(
+        snapshot: ServerSnapshot,
+        context: ModelContext,
+        keyResolver: KeyMaterialResolver,
+        secureStore: SecureStoreAdapter = .live,
+        passwordOverride: String? = nil,
+        keepAliveInterval: TimeInterval? = nil
+    ) async throws -> ConnectionPlan {
+        let resolver = keyResolver.usingSecureStore(secureStore)
+        let config = try resolveConfig(for: snapshot)
+        let authOutcome = try await resolveAuthentication(
+            server: snapshot,
+            config: config,
+            context: context,
+            keyResolver: resolver,
+            passwordOverride: passwordOverride,
+            secureStore: secureStore
+        )
+        let proxyOutcome = try await resolveProxyHops(
+            from: config,
+            server: snapshot,
+            context: context,
+            keyResolver: resolver,
+            secureStore: secureStore
+        )
+        let passphraseLookup = await MainActor.run { KeyUnlockCache.shared.allPassphrases() }
+        let agentProvider = makeAgentProvider(
+            config: config,
+            context: context,
+            passphraseLookup: passphraseLookup,
+            secureStore: secureStore
+        )
+        let forwardAgent = config?.forwardAgent ?? false
+        let host = SSHHost(
+            hostname: config?.hostName ?? snapshot.hostname,
+            port: config?.port ?? snapshot.port,
+            username: config?.user ?? snapshot.username
+        )
+        var report = buildConnectionReport(
+            server: snapshot,
+            config: config,
+            keepAliveInterval: keepAliveInterval
+        )
+        report.effectiveHost = "\(host.username)@\(host.hostname):\(host.port)"
+        report.authSummary = authSummary(authOutcome.auth)
+        report.proxySummary = proxyOutcome.hops.isEmpty
+            ? "Direct"
+            : proxyOutcome.hops
+                .map { "\($0.host.username)@\($0.host.hostname):\($0.host.port)" }
+                .joined(separator: " -> ")
+
+        return ConnectionPlan(
+            config: config,
+            host: host,
+            auth: authOutcome.auth,
+            proxyHops: proxyOutcome.hops,
+            forwardAgent: forwardAgent,
+            agentProvider: agentProvider,
+            keepAliveInterval: keepAliveInterval,
+            report: report,
+            unlockFailures: authOutcome.unlockFailures + proxyOutcome.unlockFailures
+        )
+    }
+}

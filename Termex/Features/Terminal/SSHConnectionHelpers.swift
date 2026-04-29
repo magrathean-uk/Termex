@@ -46,7 +46,8 @@ func authSummary(_ auth: SSHAuthentication) -> String {
 func makeAgentProvider(
     config: ResolvedHostConfig?,
     context: ModelContext,
-    passphraseLookup: [String: String]
+    passphraseLookup: [String: String],
+    secureStore: SecureStoreAdapter = .live
 ) -> AgentIdentityProvider? {
     guard config?.forwardAgent ?? false else { return nil }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
@@ -59,21 +60,23 @@ func makeAgentProvider(
     let entries = buildAgentEntries(
         records: records,
         certificateLookup: certificateLookup,
-        passphraseLookup: passphraseLookup
+        passphraseLookup: passphraseLookup,
+        secureStore: secureStore
     )
 
     if entries.isEmpty { return nil }
-    return TermexAgentProvider(entries: entries)
+    return TermexAgentProvider(entries: entries, secureStore: secureStore)
 }
 
 func buildAgentEntries(
     records: [KeyRecord],
     certificateLookup: [UUID: CertificateRecord],
-    passphraseLookup: [String: String]
+    passphraseLookup: [String: String],
+    secureStore: SecureStoreAdapter = .live
 ) -> [TermexAgentProvider.Entry] {
     var entries: [TermexAgentProvider.Entry] = []
     for record in records {
-        guard let keyData = LocalSecureStore.read(id: record.keychainID) else { continue }
+        guard let keyData = secureStore.read(record.keychainID) else { continue }
         let passphrase = passphraseLookup[record.keychainID]
         let signer =
             (try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: nil))

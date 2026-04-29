@@ -1,0 +1,3 @@
+Termex includes a Demo Mode that does not require access to a real SSH server. On first launch, choose Demo Mode, then add later, and open the Demo Server from the server list.
+
+The v3 SFTP feature is available during live SSH sessions. It uses the same connection credentials and known-host trust flow as the terminal. Review can validate UI presence in Demo Mode; live SFTP requires a reachable SSH/SFTP server.

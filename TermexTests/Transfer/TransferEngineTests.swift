@@ -1,0 +1,209 @@
+import Foundation
+import SwiftData
+import XCTest
+@testable import Termex
+import SSHCore
+
+@MainActor
+final class TransferEngineTests: XCTestCase {
+    func testUploadMovesThroughQueuedRunningCompletedVerified() async throws {
+        let harness = try EngineHarness()
+        harness.backend.exists = false
+        harness.backend.uploadHash = "abc123"
+        harness.backend.verifyOutcome = .verified
+        let local = try harness.makeLocalFile(named: "a.txt", contents: "hello")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .completedVerified)
+        XCTAssertEqual(record.sha256Local, "abc123")
+        XCTAssertEqual(record.remotePath, "/remote/a.txt")
+        XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/a.txt"])
+    }
+
+    func testBackendFailureMarksFailed() async throws {
+        let harness = try EngineHarness()
+        harness.backend.uploadError = TestTransferError.boom
+        let local = try harness.makeLocalFile(named: "bad.txt", contents: "bad")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .failed)
+        XCTAssertTrue(record.failureReason?.contains("boom") == true)
+    }
+
+    func testCancelBeforeRunMarksCancelled() async throws {
+        let harness = try EngineHarness(autoStart: false)
+        let local = try harness.makeLocalFile(named: "later.txt", contents: "later")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        let id = try XCTUnwrap(harness.engine.active.first?.id)
+        harness.engine.cancel(recordID: id)
+        harness.engine.startQueuedTransfers()
+        try await harness.waitForRecentCount(1)
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .cancelled)
+        XCTAssertEqual(record.failureReason, "userCancelled")
+        XCTAssertTrue(harness.backend.uploadedPaths.isEmpty)
+    }
+
+    func testExistingRemoteUsesOverwritePolicyOnceForApplyToAllBatch() async throws {
+        let harness = try EngineHarness()
+        harness.backend.exists = true
+        let batchID = UUID()
+        var prompts = 0
+        harness.policy.uiPresenter = { _, _ in
+            prompts += 1
+            return .overwrite(applyToAll: true)
+        }
+        let first = try harness.makeLocalFile(named: "one.txt", contents: "1")
+        let second = try harness.makeLocalFile(named: "two.txt", contents: "2")
+
+        harness.engine.enqueueUpload(localFiles: [first, second], to: "/remote", batchID: batchID)
+        try await harness.waitForRecentCount(2)
+
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual(harness.engine.recent.map(\.state), [.completedVerified, .completedVerified])
+    }
+
+    func testRecentIsCappedAtFifty() async throws {
+        let harness = try EngineHarness()
+        let urls = try (0..<55).map { try harness.makeLocalFile(named: "\($0).txt", contents: "\($0)") }
+
+        harness.engine.enqueueUpload(localFiles: urls, to: "/remote")
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.engine.recent.count, 50)
+    }
+
+    func testTildeUploadUsesResolvedHomeDirectory() async throws {
+        let harness = try EngineHarness()
+        harness.backend.home = "/home/user"
+        let local = try harness.makeLocalFile(named: "home.txt", contents: "home")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "~")
+        try await harness.waitForRecentCount(1)
+
+        XCTAssertEqual(harness.backend.uploadedPaths, ["/home/user/home.txt"])
+    }
+
+    func testDirectoryDownloadFailsBeforeWritingLocalFile() async throws {
+        let harness = try EngineHarness()
+        harness.backend.directories.insert("/remote/dir")
+
+        harness.engine.enqueueDownload(remotePath: "/remote/dir", to: harness.directory.appendingPathComponent("dir"))
+        try await harness.waitForRecentCount(1)
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .failed)
+        XCTAssertEqual(record.failureReason, "directoryDownloadUnsupported")
+    }
+}
+
+private enum TestTransferError: Error, CustomStringConvertible {
+    case boom
+
+    var description: String { "boom" }
+}
+
+@MainActor
+private final class EngineHarness {
+    let container: ModelContainer
+    let backend = MockTransferBackend()
+    let policy = OverwritePolicy()
+    let guarder = LivenessGuard()
+    let engine: TransferEngine
+    let directory: URL
+
+    init(autoStart: Bool = true) throws {
+        container = try ModelContainer(for: TransferRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-transfer-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let testBackend = backend
+        engine = TransferEngine(
+            serverID: "server-1",
+            host: SSHHost(hostname: "example.com", username: "user"),
+            auth: .none,
+            modelContext: container.mainContext,
+            backendFactory: { _ in testBackend },
+            overwritePolicy: policy,
+            livenessGuard: guarder,
+            autoStart: autoStart
+        )
+    }
+
+    func makeLocalFile(named name: String, contents: String) throws -> URL {
+        let url = directory.appendingPathComponent(name)
+        try contents.data(using: .utf8)?.write(to: url)
+        return url
+    }
+
+    func waitForRecentCount(_ count: Int) async throws {
+        let deadline = Date().addingTimeInterval(2)
+        while engine.recent.count < count {
+            if Date() > deadline {
+                XCTFail("Timed out waiting for recent count \(count), got \(engine.recent.count)")
+                return
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    func waitForIdle() async throws {
+        let deadline = Date().addingTimeInterval(2)
+        while !engine.active.isEmpty {
+            if Date() > deadline {
+                XCTFail("Timed out waiting for idle, active count \(engine.active.count)")
+                return
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+}
+
+private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
+    var exists = false
+    var home = "/home/mock"
+    var directories: Set<String> = []
+    var uploadHash = "abc123"
+    var downloadHash = "abc123"
+    var verifyOutcome: IntegrityVerifier.Outcome = .verified
+    var uploadError: Error?
+    var uploadedPaths: [String] = []
+
+    func homeDirectory() async throws -> String {
+        home
+    }
+
+    func remoteExists(_ path: String) async throws -> Bool {
+        exists
+    }
+
+    func remoteIsDirectory(_ path: String) async throws -> Bool {
+        directories.contains(path)
+    }
+
+    func uploadFile(local: URL, remoteFinal: String, progress: (UInt64, UInt64) -> Void) async throws -> String {
+        if let uploadError { throw uploadError }
+        uploadedPaths.append(remoteFinal)
+        progress(1, 1)
+        return uploadHash
+    }
+
+    func downloadFile(remote: String, localFinal: URL, progress: (UInt64, UInt64) -> Void) async throws -> String {
+        progress(1, 1)
+        return downloadHash
+    }
+
+    func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {
+        verifyOutcome
+    }
+
+    func close() async {}
+}

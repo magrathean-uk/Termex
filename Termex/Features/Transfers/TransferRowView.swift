@@ -1,0 +1,96 @@
+import SwiftUI
+
+struct TransferRowView: View {
+    @ObservedObject var registry: TransferEngineRegistry
+    let record: TransferRecord
+    let onCancel: () -> Void
+    let onRetry: () -> Void
+    let onReveal: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: record.kind == .upload ? "arrow.up.doc" : "arrow.down.doc")
+                    .foregroundStyle(.secondary)
+                Text(fileName)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                trailing
+            }
+
+            Text("\(record.serverID) -> \(record.remotePath)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            if record.state == .running {
+                ProgressView(value: Double(record.bytesTransferred), total: max(1, Double(record.bytesTotal)))
+                HStack {
+                    Text(byteSummary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel", action: onCancel)
+                        .buttonStyle(.borderless)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var fileName: String {
+        let path = record.kind == .upload ? record.localPath : record.remotePath
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? path : name
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch record.state {
+        case .queued:
+            Text("queued")
+                .foregroundStyle(.secondary)
+        case .running:
+            Text("\(Int(percent * 100))%")
+                .monospacedDigit()
+        case .completedVerified:
+            Button(action: onReveal) {
+                Label("verified", systemImage: "checkmark.seal.fill")
+                    .labelStyle(.titleAndIcon)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.green)
+        case .completedUnverified:
+            Label("unverified", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.yellow)
+        case .failed:
+            HStack(spacing: 8) {
+                Text(record.failureReason ?? "failed")
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                Button("Retry", action: onRetry)
+                    .buttonStyle(.borderless)
+            }
+        case .cancelled:
+            HStack(spacing: 8) {
+                Text("cancelled")
+                    .foregroundStyle(.secondary)
+                Button("Retry", action: onRetry)
+                    .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private var percent: Double {
+        guard record.bytesTotal > 0 else { return 0 }
+        return min(max(Double(record.bytesTransferred) / Double(record.bytesTotal), 0), 1)
+    }
+
+    private var byteSummary: String {
+        let done = ByteCountFormatter.string(fromByteCount: record.bytesTransferred, countStyle: .file)
+        let total = ByteCountFormatter.string(fromByteCount: record.bytesTotal, countStyle: .file)
+        return "\(done) of \(total)"
+    }
+}

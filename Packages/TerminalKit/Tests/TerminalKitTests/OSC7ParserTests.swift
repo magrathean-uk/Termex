@@ -1,0 +1,70 @@
+import Foundation
+import XCTest
+@testable import TerminalKit
+
+final class OSC7ParserTests: XCTestCase {
+    func testExtractsBELTerminatedPath() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file://host/usr/local/bin\u{07}".utf8))
+        XCTAssertEqual(parser.latestCWD, "/usr/local/bin")
+    }
+
+    func testExtractsSTTerminatedPath() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file://host/var/log\u{1B}\\".utf8))
+        XCTAssertEqual(parser.latestCWD, "/var/log")
+    }
+
+    func testHandlesPercentEncoding() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file:///home/me/My%20Docs%20%23/build\u{07}".utf8))
+        XCTAssertEqual(parser.latestCWD, "/home/me/My Docs #/build")
+    }
+
+    func testIgnoresOtherOSC() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]0;Window Title\u{07}".utf8))
+        XCTAssertNil(parser.latestCWD)
+    }
+
+    func testHandlesSplitAcrossChunks() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file://host/etc".utf8))
+        XCTAssertNil(parser.latestCWD)
+        parser.feed(Data("\u{07}".utf8))
+        XCTAssertEqual(parser.latestCWD, "/etc")
+    }
+
+    func testIgnoresMalformedSchemes() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;ssh://host/whatever\u{07}".utf8))
+        XCTAssertNil(parser.latestCWD)
+    }
+
+    func testRecoversAfterBogusInput() {
+        var parser = OSC7Parser()
+        parser.feed(Data([0x1B, 0x5D, 0x37, 0x3B, 0xFF, 0x07]))
+        XCTAssertNil(parser.latestCWD)
+        parser.feed(Data("\u{1B}]7;file://h/tmp\u{07}".utf8))
+        XCTAssertEqual(parser.latestCWD, "/tmp")
+    }
+
+    func testEmptyPath() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file://h\u{07}".utf8))
+        XCTAssertEqual(parser.latestCWD, "")
+    }
+
+    func testKeepsLatestValueWhenNextOSCIsInvalid() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file://h/ok\u{07}".utf8))
+        parser.feed(Data("\u{1B}]7;http://h/bad\u{07}".utf8))
+        XCTAssertEqual(parser.latestCWD, "/ok")
+    }
+
+    func testIgnoresInvalidPercentEncoding() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file://h/%E0%A4%A\u{07}".utf8))
+        XCTAssertNil(parser.latestCWD)
+    }
+}

@@ -55,22 +55,24 @@ enum RootRoutePersistence {
     private static let encoder = JSONEncoder()
     private static let decoder = JSONDecoder()
 
-    static func save(_ route: PersistedRootRoute) {
+    static func save(_ route: PersistedRootRoute, defaults: DefaultsAdapter = .live) {
         do {
             let data = try encoder.encode(route)
-            UserDefaults.standard.set(String(data: data, encoding: .utf8), forKey: routeStorageKey)
+            if let payload = String(data: data, encoding: .utf8) {
+                defaults.setString(payload, routeStorageKey)
+            }
         } catch {
             print("Failed to save route: \(error.localizedDescription)")
         }
     }
 
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: routeStorageKey)
+    static func clear(defaults: DefaultsAdapter = .live) {
+        defaults.remove(routeStorageKey)
     }
 
-    static func load() -> PersistedRootRoute {
+    static func load(defaults: DefaultsAdapter = .live) -> PersistedRootRoute {
         guard
-            let payload = UserDefaults.standard.string(forKey: routeStorageKey),
+            let payload = defaults.string(routeStorageKey),
             let data = payload.data(using: .utf8),
             let route = try? decoder.decode(PersistedRootRoute.self, from: data)
         else {

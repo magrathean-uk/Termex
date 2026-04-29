@@ -74,7 +74,7 @@ private struct TermexArchivePayload: Codable {
     var workplaces: [ArchivedWorkplace]
 }
 
-private struct TermexArchiveCountsV2: Codable, Hashable {
+struct TermexArchiveCountsV2: Codable, Hashable {
     var servers: Int
     var keys: Int
     var certificates: Int
@@ -82,12 +82,12 @@ private struct TermexArchiveCountsV2: Codable, Hashable {
     var workplaces: Int
 }
 
-private struct TermexArchiveChecksumV2: Codable, Hashable {
+struct TermexArchiveChecksumV2: Codable, Hashable {
     var algorithm: String
     var payloadDigest: Data
 }
 
-private struct TermexArchiveManifestV2: Codable, Hashable {
+struct TermexArchiveManifestV2: Codable, Hashable {
     var appVersion: String
     var archiveVersion: Int
     var createdAt: Date
@@ -143,7 +143,7 @@ private struct ArchivedCertificate: Codable {
     var signerKeyID: String?
 }
 
-private struct ArchivedKnownHost: Codable {
+struct ArchivedKnownHost: Codable {
     var id: UUID
     var hostname: String
     var port: Int
@@ -166,21 +166,175 @@ private struct TermexArchiveEnvelope: Codable {
     var sealedBox: Data
 }
 
-struct TermexArchiveSecureStore: Sendable {
-    var read: @Sendable (String) -> Data?
-    var presenceStatus: @Sendable (String) -> LocalSecureStore.SecretPresenceStatus
-    var save: @Sendable (String, Data) throws -> Void
-    var saveSensitive: @Sendable (String, Data) throws -> Void
-    var delete: @Sendable (String) -> Void
+struct TermexArchiveManifestPolicy {
+    let archiveVersion: Int
+    let payloadVersion: Int
 
-    static let live = Self(
-        read: { LocalSecureStore.read(id: $0) },
-        presenceStatus: { LocalSecureStore.presenceStatus(id: $0) },
-        save: { try LocalSecureStore.save(id: $0, data: $1) },
-        saveSensitive: { try LocalSecureStore.saveSensitive(id: $0, data: $1) },
-        delete: { LocalSecureStore.delete(id: $0) }
-    )
+    init(archiveVersion: Int = 2, payloadVersion: Int = 2) {
+        self.archiveVersion = archiveVersion
+        self.payloadVersion = payloadVersion
+    }
+
+    func validateArchiveVersion(_ version: Int) throws {
+        guard version <= archiveVersion else {
+            throw TermexArchiveTransferError.futureArchiveVersion(version)
+        }
+    }
+
+    func validatePayloadVersion(_ version: Int) throws {
+        guard version <= payloadVersion else {
+            throw TermexArchiveTransferError.futureArchiveVersion(version)
+        }
+    }
+
+    fileprivate func counts(for payload: TermexArchivePayload) -> TermexArchiveCountsV2 {
+        TermexArchiveCountsV2(
+            servers: payload.servers.count,
+            keys: payload.keys.count,
+            certificates: payload.certificates.count,
+            knownHosts: payload.knownHosts.count,
+            workplaces: payload.workplaces.count
+        )
+    }
+
+    func makeManifest(
+        appVersion: String,
+        createdAt: Date,
+        counts: TermexArchiveCountsV2,
+        plaintext: Data
+    ) -> TermexArchiveManifestV2 {
+        TermexArchiveManifestV2(
+            appVersion: appVersion,
+            archiveVersion: archiveVersion,
+            createdAt: createdAt,
+            counts: counts,
+            checksum: TermexArchiveChecksumV2(
+                algorithm: "sha256",
+                payloadDigest: Data(SHA256.hash(data: plaintext))
+            )
+        )
+    }
+
+    func validate(
+        _ manifest: TermexArchiveManifestV2,
+        plaintext: Data,
+        payloadCounts: TermexArchiveCountsV2
+    ) throws {
+        guard manifest.checksum.algorithm == "sha256" else {
+            throw TermexArchiveTransferError.invalidArchive
+        }
+
+        guard Data(SHA256.hash(data: plaintext)) == manifest.checksum.payloadDigest else {
+            throw TermexArchiveTransferError.invalidArchive
+        }
+
+        guard manifest.counts == payloadCounts else {
+            throw TermexArchiveTransferError.invalidArchive
+        }
+    }
 }
+
+struct TermexArchiveKnownHostRestorePlan {
+    var state: TermexArchiveKnownHostRestoreState
+    var duplicatesToDelete: [KnownHostRecord]
+}
+
+struct TermexArchiveKnownHostRestoreState {
+    fileprivate var byID: [UUID: KnownHostRecord]
+    fileprivate var byEndpoint: [KnownHostEndpointKey: KnownHostRecord]
+    fileprivate var insertedEndpointRecordIDs: Set<UUID> = []
+
+    mutating func recordRestored(_ record: KnownHostRecord, endpointKey: KnownHostEndpointKey, inserted: Bool) {
+        byID[record.id] = record
+        byEndpoint[endpointKey] = record
+        if inserted {
+            insertedEndpointRecordIDs.insert(record.id)
+        }
+    }
+}
+
+enum TermexArchiveKnownHostRestoreDecision {
+    case update(KnownHostRecord)
+    case insert
+    case skipConflict(KnownHostRecord)
+}
+
+struct TermexArchiveRestorePolicy {
+    func exportKnownHosts(_ records: [KnownHostRecord]) -> [KnownHostRecord] {
+        Dictionary(grouping: records, by: \.endpointKey)
+            .values
+            .compactMap { records -> KnownHostRecord? in
+                records.max {
+                    if $0.createdAt != $1.createdAt {
+                        return $0.createdAt < $1.createdAt
+                    }
+                    return $0.id.uuidString < $1.id.uuidString
+                }
+            }
+            .sorted {
+                if $0.hostname != $1.hostname {
+                    return $0.hostname.localizedCaseInsensitiveCompare($1.hostname) == .orderedAscending
+                }
+                if $0.port != $1.port {
+                    return $0.port < $1.port
+                }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+    }
+
+    func prepareKnownHosts(_ records: [KnownHostRecord]) -> TermexArchiveKnownHostRestorePlan {
+        var byID: [UUID: KnownHostRecord] = [:]
+        var byEndpoint: [KnownHostEndpointKey: KnownHostRecord] = [:]
+        var duplicatesToDelete: [KnownHostRecord] = []
+
+        for records in Dictionary(grouping: records, by: \.endpointKey).values {
+            let sortedRecords = records.sorted {
+                if $0.createdAt != $1.createdAt {
+                    return $0.createdAt < $1.createdAt
+                }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            guard let keep = sortedRecords.first else { continue }
+            byID[keep.id] = keep
+            byEndpoint[keep.endpointKey] = keep
+            duplicatesToDelete.append(contentsOf: sortedRecords.dropFirst())
+        }
+
+        return TermexArchiveKnownHostRestorePlan(
+            state: TermexArchiveKnownHostRestoreState(byID: byID, byEndpoint: byEndpoint),
+            duplicatesToDelete: duplicatesToDelete
+        )
+    }
+
+    func resolveKnownHost(
+        _ knownHost: ArchivedKnownHost,
+        state: TermexArchiveKnownHostRestoreState
+    ) -> TermexArchiveKnownHostRestoreDecision {
+        let endpointKey = KnownHostRecord.endpointKey(hostname: knownHost.hostname, port: knownHost.port)
+        if let existingRecordByID = state.byID[knownHost.id] {
+            return .update(existingRecordByID)
+        }
+        guard let existingRecordByEndpoint = state.byEndpoint[endpointKey] else {
+            return .insert
+        }
+        if state.insertedEndpointRecordIDs.contains(existingRecordByEndpoint.id)
+            || existingRecordByEndpoint.keyFingerprint == knownHost.keyFingerprint {
+            return .update(existingRecordByEndpoint)
+        }
+        return .skipConflict(existingRecordByEndpoint)
+    }
+
+    func importKnownHosts(_ knownHosts: [ArchivedKnownHost]) -> [ArchivedKnownHost] {
+        knownHosts.sorted {
+            if $0.createdAt != $1.createdAt {
+                return $0.createdAt < $1.createdAt
+            }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+    }
+}
+
+typealias TermexArchiveSecureStore = SecureStoreAdapter
 
 private struct SecureStoreTransaction {
     private enum Mutation {
@@ -194,12 +348,12 @@ private struct SecureStoreTransaction {
         var status: LocalSecureStore.SecretPresenceStatus
     }
 
-    private let store: TermexArchiveSecureStore
+    private let store: SecureStoreAdapter
     private var orderedIDs: [String] = []
     private var mutations: [String: Mutation] = [:]
     private var backups: [String: Backup] = [:]
 
-    init(store: TermexArchiveSecureStore) {
+    init(store: SecureStoreAdapter) {
         self.store = store
     }
 
@@ -273,94 +427,12 @@ private struct SecureStoreTransaction {
     }
 }
 
-@MainActor
-enum TermexArchiveTransfer {
-    private static let archiveExtension = "termexarchive"
-    private static let archiveDirectoryName = "TermexServerArchives"
-    private static let archiveRetention: TimeInterval = 7 * 24 * 60 * 60
-    private static let archiveVersion = 2
-    private static let payloadVersion = 2
-    private static let pbkdf2Iterations = 200_000
-    private static let minimumPBKDF2Iterations = 50_000
-    private static let maximumPBKDF2Iterations = 500_000
-    private static let maximumArchiveBytes = 8 * 1024 * 1024
+private struct TermexArchivePayloadBuilder {
+    let manifestPolicy: TermexArchiveManifestPolicy
+    let restorePolicy: TermexArchiveRestorePolicy
+    let secureStore: SecureStoreAdapter
 
-    static func exportArchive(from context: ModelContext, password: String) throws -> URL {
-        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPassword.isEmpty else {
-            throw TermexArchiveTransferError.emptyPassword
-        }
-
-        try cleanupGeneratedArchives(removeAll: false)
-
-        let payload = try buildPayload(from: context)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let plaintext = try encoder.encode(payload)
-        let envelope = try encrypt(plaintext, password: trimmedPassword)
-        let manifest = makeManifest(for: payload, plaintext: plaintext)
-        let document = TermexArchiveDocumentV2(manifest: manifest, envelope: envelope)
-
-        let archiveURL = archiveBaseURL()
-            .appendingPathComponent(archiveName(), isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: archiveBaseURL(),
-            withIntermediateDirectories: true
-        )
-        let archiveData = try encoder.encode(document)
-        try archiveData.write(to: archiveURL, options: .atomic)
-        return archiveURL
-    }
-
-    static func importArchive(from url: URL, password: String, into context: ModelContext) throws -> TermexImportSummary {
-        try importArchive(from: url, password: password, into: context, secureStore: .live)
-    }
-
-    static func importArchive(
-        from url: URL,
-        password: String,
-        into context: ModelContext,
-        secureStore: TermexArchiveSecureStore
-    ) throws -> TermexImportSummary {
-        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPassword.isEmpty else {
-            throw TermexArchiveTransferError.emptyPassword
-        }
-
-        let fileData = try readArchiveData(from: url)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-
-        if let document = try? decoder.decode(TermexArchiveDocumentV2.self, from: fileData) {
-            guard document.manifest.archiveVersion <= archiveVersion else {
-                throw TermexArchiveTransferError.futureArchiveVersion(document.manifest.archiveVersion)
-            }
-
-            let plaintext = try decrypt(document.envelope, password: trimmedPassword)
-            let payload = try decoder.decode(TermexArchivePayload.self, from: plaintext)
-            guard payload.version <= payloadVersion else {
-                throw TermexArchiveTransferError.futureArchiveVersion(payload.version)
-            }
-            try validateManifest(document.manifest, plaintext: plaintext, payload: payload)
-            return try applyPayload(payload, into: context, secureStore: secureStore)
-        }
-
-        guard let envelope = try? decoder.decode(TermexArchiveEnvelope.self, from: fileData) else {
-            throw TermexArchiveTransferError.invalidArchive
-        }
-        guard envelope.version <= archiveVersion else {
-            throw TermexArchiveTransferError.futureArchiveVersion(envelope.version)
-        }
-        let plaintext = try decrypt(envelope, password: trimmedPassword)
-        let payload = try decoder.decode(TermexArchivePayload.self, from: plaintext)
-        guard payload.version <= payloadVersion else {
-            throw TermexArchiveTransferError.futureArchiveVersion(payload.version)
-        }
-        return try applyPayload(payload, into: context, secureStore: secureStore)
-    }
-
-    private static func buildPayload(from context: ModelContext) throws -> TermexArchivePayload {
+    func build(from context: ModelContext) throws -> TermexArchivePayload {
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())
         let certificates = try context.fetch(FetchDescriptor<CertificateRecord>())
@@ -418,25 +490,7 @@ enum TermexArchiveTransfer {
             )
         }
 
-        let archivedKnownHosts = Dictionary(grouping: knownHosts, by: \.endpointKey)
-            .values
-            .compactMap { records -> KnownHostRecord? in
-                records.max {
-                    if $0.createdAt != $1.createdAt {
-                        return $0.createdAt < $1.createdAt
-                    }
-                    return $0.id.uuidString < $1.id.uuidString
-                }
-            }
-            .sorted {
-                if $0.hostname != $1.hostname {
-                    return $0.hostname.localizedCaseInsensitiveCompare($1.hostname) == .orderedAscending
-                }
-                if $0.port != $1.port {
-                    return $0.port < $1.port
-                }
-                return $0.id.uuidString < $1.id.uuidString
-            }
+        let archivedKnownHosts = restorePolicy.exportKnownHosts(knownHosts)
             .map { record in
                 ArchivedKnownHost(
                     id: record.id,
@@ -446,14 +500,14 @@ enum TermexArchiveTransfer {
                     keyType: record.keyType,
                     createdAt: record.createdAt
                 )
-        }
+            }
 
         let archivedWorkplaces = workplaces.map { workplace in
             ArchivedWorkplace(id: workplace.id, name: workplace.name, serverIDs: workplace.serverIDs)
         }
 
         return TermexArchivePayload(
-            version: payloadVersion,
+            version: manifestPolicy.payloadVersion,
             createdAt: Date(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
             servers: archivedServers,
@@ -464,49 +518,125 @@ enum TermexArchiveTransfer {
         )
     }
 
-    private static func makeManifest(for payload: TermexArchivePayload, plaintext: Data) -> TermexArchiveManifestV2 {
-        TermexArchiveManifestV2(
-            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
-            archiveVersion: archiveVersion,
-            createdAt: Date(),
-            counts: TermexArchiveCountsV2(
-                servers: payload.servers.count,
-                keys: payload.keys.count,
-                certificates: payload.certificates.count,
-                knownHosts: payload.knownHosts.count,
-                workplaces: payload.workplaces.count
-            ),
-            checksum: TermexArchiveChecksumV2(
-                algorithm: "sha256",
-                payloadDigest: Data(SHA256.hash(data: plaintext))
-            )
-        )
+    private func secureData(for keychainID: String?, label: String) throws -> Data? {
+        guard let keychainID else { return nil }
+        if let data = secureStore.read(keychainID) {
+            return data
+        }
+
+        switch secureStore.presenceStatus(keychainID) {
+        case .missing:
+            return nil
+        case .present, .unavailable:
+            throw TermexArchiveTransferError.inaccessibleSecret(label)
+        }
+    }
+}
+
+@MainActor
+enum TermexArchiveTransfer {
+    private static let archiveExtension = "termexarchive"
+    private static let archiveDirectoryName = "TermexServerArchives"
+    private static let archiveRetention: TimeInterval = 7 * 24 * 60 * 60
+    private static let manifestPolicy = TermexArchiveManifestPolicy()
+    private static let restorePolicy = TermexArchiveRestorePolicy()
+    private static let pbkdf2Iterations = 200_000
+    private static let minimumPBKDF2Iterations = 50_000
+    private static let maximumPBKDF2Iterations = 500_000
+    private static let maximumArchiveBytes = 8 * 1024 * 1024
+
+    static func exportArchive(from context: ModelContext, password: String) throws -> URL {
+        try exportArchive(from: context, password: password, secureStore: .live)
     }
 
-    private static func validateManifest(_ manifest: TermexArchiveManifestV2, plaintext: Data, payload: TermexArchivePayload) throws {
-        guard manifest.checksum.algorithm == "sha256" else {
-            throw TermexArchiveTransferError.invalidArchive
+    static func exportArchive(
+        from context: ModelContext,
+        password: String,
+        secureStore: SecureStoreAdapter
+    ) throws -> URL {
+        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPassword.isEmpty else {
+            throw TermexArchiveTransferError.emptyPassword
         }
 
-        guard Data(SHA256.hash(data: plaintext)) == manifest.checksum.payloadDigest else {
-            throw TermexArchiveTransferError.invalidArchive
+        try cleanupGeneratedArchives(removeAll: false)
+
+        let payload = try TermexArchivePayloadBuilder(
+            manifestPolicy: manifestPolicy,
+            restorePolicy: restorePolicy,
+            secureStore: secureStore
+        ).build(from: context)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let plaintext = try encoder.encode(payload)
+        let envelope = try encrypt(plaintext, password: trimmedPassword)
+        let manifest = manifestPolicy.makeManifest(
+            appVersion: payload.appVersion,
+            createdAt: Date(),
+            counts: manifestPolicy.counts(for: payload),
+            plaintext: plaintext
+        )
+        let document = TermexArchiveDocumentV2(manifest: manifest, envelope: envelope)
+
+        let archiveURL = archiveBaseURL()
+            .appendingPathComponent(archiveName(), isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: archiveBaseURL(),
+            withIntermediateDirectories: true
+        )
+        let archiveData = try encoder.encode(document)
+        try archiveData.write(to: archiveURL, options: .atomic)
+        return archiveURL
+    }
+
+    static func importArchive(from url: URL, password: String, into context: ModelContext) throws -> TermexImportSummary {
+        try importArchive(from: url, password: password, into: context, secureStore: .live)
+    }
+
+    static func importArchive(
+        from url: URL,
+        password: String,
+        into context: ModelContext,
+        secureStore: SecureStoreAdapter
+    ) throws -> TermexImportSummary {
+        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPassword.isEmpty else {
+            throw TermexArchiveTransferError.emptyPassword
         }
 
-        guard manifest.counts == TermexArchiveCountsV2(
-            servers: payload.servers.count,
-            keys: payload.keys.count,
-            certificates: payload.certificates.count,
-            knownHosts: payload.knownHosts.count,
-            workplaces: payload.workplaces.count
-        ) else {
+        let fileData = try readArchiveData(from: url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        if let document = try? decoder.decode(TermexArchiveDocumentV2.self, from: fileData) {
+            try manifestPolicy.validateArchiveVersion(document.manifest.archiveVersion)
+
+            let plaintext = try decrypt(document.envelope, password: trimmedPassword)
+            let payload = try decoder.decode(TermexArchivePayload.self, from: plaintext)
+            try manifestPolicy.validatePayloadVersion(payload.version)
+            try manifestPolicy.validate(
+                document.manifest,
+                plaintext: plaintext,
+                payloadCounts: manifestPolicy.counts(for: payload)
+            )
+            return try applyPayload(payload, into: context, secureStore: secureStore)
+        }
+
+        guard let envelope = try? decoder.decode(TermexArchiveEnvelope.self, from: fileData) else {
             throw TermexArchiveTransferError.invalidArchive
         }
+        try manifestPolicy.validateArchiveVersion(envelope.version)
+        let plaintext = try decrypt(envelope, password: trimmedPassword)
+        let payload = try decoder.decode(TermexArchivePayload.self, from: plaintext)
+        try manifestPolicy.validatePayloadVersion(payload.version)
+        return try applyPayload(payload, into: context, secureStore: secureStore)
     }
 
     private static func applyPayload(
         _ payload: TermexArchivePayload,
         into context: ModelContext,
-        secureStore: TermexArchiveSecureStore
+        secureStore: SecureStoreAdapter
     ) throws -> TermexImportSummary {
         var summary = TermexImportSummary()
         context.autosaveEnabled = false
@@ -520,21 +650,9 @@ enum TermexArchiveTransfer {
             let fetchedKnownHosts = try context.fetch(FetchDescriptor<KnownHostRecord>())
             let existingWorkplaces = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Workplace>()).map { ($0.id, $0) })
 
-            var existingKnownHostsByID: [UUID: KnownHostRecord] = [:]
-            var existingKnownHostsByEndpoint: [KnownHostEndpointKey: KnownHostRecord] = [:]
-            for records in Dictionary(grouping: fetchedKnownHosts, by: \.endpointKey).values {
-                let sortedRecords = records.sorted {
-                    if $0.createdAt != $1.createdAt {
-                        return $0.createdAt < $1.createdAt
-                    }
-                    return $0.id.uuidString < $1.id.uuidString
-                }
-                guard let keep = sortedRecords.first else { continue }
-                existingKnownHostsByID[keep.id] = keep
-                existingKnownHostsByEndpoint[keep.endpointKey] = keep
-                for duplicate in sortedRecords.dropFirst() {
-                    context.delete(duplicate)
-                }
+            var knownHostPlan = restorePolicy.prepareKnownHosts(fetchedKnownHosts)
+            for duplicate in knownHostPlan.duplicatesToDelete {
+                context.delete(duplicate)
             }
 
             var keychainIDsByKeyRecordID: [UUID: String] = [:]
@@ -657,36 +775,18 @@ enum TermexArchiveTransfer {
                 }
             }
 
-            let sortedKnownHosts = payload.knownHosts.sorted {
-                if $0.createdAt != $1.createdAt {
-                    return $0.createdAt < $1.createdAt
-                }
-                return $0.id.uuidString < $1.id.uuidString
-            }
-
-            for knownHost in sortedKnownHosts {
+            for knownHost in restorePolicy.importKnownHosts(payload.knownHosts) {
                 let endpointKey = KnownHostRecord.endpointKey(hostname: knownHost.hostname, port: knownHost.port)
-                let existingRecordByID = existingKnownHostsByID[knownHost.id]
-                let existingRecordByEndpoint = existingKnownHostsByEndpoint[endpointKey]
+                let decision = restorePolicy.resolveKnownHost(knownHost, state: knownHostPlan.state)
                 let existingRecord: KnownHostRecord?
-                if let existingRecordByID {
-                    existingRecord = existingRecordByID
-                } else if let existingRecordByEndpoint,
-                          countedKnownHostInsertIDs.contains(existingRecordByEndpoint.id) {
-                    existingRecord = existingRecordByEndpoint
-                } else if let existingRecordByEndpoint, existingRecordByEndpoint.keyFingerprint == knownHost.keyFingerprint {
-                    existingRecord = existingRecordByEndpoint
-                } else {
-                    if let conflictingRecord = existingRecordByEndpoint {
-                        Log.diagnosticsError(
-                            "Skipped conflicting archive known host for \(knownHost.hostname):\(knownHost.port). Local fingerprint \(conflictingRecord.keyFingerprint) kept over imported fingerprint \(knownHost.keyFingerprint)."
-                        )
-                        continue
-                    }
+                let record: KnownHostRecord
+                switch decision {
+                case .update(let existing):
+                    existingRecord = existing
+                    record = existing
+                case .insert:
                     existingRecord = nil
-                }
-                let record = existingRecord
-                    ?? {
+                    record = {
                         let newRecord = KnownHostRecord(
                             id: knownHost.id,
                             hostname: knownHost.hostname,
@@ -701,6 +801,12 @@ enum TermexArchiveTransfer {
                         }
                         return newRecord
                     }()
+                case .skipConflict(let conflictingRecord):
+                    Log.diagnosticsError(
+                        "Skipped conflicting archive known host for \(knownHost.hostname):\(knownHost.port). Local fingerprint \(conflictingRecord.keyFingerprint) kept over imported fingerprint \(knownHost.keyFingerprint)."
+                    )
+                    continue
+                }
 
                 if existingRecord != nil && countedKnownHostUpdateIDs.insert(record.id).inserted {
                     summary.updatedKnownHosts += 1
@@ -712,8 +818,7 @@ enum TermexArchiveTransfer {
                 record.keyType = knownHost.keyType
                 record.createdAt = knownHost.createdAt
 
-                existingKnownHostsByID[record.id] = record
-                existingKnownHostsByEndpoint[endpointKey] = record
+                knownHostPlan.state.recordRestored(record, endpointKey: endpointKey, inserted: existingRecord == nil)
             }
 
             for workplace in payload.workplaces {
@@ -745,24 +850,6 @@ enum TermexArchiveTransfer {
         }
     }
 
-    private static func secureData(
-        for keychainID: String?,
-        label: String,
-        secureStore: TermexArchiveSecureStore = .live
-    ) throws -> Data? {
-        guard let keychainID else { return nil }
-        if let data = secureStore.read(keychainID) {
-            return data
-        }
-
-        switch secureStore.presenceStatus(keychainID) {
-        case .missing:
-            return nil
-        case .present, .unavailable:
-            throw TermexArchiveTransferError.inaccessibleSecret(label)
-        }
-    }
-
     private static func encrypt(_ plaintext: Data, password: String) throws -> TermexArchiveEnvelope {
         let salt = randomData(count: 16)
         let keyData = pbkdf2SHA256(
@@ -777,7 +864,7 @@ enum TermexArchiveTransfer {
             throw TermexArchiveTransferError.invalidArchive
         }
         return TermexArchiveEnvelope(
-            version: payloadVersion,
+            version: manifestPolicy.payloadVersion,
             createdAt: Date(),
             salt: salt,
             iterations: pbkdf2Iterations,

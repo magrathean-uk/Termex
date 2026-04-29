@@ -149,18 +149,18 @@ enum SessionResumeStore {
     private static let encoder = JSONEncoder()
     private static let decoder = JSONDecoder()
 
-    static func save(_ target: ResumeTarget) {
+    static func save(_ target: ResumeTarget, defaults: DefaultsAdapter = .live) {
         do {
             let data = try encoder.encode(target)
-            UserDefaults.standard.set(data, forKey: storageKey)
+            defaults.setData(data, storageKey)
         } catch {
             print("Failed to save resume target: \(error.localizedDescription)")
         }
     }
 
-    static func load() -> ResumeTarget? {
+    static func load(defaults: DefaultsAdapter = .live) -> ResumeTarget? {
         guard
-            let data = UserDefaults.standard.data(forKey: storageKey),
+            let data = defaults.data(storageKey),
             let target = try? decoder.decode(ResumeTarget.self, from: data)
         else {
             return nil
@@ -168,7 +168,7 @@ enum SessionResumeStore {
         return target
     }
 
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: storageKey)
+    static func clear(defaults: DefaultsAdapter = .live) {
+        defaults.remove(storageKey)
     }
 }

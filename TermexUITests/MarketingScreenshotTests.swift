@@ -16,6 +16,7 @@ final class MarketingScreenshotTests: XCTestCase {
         try resetOutputDirectory(outputDirectory)
 
         XCUIDevice.shared.orientation = .portrait
+        app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
         app.launch()
 
         waitFor(app.buttons["onboarding.startSetup"], timeout: 10)
@@ -25,23 +26,15 @@ final class MarketingScreenshotTests: XCTestCase {
         tap(app.buttons["onboarding.startSetup"])
 
         fillConnectionFields(in: app)
-        tap(app.buttons["onboarding.connection.continue"])
 
-        waitFor(app.staticTexts["Authentication Mode"], timeout: 10)
+        waitFor(app.staticTexts["Access"], timeout: 10)
         selectKeyAuthMode(in: app)
-        waitFor(app.buttons["onboarding.importKey.destination"], timeout: 10)
-        try saveScreenshot(named: "02-authentication", to: outputDirectory)
+        scrollToElement(app.buttons["Import Key"], in: app)
+        try saveScreenshot(named: "02-onboarding-server", to: outputDirectory)
 
-        tap(app.buttons["onboarding.continue"])
-
-        waitFor(app.staticTexts["Connection Path"], timeout: 10)
-        try saveScreenshot(named: "03-jump-host", to: outputDirectory)
-
-        tap(app.buttons["onboarding.continue"])
-        tap(app.buttons["onboarding.continue"])
-
-        waitFor(app.switches["onboarding.tmux.enabled"], timeout: 10)
-        try saveScreenshot(named: "04-tmux-behavior", to: outputDirectory)
+        tap(app.buttons["onboarding.connection.continue"])
+        waitFor(app.staticTexts["Finish"], timeout: 10)
+        try saveScreenshot(named: "03-onboarding-finish", to: outputDirectory)
 
         tap(app.buttons["onboarding.addLater"])
         waitFor(app.navigationBars["Termex"], timeout: 10)
@@ -51,27 +44,33 @@ final class MarketingScreenshotTests: XCTestCase {
             app.navigationBars["Demo Terminal"].waitForExistence(timeout: 10)
                 || app.otherElements["demoTerminal.screen"].waitForExistence(timeout: 10)
         )
-        try saveScreenshot(named: "05-demo-terminal", to: outputDirectory)
+        try saveScreenshot(named: "04-demo-terminal", to: outputDirectory)
         dismissTopScreen(in: app)
 
         openRootButton(label: "Multi-Terminal", in: app)
         waitFor(app.navigationBars["Workspace"], timeout: 10)
-        try saveScreenshot(named: "06-workspace", to: outputDirectory)
+        try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: app)
 
         openRootButton(label: "Shared Servers", in: app)
         waitFor(app.navigationBars["Shared Servers"], timeout: 10)
         waitFor(app.staticTexts["Demo Bastion"], timeout: 10)
-        try saveScreenshot(named: "07-shared-servers", to: outputDirectory)
+        try saveScreenshot(named: "06-shared-servers", to: outputDirectory)
         dismissTopScreen(in: app)
 
         openRootButton(label: "Settings", in: app)
         waitFor(app.navigationBars["Settings"], timeout: 10)
-        try saveScreenshot(named: "08-settings", to: outputDirectory)
+        try saveScreenshot(named: "07-settings", to: outputDirectory)
 
         openSettingsRow(identifier: "settings.diagnostics", in: app)
         waitFor(app.navigationBars["Diagnostics"], timeout: 10)
-        try saveScreenshot(named: "09-diagnostics", to: outputDirectory)
+        try saveScreenshot(named: "08-diagnostics", to: outputDirectory)
+
+        dismissTopScreen(in: app)
+        dismissTopScreen(in: app)
+        tap(app.buttons["transfers.toolbarBadge"])
+        waitFor(app.navigationBars["Transfers"], timeout: 10)
+        try saveScreenshot(named: "09-transfers", to: outputDirectory)
 
     }
 
@@ -153,6 +152,11 @@ final class MarketingScreenshotTests: XCTestCase {
 
         tap(app.textFields["onboarding.connection.username"])
         app.typeText("demo")
+
+        let doneButton = app.buttons["onboarding.keyboardDone"]
+        if doneButton.waitForExistence(timeout: 2), doneButton.isHittable {
+            doneButton.tap()
+        }
     }
 
     private func dismissTopScreen(in app: XCUIApplication) {

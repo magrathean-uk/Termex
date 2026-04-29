@@ -3,6 +3,9 @@ import os
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct ServerDraftSeed: Identifiable, Hashable {
     var name: String
@@ -41,6 +44,16 @@ private enum EditServerDocumentImportRequest: Identifiable {
     }
 }
 
+private enum EditServerFocusedField: Hashable {
+    case name
+    case hostname
+    case port
+    case username
+    case password
+    case tmuxWorkingDirectory
+    case startupCommand
+}
+
 struct EditServerView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -70,6 +83,7 @@ struct EditServerView: View {
     @State private var selectedJumpHostID: UUID?
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
+    @FocusState private var focusedField: EditServerFocusedField?
 
     init(server: ServerProfile?, seed: ServerDraftSeed? = nil) {
         self.server = server
@@ -127,22 +141,38 @@ struct EditServerView: View {
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)  // Legacy modifier sometimes helps
+                        .focused($focusedField, equals: .name)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .hostname }
+                        .accessibilityIdentifier("editServer.name")
 
                     TextField("Host", text: $hostname)
                         .textContentType(.none)
                         .keyboardType(.asciiCapable)  // Critical for avoiding emoji/smart keyboard lag
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.never)
+                        .focused($focusedField, equals: .hostname)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .port }
+                        .accessibilityIdentifier("editServer.host")
 
                     TextField("Port", text: $port)
                         .textContentType(.none)
                         .keyboardType(.numberPad)
+                        .focused($focusedField, equals: .port)
+                        .accessibilityIdentifier("editServer.port")
 
                     TextField("Username", text: $username)
                         .textContentType(.none)
                         .keyboardType(.asciiCapable)
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.never)
+                        .focused($focusedField, equals: .username)
+                        .submitLabel(authMode == .password ? .next : .done)
+                        .onSubmit {
+                            focusedField = authMode == .password ? .password : nil
+                        }
+                        .accessibilityIdentifier("editServer.username")
                 }
 
                 Section("Authentication") {
@@ -151,11 +181,16 @@ struct EditServerView: View {
                         Text("Key").tag(AuthMode.key)
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityIdentifier("editServer.authMode")
 
                     if authMode != .key {
                         SecureField("Password", text: $password)
                             .textContentType(.none)
                             .autocorrectionDisabled()
+                            .focused($focusedField, equals: .password)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+                            .accessibilityIdentifier("editServer.password")
                         if server?.passwordKeychainID != nil {
                             Text("Leave blank to keep existing password.")
                                 .font(.footnote)
@@ -243,6 +278,7 @@ struct EditServerView: View {
 
                 Section("Persistent tmux Session") {
                     Toggle("Keep one session alive", isOn: $usePersistentTmux)
+                        .accessibilityIdentifier("editServer.tmux.enabled")
 
                     if usePersistentTmux {
                         TextField("Start directory (optional)", text: $tmuxWorkingDirectory)
@@ -250,6 +286,9 @@ struct EditServerView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .disableAutocorrection(true)
+                            .focused($focusedField, equals: .tmuxWorkingDirectory)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
                         Text("When enabled, Termex creates or reuses one tmux session per server. Leave directory blank to start at your home directory.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -261,6 +300,10 @@ struct EditServerView: View {
                         .textContentType(.none)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($focusedField, equals: .startupCommand)
+                        .submitLabel(.done)
+                        .onSubmit { focusedField = nil }
+                        .accessibilityIdentifier("editServer.startupCommand")
                 }
 
                 if authMode != .password, !selectedKeyIDs.isEmpty {
@@ -298,6 +341,7 @@ struct EditServerView: View {
                     } label: {
                         Text("Add Port Forward")
                     }
+                    .accessibilityIdentifier("editServer.addPortForward")
                 }
 
                 Section("Jump Host") {
@@ -320,6 +364,7 @@ struct EditServerView: View {
                         .foregroundStyle(.red)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(server == nil ? "Add Server" : "Edit Server")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -332,6 +377,19 @@ struct EditServerView: View {
                         save()
                     }
                     .disabled(jumpHostValidationMessage != nil)
+                    .accessibilityIdentifier("editServer.save")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Button("Next") {
+                        focusNextField()
+                    }
+                    .disabled(nextFocusedField == nil)
+                    .accessibilityIdentifier("editServer.keyboardNext")
+                    Spacer()
+                    Button("Done") {
+                        dismissKeyboard()
+                    }
+                    .accessibilityIdentifier("editServer.keyboardDone")
                 }
             }
             .onAppear {
@@ -378,117 +436,72 @@ struct EditServerView: View {
         }
     }
 
+    private var nextFocusedField: EditServerFocusedField? {
+        switch focusedField {
+        case .name:
+            return .hostname
+        case .hostname:
+            return .port
+        case .port:
+            return .username
+        case .username:
+            return authMode == .password ? .password : nil
+        case .password, .tmuxWorkingDirectory, .startupCommand, nil:
+            return nil
+        }
+    }
+
+    private func focusNextField() {
+        focusedField = nextFocusedField
+    }
+
+    private func dismissKeyboard() {
+        focusedField = nil
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
     private func save() {
         errorMessage = nil
 
-        let trimmedHost = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let portValue = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
-
-        guard !trimmedHost.isEmpty, !trimmedUser.isEmpty else {
-            errorMessage = "Host and username are required."
-            return
-        }
-        guard (1...65_535).contains(portValue) else {
-            errorMessage = "Port must be between 1 and 65535."
-            return
-        }
         if let jumpHostValidationMessage {
             errorMessage = jumpHostValidationMessage
             return
         }
 
-        var passwordID = server?.passwordKeychainID
-        if authMode != .key {
-            if !password.isEmpty {
-                do {
-                    let id = UUID().uuidString
-                    try LocalSecureStore.save(id: id, data: Data(password.utf8))
-                    if let existing = passwordID {
-                        LocalSecureStore.delete(id: existing)
-                    }
-                    passwordID = id
-                } catch {
-                    errorMessage = "Failed to store password."
-                    return
-                }
-            } else if server == nil && authMode == .password {
-                errorMessage = "Password is required."
-                return
-            }
-        }
-
-        if let validationError = validateAuthenticationInputs(passwordKeychainID: passwordID) {
-            errorMessage = validationError
-            return
-        }
-
-        if let server {
-            server.name = trimmedName
-            server.hostname = trimmedHost
-            server.port = portValue
-            server.username = trimmedUser
-            server.passwordKeychainID = passwordID
-            server.authMode = authMode
-            server.preferredKeyIDs = Array(selectedKeyIDs)
-            server.preferredCertificateIDs = Array(selectedCertificateIDs)
-            server.identitiesOnly = identitiesOnly
-            server.portForwards = portForwards
-            server.usePersistentTmux = usePersistentTmux
-            server.tmuxWorkingDirectory = tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            server.startupCommand = startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-            server.jumpHostID = selectedJumpHostID
-        } else {
-            let profile = ServerProfile(
-                name: trimmedName,
-                hostname: trimmedHost,
-                port: portValue,
-                username: trimmedUser,
-                passwordKeychainID: passwordID,
-                authModeRaw: authMode.rawValue,
-                preferredKeyIDsData: try? JSONEncoder().encode(Array(selectedKeyIDs)),
-                preferredCertificateIDsData: try? JSONEncoder().encode(
-                    Array(selectedCertificateIDs)),
-                identitiesOnly: identitiesOnly,
-                portForwardsData: try? JSONEncoder().encode(portForwards),
-                jumpHostID: selectedJumpHostID,
-                usePersistentTmux: usePersistentTmux,
-                tmuxWorkingDirectory: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? nil
-                    : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
-                startupCommand: startupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? nil
-                    : startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-            modelContext.insert(profile)
-        }
-
         do {
-            try modelContext.save()
+            try ServerProfileWriter.save(
+                serverDraft(),
+                mode: server.map(ServerProfileWriterMode.update) ?? .insert,
+                context: modelContext
+            )
         } catch {
-            errorMessage = "Failed to save server: \(error.localizedDescription)"
+            errorMessage = error.localizedDescription
             return
         }
         dismiss()
     }
 
-    private func validateAuthenticationInputs(passwordKeychainID: String?) -> String? {
-        let hasPassword = !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordKeychainID != nil
-        let hasSelectedKeys = !selectedKeyIDs.isEmpty || !resolvedConfigKeyIDs().isEmpty
-
-        switch authMode {
-        case .password:
-            return hasPassword ? nil : "Password auth requires a saved password."
-        case .key:
-            return hasSelectedKeys ? nil : "Key auth requires at least one imported key that matches this server."
-        case .auto:
-            return (hasPassword || hasSelectedKeys) ? nil : "Select Password or Key auth, then provide the needed credential."
-        }
+    private func serverDraft() -> OnboardingServerDraft {
+        let portValue = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        let keyIDs = Array(Set(selectedKeyIDs).union(resolvedConfigKeyIDs()))
+        return OnboardingServerDraft(
+            name: name,
+            hostname: hostname,
+            port: portValue,
+            username: username,
+            password: password,
+            authMode: authMode,
+            preferredKeyIDs: keyIDs,
+            preferredCertificateIDs: Array(selectedCertificateIDs),
+            identitiesOnly: identitiesOnly,
+            portForwards: portForwards,
+            jumpHostID: selectedJumpHostID,
+            usePersistentTmux: usePersistentTmux,
+            tmuxWorkingDirectory: tmuxWorkingDirectory,
+            startupCommand: startupCommand
+        )
     }
 
     private func resolvedConfigKeyIDs() -> [String] {

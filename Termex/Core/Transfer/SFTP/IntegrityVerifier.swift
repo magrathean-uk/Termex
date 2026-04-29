@@ -1,0 +1,84 @@
+import Foundation
+import AgentKit
+import SSHCore
+
+struct RemoteCommandResult: Equatable, Sendable {
+    let stdout: Data
+    let stderr: Data
+    let exitStatus: Int32
+}
+
+protocol RemoteCommandExecuting: Sendable {
+    func execute(_ command: String) async throws -> RemoteCommandResult
+}
+
+struct UnavailableRemoteCommandExecutor: RemoteCommandExecuting {
+    func execute(_ command: String) async throws -> RemoteCommandResult {
+        RemoteCommandResult(stdout: Data(), stderr: Data(), exitStatus: 127)
+    }
+}
+
+struct SSHRemoteCommandExecutor: RemoteCommandExecuting {
+    let client: SSHClient
+    let host: SSHHost
+    let auth: SSHAuthentication
+    var proxyHops: [SSHProxyHop] = []
+    var forwardAgent = false
+    var agentProvider: AgentIdentityProvider?
+    var keepAliveInterval: TimeInterval?
+
+    func execute(_ command: String) async throws -> RemoteCommandResult {
+        let result = try await client.executeCommand(
+            command,
+            on: host,
+            auth: auth,
+            proxyHops: proxyHops,
+            forwardAgent: forwardAgent,
+            agentProvider: agentProvider,
+            keepAliveInterval: keepAliveInterval
+        )
+        return RemoteCommandResult(
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitStatus: result.exitStatus
+        )
+    }
+}
+
+struct IntegrityVerifier: Sendable {
+    enum Outcome: Equatable, Sendable {
+        case verified
+        case mismatch(local: String, remote: String)
+        case toolUnavailable
+    }
+
+    let commandExecutor: any RemoteCommandExecuting
+
+    init(commandExecutor: any RemoteCommandExecuting = UnavailableRemoteCommandExecutor()) {
+        self.commandExecutor = commandExecutor
+    }
+
+    func verify(remotePath: String, expectedLocalHex: String) async throws -> Outcome {
+        let escapedPath = shellEscape(remotePath)
+        let command = "sha256sum -- \(escapedPath) 2>/dev/null || shasum -a 256 -- \(escapedPath) 2>/dev/null"
+        let result = try await commandExecutor.execute(command)
+        guard result.stdout.isEmpty == false,
+              let output = String(data: result.stdout, encoding: .utf8)
+        else {
+            return .toolUnavailable
+        }
+        guard let remoteHex = output.split(whereSeparator: \.isWhitespace).first.map(String.init),
+              remoteHex.isEmpty == false
+        else {
+            return .toolUnavailable
+        }
+        if remoteHex.lowercased() == expectedLocalHex.lowercased() {
+            return .verified
+        }
+        return .mismatch(local: expectedLocalHex, remote: remoteHex)
+    }
+
+    private func shellEscape(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+}

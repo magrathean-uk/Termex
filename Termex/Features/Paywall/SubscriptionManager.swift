@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import SSHCore
 import StoreKit
 
 /// Manages StoreKit 2 subscription lifecycle for Termex
@@ -254,7 +253,7 @@ final class SubscriptionManager {
     private func syncSSHConnectionPolicy() {
         let allowsConnections = !isDemoMode
         Task {
-            await SSHClient.shared.setNetworkConnectionsAllowed(allowsConnections)
+            await SSHTransportAdapter.live.setNetworkPolicy(allowsConnections)
         }
     }
 

@@ -42,6 +42,84 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(91)))
     }
 
+    func testTerminalSessionEngineDemoInterfaceAvoidsNetworkLifecycle() async throws {
+        let context = ModelContext(try makeContainer())
+        let transport = RecordingSSHTransport()
+        let engine = TerminalSessionEngine(
+            server: ServerProfile(name: "Demo", hostname: "demo.termex.app", username: "demo"),
+            isDemoModeEnabled: { true },
+            transport: transport.adapter
+        )
+
+        engine.start(using: context)
+        engine.send(ArraySlice(Array("help\r".utf8)))
+        engine.sceneChanged(.didEnterBackground, using: context)
+        engine.sceneChanged(.didBecomeActive, using: context)
+        await engine.startForward(
+            SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 0),
+            source: .manual
+        )
+        await engine.updateForwardStatus()
+
+        XCTAssertEqual(engine.lifecycleState, .connected)
+        XCTAssertEqual(engine.connectionPhase, .connected)
+        XCTAssertNil(engine.statusText)
+
+        engine.disconnect()
+
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertEqual(engine.connectionPhase, .idle)
+        let totalTransportCalls = await transport.totalCalls()
+        XCTAssertEqual(totalTransportCalls, 0)
+    }
+
+    func testTerminalSessionEngineUsesTrustProgressEventsForAwaitingTrust() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let passwordID = "trust-progress-password"
+        let server = ServerProfile(
+            name: "Trust Progress",
+            hostname: "example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID
+        )
+        context.insert(server)
+        try context.save()
+
+        let secureStore = MemorySecureStore()
+        secureStore.seed(id: passwordID, data: Data("secret".utf8))
+        let trustProgress = ManualTrustProgress()
+        let transport = TrustProgressSSHTransport()
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: transport.adapter,
+            secureStore: secureStore.adapter,
+            trustProgress: trustProgress.adapter
+        )
+
+        engine.start(using: context)
+        let reachedAuthenticating = await waitFor { engine.connectionPhase == .authenticating }
+        XCTAssertTrue(reachedAuthenticating)
+
+        trustProgress.publish(
+            activePrompt: KnownHostTrustRequest(
+                hostname: "example.com",
+                port: 22,
+                fingerprint: "SHA256:test",
+                keyType: "ssh-ed25519"
+            )
+        )
+        let reachedAwaitingTrust = await waitFor { engine.connectionPhase == .awaitingTrust }
+        XCTAssertTrue(reachedAwaitingTrust)
+
+        trustProgress.publish(activePrompt: nil)
+        let returnedToAuthenticating = await waitFor { engine.connectionPhase == .authenticating }
+        XCTAssertTrue(returnedToAuthenticating)
+
+        engine.disconnect()
+    }
+
     func testPersistentTmuxDoesNotAutoReconnectAfterAttachFailure() {
         XCTAssertFalse(
             shouldAutoReconnectPersistentTmux(
@@ -170,12 +248,23 @@ final class RuntimeReliabilityTests: XCTestCase {
         let targetContainer = try makeContainer()
         let targetContext = ModelContext(targetContainer)
         let localRecord = KnownHostRecord(
+            id: UUID(),
             hostname: "example.com",
             port: 22,
             keyFingerprint: "SHA256:local",
-            keyType: "ssh-ed25519"
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let duplicateLocalRecord = KnownHostRecord(
+            id: UUID(),
+            hostname: "example.com",
+            port: 22,
+            keyFingerprint: "SHA256:local-duplicate",
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 200)
         )
         targetContext.insert(localRecord)
+        targetContext.insert(duplicateLocalRecord)
         try targetContext.save()
 
         _ = try TermexArchiveTransfer.importArchive(
@@ -186,7 +275,81 @@ final class RuntimeReliabilityTests: XCTestCase {
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
         XCTAssertEqual(knownHosts.count, 1)
+        XCTAssertEqual(knownHosts[0].id, localRecord.id)
         XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:local")
+    }
+
+    func testArchiveManifestPolicyRejectsPayloadCountDrift() throws {
+        let policy = TermexArchiveManifestPolicy()
+        let plaintext = Data("payload".utf8)
+        let expectedCounts = TermexArchiveCountsV2(
+            servers: 1,
+            keys: 0,
+            certificates: 0,
+            knownHosts: 1,
+            workplaces: 0
+        )
+        let actualCounts = TermexArchiveCountsV2(
+            servers: 1,
+            keys: 0,
+            certificates: 0,
+            knownHosts: 2,
+            workplaces: 0
+        )
+        let manifest = policy.makeManifest(
+            appVersion: "test",
+            createdAt: Date(timeIntervalSince1970: 100),
+            counts: expectedCounts,
+            plaintext: plaintext
+        )
+
+        XCTAssertThrowsError(
+            try policy.validate(manifest, plaintext: plaintext, payloadCounts: actualCounts)
+        ) { error in
+            guard case .invalidArchive = error as? TermexArchiveTransferError else {
+                return XCTFail("Wrong error: \(error)")
+            }
+        }
+    }
+
+    func testKnownHostRestorePolicyKeepsLocalConflictAfterDuplicateCleanup() throws {
+        let localID = UUID()
+        let duplicateID = UUID()
+        let localRecord = KnownHostRecord(
+            id: localID,
+            hostname: "Example.com",
+            port: 22,
+            keyFingerprint: "SHA256:local",
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let duplicateRecord = KnownHostRecord(
+            id: duplicateID,
+            hostname: "example.com",
+            port: 22,
+            keyFingerprint: "SHA256:duplicate",
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 200)
+        )
+        let imported = ArchivedKnownHost(
+            id: UUID(),
+            hostname: "example.com",
+            port: 22,
+            keyFingerprint: "SHA256:imported",
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 300)
+        )
+        let policy = TermexArchiveRestorePolicy()
+
+        let plan = policy.prepareKnownHosts([duplicateRecord, localRecord])
+        let decision = policy.resolveKnownHost(imported, state: plan.state)
+
+        XCTAssertEqual(plan.duplicatesToDelete.map(\.id), [duplicateID])
+        guard case .skipConflict(let record) = decision else {
+            return XCTFail("Expected conflict skip")
+        }
+        XCTAssertEqual(record.id, localID)
+        XCTAssertEqual(record.keyFingerprint, "SHA256:local")
     }
 
     func testArchiveImportRollsBackSecureWritesOnFailure() throws {
@@ -226,7 +389,7 @@ final class RuntimeReliabilityTests: XCTestCase {
                 from: archiveURL,
                 password: "secret",
                 into: targetContext,
-                secureStore: secureStore.archiveSecureStore
+                secureStore: secureStore.adapter
             )
         )
 
@@ -426,6 +589,86 @@ final class RuntimeReliabilityTests: XCTestCase {
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         return try ModelContainer(for: schema, configurations: [configuration])
     }
+
+    private func waitFor(
+        timeout: TimeInterval = 2,
+        condition: @MainActor @escaping () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return condition()
+    }
+}
+
+@MainActor
+private final class ManualTrustProgress {
+    private var snapshot = KnownHostTrustSnapshot(
+        activePrompt: nil,
+        queuedRequestCount: 0,
+        latestEvent: nil
+    )
+    private var continuations: [AsyncStream<KnownHostTrustSnapshot>.Continuation] = []
+
+    var adapter: KnownHostsTrustProgressAdapter {
+        KnownHostsTrustProgressAdapter(
+            snapshots: { [weak self] in
+                guard let self else {
+                    return AsyncStream { continuation in continuation.finish() }
+                }
+                return self.snapshots()
+            },
+            currentSnapshot: { [weak self] in
+                self?.snapshot ?? KnownHostTrustSnapshot(
+                    activePrompt: nil,
+                    queuedRequestCount: 0,
+                    latestEvent: nil
+                )
+            }
+        )
+    }
+
+    func publish(activePrompt: KnownHostTrustRequest?) {
+        snapshot = KnownHostTrustSnapshot(
+            activePrompt: activePrompt,
+            queuedRequestCount: 0,
+            latestEvent: activePrompt.map { .presented($0, queuedCount: 0) }
+        )
+        for continuation in continuations {
+            continuation.yield(snapshot)
+        }
+    }
+
+    private func snapshots() -> AsyncStream<KnownHostTrustSnapshot> {
+        AsyncStream { continuation in
+            continuations.append(continuation)
+            continuation.yield(snapshot)
+        }
+    }
+}
+
+private final class MemorySecureStore: @unchecked Sendable {
+    private var storage: [String: Data] = [:]
+
+    func seed(id: String, data: Data) {
+        storage[id] = data
+    }
+
+    var adapter: SecureStoreAdapter {
+        SecureStoreAdapter(
+            read: { [weak self] id in self?.storage[id] },
+            presenceStatus: { [weak self] id in
+                self?.storage[id] == nil ? .missing : .present
+            },
+            save: { [weak self] id, data in self?.storage[id] = data },
+            saveSensitive: { [weak self] id, data in self?.storage[id] = data },
+            delete: { [weak self] id in self?.storage.removeValue(forKey: id) }
+        )
+    }
 }
 
 private final class FailingSecureStore: @unchecked Sendable {
@@ -442,8 +685,8 @@ private final class FailingSecureStore: @unchecked Sendable {
         lock.withLock { backingStorage }
     }
 
-    var archiveSecureStore: TermexArchiveSecureStore {
-        TermexArchiveSecureStore(
+    var adapter: SecureStoreAdapter {
+        SecureStoreAdapter(
             read: { [self] id in
                 storage[id]
             },
@@ -476,5 +719,96 @@ private final class FailingSecureStore: @unchecked Sendable {
 
     private enum TestFailure: Error {
         case injected
+    }
+}
+
+private actor RecordingSSHTransport {
+    private var openShellCalls = 0
+    private var disconnectCalls = 0
+    private var startForwardCalls = 0
+    private var stopForwardCalls = 0
+    private var checkForwardCalls = 0
+    private var networkPolicyCalls = 0
+
+    nonisolated var adapter: SSHTransportAdapter {
+        SSHTransportAdapter(
+            openShell: { [self] _, _, _, _, _, _, _, _, _, _ in
+                await recordOpenShell()
+                throw RecordingSSHTransportError.unexpectedNetwork
+            },
+            disconnect: { [self] _, _, _ in
+                await recordDisconnect()
+            },
+            startForward: { [self] _, _, _, _, _, _, _ in
+                await recordStartForward()
+                throw RecordingSSHTransportError.unexpectedNetwork
+            },
+            stopForward: { [self] _, _ in
+                await recordStopForward()
+            },
+            checkForward: { [self] _, _ in
+                await recordCheckForward()
+                return false
+            },
+            setNetworkPolicy: { [self] _ in
+                await recordNetworkPolicy()
+            }
+        )
+    }
+
+    func totalCalls() -> Int {
+        openShellCalls
+            + disconnectCalls
+            + startForwardCalls
+            + stopForwardCalls
+            + checkForwardCalls
+            + networkPolicyCalls
+    }
+
+    private func recordOpenShell() {
+        openShellCalls += 1
+    }
+
+    private func recordDisconnect() {
+        disconnectCalls += 1
+    }
+
+    private func recordStartForward() {
+        startForwardCalls += 1
+    }
+
+    private func recordStopForward() {
+        stopForwardCalls += 1
+    }
+
+    private func recordCheckForward() {
+        checkForwardCalls += 1
+    }
+
+    private func recordNetworkPolicy() {
+        networkPolicyCalls += 1
+    }
+}
+
+private enum RecordingSSHTransportError: Error {
+    case unexpectedNetwork
+}
+
+private actor TrustProgressSSHTransport {
+    nonisolated var adapter: SSHTransportAdapter {
+        SSHTransportAdapter(
+            openShell: { _, _, _, _, _, _, _, _, _, progress in
+                progress?(.authenticating)
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                throw CancellationError()
+            },
+            disconnect: { _, _, _ in },
+            startForward: { _, _, _, _, _, _, _ in
+                throw RecordingSSHTransportError.unexpectedNetwork
+            },
+            stopForward: { _, _ in },
+            checkForward: { _, _ in false },
+            setNetworkPolicy: { _ in }
+        )
     }
 }
