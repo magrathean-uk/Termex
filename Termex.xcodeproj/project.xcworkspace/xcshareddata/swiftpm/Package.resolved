@@ -1,5 +1,5 @@
 {
-  "originHash" : "15a76efec5b1e76b112a6e318cf6f6d1df6bce0725168d991c8831fe373fd9dc",
+  "originHash" : "4d2ea80c657a6a82fd999d634e3f9a09911d794c4ca3f1a68a362f46335c65fb",
   "pins" : [
     {
       "identity" : "sentry-cocoa",
@@ -80,15 +80,6 @@
       "state" : {
         "revision" : "395a77f0aa927f0ff73941d7ac35f2b46d47c9db",
         "version" : "1.6.3"
-      }
-    },
-    {
-      "identity" : "swiftterm",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/migueldeicaza/SwiftTerm",
-      "state" : {
-        "revision" : "8e7a1e154f470e19c709a00a8768df348ba5fc43",
-        "version" : "1.13.0"
       }
     }
   ],

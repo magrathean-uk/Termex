@@ -92,6 +92,21 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(harness.backend.uploadedPaths, ["/home/user/home.txt"])
     }
 
+    func testUploadUsesStagedCopyAfterSourceDisappears() async throws {
+        let harness = try EngineHarness(autoStart: false)
+        let local = try harness.makeLocalFile(named: "picked.txt", contents: "picked")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try FileManager.default.removeItem(at: local)
+        harness.engine.startQueuedTransfers()
+        try await harness.waitForRecentCount(1)
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .completedVerified)
+        XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/picked.txt"])
+        XCTAssertEqual(harness.backend.uploadedFileNames, ["picked.txt"])
+    }
+
     func testDirectoryDownloadFailsBeforeWritingLocalFile() async throws {
         let harness = try EngineHarness()
         harness.backend.directories.insert("/remote/dir")
@@ -176,6 +191,7 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var verifyOutcome: IntegrityVerifier.Outcome = .verified
     var uploadError: Error?
     var uploadedPaths: [String] = []
+    var uploadedFileNames: [String] = []
 
     func homeDirectory() async throws -> String {
         home
@@ -191,7 +207,11 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
 
     func uploadFile(local: URL, remoteFinal: String, progress: (UInt64, UInt64) -> Void) async throws -> String {
         if let uploadError { throw uploadError }
+        guard FileManager.default.fileExists(atPath: local.path) else {
+            throw TestTransferError.boom
+        }
         uploadedPaths.append(remoteFinal)
+        uploadedFileNames.append(local.lastPathComponent)
         progress(1, 1)
         return uploadHash
     }

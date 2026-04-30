@@ -241,7 +241,7 @@
 				FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */,
 				A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "swift-nio-ssh" */,
 				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
-				FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+				FEADB9815BA843349DDF6E9B /* XCLocalSwiftPackageReference "SwiftTerm" */,
 				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
 				C3DF110FF4631383D5F8EDEB /* XCRemoteSwiftPackageReference "sentry-cocoa" */,
 			);
@@ -727,6 +727,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "Packages/swift-nio-ssh";
 		};
+		FEADB9815BA843349DDF6E9B /* XCLocalSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SwiftTerm;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -762,14 +766,6 @@
 				minimumVersion = 2.97.1;
 			};
 		};
-		FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.13.0;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -785,7 +781,7 @@
 		};
 		1C375ED7B561422CA4FF42EC /* SwiftTerm */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = FEADB9815BA843349DDF6E9B /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			package = FEADB9815BA843349DDF6E9B /* XCLocalSwiftPackageReference "SwiftTerm" */;
 			productName = SwiftTerm;
 		};
 		6F3BDD965AEE46EA8A4E5A30 /* NIOCore */ = {

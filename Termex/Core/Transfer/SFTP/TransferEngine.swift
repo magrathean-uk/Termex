@@ -122,14 +122,30 @@ final class TransferEngine: ObservableObject {
         overwritePolicy.beginBatch(batchID)
         let batchSize = localFiles.count
         for local in localFiles {
-            let record = TransferRecord(
-                serverID: serverID,
-                kind: .upload,
-                localPath: local.path,
-                remotePath: join(remoteDir, local.lastPathComponent),
-                bytesTotal: fileSize(local)
-            )
+            let record: TransferRecord
+            do {
+                let staged = try stageUploadFile(local)
+                record = TransferRecord(
+                    serverID: serverID,
+                    kind: .upload,
+                    localPath: staged.path,
+                    remotePath: join(remoteDir, local.lastPathComponent),
+                    bytesTotal: fileSize(staged)
+                )
+            } catch {
+                record = TransferRecord(
+                    serverID: serverID,
+                    kind: .upload,
+                    localPath: local.path,
+                    remotePath: join(remoteDir, local.lastPathComponent),
+                    bytesTotal: fileSize(local)
+                )
+                record.state = .failed
+                record.failureReason = String(describing: error)
+                record.finishedAt = .now
+            }
             enqueue(record, batchID: batchID, batchSize: batchSize)
+            moveToRecentIfFinal(record)
         }
         save()
         if autoStart {
@@ -353,9 +369,11 @@ final class TransferEngine: ObservableObject {
         active.removeAll { $0.id == record.id }
         recent.removeAll { $0.id == record.id }
         recent.insert(record, at: 0)
+        cleanupStagedUploadIfNeeded(record)
         if recent.count > 50 {
             recent = Array(recent.prefix(50))
         }
+        updateLivenessCount()
     }
 
     private func reloadRecent() {
@@ -382,6 +400,40 @@ final class TransferEngine: ObservableObject {
             return 0
         }
         return size.int64Value
+    }
+
+    private func stageUploadFile(_ source: URL) throws -> URL {
+        let accessing = source.startAccessingSecurityScopedResource()
+        defer {
+            if accessing {
+                source.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let directory = uploadStagingRoot()
+            .appendingPathComponent(serverID, isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(source.lastPathComponent)
+        try FileManager.default.copyItem(at: source, to: destination)
+        return destination
+    }
+
+    private func uploadStagingRoot() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("UploadStaging", isDirectory: true)
+    }
+
+    private func cleanupStagedUploadIfNeeded(_ record: TransferRecord) {
+        guard record.kind == .upload else { return }
+        guard record.state == .completedVerified
+            || record.state == .completedUnverified
+            || record.state == .cancelled
+        else { return }
+        let url = URL(fileURLWithPath: record.localPath)
+        guard url.path.hasPrefix(uploadStagingRoot().path) else { return }
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
     private func join(_ directory: String, _ name: String) -> String {

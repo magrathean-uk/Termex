@@ -396,7 +396,7 @@ public final class TerminalController {
 
     private func enableMetalIfPossible(on view: TerminalView) {
         #if canImport(MetalKit)
-        view.metalBufferingMode = .perRowPersistent
+        view.metalBufferingMode = .adaptive
         guard view.window != nil else {
             renderMetrics = renderMetrics.updatingBackend(
                 requested: .metalExperimental,
@@ -479,13 +479,51 @@ public final class TerminalController {
 
         let terminal = view.getTerminal()
         let frame = view.frame
+        #if canImport(MetalKit)
+        let metalStats = view.lastMetalRenderStats
+        #endif
         renderMetrics = renderMetrics.updatingSurface(
             columns: terminal.cols > 0 ? terminal.cols : nil,
             rows: terminal.rows > 0 ? terminal.rows : nil,
             pixelWidth: frame.width > 0 ? Int(frame.width) : nil,
             pixelHeight: frame.height > 0 ? Int(frame.height) : nil,
             visibleRange: lastVisibleRange,
-            transcriptBytes: transcriptByteCount
+            transcriptBytes: transcriptByteCount,
+            rowsRebuilt: {
+                #if canImport(MetalKit)
+                return metalStats.rowsRebuilt
+                #else
+                return nil
+                #endif
+            }(),
+            rowsCached: {
+                #if canImport(MetalKit)
+                return metalStats.rowsCached
+                #else
+                return nil
+                #endif
+            }(),
+            backgroundQuadCount: {
+                #if canImport(MetalKit)
+                return metalStats.backgroundQuadCount
+                #else
+                return nil
+                #endif
+            }(),
+            glyphQuadCount: {
+                #if canImport(MetalKit)
+                return metalStats.glyphQuadCount
+                #else
+                return nil
+                #endif
+            }(),
+            activeBufferingMode: {
+                #if canImport(MetalKit)
+                return String(describing: metalStats.bufferingMode)
+                #else
+                return nil
+                #endif
+            }()
         )
     }
 

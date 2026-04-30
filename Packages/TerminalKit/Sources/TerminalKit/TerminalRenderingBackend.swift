@@ -77,6 +77,11 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
     public var visibleRange: ClosedRange<Int>?
     public var transcriptBytes: Int
     public var lastBackendErrorDescription: String?
+    public var rowsRebuilt: Int
+    public var rowsCached: Int
+    public var backgroundQuadCount: Int
+    public var glyphQuadCount: Int
+    public var activeBufferingMode: String?
 
     public var isMetalActive: Bool {
         activeBackend == .metalExperimental
@@ -97,7 +102,12 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
         pixelHeight: Int? = nil,
         visibleRange: ClosedRange<Int>? = nil,
         transcriptBytes: Int = 0,
-        lastBackendErrorDescription: String? = nil
+        lastBackendErrorDescription: String? = nil,
+        rowsRebuilt: Int = 0,
+        rowsCached: Int = 0,
+        backgroundQuadCount: Int = 0,
+        glyphQuadCount: Int = 0,
+        activeBufferingMode: String? = nil
     ) {
         self.requestedBackend = requestedBackend
         self.activeBackend = activeBackend
@@ -114,6 +124,11 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
         self.visibleRange = visibleRange
         self.transcriptBytes = transcriptBytes
         self.lastBackendErrorDescription = lastBackendErrorDescription
+        self.rowsRebuilt = rowsRebuilt
+        self.rowsCached = rowsCached
+        self.backgroundQuadCount = backgroundQuadCount
+        self.glyphQuadCount = glyphQuadCount
+        self.activeBufferingMode = activeBufferingMode
     }
 
     public func recordingFeed(
@@ -151,7 +166,12 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
         pixelWidth: Int?,
         pixelHeight: Int?,
         visibleRange: ClosedRange<Int>?,
-        transcriptBytes: Int
+        transcriptBytes: Int,
+        rowsRebuilt: Int? = nil,
+        rowsCached: Int? = nil,
+        backgroundQuadCount: Int? = nil,
+        glyphQuadCount: Int? = nil,
+        activeBufferingMode: String? = nil
     ) -> TerminalRenderMetricsSnapshot {
         var copy = self
         copy.visibleColumns = columns
@@ -160,6 +180,19 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
         copy.pixelHeight = pixelHeight
         copy.visibleRange = visibleRange
         copy.transcriptBytes = transcriptBytes
+        if let rowsRebuilt {
+            copy.rowsRebuilt = rowsRebuilt
+        }
+        if let rowsCached {
+            copy.rowsCached = rowsCached
+        }
+        if let backgroundQuadCount {
+            copy.backgroundQuadCount = backgroundQuadCount
+        }
+        if let glyphQuadCount {
+            copy.glyphQuadCount = glyphQuadCount
+        }
+        copy.activeBufferingMode = activeBufferingMode
         return copy
     }
 }

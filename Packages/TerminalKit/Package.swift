@@ -6,7 +6,7 @@ var terminalKitTargetDependencies: [Target.Dependency] = []
 
 #if !os(Linux)
 packageDependencies.append(
-    .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.13.0")
+    .package(path: "../SwiftTerm")
 )
 terminalKitTargetDependencies.append(
     .product(name: "SwiftTerm", package: "SwiftTerm")

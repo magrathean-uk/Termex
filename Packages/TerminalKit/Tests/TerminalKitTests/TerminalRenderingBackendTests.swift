@@ -44,4 +44,27 @@ final class TerminalRenderingBackendTests: XCTestCase {
 
         XCTAssertTrue(metrics.isMetalActive)
     }
+
+    func testRenderMetricsExposeMetalFrameCounters() {
+        let metrics = TerminalRenderMetricsSnapshot()
+            .updatingSurface(
+                columns: 80,
+                rows: 24,
+                pixelWidth: 1200,
+                pixelHeight: 800,
+                visibleRange: 0...23,
+                transcriptBytes: 1024,
+                rowsRebuilt: 3,
+                rowsCached: 21,
+                backgroundQuadCount: 4,
+                glyphQuadCount: 240,
+                activeBufferingMode: "perRowPersistent"
+            )
+
+        XCTAssertEqual(metrics.rowsRebuilt, 3)
+        XCTAssertEqual(metrics.rowsCached, 21)
+        XCTAssertEqual(metrics.backgroundQuadCount, 4)
+        XCTAssertEqual(metrics.glyphQuadCount, 240)
+        XCTAssertEqual(metrics.activeBufferingMode, "perRowPersistent")
+    }
 }
