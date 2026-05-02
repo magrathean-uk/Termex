@@ -277,8 +277,12 @@ private enum SFTPTestVMMatrix {
             .split(separator: " ")
             .map(String.init)
 
+        var missingNames: [String] = []
         let vms = selectedNames.compactMap { name -> SFTPTestVM? in
-            guard let entry = entries[name] else { return nil }
+            guard let entry = entries[name] else {
+                missingNames.append(name)
+                return nil
+            }
             if let keyLogin = entry.certLogins.last,
                let keyText = try? String(contentsOfFile: keyLogin.key, encoding: .utf8) {
                 return SFTPTestVM(
@@ -299,6 +303,9 @@ private enum SFTPTestVMMatrix {
             )
         }
 
+        guard missingNames.isEmpty else {
+            throw SFTPMatrixConfigError.missingVMs(requested: selectedNames, missing: missingNames)
+        }
         guard !vms.isEmpty else {
             throw XCTSkip("No usable SFTP VM credentials found in \(loginPath).")
         }
@@ -364,6 +371,17 @@ private enum SFTPTestVMMatrix {
             )
         }
         return nil
+    }
+}
+
+private enum SFTPMatrixConfigError: LocalizedError {
+    case missingVMs(requested: [String], missing: [String])
+
+    var errorDescription: String? {
+        switch self {
+        case .missingVMs(let requested, let missing):
+            return "Requested SFTP VM matrix \(requested.joined(separator: " ")) but missing login entries for \(missing.joined(separator: " "))."
+        }
     }
 }
 

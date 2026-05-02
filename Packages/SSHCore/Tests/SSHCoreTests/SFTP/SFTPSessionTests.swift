@@ -77,6 +77,20 @@ final class SFTPSessionTests: XCTestCase {
             // expected
         }
     }
+
+    func testCloseRunsCloseHandlerOnlyOnce() async {
+        let writer = MockSFTPWriter()
+        let closeCounter = CloseCounter()
+        let session = SFTPSession(writer: writer) {
+            await closeCounter.increment()
+        }
+
+        await session.close()
+        await session.close()
+
+        let count = await closeCounter.count
+        XCTAssertEqual(count, 1)
+    }
 }
 
 private actor MockSFTPWriter: SFTPWriter {
@@ -98,5 +112,13 @@ private actor MockSFTPWriter: SFTPWriter {
         return try await withCheckedThrowingContinuation { continuation in
             waiters.append(continuation)
         }
+    }
+}
+
+private actor CloseCounter {
+    private(set) var count = 0
+
+    func increment() {
+        count += 1
     }
 }

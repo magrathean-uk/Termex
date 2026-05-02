@@ -57,6 +57,21 @@ enum TerminalSessionSceneEvent: Equatable {
     case networkDidRestore
 }
 
+enum ConnectionTransportUnavailableError: LocalizedError {
+    case unavailable(ConnectionTransport)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable(.mosh):
+            return "Mosh is not available in this build. Use SSH for this server until the bundled Mosh client is installed."
+        case .unavailable(.eternalTerminal):
+            return "Eternal Terminal is not available in this build. Use SSH for this server until the bundled ET client is installed."
+        case .unavailable(let transport):
+            return "\(transport.displayName) transport is not available in this build."
+        }
+    }
+}
+
 @MainActor @Observable
 final class TerminalSessionEngine {
     let server: ServerProfile
@@ -86,7 +101,8 @@ final class TerminalSessionEngine {
     private var autoResumeReconnectBudget = AutoResumeReconnectBudget()
     private var backgroundDisconnectMessagePending = false
 
-    private var session: SSHShellSession?
+    private var session: (any TerminalTransportSession)?
+    private var activeConnectionTransport: ConnectionTransport?
     @ObservationIgnored private var outputTask: Task<Void, Never>?
     @ObservationIgnored private var disconnectTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
@@ -131,6 +147,7 @@ final class TerminalSessionEngine {
     private let demoSupportedCommands: Set<String> = ["help", "status", "version"]
     private let isDemoModeEnabledProvider: () -> Bool
     private let transport: SSHTransportAdapter
+    private let transportRegistry: TerminalTransportRegistry
     private let secureStore: SecureStoreAdapter
     private let trustProgress: KnownHostsTrustProgressAdapter
     /// One-shot password override for retry-with-password auto-fix
@@ -192,6 +209,7 @@ final class TerminalSessionEngine {
         self.server = server
         self.isDemoModeEnabledProvider = isDemoModeEnabled
         self.transport = transport
+        self.transportRegistry = TerminalTransportRegistry(sshTransport: transport)
         self.secureStore = secureStore
         self.trustProgress = trustProgress
         self.connectionReport = ConnectionReport(serverName: server.displayName)
@@ -261,6 +279,11 @@ final class TerminalSessionEngine {
             return
         }
 
+        if server.connectionTransport == .local {
+            startLocalSession()
+            return
+        }
+
         userInitiatedDisconnect = false
         let reconnectingFromResume = shouldAutoReconnectOnResume
         shouldAutoReconnectOnResume = false
@@ -303,12 +326,13 @@ final class TerminalSessionEngine {
         let container = modelContext.container
         let settings = AppSettings.shared
         let interval = settings.keepAliveEnabled ? TimeInterval(settings.keepAliveInterval) : nil
+        let runtimeDefaults = settings.runtimeDefaults
         let timeouts = SSHConnectionTimeouts(
             transportConnect: max(1, TimeInterval(settings.connectionTimeout)),
             interactiveHandshake: max(SSHConnectionTimeouts.default.interactiveHandshake, TimeInterval(settings.connectionTimeout)),
             shellChannelOpen: SSHConnectionTimeouts.default.shellChannelOpen
         )
-        outputTask = Task(priority: .userInitiated) { [serverSnapshot, container, interval, timeouts, passwordOverride, reconnectingFromResume, weak self] in
+        outputTask = Task(priority: .userInitiated) { [serverSnapshot, container, interval, runtimeDefaults, timeouts, passwordOverride, reconnectingFromResume, weak self] in
             guard let self else { return }
             var forwardRestoreTask: Task<Void, Never>?
             defer {
@@ -322,6 +346,7 @@ final class TerminalSessionEngine {
                     self.tmuxResumeCoordinator = nil
                     self.outputTask = nil
                     self.session = nil
+                    self.activeConnectionTransport = nil
                     self.isConnected = false
                     self.stopStallWatchdog()
                     if self.backgroundTaskID != .invalid {
@@ -344,14 +369,22 @@ final class TerminalSessionEngine {
                         self.setConnectionPhase(.resolvingConfig)
                     }
                 }
-                let connectionPlan = try await ConnectionResolver.resolve(
+                let runtimeSettings = TerminalRuntimeSettingsResolver.resolve(
+                    server: serverSnapshot,
+                    settings: runtimeDefaults,
+                    keepAliveInterval: interval
+                )
+                var connectionPlan = try await ConnectionResolver.resolve(
                     snapshot: serverSnapshot,
                     context: context,
                     keyResolver: keyResolver,
                     secureStore: self.secureStore,
                     passwordOverride: passwordOverride,
-                    keepAliveInterval: interval
+                    keepAliveInterval: interval,
+                    agentForwardingDefault: runtimeSettings.agentForwarding
                 )
+                connectionPlan.host.terminal = runtimeSettings.terminalType
+                connectionPlan.host.sshfpCheck = runtimeSettings.sshfpCheck
                 if !connectionPlan.unlockFailures.isEmpty {
                     await MainActor.run {
                         for failure in connectionPlan.unlockFailures {
@@ -390,17 +423,21 @@ final class TerminalSessionEngine {
                 await MainActor.run {
                     self.startTrustPromptMonitor()
                 }
-                let session = try await self.transport.openShell(
-                    host,
-                    auth,
-                    proxyHops,
-                    connectionPlan.forwardAgent,
-                    connectionPlan.agentProvider,
-                    timeouts,
-                    interval,
-                    termSize?.columns ?? 80,
-                    termSize?.rows ?? 24,
-                    { [weak self] progress in
+                let transportDriver = await MainActor.run {
+                    self.transportRegistry.transport(for: self.server)
+                }
+                let terminalSession = try await transportDriver.open(
+                    context: TerminalTransportContext(
+                        server: serverSnapshot,
+                        connectionPlan: connectionPlan,
+                        terminalSize: TerminalTransportSize(
+                            columns: termSize?.columns ?? 80,
+                            rows: termSize?.rows ?? 24
+                        ),
+                        timeouts: timeouts,
+                        runtimeSettings: runtimeSettings
+                    ),
+                    progress: { [weak self] progress in
                         Task { @MainActor [weak self] in
                             self?.handleSSHProgress(progress)
                         }
@@ -409,16 +446,17 @@ final class TerminalSessionEngine {
                 try Task.checkCancellation()
                 await MainActor.run {
                     Log.sessionDebug(
-                        "terminal connect openShell succeeded server id=\(self.server.id.uuidString) name=\(self.server.displayName)",
+                        "terminal connect transport succeeded server id=\(self.server.id.uuidString) name=\(self.server.displayName)",
                         serverID: self.server.id
                     )
                     self.stopTrustPromptMonitor()
                     self.pendingTmuxAttachTask?.cancel()
                     let resumedConnection = reconnectingFromResume
-                    self.session = session
+                    self.session = terminalSession
+                    self.activeConnectionTransport = transportDriver.kind
                     self.recordActivity()
                     self.reconnectAttempt = 0
-                    if let banner = session.bannerMessage, !banner.isEmpty {
+                    if let banner = terminalSession.bannerMessage, !banner.isEmpty {
                         let bannerBytes = Array(banner.utf8)
                         self.terminalController.feed(bytes: bannerBytes[bannerBytes.startIndex...])
                     }
@@ -454,7 +492,7 @@ final class TerminalSessionEngine {
                     )
                 }
 
-                for await chunk in session.output {
+                for await chunk in terminalSession.output {
                     if Task.isCancelled { break }
 
                     await MainActor.run {
@@ -572,19 +610,28 @@ final class TerminalSessionEngine {
             UIApplication.shared.endBackgroundTask(backgroundTaskID)
             backgroundTaskID = .invalid
         }
+        let wasLocalSession = activeConnectionTransport == .local
         reconnectTask?.cancel()
         reconnectAttempt = 0
         stallWatchdogTask?.cancel()
         outputTask?.cancel()
         outputTask = nil
+        let currentSession = session
+        session = nil
+        activeConnectionTransport = nil
         
         if isDemoModeEnabled {
             clearCachedAuthMaterial()
             return
         }
+        if wasLocalSession {
+            Task {
+                await currentSession?.close()
+            }
+            clearCachedAuthMaterial()
+            return
+        }
         
-        let currentSession = session
-        session = nil
         let host = cachedHost ?? SSHHost(
             hostname: server.hostname,
             port: server.port,
@@ -726,6 +773,46 @@ final class TerminalSessionEngine {
         guard !trimmed.isEmpty else { return }
         let payload = Array((trimmed + "\n").utf8)
         send(payload[payload.startIndex...])
+    }
+
+    private func startLocalSession() {
+        guard session == nil else { return }
+        userInitiatedDisconnect = false
+        connectionError = nil
+        errorMessage = nil
+        forwardError = nil
+        showReconnectPrompt = false
+        sessionBadge = nil
+        lifecycleState = .connected
+        connectionPhase = .connected
+        statusText = nil
+        isConnected = true
+        let localSession = LocalTerminalTransportSession(username: server.username.isEmpty ? "local" : server.username)
+        session = localSession
+        activeConnectionTransport = .local
+        connectionReport.lastStatus = "Connected locally"
+        recordEvent(kind: "local.start", message: "Started local terminal.")
+        outputTask = Task { [weak self, localSession] in
+            for await chunk in localSession.output {
+                guard !Task.isCancelled else { break }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.recordActivity()
+                    if !chunk.isEmpty {
+                        self.terminalController.feed(bytes: chunk[chunk.startIndex...])
+                    }
+                }
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.outputTask = nil
+                if self.activeConnectionTransport == .local {
+                    self.session = nil
+                    self.activeConnectionTransport = nil
+                    self.isConnected = false
+                }
+            }
+        }
     }
 
     // MARK: - Background Lifecycle
@@ -1199,6 +1286,11 @@ final class TerminalSessionEngine {
             guard let self else { return }
             for _ in 0..<20 where self.outputTask != nil {
                 try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard self.outputTask == nil else {
+                self.statusText = "Reconnect is still waiting for the previous session to close."
+                self.showReconnectPrompt = true
+                return
             }
             self.connect(using: modelContext)
         }

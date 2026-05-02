@@ -309,8 +309,12 @@ struct KnownHostsPromptPresenter: View {
         Group {
             if let request = coordinator.pendingRequest {
                 ZStack {
+                    Color(.systemBackground)
+                        .opacity(0.36)
+                        .ignoresSafeArea()
+
                     Color.black
-                        .opacity(0.22)
+                        .opacity(0.18)
                         .ignoresSafeArea()
 
                     VStack {
@@ -346,13 +350,13 @@ struct KnownHostsPromptPresenter: View {
                                 Button("Cancel", role: .cancel) {
                                     coordinator.respond(to: request, approved: false)
                                 }
-                                .buttonStyle(TermexSecondaryButtonStyle())
+                                .buttonStyle(KnownHostPromptPillButtonStyle(role: .secondary))
                                 .accessibilityIdentifier("knownHostsPrompt.cancel")
 
                                 Button("Trust") {
                                     coordinator.respond(to: request, approved: true)
                                 }
-                                .buttonStyle(TermexPrimaryButtonStyle())
+                                .buttonStyle(KnownHostPromptPillButtonStyle(role: .primary))
                                 .accessibilityIdentifier("knownHostsPrompt.trust")
                             }
                         }
@@ -382,6 +386,62 @@ struct KnownHostsPromptPresenter: View {
                 .font(monospaced ? .system(.footnote, design: .monospaced) : .body)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
+        }
+    }
+}
+
+private struct KnownHostPromptPillButtonStyle: ButtonStyle {
+    enum Role {
+        case primary
+        case secondary
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    let role: Role
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: TermexDesign.Control.compactPillMinHeight)
+            .padding(.horizontal, TermexDesign.Spacing.m)
+            .foregroundStyle(foreground)
+            .background(background, in: Capsule(style: .continuous))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(border, lineWidth: 1)
+            )
+            .contentShape(Capsule(style: .continuous))
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+
+    private var background: Color {
+        switch role {
+        case .primary:
+            colorScheme == .dark ? Color.white : Color.black
+        case .secondary:
+            Color(.secondarySystemBackground)
+        }
+    }
+
+    private var foreground: Color {
+        switch role {
+        case .primary:
+            colorScheme == .dark ? Color.black : Color.white
+        case .secondary:
+            .primary
+        }
+    }
+
+    private var border: Color {
+        switch role {
+        case .primary:
+            .clear
+        case .secondary:
+            Color(.separator).opacity(0.22)
         }
     }
 }

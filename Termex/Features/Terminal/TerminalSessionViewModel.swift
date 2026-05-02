@@ -114,6 +114,11 @@ final class TerminalSessionViewModel {
         engine.sendSnippet(command)
     }
 
+    func sendSnippetPayload(_ payload: String) {
+        let bytes = Array(payload.utf8)
+        engine.send(bytes[bytes.startIndex...])
+    }
+
     func startForward(_ forward: SSHForward, source: ForwardSource) async {
         await engine.startForward(forward, source: source)
     }
@@ -154,3 +159,5 @@ final class TerminalSessionViewModel {
         engine.clearPassphraseCache()
     }
 }
+
+extension TerminalSessionViewModel: SnippetDispatchTarget {}

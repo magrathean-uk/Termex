@@ -110,4 +110,51 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(Array(output), [0x1B, UInt8(ascii: "f")])
         XCTAssertEqual(state.altMode, .inactive)
     }
+
+    func testDeleteCanSendBackspaceWhenRuntimeRequestsIt() {
+        var state = TerminalInputModifierState()
+        let output = TerminalInputRouter.applyTypedInput(
+            [0x7F][0...],
+            state: &state,
+            settings: TerminalRuntimeSettings(deleteSendsBackspace: true)
+        )
+
+        XCTAssertEqual(Array(output), [0x08])
+    }
+
+    func testLineModeBuffersUntilEnter() {
+        var state = TerminalInputModifierState()
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+
+        let first = TerminalInputRouter.applyTypedInput(ArraySlice(Array("ls".utf8)), state: &state, settings: settings)
+        let second = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+
+        XCTAssertTrue(first.isEmpty)
+        XCTAssertEqual(Array(second), Array("ls\r".utf8))
+    }
+
+    func testLineModeFlushesEveryCompletePastedLine() {
+        var state = TerminalInputModifierState()
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+
+        let output = TerminalInputRouter.applyTypedInput(
+            ArraySlice(Array("a\nb\n".utf8)),
+            state: &state,
+            settings: settings
+        )
+
+        XCTAssertEqual(Array(output), Array("a\nb\n".utf8))
+    }
+
+    func testLineModePassesControlCImmediatelyAndClearsBufferedLine() {
+        var state = TerminalInputModifierState()
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+
+        _ = TerminalInputRouter.applyTypedInput(ArraySlice(Array("partial".utf8)), state: &state, settings: settings)
+        let interrupt = TerminalInputRouter.applyTypedInput([0x03][0...], state: &state, settings: settings)
+        let next = TerminalInputRouter.applyTypedInput(ArraySlice(Array("ls\n".utf8)), state: &state, settings: settings)
+
+        XCTAssertEqual(Array(interrupt), [0x03])
+        XCTAssertEqual(Array(next), Array("ls\n".utf8))
+    }
 }

@@ -14,7 +14,7 @@ struct PreTransferWarningSheet: View {
             Text("Large transfer")
                 .font(.title3.weight(.semibold))
             Text("Uploading \(fileName) (\(byteCountFormatted(bytesTotal))) to \(serverID).")
-            Text("Keep Termex open until it finishes. Transfers cannot resume in this version; backgrounding or quitting will cancel them.")
+            Text("Keep Termex open for best speed. If the network drops or the app pauses, Termex will keep resumable progress and retry when it can.")
                 .foregroundStyle(.secondary)
             Toggle("Don't show this again", isOn: $dontShowAgain)
             HStack {

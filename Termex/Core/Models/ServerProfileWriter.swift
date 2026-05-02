@@ -92,7 +92,19 @@ enum ServerProfileWriter {
                 jumpHostID: resolvedJumpHostID,
                 usePersistentTmux: draft.usePersistentTmux,
                 tmuxWorkingDirectory: normalizedOptional(draft.tmuxWorkingDirectory),
-                startupCommand: normalizedOptional(draft.startupCommand)
+                startupCommand: normalizedOptional(draft.startupCommand),
+                connectionTransportRaw: draft.connectionTransport == .ssh ? nil : draft.connectionTransport.rawValue,
+                terminalTypeOverride: normalizedOptional(draft.terminalTypeOverride),
+                textEncodingRaw: draft.textEncoding?.rawValue,
+                mouseReportingOverride: draft.mouseReportingOverride,
+                optionAsMetaOverride: draft.optionAsMetaOverride,
+                deleteSendsBackspaceOverride: draft.deleteSendsBackspaceOverride,
+                forceLineModeOverride: draft.forceLineModeOverride,
+                allowClipboardWritingOverride: draft.allowClipboardWritingOverride,
+                closeOnDisconnectOverride: draft.closeOnDisconnectOverride,
+                keepAliveIntervalOverride: draft.keepAliveIntervalOverride,
+                sshfpCheckOverride: draft.sshfpCheckOverride,
+                agentForwardingOverride: draft.agentForwardingOverride
             )
             context.insert(profile)
             try validateJumpHostSelection(serverID: profile.id, selectedJumpHostID: resolvedJumpHostID, context: context)
@@ -161,27 +173,29 @@ enum ServerProfileWriter {
         serverID: UUID?,
         context: ModelContext
     ) throws {
-        guard !normalizedRequired(draft.hostname).isEmpty else {
-            throw ServerProfileWriterError.missingHostname
-        }
-        guard !normalizedRequired(draft.username).isEmpty else {
-            throw ServerProfileWriterError.missingUsername
-        }
-        guard (1...65_535).contains(draft.port) else {
-            throw ServerProfileWriterError.invalidPort
-        }
+        if draft.connectionTransport != .local {
+            guard !normalizedRequired(draft.hostname).isEmpty else {
+                throw ServerProfileWriterError.missingHostname
+            }
+            guard !normalizedRequired(draft.username).isEmpty else {
+                throw ServerProfileWriterError.missingUsername
+            }
+            guard (1...65_535).contains(draft.port) else {
+                throw ServerProfileWriterError.invalidPort
+            }
 
-        let hasPassword = !normalizedRequired(draft.password).isEmpty || existingPasswordID != nil
-        let hasKey = !draft.preferredKeyIDs.isEmpty
-        switch draft.authMode {
-        case .password where !hasPassword:
-            throw ServerProfileWriterError.missingPassword
-        case .key where !hasKey:
-            throw ServerProfileWriterError.missingKey
-        case .auto where !hasPassword && !hasKey:
-            throw ServerProfileWriterError.missingPassword
-        default:
-            break
+            let hasPassword = !normalizedRequired(draft.password).isEmpty || existingPasswordID != nil
+            let hasKey = !draft.preferredKeyIDs.isEmpty
+            switch draft.authMode {
+            case .password where !hasPassword:
+                throw ServerProfileWriterError.missingPassword
+            case .key where !hasKey:
+                throw ServerProfileWriterError.missingKey
+            case .auto where !hasPassword && !hasKey:
+                throw ServerProfileWriterError.missingPassword
+            default:
+                break
+            }
         }
 
         for forward in draft.portForwards {
@@ -320,6 +334,18 @@ enum ServerProfileWriter {
         server.usePersistentTmux = draft.usePersistentTmux
         server.tmuxWorkingDirectory = normalizedOptional(draft.tmuxWorkingDirectory)
         server.startupCommand = normalizedOptional(draft.startupCommand)
+        server.connectionTransport = draft.connectionTransport
+        server.terminalTypeOverride = normalizedOptional(draft.terminalTypeOverride)
+        server.textEncoding = draft.textEncoding
+        server.mouseReportingOverride = draft.mouseReportingOverride
+        server.optionAsMetaOverride = draft.optionAsMetaOverride
+        server.deleteSendsBackspaceOverride = draft.deleteSendsBackspaceOverride
+        server.forceLineModeOverride = draft.forceLineModeOverride
+        server.allowClipboardWritingOverride = draft.allowClipboardWritingOverride
+        server.closeOnDisconnectOverride = draft.closeOnDisconnectOverride
+        server.keepAliveIntervalOverride = draft.keepAliveIntervalOverride
+        server.sshfpCheckOverride = draft.sshfpCheckOverride
+        server.agentForwardingOverride = draft.agentForwardingOverride
     }
 
     private static func storePasswordIfNeeded(
@@ -385,6 +411,18 @@ private struct ServerProfileSnapshot {
     let usePersistentTmux: Bool
     let tmuxWorkingDirectory: String?
     let startupCommand: String?
+    let connectionTransportRaw: String?
+    let terminalTypeOverride: String?
+    let textEncodingRaw: String?
+    let mouseReportingOverride: Bool?
+    let optionAsMetaOverride: Bool?
+    let deleteSendsBackspaceOverride: Bool?
+    let forceLineModeOverride: Bool?
+    let allowClipboardWritingOverride: Bool?
+    let closeOnDisconnectOverride: Bool?
+    let keepAliveIntervalOverride: Int?
+    let sshfpCheckOverride: Bool?
+    let agentForwardingOverride: Bool?
 
     init(_ server: ServerProfile) {
         name = server.name
@@ -401,6 +439,18 @@ private struct ServerProfileSnapshot {
         usePersistentTmux = server.usePersistentTmux
         tmuxWorkingDirectory = server.tmuxWorkingDirectory
         startupCommand = server.startupCommand
+        connectionTransportRaw = server.connectionTransportRaw
+        terminalTypeOverride = server.terminalTypeOverride
+        textEncodingRaw = server.textEncodingRaw
+        mouseReportingOverride = server.mouseReportingOverride
+        optionAsMetaOverride = server.optionAsMetaOverride
+        deleteSendsBackspaceOverride = server.deleteSendsBackspaceOverride
+        forceLineModeOverride = server.forceLineModeOverride
+        allowClipboardWritingOverride = server.allowClipboardWritingOverride
+        closeOnDisconnectOverride = server.closeOnDisconnectOverride
+        keepAliveIntervalOverride = server.keepAliveIntervalOverride
+        sshfpCheckOverride = server.sshfpCheckOverride
+        agentForwardingOverride = server.agentForwardingOverride
     }
 
     func restore(to server: ServerProfile) {
@@ -418,5 +468,17 @@ private struct ServerProfileSnapshot {
         server.usePersistentTmux = usePersistentTmux
         server.tmuxWorkingDirectory = tmuxWorkingDirectory
         server.startupCommand = startupCommand
+        server.connectionTransportRaw = connectionTransportRaw
+        server.terminalTypeOverride = terminalTypeOverride
+        server.textEncodingRaw = textEncodingRaw
+        server.mouseReportingOverride = mouseReportingOverride
+        server.optionAsMetaOverride = optionAsMetaOverride
+        server.deleteSendsBackspaceOverride = deleteSendsBackspaceOverride
+        server.forceLineModeOverride = forceLineModeOverride
+        server.allowClipboardWritingOverride = allowClipboardWritingOverride
+        server.closeOnDisconnectOverride = closeOnDisconnectOverride
+        server.keepAliveIntervalOverride = keepAliveIntervalOverride
+        server.sshfpCheckOverride = sshfpCheckOverride
+        server.agentForwardingOverride = agentForwardingOverride
     }
 }

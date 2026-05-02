@@ -16,9 +16,11 @@ Uninstall by removing the Termex-marked block from that rc file, then reconnect.
 
 If you use tmux, set `set-option -g allow-passthrough on` so OSC 7 cwd updates propagate from your shell through tmux to Termex.
 
-## No Resume
+## Resume
 
-Transfers do not resume. If iOS backgrounds long enough to suspend Termex, or if macOS quits Termex, the active transfer is canceled.
+Transfers keep resumable progress when the connection drops after bytes have moved or when the app pauses an active transfer in the background. Termex resumes from the saved offset when network is available and the server-side temporary file or local temporary file still matches the saved progress.
+
+Queued transfers that have not started can run from the beginning later. User-canceled transfers do not resume.
 
 Termex warns before files over 50 MiB because those transfers are more likely to be interrupted on mobile networks or during app suspension.
 

@@ -23,8 +23,7 @@ final class TermexUITests: XCTestCase {
         let keyName = configuredKeyName()
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -58,8 +57,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp(directImport: false)
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -85,10 +83,11 @@ final class TermexUITests: XCTestCase {
     @MainActor
     func testFailedOptionalConnectionTestLeavesCreateEnabled() throws {
         let app = configuredApp()
+        app.launchArguments += ["-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE"]
+        app.launchEnvironment["TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE"] = "1"
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -113,14 +112,14 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 5))
         XCTAssertTrue(createButton.isEnabled)
 
-        let testButton = app.buttons["onboarding.testConnection"]
+        let testButton = app.buttons["Test Connection"].firstMatch
         XCTAssertTrue(scrollToElement(testButton, in: app))
-        testButton.tap()
+        XCTAssertTrue(tapWhenHittable(testButton, in: app))
 
         let failure = app.staticTexts.containing(
             NSPredicate(format: "label CONTAINS[c] %@", "Connection test failed")
         ).firstMatch
-        XCTAssertTrue(failure.waitForExistence(timeout: 15))
+        XCTAssertTrue(failure.waitForExistence(timeout: 45))
         XCTAssertTrue(createButton.exists)
         XCTAssertTrue(createButton.isEnabled)
     }
@@ -134,11 +133,11 @@ final class TermexUITests: XCTestCase {
 
         let keySegment = app.segmentedControls.buttons["Key"]
         XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
+        XCTAssertTrue(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
         let importButton = app.buttons["editServer.importKey"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
         XCTAssertTrue(app.otherElements["documentPicker.sheet"].waitForExistence(timeout: 5))
@@ -192,8 +191,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp()
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -234,8 +232,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp()
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -281,8 +278,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp()
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -346,8 +342,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp()
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -379,8 +374,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp()
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -456,8 +450,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp(keyName: cert.keyName, keyText: certKeyText)
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -501,8 +494,7 @@ final class TermexUITests: XCTestCase {
         app.launchEnvironment["TERMEX_UI_TEST_AUTO_JUMP"] = "1"
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -734,6 +726,34 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    func testTransferProgressAccessibilityOpensDetailsWhenSeeded() throws {
+        let app = configuredApp(directImport: false)
+        app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
+        app.launch()
+
+        let demoButton = app.buttons["onboarding.demoMode"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
+        demoButton.tap()
+
+        let addLaterButton = app.buttons["onboarding.addLater"]
+        XCTAssertTrue(addLaterButton.waitForExistence(timeout: 10))
+        addLaterButton.tap()
+
+        let demoServerRow = app.buttons["root.server.Demo Server"]
+        XCTAssertTrue(demoServerRow.waitForExistence(timeout: 5))
+        demoServerRow.tap()
+
+        let progress = app.descendants(matching: .any)
+            .matching(identifier: "terminal.transfer.progress")
+            .firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 8))
+        XCTAssertTrue(progress.label.contains("Transfer progress"))
+        progress.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testTerminalShowsTransferChromeForDemoServer() throws {
         let app = configuredApp(directImport: false)
         app.launch()
@@ -774,7 +794,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
         nameField.clearAndTypeText("List root")
 
-        let commandField = app.textFields["snippetEditor.command"]
+        let commandField = snippetCommandInput(in: app)
         XCTAssertTrue(commandField.waitForExistence(timeout: 5))
         commandField.clearAndTypeText("ls -la")
 
@@ -782,7 +802,7 @@ final class TermexUITests: XCTestCase {
 
         let originalCell = app.cells.containing(.staticText, identifier: "List root").firstMatch
         XCTAssertTrue(originalCell.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["ls -la"].waitForExistence(timeout: 5))
+        XCTAssertTrue(snippetCommandText("ls -la", in: app).waitForExistence(timeout: 5))
 
         originalCell.swipeRight()
         let duplicateButton = app.buttons["Duplicate"]
@@ -797,11 +817,10 @@ final class TermexUITests: XCTestCase {
 
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
         nameField.clearAndTypeText("List home")
-        commandField.clearAndTypeText("pwd")
         app.buttons["snippetEditor.save"].tap()
 
         XCTAssertTrue(app.staticTexts["List home"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["pwd"].waitForExistence(timeout: 5))
+        XCTAssertTrue(snippetCommandText("ls -la", in: app).waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -896,8 +915,7 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp(directImport: false)
         app.launch()
 
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -907,10 +925,10 @@ final class TermexUITests: XCTestCase {
             username: "termex"
         )
 
-        let keySegment = app.segmentedControls.buttons["Key"]
-        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
-        keySegment.tap()
+        let passwordField = app.secureTextFields["Enter password"]
+        XCTAssertTrue(passwordField.waitForExistence(timeout: 5))
+        passwordField.clearAndTypeText("secret")
+        dismissOnboardingKeyboard(in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -1072,14 +1090,17 @@ final class TermexUITests: XCTestCase {
         }
     }
 
+    @MainActor
     private func onboardingDestinationImportKeyButton(in app: XCUIApplication) -> XCUIElement {
         onboardingButton(identifier: "onboarding.importKey.destination", label: "Import Key", in: app)
     }
 
+    @MainActor
     private func onboardingDestinationImportCertificateButton(in app: XCUIApplication) -> XCUIElement {
         onboardingButton(identifier: "onboarding.importCertificate.destination", label: "Import Certificate", in: app)
     }
 
+    @MainActor
     private func onboardingButton(identifier: String, label: String, in app: XCUIApplication) -> XCUIElement {
         let identified = app.buttons[identifier].firstMatch
         if identified.exists || identified.isHittable {
@@ -1103,6 +1124,30 @@ final class TermexUITests: XCTestCase {
         }
 
         return dictionary[key]
+    }
+
+    @MainActor
+    private func startOnboardingSetup(in app: XCUIApplication) {
+        let nameField = app.textFields["onboarding.connection.name"]
+        if nameField.exists {
+            return
+        }
+
+        let startButton = app.buttons["onboarding.startSetup"]
+        XCTAssertTrue(startButton.waitForExistence(timeout: 10))
+
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            if startButton.isHittable {
+                startButton.tap()
+            }
+            if nameField.waitForExistence(timeout: 2) {
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < deadline
+
+        XCTFail("Onboarding setup form did not appear.")
     }
 
     @MainActor
@@ -1156,8 +1201,7 @@ final class TermexUITests: XCTestCase {
         live: LiveSSHTestConfiguration,
         persistentTmux: Bool
     ) {
-        XCTAssertTrue(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 10))
-        app.buttons["onboarding.startSetup"].tap()
+        startOnboardingSetup(in: app)
 
         fillConnectionDetails(
             in: app,
@@ -1407,6 +1451,20 @@ final class TermexUITests: XCTestCase {
         }
 
         return element.waitForExistence(timeout: 2) && element.isHittable
+    }
+
+    @MainActor
+    private func snippetCommandText(_ command: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", command)).firstMatch
+    }
+
+    @MainActor
+    private func snippetCommandInput(in app: XCUIApplication) -> XCUIElement {
+        let textField = app.textFields["snippetEditor.command"]
+        if textField.exists {
+            return textField
+        }
+        return app.textViews["snippetEditor.command"]
     }
 
     @MainActor

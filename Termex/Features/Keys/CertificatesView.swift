@@ -59,7 +59,7 @@ enum CertificateImportService {
         let trimmed = certText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw NSError(domain: "Termex.CertificateImport", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Certificate text is required."
+                NSLocalizedDescriptionKey: "Certificate text is required.",
             ])
         }
 
@@ -70,7 +70,7 @@ enum CertificateImportService {
         if let parsed {
             let resolvedName =
                 trimmedName.isEmpty
-                ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
+                    ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
             record = CertificateRecord(
                 name: resolvedName,
@@ -90,7 +90,7 @@ enum CertificateImportService {
                     for key in keys {
                         let keyFingerprint =
                             key.fingerprint
-                            ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
+                                ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
                         if keyFingerprint == subjectFingerprint {
                             var ids = key.certificateIDs
                             if !ids.contains(record.id) {
@@ -132,27 +132,22 @@ struct CertificatesView: View {
             } else {
                 ForEach(certificates) { cert in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(cert.displayName)
-                            .font(.headline)
-                        Text(cert.certType)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        if let fingerprint = cert.fingerprint {
-                            Text("SHA256:\(fingerprint)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                        TermexRowLabel(
+                            cert.displayName,
+                            subtitle: cert.certType,
+                            meta: cert.fingerprint.map { "SHA256:\($0)" }
+                        )
                         if isAttached(cert) {
                             StatusBadge(text: "Attached", color: .blue)
                         }
                         if !cert.principals.isEmpty {
                             Text("Principals: \(cert.principals.joined(separator: ", "))")
-                                .font(.caption2)
+                                .font(TermexDesign.Typography.chromeMeta)
                                 .foregroundStyle(.secondary)
                         }
                         if let validAfter = cert.validAfter, let validBefore = cert.validBefore {
                             Text("Valid: \(validAfter.formatted()) → \(validBefore.formatted())")
-                                .font(.caption2)
+                                .font(TermexDesign.Typography.chromeMeta)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -249,7 +244,7 @@ struct CertificateImportView: View {
             allowedContentTypes: [.data, .plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
+            if case let .success(urls) = result, let url = urls.first {
                 viewModel.loadFile(url: url)
             }
         }

@@ -1,49 +1,110 @@
+import os
 import SwiftData
 import SwiftUI
-import os
+
+func snippetPayload(
+    command: String,
+    insertMode: SnippetInsertMode,
+    sendMode: SnippetSendMode
+) -> String {
+    var payload = command
+    guard insertMode == .send else { return payload }
+    switch sendMode {
+    case .none:
+        return payload
+    case .enter:
+        payload += "\n"
+    case .controlM:
+        payload += "\r"
+    }
+    return payload
+}
+
+func reorderedSnippets(_ snippets: [Snippet], from source: IndexSet, to destination: Int) -> [Snippet] {
+    var ordered = snippets
+    ordered.move(fromOffsets: source, toOffset: destination)
+    for (index, snippet) in ordered.enumerated() {
+        snippet.sortOrder = index
+    }
+    return ordered
+}
+
+protocol SnippetDispatchTarget: AnyObject {
+    var isConnected: Bool { get }
+    func sendSnippetPayload(_ payload: String)
+}
+
+func runSnippetInAllActivePanes(
+    command: String,
+    targets: [any SnippetDispatchTarget],
+    insertMode: SnippetInsertMode,
+    sendMode: SnippetSendMode
+) -> Int {
+    let payload = snippetPayload(command: command, insertMode: insertMode, sendMode: sendMode)
+    let activeTargets = targets.filter(\.isConnected)
+    activeTargets.forEach { $0.sendSnippetPayload(payload) }
+    return activeTargets.count
+}
 
 func makeSnippetDuplicate(from snippet: Snippet) -> Snippet {
     Snippet(
         name: snippet.name.isEmpty ? "" : "\(snippet.name) Copy",
-        command: snippet.command
+        command: snippet.command,
+        sortOrder: snippet.sortOrder + 1,
+        insertModeRaw: snippet.insertMode.rawValue,
+        sendModeRaw: snippet.sendMode.rawValue
     )
 }
 
 struct SnippetsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query(sort: \Snippet.createdAt, order: .reverse) private var snippets: [Snippet]
+    @Query(sort: [SortDescriptor(\Snippet.sortOrderValue), SortDescriptor(\Snippet.createdAt, order: .reverse)])
+    private var snippets: [Snippet]
 
-    var onSelect: ((String) -> Void)? = nil
+    var onSelect: ((Snippet) -> Void)? = nil
 
     @State private var showingAddSheet = false
     @State private var editingSnippet: Snippet?
+    @State private var searchText = ""
+
+    private var filteredSnippets: [Snippet] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return snippets }
+        return snippets.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.command.localizedCaseInsensitiveContains(query)
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                if snippets.isEmpty {
+                if filteredSnippets.isEmpty {
                     Text("No snippets yet. Tap + to add one.")
                         .foregroundStyle(.secondary)
                 } else {
                     if let onSelect {
-                        ForEach(snippets) { snippet in
+                        ForEach(filteredSnippets) { snippet in
                             Button {
-                                onSelect(snippet.command)
+                                onSelect(snippet)
                                 dismiss()
                             } label: {
                                 snippetRow(for: snippet)
                             }
                         }
                         .onDelete(perform: deleteSnippets)
+                        .onMove(perform: moveSnippets)
                     } else {
-                        ForEach(snippets) { snippet in
+                        ForEach(filteredSnippets) { snippet in
                             snippetRow(for: snippet)
                         }
                         .onDelete(perform: deleteSnippets)
+                        .onMove(perform: moveSnippets)
                     }
                 }
             }
+            .searchable(text: $searchText, prompt: "Search snippets")
             .navigationTitle("Snippets")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -74,7 +135,7 @@ struct SnippetsView: View {
 
     private func deleteSnippets(at offsets: IndexSet) {
         for index in offsets {
-            modelContext.delete(snippets[index])
+            modelContext.delete(filteredSnippets[index])
         }
         do {
             try modelContext.save()
@@ -83,45 +144,50 @@ struct SnippetsView: View {
         }
     }
 
-    @ViewBuilder
-    private func snippetRow(for snippet: Snippet) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(snippet.name.isEmpty ? "Untitled" : snippet.name)
-                .font(.headline)
-            Text(snippet.command)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+    private func moveSnippets(from source: IndexSet, to destination: Int) {
+        guard searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        _ = reorderedSnippets(snippets, from: source, to: destination)
+        do {
+            try modelContext.save()
+        } catch {
+            Log.general.error("Failed to reorder snippets: \(error.localizedDescription, privacy: .private)")
         }
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button {
-                duplicate(snippet)
-            } label: {
-                Label("Duplicate", systemImage: "plus.square.on.square")
-            }
-            .tint(.blue)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button {
-                editingSnippet = snippet
-            } label: {
-                Label("Edit", systemImage: "pencil")
-            }
-            .tint(.orange)
-        }
-        .contextMenu {
-            Button {
-                editingSnippet = snippet
-            } label: {
-                Label("Edit", systemImage: "pencil")
-            }
+    }
 
-            Button {
-                duplicate(snippet)
-            } label: {
-                Label("Duplicate", systemImage: "plus.square.on.square")
+    private func snippetRow(for snippet: Snippet) -> some View {
+        TermexRowLabel(
+            snippet.name.isEmpty ? "Untitled" : snippet.name,
+            subtitle: "\(snippet.insertMode.label) · \(snippet.sendMode.label) · \(snippet.command)"
+        )
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                Button {
+                    duplicate(snippet)
+                } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
+                }
+                .tint(.blue)
             }
-        }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button {
+                    editingSnippet = snippet
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+                .tint(.orange)
+            }
+            .contextMenu {
+                Button {
+                    editingSnippet = snippet
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+
+                Button {
+                    duplicate(snippet)
+                } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
+                }
+            }
     }
 
     private func duplicate(_ snippet: Snippet) {
@@ -142,11 +208,15 @@ struct SnippetEditorView: View {
     private let snippet: Snippet?
     @State private var name = ""
     @State private var command = ""
+    @State private var insertMode: SnippetInsertMode = .send
+    @State private var sendMode: SnippetSendMode = .enter
 
     init(snippet: Snippet? = nil) {
         self.snippet = snippet
         _name = State(initialValue: snippet?.name ?? "")
         _command = State(initialValue: snippet?.command ?? "")
+        _insertMode = State(initialValue: snippet?.insertMode ?? .send)
+        _sendMode = State(initialValue: snippet?.sendMode ?? .enter)
     }
 
     var body: some View {
@@ -155,10 +225,21 @@ struct SnippetEditorView: View {
                 Section("Snippet") {
                     TextField("Name (optional)", text: $name)
                         .accessibilityIdentifier("snippetEditor.name")
-                    TextField("Command", text: $command)
+                    TextField("Command", text: $command, axis: .vertical)
+                        .lineLimit(4...8)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("snippetEditor.command")
+                    Picker("Mode", selection: $insertMode) {
+                        ForEach(SnippetInsertMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    Picker("Send", selection: $sendMode) {
+                        ForEach(SnippetSendMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
                 }
             }
             .navigationTitle(snippet == nil ? "Add Snippet" : "Edit Snippet")
@@ -184,8 +265,16 @@ struct SnippetEditorView: View {
         if let snippet {
             snippet.name = name
             snippet.command = command
+            snippet.insertMode = insertMode
+            snippet.sendMode = sendMode
         } else {
-            let snippet = Snippet(name: name, command: command)
+            let snippet = Snippet(
+                name: name,
+                command: command,
+                sortOrder: nextSortOrder(),
+                insertModeRaw: insertMode.rawValue,
+                sendModeRaw: sendMode.rawValue
+            )
             modelContext.insert(snippet)
         }
         do {
@@ -195,5 +284,11 @@ struct SnippetEditorView: View {
             return
         }
         dismiss()
+    }
+
+    private func nextSortOrder() -> Int {
+        let descriptor = FetchDescriptor<Snippet>()
+        let existing = (try? modelContext.fetch(descriptor)) ?? []
+        return (existing.map(\.sortOrder).max() ?? -1) + 1
     }
 }

@@ -21,6 +21,9 @@ final class SettingsModuleTests: XCTestCase {
         defaults.strings["bellMode"] = BellMode.both.rawValue
         defaults.strings["linkHandlingMode"] = LinkHandlingMode.confirmAll.rawValue
         defaults.strings[SyncMode.defaultsKey] = SyncMode.localOnly.rawValue
+        defaults.strings["defaultTerminalType"] = "vt100"
+        defaults.strings["defaultTerminalTextEncoding"] = TerminalTextEncoding.isoLatin1.rawValue
+        defaults.bools["defaultDeleteSendsBackspace"] = true
 
         let store = AppSettingsDefaultsStore(defaults: defaults.adapter, environment: [:])
         let values = store.load()
@@ -39,18 +42,59 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertEqual(values.bellMode, .both)
         XCTAssertEqual(values.linkHandlingMode, .confirmAll)
         XCTAssertEqual(values.syncMode, .localOnly)
+        XCTAssertEqual(values.defaultTerminalType, "vt100")
+        XCTAssertEqual(values.defaultTerminalTextEncoding, .isoLatin1)
+        XCTAssertTrue(values.defaultDeleteSendsBackspace)
 
         store.saveTerminalFontSize(20)
         store.saveTerminalFontName("Menlo")
         store.saveTerminalColorScheme(.paper)
         store.saveKeepAliveEnabled(true)
         store.saveExtraKeyIDs(["control"])
+        store.saveDefaultTerminalType("ansi")
+        store.saveDefaultTerminalTextEncoding(.utf8)
+        store.saveDefaultDeleteSendsBackspace(false)
 
         XCTAssertEqual(defaults.doubles["terminalFontSize"], 20)
         XCTAssertEqual(defaults.strings["terminalFontName"], "Menlo")
         XCTAssertEqual(defaults.strings["terminalColorScheme"], TerminalColorScheme.paper.rawValue)
         XCTAssertEqual(defaults.bools["keepAliveEnabled"], true)
         XCTAssertEqual(defaults.stringArrays["extraKeyIDs"], ["control"])
+        XCTAssertEqual(defaults.strings["defaultTerminalType"], "ansi")
+        XCTAssertEqual(defaults.strings["defaultTerminalTextEncoding"], TerminalTextEncoding.utf8.rawValue)
+        XCTAssertEqual(defaults.bools["defaultDeleteSendsBackspace"], false)
+    }
+
+    func testRuntimeSettingsResolverUsesServerThenGlobalThenHardDefault() {
+        var values = AppSettingsValues.defaults
+        values.defaultTerminalType = "vt100"
+        values.defaultTerminalTextEncoding = .isoLatin1
+        values.defaultMouseReporting = false
+        values.defaultDeleteSendsBackspace = true
+
+        let server = ServerProfile(name: "Prod", hostname: "example.com", username: "deploy")
+        server.terminalTypeOverride = "xterm-direct"
+        server.mouseReportingOverride = true
+
+        let resolved = TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: server),
+            settings: values,
+            keepAliveInterval: 45
+        )
+
+        XCTAssertEqual(resolved.terminalType, "xterm-direct")
+        XCTAssertEqual(resolved.textEncoding, .isoLatin1)
+        XCTAssertTrue(resolved.mouseReporting)
+        XCTAssertTrue(resolved.deleteSendsBackspace)
+        XCTAssertEqual(resolved.keepAliveInterval, 45)
+
+        let hard = TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: ServerProfile(name: "Hard", hostname: "h", username: "u")),
+            settings: nil,
+            keepAliveInterval: nil
+        )
+        XCTAssertEqual(hard.terminalType, "xterm-256color")
+        XCTAssertEqual(hard.textEncoding, .utf8)
     }
 
     func testTerminalFontCatalogKeepsBuiltinsFirstAndDetectsKnownMonospaceFont() {

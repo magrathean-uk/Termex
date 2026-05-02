@@ -1,0 +1,235 @@
+import Foundation
+
+final class LocalTerminalSession {
+    private let fileManager: FileManager
+    private let rootURL: URL
+    private let username: String
+    private var currentDirectoryURL: URL
+    private let environment: [String: String]
+
+    init(
+        rootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+        username: String = NSUserName(),
+        fileManager: FileManager = .default
+    ) {
+        self.fileManager = fileManager
+        self.rootURL = rootURL.standardizedFileURL
+        self.currentDirectoryURL = rootURL.standardizedFileURL
+        self.username = username.isEmpty ? "local" : username
+        self.environment = [
+            "HOME": "~",
+            "TERM": "xterm-256color",
+            "USER": username.isEmpty ? "local" : username,
+            "SHELL": "termex-local",
+        ]
+    }
+
+    var currentDirectoryPath: String {
+        displayPath(for: currentDirectoryURL)
+    }
+
+    func execute(_ line: String) -> String {
+        let tokens = splitCommand(line)
+        guard let command = tokens.first else { return "" }
+        let args = Array(tokens.dropFirst())
+
+        do {
+            switch command {
+            case "help":
+                return help()
+            case "clear":
+                return "\u{1B}[2J\u{1B}[H"
+            case "pwd":
+                return "\(currentDirectoryPath)\n"
+            case "cd":
+                return try cd(args)
+            case "ls":
+                return try ls(args)
+            case "cat":
+                return try cat(args)
+            case "echo":
+                return args.joined(separator: " ") + "\n"
+            case "env":
+                return environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\n") + "\n"
+            case "date":
+                return Date().formatted(date: .abbreviated, time: .standard) + "\n"
+            case "whoami":
+                return "\(username)\n"
+            case "mkdir":
+                return try mkdir(args)
+            case "touch":
+                return try touch(args)
+            case "rm":
+                return try rm(args)
+            default:
+                return "termex-local: \(command): command not found\n"
+            }
+        } catch {
+            return "termex-local: \(error.localizedDescription)\n"
+        }
+    }
+
+    private func help() -> String {
+        """
+        Built-ins: help clear pwd cd ls cat echo env date whoami mkdir touch rm
+        Local files stay inside the Termex sandbox.
+        """
+        + "\n"
+    }
+
+    private func cd(_ args: [String]) throws -> String {
+        let destination = try resolve(args.first ?? "~")
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: destination.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw LocalTerminalError.noSuchDirectory(args.first ?? "~")
+        }
+        currentDirectoryURL = destination
+        return ""
+    }
+
+    private func ls(_ args: [String]) throws -> String {
+        let target = try resolve(args.first ?? ".")
+        let names = try fileManager.contentsOfDirectory(atPath: target.path)
+            .filter { !$0.hasPrefix(".") }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return names.isEmpty ? "" : names.joined(separator: "\n") + "\n"
+    }
+
+    private func cat(_ args: [String]) throws -> String {
+        guard !args.isEmpty else { throw LocalTerminalError.missingOperand("cat") }
+        var output = ""
+        for arg in args {
+            let url = try resolve(arg)
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+                throw LocalTerminalError.noSuchFile(arg)
+            }
+            if isDirectory.boolValue {
+                throw LocalTerminalError.isDirectory(arg)
+            }
+            output += String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        }
+        return output
+    }
+
+    private func mkdir(_ args: [String]) throws -> String {
+        guard !args.isEmpty else { throw LocalTerminalError.missingOperand("mkdir") }
+        for arg in args {
+            try fileManager.createDirectory(at: try resolve(arg), withIntermediateDirectories: false)
+        }
+        return ""
+    }
+
+    private func touch(_ args: [String]) throws -> String {
+        guard !args.isEmpty else { throw LocalTerminalError.missingOperand("touch") }
+        for arg in args {
+            let url = try resolve(arg)
+            if fileManager.fileExists(atPath: url.path) {
+                try fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            } else {
+                fileManager.createFile(atPath: url.path, contents: Data())
+            }
+        }
+        return ""
+    }
+
+    private func rm(_ args: [String]) throws -> String {
+        guard !args.isEmpty else { throw LocalTerminalError.missingOperand("rm") }
+        for arg in args {
+            let url = try resolve(arg)
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+                throw LocalTerminalError.noSuchFile(arg)
+            }
+            if isDirectory.boolValue {
+                throw LocalTerminalError.isDirectory(arg)
+            }
+            try fileManager.removeItem(at: url)
+        }
+        return ""
+    }
+
+    private func resolve(_ rawPath: String) throws -> URL {
+        let expanded: URL
+        if rawPath == "~" || rawPath.hasPrefix("~/") {
+            let suffix = rawPath == "~" ? "" : String(rawPath.dropFirst(2))
+            expanded = rootURL.appendingPathComponent(suffix)
+        } else if rawPath.hasPrefix("/") {
+            expanded = rootURL.appendingPathComponent(String(rawPath.drop { $0 == "/" }))
+        } else {
+            expanded = currentDirectoryURL.appendingPathComponent(rawPath)
+        }
+
+        let standardized = expanded.standardizedFileURL
+        guard isInsideRoot(standardized) else {
+            throw LocalTerminalError.outsideSandbox
+        }
+        return standardized
+    }
+
+    private func isInsideRoot(_ url: URL) -> Bool {
+        let rootPath = rootURL.standardizedFileURL.path
+        let path = url.standardizedFileURL.path
+        return path == rootPath || path.hasPrefix(rootPath + "/")
+    }
+
+    private func displayPath(for url: URL) -> String {
+        let rootPath = rootURL.path
+        let path = url.path
+        guard path != rootPath else { return "~" }
+        return "~/" + path.dropFirst(rootPath.count + 1)
+    }
+
+    private func splitCommand(_ line: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var quote: Character?
+
+        for character in line.trimmingCharacters(in: .whitespacesAndNewlines) {
+            if let activeQuote = quote {
+                if character == activeQuote {
+                    quote = nil
+                } else {
+                    current.append(character)
+                }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character.isWhitespace {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(character)
+            }
+        }
+
+        if !current.isEmpty {
+            tokens.append(current)
+        }
+        return tokens
+    }
+}
+
+private enum LocalTerminalError: LocalizedError {
+    case missingOperand(String)
+    case noSuchDirectory(String)
+    case noSuchFile(String)
+    case isDirectory(String)
+    case outsideSandbox
+
+    var errorDescription: String? {
+        switch self {
+        case .missingOperand(let command):
+            return "\(command): missing operand"
+        case .noSuchDirectory(let path):
+            return "\(path): no such directory"
+        case .noSuchFile(let path):
+            return "\(path): no such file"
+        case .isDirectory(let path):
+            return "\(path): is a directory"
+        case .outsideSandbox:
+            return "path stays inside the local sandbox"
+        }
+    }
+}

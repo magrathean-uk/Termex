@@ -84,12 +84,19 @@ final class TransferEngineRegistry: ObservableObject {
         engines.values.forEach { $0.cancelAll() }
     }
 
+    func pauseAllActiveForBackgroundExpiration() {
+        engines.values.forEach { $0.pauseForBackgroundExpiration() }
+    }
+
     private func configureLivenessCallbacks() {
         livenessGuard.cancelAllActive = { [weak self] in
             self?.cancelAllActive()
         }
+        livenessGuard.pauseAllActive = { [weak self] in
+            self?.pauseAllActiveForBackgroundExpiration()
+        }
         livenessGuard.hasActiveTransfers = { [weak self] in
-            self?.activeAcrossAllServers.contains { $0.state == .queued || $0.state == .running } ?? false
+            self?.activeAcrossAllServers.contains { $0.state == .queued || $0.state == .running || $0.state == .retrying } ?? false
         }
     }
 

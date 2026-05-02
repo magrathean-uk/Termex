@@ -155,6 +155,21 @@ func migrateStaleRunningTransfers(in context: ModelContext) throws -> Int {
 
 @MainActor
 enum AppDataMaintenance {
+    @discardableResult
+    static func deleteTransferRecords(for serverID: UUID, in context: ModelContext) throws -> Int {
+        let id = serverID.uuidString
+        let records = try context.fetch(FetchDescriptor<TransferRecord>(
+            predicate: #Predicate { $0.serverID == id }
+        ))
+        for record in records {
+            context.delete(record)
+        }
+        if !records.isEmpty {
+            try context.save()
+        }
+        return records.count
+    }
+
     static func repairDanglingReferences(
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live

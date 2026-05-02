@@ -20,7 +20,16 @@ struct TerminalSurfaceView: View {
     var onShowForwards: (() -> Void)?
     var onShowSearch: (() -> Void)?
     var onShowActions: (() -> Void)?
-    private var theme: TerminalColorScheme { settings.terminalColorScheme }
+    private var theme: TerminalColorScheme {
+        settings.terminalColorScheme
+    }
+    private var runtimeSettings: TerminalRuntimeSettings {
+        TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: viewModel.server),
+            settings: settings.runtimeDefaults,
+            keepAliveInterval: nil
+        )
+    }
 
     init(
         viewModel: TerminalSessionViewModel,
@@ -56,6 +65,9 @@ struct TerminalSurfaceView: View {
                     foregroundColor: settings.terminalColorScheme.foregroundColor,
                     backgroundColor: settings.terminalColorScheme.backgroundColor,
                     rendererBackend: settings.terminalRenderingBackend,
+                    allowMouseReporting: runtimeSettings.mouseReporting,
+                    optionAsMetaKey: runtimeSettings.optionAsMeta,
+                    allowClipboardWriting: runtimeSettings.allowClipboardWriting,
                     onBell: handleBell,
                     onOpenLink: handleOpenLink,
                     onScroll: { _ in },
@@ -96,26 +108,20 @@ struct TerminalSurfaceView: View {
                                     .tint(Color(uiColor: theme.chromeForegroundColor))
                             }
                             if let badge = viewModel.sessionBadge {
-                                Text(badge.label)
-                                    .font(.caption2.weight(.bold))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(badge.color.opacity(0.2))
-                                    .foregroundStyle(badge.color)
-                                    .clipShape(Capsule())
+                                StatusBadge(text: badge.label, color: badge.color)
                             }
                             Text(status)
-                                .font(.footnote)
+                                .font(TermexDesign.Typography.helper)
                                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                                 .accessibilityIdentifier("terminal.connectionStatus")
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
                                         .fill(Color(uiColor: theme.chromeOverlayColor))
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
                                         .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
                                 )
                         }
@@ -238,9 +244,9 @@ struct TerminalSurfaceView: View {
                 ZStack {
                     Circle()
                         .fill(Color(uiColor: theme.chromeOverlayColor))
-                        .frame(width: 36, height: 36)
+                        .frame(width: TermexDesign.Control.chromeCircle, height: TermexDesign.Control.chromeCircle)
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: TermexDesign.Icon.inline, weight: .bold))
                         .foregroundStyle(.red)
                 }
                 TerminalCloseTapControl(
@@ -255,59 +261,56 @@ struct TerminalSurfaceView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(viewModel.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(TermexDesign.Typography.chromeTitle)
                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                     .lineLimit(1)
                 if viewModel.isDemoSession {
                     Text("Simulated session")
-                        .font(.caption2)
+                        .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button {
-                if let onShowForwards {
-                    onShowForwards()
-                } else {
-                    showingForwards = true
+            TermexIconButton(
+                systemName: "arrow.triangle.branch",
+                variant: .chrome,
+                foreground: Color(uiColor: theme.chromeForegroundColor),
+                background: Color(uiColor: theme.chromeOverlayColor),
+                action: {
+                    if let onShowForwards {
+                        onShowForwards()
+                    } else {
+                        showingForwards = true
+                    }
                 }
-            } label: {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                    .frame(width: 34, height: 34)
-                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
-            }
+            )
             .accessibilityLabel("Port Forwards")
             .accessibilityIdentifier("terminal.portForwards")
-            .buttonStyle(.plain)
 
-            Button {
-                onShowSearch?()
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                    .frame(width: 34, height: 34)
-                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
-            }
+            TermexIconButton(
+                systemName: "magnifyingglass",
+                variant: .chrome,
+                foreground: Color(uiColor: theme.chromeForegroundColor),
+                background: Color(uiColor: theme.chromeOverlayColor),
+                action: {
+                    onShowSearch?()
+                }
+            )
             .accessibilityLabel("Search")
             .accessibilityIdentifier("terminal.search")
-            .buttonStyle(.plain)
 
-            Button {
-                onShowActions?()
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                    .frame(width: 34, height: 34)
-                    .background(Color(uiColor: theme.chromeOverlayColor), in: Circle())
-            }
+            TermexIconButton(
+                systemName: "ellipsis",
+                variant: .chrome,
+                foreground: Color(uiColor: theme.chromeForegroundColor),
+                background: Color(uiColor: theme.chromeOverlayColor),
+                action: {
+                    onShowActions?()
+                }
+            )
             .accessibilityLabel("More")
             .accessibilityIdentifier("terminal.more")
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -328,7 +331,7 @@ struct TerminalSurfaceView: View {
     }
 
     private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
-        let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState)
+        let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState, settings: runtimeSettings)
         viewModel.send(transformed)
     }
 
@@ -372,9 +375,9 @@ struct TerminalSurfaceView: View {
         switch TerminalLinkPolicy.action(for: link, mode: terminalLinkHandlingMode) {
         case .ignore:
             return
-        case .open(let url):
+        case let .open(url):
             UIApplication.shared.open(url)
-        case .confirm(let url):
+        case let .confirm(url):
             pendingExternalURL = url
         }
     }
@@ -450,7 +453,7 @@ struct TerminalAlertsModifier: ViewModifier {
 
     private func handleAutoFix(_ fix: SSHDiagnostic.AutoFix) {
         switch fix {
-        case .updateHostKey(let hostname, let port):
+        case let .updateHostKey(hostname, port):
             Task {
                 do {
                     try await KnownHostsStore.shared.removeEntry(
@@ -468,7 +471,7 @@ struct TerminalAlertsModifier: ViewModifier {
                     }
                 }
             }
-        case .retryWithPassword(let password):
+        case let .retryWithPassword(password):
             viewModel.connectionError = nil
             viewModel.connectWithPassword(password, using: modelContext)
         }
@@ -512,7 +515,9 @@ private struct TerminalCloseTapControl: UIViewRepresentable {
 
 struct TerminalStatusBar: View {
     var viewModel: TerminalSessionViewModel
-    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
+    private var theme: TerminalColorScheme {
+        AppSettings.shared.terminalColorScheme
+    }
 
     var body: some View {
         HStack {

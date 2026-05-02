@@ -22,7 +22,7 @@ final class MarketingScreenshotTests: XCTestCase {
         waitFor(app.buttons["onboarding.startSetup"], timeout: 10)
         try saveScreenshot(named: "01-onboarding-welcome", to: outputDirectory)
 
-        tap(app.buttons["Enable Demo Mode"])
+        tap(app.buttons["onboarding.demoMode"])
         tap(app.buttons["onboarding.startSetup"])
 
         fillConnectionFields(in: app)
@@ -32,44 +32,59 @@ final class MarketingScreenshotTests: XCTestCase {
         scrollToElement(app.buttons["Import Key"], in: app)
         try saveScreenshot(named: "02-onboarding-server", to: outputDirectory)
 
+        let passwordButton = app.segmentedControls.buttons["Password"]
+        tap(passwordButton)
+        let passwordField = app.secureTextFields["Enter password"]
+        waitFor(passwordField, timeout: 10)
+        passwordField.tap()
+        app.typeText("demo-secret")
+        let doneButton = app.buttons["onboarding.keyboardDone"]
+        if doneButton.waitForExistence(timeout: 2), doneButton.isHittable {
+            doneButton.tap()
+        }
         tap(app.buttons["onboarding.connection.continue"])
         waitFor(app.staticTexts["Finish"], timeout: 10)
         try saveScreenshot(named: "03-onboarding-finish", to: outputDirectory)
 
-        tap(app.buttons["onboarding.addLater"])
-        waitFor(app.navigationBars["Termex"], timeout: 10)
-
-        openRootButton(label: "Demo Terminal", in: app)
+        app.terminate()
+        let rootApp = configuredRootApp()
+        rootApp.launch()
         XCTAssertTrue(
-            app.navigationBars["Demo Terminal"].waitForExistence(timeout: 10)
-                || app.otherElements["demoTerminal.screen"].waitForExistence(timeout: 10)
+            rootApp.navigationBars["Termex"].waitForExistence(timeout: 10)
+                || rootApp.buttons["root.addMenu"].waitForExistence(timeout: 10)
+        )
+
+        openRootButton(label: "Demo Terminal", in: rootApp)
+        XCTAssertTrue(
+            rootApp.navigationBars["Demo Terminal"].waitForExistence(timeout: 10)
+                || rootApp.otherElements["demoTerminal.screen"].waitForExistence(timeout: 10)
         )
         try saveScreenshot(named: "04-demo-terminal", to: outputDirectory)
-        dismissTopScreen(in: app)
+        dismissTopScreen(in: rootApp)
 
-        openRootButton(label: "Multi-Terminal", in: app)
-        waitFor(app.navigationBars["Workspace"], timeout: 10)
+        openRootButton(label: "Multi-Terminal", in: rootApp)
+        waitFor(rootApp.navigationBars["Workspace"], timeout: 10)
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
-        dismissTopScreen(in: app)
+        dismissTopScreen(in: rootApp)
 
-        openRootButton(label: "Shared Servers", in: app)
-        waitFor(app.navigationBars["Shared Servers"], timeout: 10)
-        waitFor(app.staticTexts["Demo Bastion"], timeout: 10)
+        openRootButton(label: "Shared Servers", in: rootApp)
+        waitFor(rootApp.navigationBars["Shared Servers"], timeout: 10)
+        waitFor(rootApp.staticTexts["Demo Bastion"], timeout: 10)
         try saveScreenshot(named: "06-shared-servers", to: outputDirectory)
-        dismissTopScreen(in: app)
+        dismissTopScreen(in: rootApp)
 
-        openRootButton(label: "Settings", in: app)
-        waitFor(app.navigationBars["Settings"], timeout: 10)
+        openRootButton(label: "Settings", in: rootApp)
+        waitFor(rootApp.navigationBars["Settings"], timeout: 10)
         try saveScreenshot(named: "07-settings", to: outputDirectory)
 
-        openSettingsRow(identifier: "settings.diagnostics", in: app)
-        waitFor(app.navigationBars["Diagnostics"], timeout: 10)
+        openSettingsRow(identifier: "settings.diagnostics", in: rootApp)
+        waitFor(rootApp.navigationBars["Diagnostics"], timeout: 10)
         try saveScreenshot(named: "08-diagnostics", to: outputDirectory)
 
-        dismissTopScreen(in: app)
-        dismissTopScreen(in: app)
-        tap(app.buttons["transfers.toolbarBadge"])
-        waitFor(app.navigationBars["Transfers"], timeout: 10)
+        dismissTopScreen(in: rootApp)
+        dismissTopScreen(in: rootApp)
+        tap(rootApp.buttons["transfers.toolbarBadge"])
+        waitFor(rootApp.navigationBars["Transfers"], timeout: 10)
         try saveScreenshot(named: "09-transfers", to: outputDirectory)
 
     }
@@ -84,6 +99,21 @@ final class MarketingScreenshotTests: XCTestCase {
             "YES",
             Self.fakeSharedServersArgument
         ]
+        return app
+    }
+
+    private func configuredRootApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-TERMEX_UI_TESTING",
+            "-TERMEX_UI_TEST_RESET",
+            "-TERMEX_UI_TEST_DEMO_ROOT",
+            "-TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT",
+            "-ApplePersistenceIgnoreState",
+            "YES",
+            Self.fakeSharedServersArgument
+        ]
+        app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
         return app
     }
 
@@ -113,13 +143,21 @@ final class MarketingScreenshotTests: XCTestCase {
         try screenshot.pngRepresentation.write(to: destination, options: .atomic)
     }
 
-    private func waitFor(_ element: XCUIElement, timeout: TimeInterval) {
-        XCTAssertTrue(element.waitForExistence(timeout: timeout))
+    private func waitFor(_ element: XCUIElement, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: timeout), "Element did not appear: \(element)", file: file, line: line)
     }
 
-    private func tap(_ element: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 10))
-        element.tap()
+    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), "Element did not appear: \(element)", file: file, line: line)
+        let deadline = Date().addingTimeInterval(5)
+        while !element.isHittable && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        if element.isHittable {
+            element.tap()
+        } else {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
     }
 
     private func selectKeyAuthMode(in app: XCUIApplication) {

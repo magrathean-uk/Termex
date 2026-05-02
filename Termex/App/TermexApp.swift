@@ -22,6 +22,17 @@ struct TermexApp: App {
         UITestBootstrap.prepareProcess()
         Self.startSentryIfConfigured()
         syncMode = SyncMode.current
+        let syncedSchema = Schema([
+            ServerProfile.self,
+            KeyRecord.self,
+            CertificateRecord.self,
+            KnownHostRecord.self,
+            Workplace.self,
+            Snippet.self,
+        ])
+        let transferSchema = Schema([
+            TransferRecord.self,
+        ])
         let schema = Schema([
             ServerProfile.self,
             KeyRecord.self,
@@ -33,10 +44,15 @@ struct TermexApp: App {
         ])
         do {
             let configuration = ModelConfiguration(
-                schema: schema,
+                "SyncedData",
+                schema: syncedSchema,
                 cloudKitDatabase: syncMode.cloudKitDatabase
             )
-            let modelContainer = try ModelContainer(for: schema, configurations: [configuration])
+            let transferConfiguration = ModelConfiguration(
+                "TransferHistory",
+                schema: transferSchema
+            )
+            let modelContainer = try ModelContainer(for: schema, configurations: [configuration, transferConfiguration])
             UITestBootstrap.resetPersistentStateIfNeeded(using: modelContainer)
             container = modelContainer
             initError = nil
@@ -94,7 +110,10 @@ struct TermexApp: App {
             options.enableSwizzling = false
             options.sendDefaultPii = false
             options.tracesSampleRate = 0.1
-            options.profilesSampleRate = 0.01
+            options.configureProfiling = { profiling in
+                profiling.lifecycle = .trace
+                profiling.sessionSampleRate = 0.01
+            }
         }
         #endif
     }

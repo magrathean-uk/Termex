@@ -46,6 +46,9 @@ private struct TerminalViewConfiguration {
     let foregroundColor: UIColor
     let backgroundColor: UIColor
     let rendererBackend: TerminalRenderingBackend
+    let allowMouseReporting: Bool
+    let optionAsMetaKey: Bool
+    let allowClipboardWriting: Bool
 
     func matches(_ other: TerminalViewConfiguration) -> Bool {
         delegateID == other.delegateID &&
@@ -53,7 +56,10 @@ private struct TerminalViewConfiguration {
         abs(fontSize - other.fontSize) < 0.01 &&
         foregroundColor.isEqual(other.foregroundColor) &&
         backgroundColor.isEqual(other.backgroundColor) &&
-        rendererBackend == other.rendererBackend
+        rendererBackend == other.rendererBackend &&
+        allowMouseReporting == other.allowMouseReporting &&
+        optionAsMetaKey == other.optionAsMetaKey &&
+        allowClipboardWriting == other.allowClipboardWriting
     }
 }
 
@@ -269,7 +275,10 @@ public final class TerminalController {
         fontSize: CGFloat,
         foregroundColor: UIColor,
         backgroundColor: UIColor,
-        rendererBackend: TerminalRenderingBackend
+        rendererBackend: TerminalRenderingBackend,
+        allowMouseReporting: Bool,
+        optionAsMetaKey: Bool,
+        allowClipboardWriting: Bool
     ) -> TerminalView {
         let view: TerminalView
         let isReusingExistingView: Bool
@@ -292,7 +301,10 @@ public final class TerminalController {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
-            rendererBackend: rendererBackend
+            rendererBackend: rendererBackend,
+            allowMouseReporting: allowMouseReporting,
+            optionAsMetaKey: optionAsMetaKey,
+            allowClipboardWriting: allowClipboardWriting
         )
 
         if !isReusingExistingView, !transcriptChunks.isEmpty {
@@ -328,7 +340,10 @@ public final class TerminalController {
         fontSize: CGFloat,
         foregroundColor: UIColor,
         backgroundColor: UIColor,
-        rendererBackend: TerminalRenderingBackend
+        rendererBackend: TerminalRenderingBackend,
+        allowMouseReporting: Bool,
+        optionAsMetaKey: Bool,
+        allowClipboardWriting: Bool
     ) {
         let configuration = TerminalViewConfiguration(
             delegateID: ObjectIdentifier(delegate as AnyObject),
@@ -336,7 +351,10 @@ public final class TerminalController {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
-            rendererBackend: rendererBackend
+            rendererBackend: rendererBackend,
+            allowMouseReporting: allowMouseReporting,
+            optionAsMetaKey: optionAsMetaKey,
+            allowClipboardWriting: allowClipboardWriting
         )
 
         if let lastAppliedConfiguration, lastAppliedConfiguration.matches(configuration) {
@@ -356,6 +374,8 @@ public final class TerminalController {
         if !view.isOpaque {
             view.isOpaque = true
         }
+        view.allowMouseReporting = allowMouseReporting
+        view.optionAsMetaKey = optionAsMetaKey
 
         let shouldUpdateFont =
             lastAppliedConfiguration?.fontName != configuration.fontName ||
@@ -591,6 +611,9 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     private let foregroundColor: UIColor
     private let backgroundColor: UIColor
     private let rendererBackend: TerminalRenderingBackend
+    private let allowMouseReporting: Bool
+    private let optionAsMetaKey: Bool
+    private let allowClipboardWriting: Bool
     private let onBell: (() -> Void)?
     private let onOpenLink: ((String) -> Void)?
     private let onScroll: ((Double) -> Void)?
@@ -603,6 +626,9 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         foregroundColor: UIColor = .green,
         backgroundColor: UIColor = .black,
         rendererBackend: TerminalRenderingBackend = TerminalRenderingBackend.resolvedDefault(),
+        allowMouseReporting: Bool = true,
+        optionAsMetaKey: Bool = true,
+        allowClipboardWriting: Bool = true,
         onBell: (() -> Void)? = nil,
         onOpenLink: ((String) -> Void)? = nil,
         onScroll: ((Double) -> Void)? = nil,
@@ -616,6 +642,9 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         self.foregroundColor = foregroundColor
         self.backgroundColor = backgroundColor
         self.rendererBackend = rendererBackend
+        self.allowMouseReporting = allowMouseReporting
+        self.optionAsMetaKey = optionAsMetaKey
+        self.allowClipboardWriting = allowClipboardWriting
         self.onBell = onBell
         self.onOpenLink = onOpenLink
         self.onScroll = onScroll
@@ -631,7 +660,10 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
-            rendererBackend: rendererBackend
+            rendererBackend: rendererBackend,
+            allowMouseReporting: allowMouseReporting,
+            optionAsMetaKey: optionAsMetaKey,
+            allowClipboardWriting: allowClipboardWriting
         )
         // Disable SwiftTerm's built-in accessory bar — Termex provides its own ExtraKeysView
         view.inputAccessoryView = nil
@@ -639,7 +671,12 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: TerminalView, context: Context) {
-        context.coordinator.updateCallbacks(onBell: onBell, onOpenLink: onOpenLink, onScroll: onScroll)
+        context.coordinator.updateCallbacks(
+            onBell: onBell,
+            onOpenLink: onOpenLink,
+            onScroll: onScroll,
+            allowClipboardWriting: allowClipboardWriting
+        )
         controller.configure(
             view: uiView,
             delegate: context.coordinator,
@@ -647,7 +684,10 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
-            rendererBackend: rendererBackend
+            rendererBackend: rendererBackend,
+            allowMouseReporting: allowMouseReporting,
+            optionAsMetaKey: optionAsMetaKey,
+            allowClipboardWriting: allowClipboardWriting
         )
     }
 
@@ -659,7 +699,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             onBell: onBell,
             onOpenLink: onOpenLink,
             onScroll: onScroll,
-            shouldForwardInput: shouldForwardInput
+            shouldForwardInput: shouldForwardInput,
+            allowClipboardWriting: allowClipboardWriting
         )
     }
 
@@ -671,6 +712,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         private var onBell: (() -> Void)?
         private var onOpenLink: ((String) -> Void)?
         private var onScroll: ((Double) -> Void)?
+        private var allowClipboardWriting: Bool
 
         init(
             controller: TerminalController,
@@ -679,7 +721,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             onBell: (() -> Void)?,
             onOpenLink: ((String) -> Void)?,
             onScroll: ((Double) -> Void)?,
-            shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)?
+            shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)?,
+            allowClipboardWriting: Bool
         ) {
             self.controller = controller
             self.onInput = onInput
@@ -688,16 +731,19 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             self.onOpenLink = onOpenLink
             self.onScroll = onScroll
             self.shouldForwardInput = shouldForwardInput
+            self.allowClipboardWriting = allowClipboardWriting
         }
 
         func updateCallbacks(
             onBell: (() -> Void)?,
             onOpenLink: ((String) -> Void)?,
-            onScroll: ((Double) -> Void)?
+            onScroll: ((Double) -> Void)?,
+            allowClipboardWriting: Bool
         ) {
             self.onBell = onBell
             self.onOpenLink = onOpenLink
             self.onScroll = onScroll
+            self.allowClipboardWriting = allowClipboardWriting
         }
 
         public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -736,6 +782,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         }
 
         public func clipboardCopy(source: TerminalView, content: Data) {
+            guard allowClipboardWriting else { return }
             UIPasteboard.general.setData(content, forPasteboardType: "public.utf8-plain-text")
         }
 

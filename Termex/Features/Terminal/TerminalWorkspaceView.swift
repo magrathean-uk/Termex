@@ -9,8 +9,12 @@ struct TerminalWorkspaceView: View {
     @State private var activeServers: [ServerProfile]
     @State private var showingPicker = false
     @State private var showingAddServer = false
+    @State private var showingSnippets = false
     @State private var selectionError: String?
-    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
+    private var theme: TerminalColorScheme {
+        AppSettings.shared.terminalColorScheme
+    }
+
     /// Whether this workspace is backed by a saved Workplace (names won't be auto-saved as recent)
     private let isWorkplaceBacked: Bool
     private let workplaceID: UUID?
@@ -23,7 +27,7 @@ struct TerminalWorkspaceView: View {
         workplaceID: UUID? = nil
     ) {
         _activeServers = State(initialValue: initialServers)
-        self.isWorkplaceBacked = workplaceBacked
+        isWorkplaceBacked = workplaceBacked
         self.workplaceID = workplaceID
     }
 
@@ -68,6 +72,15 @@ struct TerminalWorkspaceView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    showingSnippets = true
+                } label: {
+                    Image(systemName: "text.badge.plus")
+                }
+                .disabled(activeServers.isEmpty)
+                .accessibilityIdentifier("workspace.snippets")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
                     if activeServers.count < maxPanes {
                         showingPicker = true
                     } else {
@@ -96,6 +109,19 @@ struct TerminalWorkspaceView: View {
         }
         .sheet(isPresented: $showingAddServer) {
             EditServerView(server: nil)
+        }
+        .sheet(isPresented: $showingSnippets) {
+            SnippetsView { snippet in
+                let sent = runSnippetInAllActivePanes(
+                    command: snippet.command,
+                    targets: activeSnippetTargets(),
+                    insertMode: snippet.insertMode,
+                    sendMode: snippet.sendMode
+                )
+                if sent == 0 {
+                    selectionError = "No active panes are connected."
+                }
+            }
         }
         .alert(
             "Workspace",
@@ -145,9 +171,10 @@ struct TerminalWorkspaceView: View {
     private var demoModeBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "sparkles")
+                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
                 .foregroundStyle(.yellow)
             Text("Demo mode active. Live SSH connections are disabled.")
-                .font(.caption.weight(.semibold))
+                .font(TermexDesign.Typography.badge)
                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
                 .lineLimit(2)
         }
@@ -155,9 +182,9 @@ struct TerminalWorkspaceView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(Color(uiColor: theme.chromeElevatedColor))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.control))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.control)
                 .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
         )
     }
@@ -190,7 +217,7 @@ struct TerminalWorkspaceView: View {
 
     private func workspaceSlots(maxPanes: Int) -> [WorkspaceSlot] {
         var slots: [WorkspaceSlot] = []
-        for i in 0..<maxPanes {
+        for i in 0 ..< maxPanes {
             let server = i < activeServers.count ? activeServers[i] : nil
             slots.append(WorkspaceSlot(id: i, server: server))
         }
@@ -204,6 +231,10 @@ struct TerminalWorkspaceView: View {
         }
     }
 
+    private func activeSnippetTargets() -> [any SnippetDispatchTarget] {
+        activeServers.compactMap { SessionStore.shared.viewModel(for: $0) }
+    }
+
     private func saveCurrentRoute(for serverIDs: [UUID]) {
         if isWorkplaceBacked, let workplaceID {
             RootRoutePersistence.save(.workplace(workplaceID))
@@ -215,7 +246,7 @@ struct TerminalWorkspaceView: View {
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "rectangle.split.2x2")
-                .font(.system(size: 32, weight: .semibold))
+                .font(.system(size: TermexDesign.Icon.emptyState, weight: .semibold))
                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.8))
             Text("No servers yet")
                 .font(.headline)
@@ -254,7 +285,7 @@ private struct WorkspaceLayout {
         )
         let cellHeight = max(120, availableHeight / CGFloat(rows))
 
-        self.columns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount)
+        columns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount)
         self.spacing = spacing
         self.padding = padding
         self.cellHeight = cellHeight
@@ -264,24 +295,27 @@ private struct WorkspaceLayout {
 
 private struct AddPaneTile: View {
     let action: () -> Void
-    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
+    private var theme: TerminalColorScheme {
+        AppSettings.shared.terminalColorScheme
+    }
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
                 Text("Add Session")
-                    .font(.caption.weight(.semibold))
+                    .font(TermexDesign.Typography.badge)
             }
             .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: theme.chromeElevatedColor))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: TermexDesign.Radius.card)
                     .stroke(
-                        Color(uiColor: theme.chromeBorderColor), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+                        Color(uiColor: theme.chromeBorderColor), style: StrokeStyle(lineWidth: 1, dash: [6, 4])
+                    )
             )
         }
         .buttonStyle(.plain)
@@ -302,13 +336,7 @@ private struct WorkspaceServerPicker: View {
                     onSelect(server)
                     dismiss()
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(server.displayName)
-                            .font(.headline)
-                        Text("\(server.username)@\(server.hostname):\(server.port)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    TermexRowLabel(server.displayName, subtitle: "\(server.username)@\(server.hostname):\(server.port)")
                 }
                 .disabled(activeIDs.contains(server.id))
                 .accessibilityIdentifier("workspace.server.\(server.displayName)")

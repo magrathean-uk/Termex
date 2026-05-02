@@ -1,6 +1,6 @@
+import Foundation
 import StoreKit
 import SwiftUI
-import Foundation
 
 /// Subscription paywall screen
 struct PaywallView: View {
@@ -10,10 +10,14 @@ struct PaywallView: View {
     var onDemoMode: (() -> Void)? = nil
     @State private var didRunInitialEntitlementCheck = false
 
-    private var product: Product? { subscriptionManager.products.first }
+    private var product: Product? {
+        subscriptionManager.products.first
+    }
+
     private var introductoryOffer: Product.SubscriptionOffer? {
         product?.subscription?.introductoryOffer
     }
+
     private var hasFreeTrial: Bool {
         introductoryOffer?.paymentMode == .freeTrial
     }
@@ -28,7 +32,7 @@ struct PaywallView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 80, height: 80)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
                     .shadow(color: .black.opacity(0.15), radius: 12, x: 0, y: 6)
 
                 Text("Unlock Termex")
@@ -63,7 +67,7 @@ struct PaywallView: View {
                         .fontWeight(.bold)
 
                     Text(product.description)
-                        .font(.caption)
+                        .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
@@ -81,13 +85,13 @@ struct PaywallView: View {
                     }
 
                     Text("Cancel anytime")
-                        .font(.caption)
+                        .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(.secondary)
                 }
                 .padding()
                 .frame(maxWidth: .infinity)
                 .background(Color(.secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card))
                 .padding(.horizontal, 24)
             } else {
                 HStack(spacing: 8) {
@@ -119,7 +123,8 @@ struct PaywallView: View {
                 .font(.headline)
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-                .padding()
+                .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
+                .padding(.horizontal, TermexDesign.Spacing.m)
                 .background(
                     LinearGradient(
                         colors: [.blue, .purple],
@@ -127,7 +132,7 @@ struct PaywallView: View {
                         endPoint: .trailing
                     )
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.control))
             }
             .disabled(subscriptionManager.isLoading || subscriptionManager.products.isEmpty)
             .padding(.horizontal, 24)
@@ -231,9 +236,10 @@ private struct PaywallFeature: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
                 .foregroundStyle(.green)
             Text(text)
-                .font(.subheadline)
+                .font(TermexDesign.Typography.rowSubtitle)
         }
     }
 }

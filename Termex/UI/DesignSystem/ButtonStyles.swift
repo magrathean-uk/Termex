@@ -10,8 +10,9 @@ struct TermexPrimaryButtonStyle: ButtonStyle {
         configuration.label
             .font(.headline.weight(.semibold))
             .frame(maxWidth: .infinity)
+            .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)
-            .padding(.vertical, 14)
+            .padding(.vertical, 10)
             .foregroundStyle(foreground)
             .background(
                 RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
@@ -31,8 +32,9 @@ struct TermexSecondaryButtonStyle: ButtonStyle {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity)
+            .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)
-            .padding(.vertical, 14)
+            .padding(.vertical, 10)
             .foregroundStyle(isEmphasized ? Color.green : .primary)
             .background(
                 RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)

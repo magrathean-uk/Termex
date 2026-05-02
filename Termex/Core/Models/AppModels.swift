@@ -67,6 +67,38 @@ struct PortForwardConfig: Codable, Identifiable, Equatable {
     }
 }
 
+enum ConnectionTransport: String, Codable, CaseIterable, Identifiable {
+    case ssh
+    case mosh
+    case eternalTerminal
+    case local
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .ssh: return "SSH"
+        case .mosh: return "Mosh"
+        case .eternalTerminal: return "Eternal Terminal"
+        case .local: return "Local"
+        }
+    }
+}
+
+enum TerminalTextEncoding: String, Codable, CaseIterable, Identifiable {
+    case utf8
+    case isoLatin1
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .utf8: return "UTF-8"
+        case .isoLatin1: return "ISO Latin 1"
+        }
+    }
+}
+
 @Model
 final class ServerProfile {
     var id: UUID
@@ -84,6 +116,18 @@ final class ServerProfile {
     var usePersistentTmux: Bool
     var tmuxWorkingDirectory: String?
     var startupCommand: String?
+    var connectionTransportRaw: String?
+    var terminalTypeOverride: String?
+    var textEncodingRaw: String?
+    var mouseReportingOverride: Bool?
+    var optionAsMetaOverride: Bool?
+    var deleteSendsBackspaceOverride: Bool?
+    var forceLineModeOverride: Bool?
+    var allowClipboardWritingOverride: Bool?
+    var closeOnDisconnectOverride: Bool?
+    var keepAliveIntervalOverride: Int?
+    var sshfpCheckOverride: Bool?
+    var agentForwardingOverride: Bool?
 
     init(
         id: UUID = UUID(),
@@ -100,7 +144,19 @@ final class ServerProfile {
         jumpHostID: UUID? = nil,
         usePersistentTmux: Bool = false,
         tmuxWorkingDirectory: String? = nil,
-        startupCommand: String? = nil
+        startupCommand: String? = nil,
+        connectionTransportRaw: String? = nil,
+        terminalTypeOverride: String? = nil,
+        textEncodingRaw: String? = nil,
+        mouseReportingOverride: Bool? = nil,
+        optionAsMetaOverride: Bool? = nil,
+        deleteSendsBackspaceOverride: Bool? = nil,
+        forceLineModeOverride: Bool? = nil,
+        allowClipboardWritingOverride: Bool? = nil,
+        closeOnDisconnectOverride: Bool? = nil,
+        keepAliveIntervalOverride: Int? = nil,
+        sshfpCheckOverride: Bool? = nil,
+        agentForwardingOverride: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -117,6 +173,18 @@ final class ServerProfile {
         self.usePersistentTmux = usePersistentTmux
         self.tmuxWorkingDirectory = tmuxWorkingDirectory
         self.startupCommand = startupCommand
+        self.connectionTransportRaw = connectionTransportRaw
+        self.terminalTypeOverride = terminalTypeOverride
+        self.textEncodingRaw = textEncodingRaw
+        self.mouseReportingOverride = mouseReportingOverride
+        self.optionAsMetaOverride = optionAsMetaOverride
+        self.deleteSendsBackspaceOverride = deleteSendsBackspaceOverride
+        self.forceLineModeOverride = forceLineModeOverride
+        self.allowClipboardWritingOverride = allowClipboardWritingOverride
+        self.closeOnDisconnectOverride = closeOnDisconnectOverride
+        self.keepAliveIntervalOverride = keepAliveIntervalOverride
+        self.sshfpCheckOverride = sshfpCheckOverride
+        self.agentForwardingOverride = agentForwardingOverride
     }
 
     var displayName: String {
@@ -158,6 +226,20 @@ final class ServerProfile {
         }
     }
 
+    var connectionTransport: ConnectionTransport {
+        get { ConnectionTransport(rawValue: connectionTransportRaw ?? "") ?? .ssh }
+        set { connectionTransportRaw = newValue == .ssh ? nil : newValue.rawValue }
+    }
+
+    var textEncoding: TerminalTextEncoding? {
+        get {
+            guard let textEncodingRaw else { return nil }
+            return TerminalTextEncoding(rawValue: textEncodingRaw)
+        }
+        set {
+            textEncodingRaw = newValue?.rawValue
+        }
+    }
 
     @discardableResult
     func removeStaleKeyID(_ keyID: String) -> Bool {
@@ -403,20 +485,74 @@ final class Snippet {
     var name: String
     var command: String
     var createdAt: Date
+    var sortOrderValue: Int?
+    var insertModeRaw: String?
+    var sendModeRaw: String?
 
     init(
         id: UUID = UUID(),
         name: String,
         command: String,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        sortOrder: Int = 0,
+        insertModeRaw: String = SnippetInsertMode.send.rawValue,
+        sendModeRaw: String = SnippetSendMode.enter.rawValue
     ) {
         self.id = id
         self.name = name
         self.command = command
         self.createdAt = createdAt
+        self.sortOrderValue = sortOrder
+        self.insertModeRaw = insertModeRaw
+        self.sendModeRaw = sendModeRaw
     }
 
     var displayName: String {
         name.isEmpty ? command.prefix(30) + (command.count > 30 ? "..." : "") : name
+    }
+
+    var insertMode: SnippetInsertMode {
+        get { SnippetInsertMode(rawValue: insertModeRaw ?? "") ?? .send }
+        set { insertModeRaw = newValue.rawValue }
+    }
+
+    var sendMode: SnippetSendMode {
+        get { SnippetSendMode(rawValue: sendModeRaw ?? "") ?? .enter }
+        set { sendModeRaw = newValue.rawValue }
+    }
+
+    var sortOrder: Int {
+        get { sortOrderValue ?? 0 }
+        set { sortOrderValue = newValue }
+    }
+}
+
+enum SnippetInsertMode: String, Codable, CaseIterable, Identifiable {
+    case insert
+    case send
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .insert: return "Insert"
+        case .send: return "Send"
+        }
+    }
+}
+
+enum SnippetSendMode: String, Codable, CaseIterable, Identifiable {
+    case none
+    case enter
+    case controlM
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .none: return "None"
+        case .enter: return "Enter"
+        case .controlM: return "Control-M"
+        }
     }
 }

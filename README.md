@@ -5,8 +5,9 @@ Termex is an iOS SSH client built around reliable terminal work on real servers.
 ## Current Release
 
 - App Store: `3.0.0`
+- Build: `10`
 - Repository tag: `v3.0.0`
-- Headline areas in this release: native SFTP file transfer, SHA-256 verification, OSC 7 remote folder detection, shell integration installer, tmux-safe resume, known-host enforcement, diagnostics, and architecture hardening.
+- Headline areas in this release: native SFTP file transfer, SHA-256 verification, resumable progress, OSC 7 remote folder detection, shell integration installer, tmux-safe resume, known-host enforcement, demo mode, diagnostics, and architecture hardening.
 - App Store metadata for this release lives in [`docs/releases/v3.0.0-app-store.md`](./docs/releases/v3.0.0-app-store.md).
 
 ## Canonical docs

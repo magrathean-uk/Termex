@@ -11,6 +11,9 @@ final class TransferRecord {
     enum State: String, Codable {
         case queued
         case running
+        case paused
+        case resumable
+        case retrying
         case completedVerified
         case completedUnverified
         case failed
@@ -32,6 +35,11 @@ final class TransferRecord {
     var finishedAt: Date?
     var batchID: UUID
     var batchSize: Int
+    var resumeOffset: Int64
+    var temporaryPath: String?
+    var retryCount: Int
+    var lastErrorAt: Date?
+    var isResumable: Bool
 
     init(
         id: UUID = UUID(),
@@ -53,5 +61,10 @@ final class TransferRecord {
         self.createdAt = createdAt
         self.batchID = UUID()
         self.batchSize = 1
+        self.resumeOffset = 0
+        self.temporaryPath = nil
+        self.retryCount = 0
+        self.lastErrorAt = nil
+        self.isResumable = false
     }
 }

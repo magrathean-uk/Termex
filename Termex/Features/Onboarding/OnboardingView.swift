@@ -1,11 +1,11 @@
 import ConfigKit
+@preconcurrency import NIOSSH
+import os
 import SSHCore
 import SwiftData
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
-import os
-@preconcurrency import NIOSSH
 
 struct OnboardingJumpHostDraft: Equatable {
     var name: String
@@ -34,7 +34,36 @@ struct OnboardingServerDraft: Equatable {
     var usePersistentTmux: Bool = false
     var tmuxWorkingDirectory: String? = nil
     var startupCommand: String = ""
+    var connectionTransport: ConnectionTransport = .ssh
+    var terminalTypeOverride: String? = nil
+    var textEncoding: TerminalTextEncoding? = nil
+    var mouseReportingOverride: Bool? = nil
+    var optionAsMetaOverride: Bool? = nil
+    var deleteSendsBackspaceOverride: Bool? = nil
+    var forceLineModeOverride: Bool? = nil
+    var allowClipboardWritingOverride: Bool? = nil
+    var closeOnDisconnectOverride: Bool? = nil
+    var keepAliveIntervalOverride: Int? = nil
+    var sshfpCheckOverride: Bool? = nil
+    var agentForwardingOverride: Bool? = nil
     var customJumpHost: OnboardingJumpHostDraft?
+}
+
+enum OnboardingAuthenticationValidation {
+    static func message(authMode: AuthMode, password: String, selectedKeyIDs: [String]) -> String? {
+        let hasPassword = !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasKey = !selectedKeyIDs.isEmpty
+        switch authMode {
+        case .password where !hasPassword:
+            return "Password is required for Password auth mode."
+        case .key where !hasKey:
+            return "Key auth requires at least one selected or imported key."
+        case .auto where !hasPassword && !hasKey:
+            return "Auto auth requires a password or at least one selected/imported key."
+        default:
+            return nil
+        }
+    }
 }
 
 private enum IdentityImportTarget {
@@ -57,9 +86,9 @@ private enum OnboardingDocumentImportRequest: Identifiable, Equatable {
 
     var id: String {
         switch self {
-        case .key(let target):
+        case let .key(target):
             return "key-\(target.debugName)"
-        case .certificate(let target):
+        case let .certificate(target):
             return "certificate-\(target.debugName)"
         }
     }
@@ -148,7 +177,7 @@ struct OnboardingView: View {
         }
         .sheet(item: $activeDocumentImport) { request in
             switch request {
-            case .key(let target):
+            case let .key(target):
                 DocumentImportSheet(
                     title: "Import Key",
                     contentTypes: [.data, .plainText],
@@ -156,7 +185,7 @@ struct OnboardingView: View {
                         importKeyFile(url, target: target)
                     }
                 )
-            case .certificate(let target):
+            case let .certificate(target):
                 DocumentImportSheet(
                     title: "Import Certificate",
                     contentTypes: [.data, .plainText],
@@ -172,7 +201,7 @@ struct OnboardingView: View {
             allowsMultipleSelection: false
         ) { result in
             switch result {
-            case .success(let urls):
+            case let .success(urls):
                 guard let url = urls.first else { return }
                 do {
                     try ConfigStore.saveBookmark(for: url)
@@ -180,7 +209,7 @@ struct OnboardingView: View {
                 } catch {
                     errorMessage = UserFacingMessage.config(error)
                 }
-            case .failure(let error):
+            case let .failure(error):
                 errorMessage = UserFacingMessage.config(error)
             }
         }
@@ -212,9 +241,9 @@ struct OnboardingView: View {
         }
         .onChange(of: activeDocumentImport) { _, request in
             switch request {
-            case .key(let target):
+            case let .key(target):
                 Log.keyImport.debug("onboarding activeDocumentImport=key target=\(target.debugName, privacy: .public)")
-            case .certificate(let target):
+            case let .certificate(target):
                 Log.certImport.debug("onboarding activeDocumentImport=certificate target=\(target.debugName, privacy: .public)")
             case nil:
                 Log.general.debug("onboarding activeDocumentImport cleared")
@@ -439,8 +468,9 @@ struct OnboardingView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     SecureField("Enter password", text: $password)
-                        .textContentType(.none)
+                        .textContentType(.oneTimeCode)
                         .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .background(
@@ -708,8 +738,9 @@ struct OnboardingView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         SecureField("Enter jump-host password", text: $jumpPassword)
-                            .textContentType(.none)
+                            .textContentType(.oneTimeCode)
                             .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                             .background(
@@ -890,9 +921,9 @@ struct OnboardingView: View {
                     .foregroundStyle(.secondary)
             case .testing:
                 OnboardingInlineNotice(text: "Testing SSH connection...", kind: .info)
-            case .success(let message):
+            case let .success(message):
                 OnboardingInlineNotice(text: message, kind: .success)
-            case .failure(let message):
+            case let .failure(message):
                 OnboardingInlineNotice(text: message, kind: .error)
             }
 
@@ -1032,7 +1063,7 @@ struct OnboardingView: View {
             errorMessage = "Host and username are required."
             return false
         }
-        guard let portValue = Int(trimmedPort), (1...65_535).contains(portValue) else {
+        guard let portValue = Int(trimmedPort), (1 ... 65535).contains(portValue) else {
             errorMessage = "Port must be a number between 1 and 65535."
             return false
         }
@@ -1040,8 +1071,12 @@ struct OnboardingView: View {
     }
 
     private func validateAuthentication() -> Bool {
-        if authMode == .password, password.isEmpty {
-            errorMessage = "Password is required for Password auth mode."
+        if let message = OnboardingAuthenticationValidation.message(
+            authMode: authMode,
+            password: password,
+            selectedKeyIDs: Array(selectedKeyIDs)
+        ) {
+            errorMessage = message
             return false
         }
         return true
@@ -1082,15 +1117,20 @@ struct OnboardingView: View {
             errorMessage = "Jump host and username are required."
             return false
         }
-        guard let portValue = Int(portString), (1...65_535).contains(portValue) else {
+        guard let portValue = Int(portString), (1 ... 65535).contains(portValue) else {
             errorMessage = "Jump-host port must be 1...65535."
             return false
         }
 
         let effectiveAuthMode = jumpReuseMainAuthentication ? authMode : jumpAuthMode
         let effectivePassword = jumpReuseMainAuthentication ? password : jumpPassword
-        if effectiveAuthMode == .password, effectivePassword.isEmpty {
-            errorMessage = "Jump-host password is required for Password auth mode."
+        let effectiveKeyIDs = jumpReuseMainAuthentication ? Array(selectedKeyIDs) : Array(jumpSelectedKeyIDs)
+        if let message = OnboardingAuthenticationValidation.message(
+            authMode: effectiveAuthMode,
+            password: effectivePassword,
+            selectedKeyIDs: effectiveKeyIDs
+        ) {
+            errorMessage = message.replacingOccurrences(of: " auth", with: " jump-host auth")
             return false
         }
 
@@ -1100,7 +1140,7 @@ struct OnboardingView: View {
 
     private func validatePortForwards() -> Bool {
         for forward in portForwards {
-            guard (1...65_535).contains(forward.bindPort) else {
+            guard (1 ... 65535).contains(forward.bindPort) else {
                 errorMessage = "Each bind port must be between 1 and 65535."
                 return false
             }
@@ -1111,7 +1151,7 @@ struct OnboardingView: View {
                     errorMessage = "Each local/remote forward needs a target address."
                     return false
                 }
-                guard (1...65_535).contains(forward.targetPort) else {
+                guard (1 ... 65535).contains(forward.targetPort) else {
                     errorMessage = "Each target port must be between 1 and 65535."
                     return false
                 }
@@ -1136,6 +1176,11 @@ struct OnboardingView: View {
         errorMessage = nil
         guard validateConnection(), validateAuthentication(), validateJumpHost() else { return }
         guard let draft = buildServerDraft() else { return }
+
+        if OnboardingSSHProbe.usesFastUITestProbeFailure {
+            sshProbeStatus = .failure("Connection test failed. UI test simulated failure.")
+            return
+        }
 
         sshProbeTask?.cancel()
         sshProbeStatus = .testing
@@ -1337,9 +1382,9 @@ struct OnboardingView: View {
     private func importKeyFile(_ url: URL, target: IdentityImportTarget) {
         Log.keyImport.debug("onboarding importKeyFile target=\(target.debugName, privacy: .public)")
         do {
-            importKey(
+            try importKey(
                 name: url.deletingPathExtension().lastPathComponent,
-                text: try readUTF8TextFile(from: url, logger: Log.keyImport),
+                text: readUTF8TextFile(from: url, logger: Log.keyImport),
                 target: target
             )
         } catch {
@@ -1350,9 +1395,9 @@ struct OnboardingView: View {
     private func importCertificateFile(_ url: URL, target: IdentityImportTarget) {
         Log.certImport.debug("onboarding importCertificateFile target=\(target.debugName, privacy: .public)")
         do {
-            importCertificate(
+            try importCertificate(
                 name: url.deletingPathExtension().lastPathComponent,
-                text: try readUTF8TextFile(from: url, logger: Log.certImport),
+                text: readUTF8TextFile(from: url, logger: Log.certImport),
                 target: target
             )
         } catch {
@@ -1410,7 +1455,7 @@ struct OnboardingView: View {
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) else {
             throw NSError(domain: "Termex.FileImport", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text."
+                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text.",
             ])
         }
         return text
@@ -1458,7 +1503,7 @@ struct OnboardingView: View {
             return "Direct connection"
         case .existing:
             if let id = selectedJumpHostID,
-                let server = availableJumpHosts.first(where: { $0.id == id })
+               let server = availableJumpHosts.first(where: { $0.id == id })
             {
                 return "Existing: \(server.displayName)"
             }
@@ -1554,7 +1599,9 @@ private enum JumpHostMode: String, CaseIterable, Identifiable {
     case existing
     case custom
 
-    var id: String { rawValue }
+    var id: String {
+        rawValue
+    }
 
     var label: String {
         switch self {
@@ -1769,7 +1816,7 @@ private struct OnboardingStepHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             if let progress {
                 HStack(spacing: 6) {
-                    ForEach(1...progress.total, id: \.self) { index in
+                    ForEach(1 ... progress.total, id: \.self) { index in
                         Capsule()
                             .fill(index <= progress.current ? Color.primary : Color.secondary.opacity(0.24))
                             .frame(height: 4)
@@ -1818,7 +1865,7 @@ private struct OnboardingDisclosureSection<Content: View>: View {
         self.subtitle = subtitle
         self.systemImage = systemImage
         self.accessibilityID = accessibilityID
-        self._isExpanded = isExpanded
+        _isExpanded = isExpanded
         self.content = content
     }
 
@@ -1827,16 +1874,16 @@ private struct OnboardingDisclosureSection<Content: View>: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     Image(systemName: systemImage)
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: TermexDesign.Control.compactPillMinHeight, height: TermexDesign.Control.compactPillMinHeight)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
-                            .font(.subheadline.weight(.semibold))
+                            .font(TermexDesign.Typography.chromeTitle)
                             .foregroundStyle(.primary)
                         Text(subtitle)
-                            .font(.caption)
+                            .font(TermexDesign.Typography.chromeMeta)
                             .foregroundStyle(.secondary)
                     }
 
@@ -1892,7 +1939,7 @@ private struct OnboardingInlineNotice: View {
             Image(systemName: iconName)
                 .font(.subheadline.weight(.semibold))
             Text(text)
-                .font(.footnote)
+                .font(TermexDesign.Typography.helper)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
@@ -1900,7 +1947,7 @@ private struct OnboardingInlineNotice: View {
         .padding(12)
         .background(
             foregroundColor.opacity(0.1),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
         )
     }
 
@@ -1940,16 +1987,16 @@ private struct IntroFactRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
                 .foregroundStyle(tint)
-                .frame(width: 40, height: 40)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.headline)
+                    .font(TermexDesign.Typography.rowTitle)
                 Text(text)
-                    .font(.subheadline)
+                    .font(TermexDesign.Typography.rowSubtitle)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1970,9 +2017,10 @@ private struct SelectionRow: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
+                        .font(TermexDesign.Typography.rowTitle)
                         .foregroundStyle(.primary)
                     Text(subtitle)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.helper)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1997,7 +2045,7 @@ private struct SummaryRow: View {
             Text(value)
                 .multilineTextAlignment(.trailing)
         }
-        .font(.footnote)
+        .font(TermexDesign.Typography.helper)
     }
 }
 
@@ -2005,7 +2053,9 @@ private struct ReviewMetric: Identifiable {
     let label: String
     let value: String
 
-    var id: String { label }
+    var id: String {
+        label
+    }
 }
 
 private struct ReviewMetricStrip: View {
@@ -2027,10 +2077,10 @@ private struct ReviewMetricPill: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(metric.value)
-                .font(.system(.footnote, design: .rounded).weight(.semibold))
+                .font(TermexDesign.Typography.helper.weight(.semibold))
                 .foregroundStyle(.primary)
             Text(metric.label)
-                .font(.caption2.weight(.medium))
+                .font(TermexDesign.Typography.chromeMeta.weight(.medium))
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2038,10 +2088,10 @@ private struct ReviewMetricPill: View {
         .padding(.vertical, 8)
         .background(
             Color(.systemBackground),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
                 .stroke(Color(.separator), lineWidth: 1)
         )
     }
@@ -2054,7 +2104,7 @@ private struct ReviewToggleRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(title)
-                .font(.footnote.weight(.semibold))
+                .font(TermexDesign.Typography.helper.weight(.semibold))
                 .foregroundStyle(.primary)
             Spacer()
             Toggle("", isOn: $isOn)
@@ -2072,16 +2122,16 @@ private struct FeatureRow: View {
         TermexGlassCard(padding: TermexDesign.Spacing.m) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 30, height: 30)
+                    .frame(width: TermexDesign.Control.compactPillMinHeight, height: TermexDesign.Control.compactPillMinHeight)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        .font(TermexDesign.Typography.chromeTitle)
                         .foregroundStyle(.primary)
                     Text(description)
-                        .font(.caption)
+                        .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
                 }
@@ -2103,15 +2153,15 @@ private struct JumpHostModeCard: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
                     .foregroundStyle(isSelected ? selectedForeground : .secondary)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(mode.label)
-                        .font(.subheadline.weight(.semibold))
+                        .font(TermexDesign.Typography.chromeTitle)
                         .foregroundStyle(isSelected ? selectedForeground : .primary)
                     Text(subtitle)
-                        .font(.caption)
+                        .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(isSelected ? selectedForeground.opacity(0.84) : .secondary)
                 }
 
@@ -2121,11 +2171,11 @@ private struct JumpHostModeCard: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
                     .fill(isSelected ? selectedBackground : Color(.systemBackground))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
                     .stroke(isSelected ? selectedBorder : Color(.separator), lineWidth: 1)
             )
         }
@@ -2162,6 +2212,11 @@ enum OnboardingSSHProbeStatus: Equatable {
 }
 
 private enum OnboardingSSHProbe {
+    static var usesFastUITestProbeFailure: Bool {
+        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE"] == "1"
+            || ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
+    }
+
     @MainActor
     static func run(
         draft: OnboardingServerDraft,
@@ -2169,6 +2224,10 @@ private enum OnboardingSSHProbe {
         transport: SSHTransportAdapter = .live
     ) async throws {
         try Task.checkCancellation()
+        let fastUITestProbe = usesFastUITestProbeFailure
+        if fastUITestProbe {
+            throw URLError(.cannotConnectToHost)
+        }
         let keyResolver = KeyMaterialResolver { prompt in
             await MainActor.run {
                 KeyUnlockCache.shared.passphrase(for: prompt.keychainID)
@@ -2233,17 +2292,18 @@ private enum OnboardingSSHProbe {
             port: config?.port ?? draft.port,
             username: config?.user ?? draft.username
         )
+        let timeouts = SSHConnectionTimeouts(
+            transportConnect: fastUITestProbe ? 1 : 5,
+            interactiveHandshake: fastUITestProbe ? 2 : 20,
+            shellChannelOpen: fastUITestProbe ? 2 : 10
+        )
         let session = try await transport.openShell(
             host,
             authOutcome.auth,
             proxyHops,
             false,
             nil,
-            SSHConnectionTimeouts(
-                transportConnect: 5,
-                interactiveHandshake: 20,
-                shellChannelOpen: 10
-            ),
+            timeouts,
             nil,
             80,
             24,

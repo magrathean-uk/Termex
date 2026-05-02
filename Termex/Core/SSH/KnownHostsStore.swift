@@ -8,8 +8,118 @@ protocol KnownHostsTrustValidating: Sendable {
         hostname: String,
         port: Int,
         publicKey: NIOSSHPublicKey,
-        container: ModelContainer
+        container: ModelContainer,
+        sshfpPolicy: SSHFPPolicy?
     ) async throws
+}
+
+extension KnownHostsTrustValidating {
+    func validate(
+        hostname: String,
+        port: Int,
+        publicKey: NIOSSHPublicKey,
+        container: ModelContainer
+    ) async throws {
+        try await validate(
+            hostname: hostname,
+            port: port,
+            publicKey: publicKey,
+            container: container,
+            sshfpPolicy: nil
+        )
+    }
+}
+
+struct SSHFPRecord: Equatable, Sendable {
+    var algorithm: Int
+    var fingerprintType: Int
+    var fingerprintHex: String
+}
+
+protocol SSHFPResolving: Sendable {
+    func records(hostname: String) async throws -> [SSHFPRecord]
+}
+
+struct SSHFPPolicy: Sendable {
+    var resolver: any SSHFPResolving
+}
+
+enum SSHFPError: LocalizedError, Equatable {
+    case mismatch(hostname: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .mismatch(let hostname):
+            return "SSHFP records for \(hostname) do not match the server host key."
+        }
+    }
+}
+
+struct EmptySSHFPResolver: SSHFPResolving {
+    func records(hostname: String) async throws -> [SSHFPRecord] {
+        _ = hostname
+        return []
+    }
+}
+
+struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
+    private struct Response: Decodable {
+        let ad: Bool
+        let answer: [Answer]?
+
+        enum CodingKeys: String, CodingKey {
+            case ad = "AD"
+            case answer = "Answer"
+        }
+    }
+
+    private struct Answer: Decodable {
+        let type: Int
+        let data: String
+
+        enum CodingKeys: String, CodingKey {
+            case type = "type"
+            case data = "data"
+        }
+    }
+
+    private let endpoint = URL(string: "https://cloudflare-dns.com/dns-query")!
+
+    func records(hostname: String) async throws -> [SSHFPRecord] {
+        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "name", value: hostname),
+            URLQueryItem(name: "type", value: "SSHFP")
+        ]
+        guard let url = components?.url else { return [] }
+
+        var request = URLRequest(url: url)
+        request.setValue("application/dns-json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
+
+        let decoded = try JSONDecoder().decode(Response.self, from: data)
+        guard decoded.ad else { return [] }
+        return decoded.answer?.compactMap(Self.record(from:)) ?? []
+    }
+
+    private static func record(from answer: Answer) -> SSHFPRecord? {
+        guard answer.type == 44 else { return nil }
+        let parts = answer.data.split(whereSeparator: \.isWhitespace)
+        guard parts.count >= 3,
+              let algorithm = Int(parts[0]),
+              let fingerprintType = Int(parts[1])
+        else {
+            return nil
+        }
+        let fingerprintHex = parts.dropFirst(2).joined().lowercased()
+        guard fingerprintHex.allSatisfy(\.isHexDigit) else { return nil }
+        return SSHFPRecord(
+            algorithm: algorithm,
+            fingerprintType: fingerprintType,
+            fingerprintHex: fingerprintHex
+        )
+    }
 }
 
 enum KnownHostsError: LocalizedError {
@@ -41,19 +151,43 @@ actor KnownHostsStore: KnownHostsTrustValidating {
     func validate(hostname: String, port: Int, publicKey: NIOSSHPublicKey, container: ModelContainer)
         async throws
     {
+        try await validate(hostname: hostname, port: port, publicKey: publicKey, container: container, sshfpPolicy: nil)
+    }
+
+    func validate(
+        hostname: String,
+        port: Int,
+        publicKey: NIOSSHPublicKey,
+        container: ModelContainer,
+        sshfpPolicy: SSHFPPolicy?
+    )
+        async throws
+    {
         let (fingerprint, keyType) = fingerprintDetails(for: publicKey)
-        try await validate(
-            KnownHostTrustRequest(
-                hostname: hostname,
-                port: port,
-                fingerprint: fingerprint,
-                keyType: keyType
-            ),
-            container: container
+        let trustRequest = KnownHostTrustRequest(
+            hostname: hostname,
+            port: port,
+            fingerprint: fingerprint,
+            keyType: keyType
         )
+        try await validate(trustRequest, container: container, sshfpPolicy: sshfpPolicy)
     }
 
     func validate(_ trustRequest: KnownHostTrustRequest, container: ModelContainer) async throws {
+        try await validate(trustRequest, container: container, sshfpPolicy: nil)
+    }
+
+    func validate(
+        _ trustRequest: KnownHostTrustRequest,
+        container: ModelContainer,
+        sshfpPolicy: SSHFPPolicy?
+    ) async throws {
+        if let sshfpPolicy,
+           try await validateSSHFP(trustRequest, policy: sshfpPolicy) {
+            try await persistDNSVerified(trustRequest, container: container)
+            return
+        }
+
         let context = ModelContext(container)
 
         let existingRecords: [KnownHostRecord]
@@ -245,5 +379,71 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         let digest = SHA256.hash(data: keyData)
         let fingerprint = "SHA256:\(Data(digest).base64EncodedString())"
         return (fingerprint, keyType)
+    }
+
+    private func validateSSHFP(_ trustRequest: KnownHostTrustRequest, policy: SSHFPPolicy) async throws -> Bool {
+        let records = try await policy.resolver.records(hostname: trustRequest.hostname)
+        guard !records.isEmpty else { return false }
+        let algorithm = Self.sshfpAlgorithm(for: trustRequest.keyType)
+        let expected = Self.sshfpSHA256Hex(fromSHA256Fingerprint: trustRequest.fingerprint)
+        guard let algorithm, let expected else {
+            throw SSHFPError.mismatch(hostname: trustRequest.hostname)
+        }
+        let matched = records.contains { record in
+            record.algorithm == algorithm
+                && record.fingerprintType == 2
+                && record.fingerprintHex.lowercased() == expected
+        }
+        guard matched else {
+            throw SSHFPError.mismatch(hostname: trustRequest.hostname)
+        }
+        return true
+    }
+
+    private func persistDNSVerified(_ trustRequest: KnownHostTrustRequest, container: ModelContainer) async throws {
+        let context = ModelContext(container)
+        let records = try fetchRecords(hostname: trustRequest.hostname, port: trustRequest.port, context: context)
+        let resolution = Self.resolveEndpointRecords(records, receivedFingerprint: trustRequest.fingerprint)
+        if let existing = resolution.matchedRecord {
+            try persistResolvedEndpoint(resolution, keep: existing, keyType: trustRequest.keyType, action: "save", context: context)
+            return
+        }
+        if let existing = resolution.canonicalRecord {
+            throw KnownHostsError.keyMismatch(
+                hostname: trustRequest.hostname,
+                port: trustRequest.port,
+                expected: existing.keyFingerprint,
+                received: trustRequest.fingerprint
+            )
+        }
+        context.insert(
+            KnownHostRecord(
+                hostname: trustRequest.hostname,
+                port: trustRequest.port,
+                keyFingerprint: trustRequest.fingerprint,
+                keyType: trustRequest.keyType
+            )
+        )
+        try context.save()
+    }
+
+    static func sshfpAlgorithm(for keyType: String) -> Int? {
+        switch keyType {
+        case "ssh-rsa": return 1
+        case "ssh-dss": return 2
+        case "ecdsa-sha2-nistp256": return 3
+        case "ssh-ed25519": return 4
+        default: return nil
+        }
+    }
+
+    static func sshfpSHA256Hex(fromSHA256Fingerprint fingerprint: String) -> String? {
+        guard fingerprint.hasPrefix("SHA256:") else { return nil }
+        var base64 = String(fingerprint.dropFirst("SHA256:".count))
+        while base64.count % 4 != 0 {
+            base64 += "="
+        }
+        guard let data = Data(base64Encoded: base64) else { return nil }
+        return data.map { String(format: "%02x", $0) }.joined()
     }
 }

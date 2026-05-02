@@ -174,10 +174,11 @@ final class ArchitectureDeepeningTests: XCTestCase {
         context.insert(server)
         context.insert(key)
         try context.save()
+        let store = RecordingSecureStore()
 
         let result = try AppDataMaintenance.repairDanglingReferences(
             in: context,
-            secureStore: RecordingSecureStore().adapter
+            secureStore: store.adapter
         )
 
         XCTAssertEqual(result.missingLocalSecrets.count, 3)
@@ -224,6 +225,37 @@ final class ArchitectureDeepeningTests: XCTestCase {
         )
         XCTAssertTrue(store.savedIDs.isEmpty)
         XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
+    }
+
+    func testServerProfileWriterAllowsLocalTransportWithoutSSHHostFields() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let draft = OnboardingServerDraft(
+            name: "Local",
+            hostname: "",
+            port: 0,
+            username: "",
+            password: "",
+            authMode: .password,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: false,
+            portForwards: [],
+            jumpHostID: nil,
+            connectionTransport: .local
+        )
+        let store = RecordingSecureStore()
+
+        let id = try ServerProfileWriter.save(
+            draft,
+            mode: .insert,
+            context: context,
+            secureStore: store.adapter
+        )
+
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.id, id)
+        XCTAssertEqual(server.connectionTransport, .local)
     }
 
     func testServerProfileWriterCreatesCustomJumpHostAndNormalizesTerminalFields() throws {
@@ -436,6 +468,60 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
         XCTAssertEqual(report.lastStatus, "Failed")
         XCTAssertEqual(report.lastError, "Auth failed")
+    }
+
+    func testCredentialRepairSavesUpdatesAndClearsPasswordInSecureStoreOnly() throws {
+        let store = RecordingSecureStore()
+        let server = ServerProfile(name: "Prod", hostname: "prod", username: "root")
+
+        try CredentialRepair.savePassword("secret", for: server, secureStore: store.adapter)
+        let firstID = try XCTUnwrap(server.passwordKeychainID)
+        XCTAssertEqual(store.savedPayloads[firstID], Data("secret".utf8))
+
+        try CredentialRepair.savePassword("updated", for: server, secureStore: store.adapter)
+        XCTAssertEqual(server.passwordKeychainID, firstID)
+        XCTAssertEqual(store.savedPayloads[firstID], Data("updated".utf8))
+
+        CredentialRepair.clearPassword(for: server, secureStore: store.adapter)
+        XCTAssertNil(server.passwordKeychainID)
+        XCTAssertEqual(store.deletedIDs, [firstID])
+    }
+
+    func testCredentialRepairRetriesSavesUpdatesAndClearsKeyPassphrase() throws {
+        let store = RecordingSecureStore()
+        let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id")
+
+        try CredentialRepair.savePassphrase("phrase", for: key, secureStore: store.adapter)
+        let firstID = try XCTUnwrap(key.passphraseKeychainID)
+        XCTAssertEqual(store.savedPayloads[firstID], Data("phrase".utf8))
+
+        try CredentialRepair.savePassphrase("phrase2", for: key, secureStore: store.adapter)
+        XCTAssertEqual(key.passphraseKeychainID, firstID)
+        XCTAssertEqual(store.savedPayloads[firstID], Data("phrase2".utf8))
+
+        CredentialRepair.clearPassphrase(for: key, secureStore: store.adapter)
+        XCTAssertNil(key.passphraseKeychainID)
+        XCTAssertEqual(store.deletedIDs, [firstID])
+    }
+
+    func testCredentialRepairReimportsPrivateKeyIntoSameKeyRecord() throws {
+        let store = RecordingSecureStore()
+        let oldID = "key-id"
+        let key = KeyRecord(name: "Deploy", keyType: "old", keychainID: oldID, publicKeyData: Data("old".utf8))
+        let generated = KeyGenerator.generateEd25519(name: "deploy")
+        let expectedPublic = try OpenSSHPrivateKeyParser.publicKeyInfo(generated.privateKey)
+
+        try CredentialRepair.reimportPrivateKey(
+            generated.privateKey,
+            for: key,
+            secureStore: store.adapter
+        )
+
+        XCTAssertEqual(key.keychainID, oldID)
+        XCTAssertEqual(store.savedPayloads[oldID], generated.privateKey)
+        XCTAssertEqual(key.keyType, expectedPublic.type)
+        XCTAssertEqual(key.publicKeyData, expectedPublic.data)
+        XCTAssertEqual(key.fingerprint, OpenSSHPublicKeyParser.fingerprint(for: expectedPublic.data))
     }
 
     private func makeContainer() throws -> ModelContainer {

@@ -23,7 +23,8 @@ enum ConnectionResolver {
         keyResolver: KeyMaterialResolver,
         secureStore: SecureStoreAdapter = .live,
         passwordOverride: String? = nil,
-        keepAliveInterval: TimeInterval? = nil
+        keepAliveInterval: TimeInterval? = nil,
+        agentForwardingDefault: Bool = false
     ) async throws -> ConnectionPlan {
         let resolver = keyResolver.usingSecureStore(secureStore)
         let config = try resolveConfig(for: snapshot)
@@ -49,7 +50,7 @@ enum ConnectionResolver {
             passphraseLookup: passphraseLookup,
             secureStore: secureStore
         )
-        let forwardAgent = config?.forwardAgent ?? false
+        let forwardAgent = snapshot.agentForwardingOverride ?? config?.forwardAgent ?? agentForwardingDefault
         let host = SSHHost(
             hostname: config?.hostName ?? snapshot.hostname,
             port: config?.port ?? snapshot.port,
@@ -58,7 +59,7 @@ enum ConnectionResolver {
         var report = buildConnectionReport(
             server: snapshot,
             config: config,
-            keepAliveInterval: keepAliveInterval
+            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(TimeInterval.init) ?? keepAliveInterval
         )
         report.effectiveHost = "\(host.username)@\(host.hostname):\(host.port)"
         report.authSummary = authSummary(authOutcome.auth)
@@ -75,7 +76,7 @@ enum ConnectionResolver {
             proxyHops: proxyOutcome.hops,
             forwardAgent: forwardAgent,
             agentProvider: agentProvider,
-            keepAliveInterval: keepAliveInterval,
+            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(TimeInterval.init) ?? keepAliveInterval,
             report: report,
             unlockFailures: authOutcome.unlockFailures + proxyOutcome.unlockFailures
         )

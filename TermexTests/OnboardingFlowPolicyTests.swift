@@ -44,4 +44,47 @@ final class OnboardingFlowPolicyTests: XCTestCase {
             XCTAssertEqual(draft, original)
         }
     }
+
+    func testAuthenticationValidationRequiresKeyForKeyMode() {
+        XCTAssertEqual(
+            OnboardingAuthenticationValidation.message(
+                authMode: .key,
+                password: "",
+                selectedKeyIDs: []
+            ),
+            "Key auth requires at least one selected or imported key."
+        )
+        XCTAssertNil(
+            OnboardingAuthenticationValidation.message(
+                authMode: .key,
+                password: "",
+                selectedKeyIDs: ["key-1"]
+            )
+        )
+    }
+
+    func testAuthenticationValidationRequiresEitherSecretForAutoMode() {
+        XCTAssertEqual(
+            OnboardingAuthenticationValidation.message(
+                authMode: .auto,
+                password: "",
+                selectedKeyIDs: []
+            ),
+            "Auto auth requires a password or at least one selected/imported key."
+        )
+        XCTAssertNil(
+            OnboardingAuthenticationValidation.message(
+                authMode: .auto,
+                password: "secret",
+                selectedKeyIDs: []
+            )
+        )
+        XCTAssertNil(
+            OnboardingAuthenticationValidation.message(
+                authMode: .auto,
+                password: "",
+                selectedKeyIDs: ["key-1"]
+            )
+        )
+    }
 }

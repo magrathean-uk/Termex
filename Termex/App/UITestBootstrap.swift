@@ -8,6 +8,7 @@ enum UITestBootstrap {
     private static let resetArgument = "-TERMEX_UI_TEST_RESET"
     private static let directImportArgument = "-TERMEX_UI_TEST_DIRECT_IMPORT"
     private static let skipLocalNetworkPromptArgument = "-TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT"
+    private static let demoRootArgument = "-TERMEX_UI_TEST_DEMO_ROOT"
 
     struct IdentityFixture {
         let name: String
@@ -30,6 +31,10 @@ enum UITestBootstrap {
         ProcessInfo.processInfo.arguments.contains(skipLocalNetworkPromptArgument)
     }
 
+    static var shouldStartDemoRoot: Bool {
+        ProcessInfo.processInfo.arguments.contains(demoRootArgument)
+    }
+
     static var autoOpenJumpHostSetup: Bool {
         ProcessInfo.processInfo.environment["TERMEX_UI_TEST_AUTO_JUMP"] == "1"
     }
@@ -48,19 +53,25 @@ enum UITestBootstrap {
 
         UIView.setAnimationsEnabled(false)
 
-        guard shouldResetPersistentState else { return }
-
         let defaults = UserDefaults.standard
-        defaults.set(false, forKey: "hasCompletedOnboarding")
-        defaults.set(SyncMode.localOnly.rawValue, forKey: SyncMode.defaultsKey)
-        defaults.removeObject(forKey: "missingLocalSecretsCount")
-        defaults.removeObject(forKey: "missingLocalSecretsSummary")
-        defaults.removeObject(forKey: "termex.lastRootRoute")
-        defaults.removeObject(forKey: SubscriptionManager.demoModeDefaultsKey)
-        defaults.removeObject(forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
-        defaults.removeObject(forKey: "com.magrathean.TermexApp.subscriptionStatus")
-        defaults.removeObject(forKey: "com.magrathean.Termex.subscriptionStatus")
-        defaults.removeObject(forKey: TerminalRenderingBackend.userDefaultsKey)
+        if shouldResetPersistentState {
+            defaults.set(false, forKey: "hasCompletedOnboarding")
+            defaults.set(SyncMode.localOnly.rawValue, forKey: SyncMode.defaultsKey)
+            defaults.removeObject(forKey: "missingLocalSecretsCount")
+            defaults.removeObject(forKey: "missingLocalSecretsSummary")
+            defaults.removeObject(forKey: "termex.lastRootRoute")
+            defaults.removeObject(forKey: SubscriptionManager.demoModeDefaultsKey)
+            defaults.removeObject(forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
+            defaults.removeObject(forKey: "com.magrathean.TermexApp.subscriptionStatus")
+            defaults.removeObject(forKey: "com.magrathean.Termex.subscriptionStatus")
+            defaults.removeObject(forKey: TerminalRenderingBackend.userDefaultsKey)
+        }
+
+        if shouldStartDemoRoot {
+            defaults.set(true, forKey: "hasCompletedOnboarding")
+            defaults.set(true, forKey: SubscriptionManager.demoModeDefaultsKey)
+            defaults.set(true, forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
+        }
     }
 
     @MainActor

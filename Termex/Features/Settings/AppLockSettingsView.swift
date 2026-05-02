@@ -8,15 +8,15 @@ struct AppLockSettingsView: View {
             Section {
                 HStack(alignment: .top, spacing: 14) {
                     Image(systemName: "faceid")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 40, height: 40)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
+                        .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Protect Termex when you come back.")
-                            .font(.headline)
+                            .font(TermexDesign.Typography.rowTitle)
                         Text("Use Face ID or Touch ID before showing saved servers, keys, and recent sessions.")
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.helper)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -28,14 +28,14 @@ struct AppLockSettingsView: View {
                     .disabled(!coordinator.isBiometricAvailable && !coordinator.isEnabled)
 
                 Text(coordinator.settingsDescription)
-                    .font(.footnote)
+                    .font(TermexDesign.Typography.helper)
                     .foregroundStyle(.secondary)
             }
 
             if let error = coordinator.lastErrorMessage, coordinator.isLocked || !coordinator.isBiometricAvailable {
                 Section("Status") {
                     Text(error)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.helper)
                         .foregroundStyle(.secondary)
                 }
             }

@@ -80,6 +80,18 @@ struct EditServerView: View {
     @State private var usePersistentTmux: Bool
     @State private var tmuxWorkingDirectory: String
     @State private var startupCommand: String
+    @State private var connectionTransport: ConnectionTransport
+    @State private var terminalTypeOverride: String
+    @State private var textEncoding: TerminalTextEncoding?
+    @State private var mouseReporting: Bool
+    @State private var optionAsMeta: Bool
+    @State private var deleteSendsBackspace: Bool
+    @State private var forceLineMode: Bool
+    @State private var allowClipboardWriting: Bool
+    @State private var closeOnDisconnect: Bool
+    @State private var keepAliveIntervalOverride: String
+    @State private var sshfpCheck: Bool
+    @State private var agentForwarding: Bool
     @State private var selectedJumpHostID: UUID?
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
@@ -93,7 +105,7 @@ struct EditServerView: View {
         _port = State(initialValue: String(server?.port ?? seed?.port ?? 22))
         _username = State(initialValue: server?.username ?? seed?.username ?? "")
         _password = State(initialValue: "")
-        _authMode = State(initialValue: server?.authMode == .auto ? .password : (server?.authMode ?? .password))
+        _authMode = State(initialValue: server?.authMode ?? .password)
         _selectedKeyIDs = State(initialValue: Set(server?.preferredKeyIDs ?? []))
         _selectedCertificateIDs = State(initialValue: Set(server?.preferredCertificateIDs ?? []))
         _identitiesOnly = State(initialValue: server?.identitiesOnly ?? false)
@@ -101,6 +113,18 @@ struct EditServerView: View {
         _usePersistentTmux = State(initialValue: server?.usePersistentTmux ?? false)
         _tmuxWorkingDirectory = State(initialValue: server?.tmuxWorkingDirectory ?? "")
         _startupCommand = State(initialValue: server?.startupCommand ?? "")
+        _connectionTransport = State(initialValue: server?.connectionTransport ?? .ssh)
+        _terminalTypeOverride = State(initialValue: server?.terminalTypeOverride ?? "")
+        _textEncoding = State(initialValue: server?.textEncoding)
+        _mouseReporting = State(initialValue: server?.mouseReportingOverride ?? true)
+        _optionAsMeta = State(initialValue: server?.optionAsMetaOverride ?? true)
+        _deleteSendsBackspace = State(initialValue: server?.deleteSendsBackspaceOverride ?? false)
+        _forceLineMode = State(initialValue: server?.forceLineModeOverride ?? false)
+        _allowClipboardWriting = State(initialValue: server?.allowClipboardWritingOverride ?? true)
+        _closeOnDisconnect = State(initialValue: server?.closeOnDisconnectOverride ?? false)
+        _keepAliveIntervalOverride = State(initialValue: server?.keepAliveIntervalOverride.map(String.init) ?? "")
+        _sshfpCheck = State(initialValue: server?.sshfpCheckOverride ?? false)
+        _agentForwarding = State(initialValue: server?.agentForwardingOverride ?? false)
         _selectedJumpHostID = State(initialValue: server?.jumpHostID)
     }
 
@@ -175,17 +199,33 @@ struct EditServerView: View {
                         .accessibilityIdentifier("editServer.username")
                 }
 
+                Section("Connection") {
+                    Picker("Transport", selection: $connectionTransport) {
+                        ForEach(ConnectionTransport.allCases) { transport in
+                            Text(transport.displayName).tag(transport)
+                        }
+                    }
+                    .accessibilityIdentifier("editServer.transport")
+
+                    if connectionTransport != .ssh {
+                        Text("This build keeps SSH as the active transport until the client library is available.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Authentication") {
                     Picker("Auth Mode", selection: $authMode) {
                         Text("Password").tag(AuthMode.password)
                         Text("Key").tag(AuthMode.key)
+                        Text("Auto").tag(AuthMode.auto)
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("editServer.authMode")
 
                     if authMode != .key {
                         SecureField("Password", text: $password)
-                            .textContentType(.none)
+                            .textContentType(.oneTimeCode)
                             .autocorrectionDisabled()
                             .focused($focusedField, equals: .password)
                             .submitLabel(.done)
@@ -304,6 +344,33 @@ struct EditServerView: View {
                         .submitLabel(.done)
                         .onSubmit { focusedField = nil }
                         .accessibilityIdentifier("editServer.startupCommand")
+                }
+
+                Section("Terminal Overrides") {
+                    TextField("TERM (default xterm-256color)", text: $terminalTypeOverride)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("editServer.terminalType")
+
+                    Picker("Encoding", selection: $textEncoding) {
+                        Text("Default").tag(nil as TerminalTextEncoding?)
+                        ForEach(TerminalTextEncoding.allCases) { encoding in
+                            Text(encoding.displayName).tag(encoding as TerminalTextEncoding?)
+                        }
+                    }
+
+                    Toggle("Mouse Reporting", isOn: $mouseReporting)
+                    Toggle("Option as Meta", isOn: $optionAsMeta)
+                    Toggle("Delete sends ^H", isOn: $deleteSendsBackspace)
+                    Toggle("Force Line Mode", isOn: $forceLineMode)
+                    Toggle("Allow Clipboard Writing", isOn: $allowClipboardWriting)
+                    Toggle("Close on Disconnect", isOn: $closeOnDisconnect)
+                    Toggle("SSHFP Check", isOn: $sshfpCheck)
+                    Toggle("Agent Forwarding", isOn: $agentForwarding)
+
+                    TextField("Keepalive seconds (global default)", text: $keepAliveIntervalOverride)
+                        .keyboardType(.numberPad)
+                        .accessibilityIdentifier("editServer.keepAliveInterval")
                 }
 
                 if authMode != .password, !selectedKeyIDs.isEmpty {
@@ -500,7 +567,19 @@ struct EditServerView: View {
             jumpHostID: selectedJumpHostID,
             usePersistentTmux: usePersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
-            startupCommand: startupCommand
+            startupCommand: startupCommand,
+            connectionTransport: connectionTransport,
+            terminalTypeOverride: terminalTypeOverride,
+            textEncoding: textEncoding,
+            mouseReportingOverride: mouseReporting,
+            optionAsMetaOverride: optionAsMeta,
+            deleteSendsBackspaceOverride: deleteSendsBackspace,
+            forceLineModeOverride: forceLineMode,
+            allowClipboardWritingOverride: allowClipboardWriting,
+            closeOnDisconnectOverride: closeOnDisconnect,
+            keepAliveIntervalOverride: Int(keepAliveIntervalOverride.trimmingCharacters(in: .whitespacesAndNewlines)),
+            sshfpCheckOverride: sshfpCheck,
+            agentForwardingOverride: agentForwarding
         )
     }
 

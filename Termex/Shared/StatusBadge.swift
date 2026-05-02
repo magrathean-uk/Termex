@@ -6,9 +6,9 @@ struct StatusBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.caption2)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .font(TermexDesign.Typography.badge)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
             .background(color.opacity(0.2))
             .foregroundStyle(color)
             .clipShape(Capsule())

@@ -240,6 +240,86 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertEqual(records.first?.keyType, "ssh-ed25519")
     }
 
+    func testSSHFPMatchPersistsTrustWithoutPrompt() async throws {
+        let container = try makeContainer()
+        let fingerprint = "SHA256:\(Data([0xAA, 0xBB]).base64EncodedString())"
+        let resolver = StaticSSHFPResolver(records: [
+            SSHFPRecord(algorithm: 4, fingerprintType: 2, fingerprintHex: "aabb")
+        ])
+
+        try await KnownHostsStore.shared.validate(
+            KnownHostTrustRequest(
+                hostname: "dns.example.com",
+                port: 22,
+                fingerprint: fingerprint,
+                keyType: "ssh-ed25519"
+            ),
+            container: container,
+            sshfpPolicy: SSHFPPolicy(resolver: resolver)
+        )
+
+        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+        let records = try ModelContext(container).fetch(FetchDescriptor<KnownHostRecord>())
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.keyFingerprint, fingerprint)
+    }
+
+    func testSSHFPMismatchBlocksTrust() async throws {
+        let container = try makeContainer()
+        let fingerprint = "SHA256:\(Data([0xAA, 0xBB]).base64EncodedString())"
+        let resolver = StaticSSHFPResolver(records: [
+            SSHFPRecord(algorithm: 4, fingerprintType: 2, fingerprintHex: "ccdd")
+        ])
+
+        do {
+            try await KnownHostsStore.shared.validate(
+                KnownHostTrustRequest(
+                    hostname: "dns.example.com",
+                    port: 22,
+                    fingerprint: fingerprint,
+                    keyType: "ssh-ed25519"
+                ),
+                container: container,
+                sshfpPolicy: SSHFPPolicy(resolver: resolver)
+            )
+            XCTFail("Expected SSHFP mismatch")
+        } catch let error as SSHFPError {
+            XCTAssertEqual(error, .mismatch(hostname: "dns.example.com"))
+        }
+        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+    }
+
+    func testSSHFPNoRecordContinuesNormalKnownHostFlow() async throws {
+        let container = try makeContainer()
+        let resolver = StaticSSHFPResolver(records: [])
+        let decision = Task {
+            try await KnownHostsStore.shared.validate(
+                KnownHostTrustRequest(
+                    hostname: "plain.example.com",
+                    port: 22,
+                    fingerprint: "SHA256:plain",
+                    keyType: "ssh-ed25519"
+                ),
+                container: container,
+                sshfpPolicy: SSHFPPolicy(resolver: resolver)
+            )
+        }
+
+        let didShowPrompt = await waitForPrompt()
+        XCTAssertTrue(didShowPrompt)
+        let request = try XCTUnwrap(KnownHostsPromptCoordinator.shared.pendingRequest)
+        XCTAssertEqual(request.hostname, "plain.example.com")
+        KnownHostsPromptCoordinator.shared.respond(to: request, approved: true)
+        try await decision.value
+    }
+
+    func testKnownHostsValidatorDefaultsToLiveSSHFPResolver() throws {
+        let container = try makeContainer()
+        let validator = KnownHostsValidator(container: container)
+
+        XCTAssertTrue(validator.usesLiveSSHFPResolver)
+    }
+
     func testOrderedKeyRecordsKeepsExplicitSelectionExclusive() {
         let records = makeKeyRecords(names: ["a", "b", "c", "d", "e"])
 
@@ -290,7 +370,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
     }
 
-    func testEffectivePreferredKeyIDsFallsBackToConfigMatchesWhenManualSelectionIsEmpty() {
+    func testEffectivePreferredKeyIDsUsesConfigMatchesBeforeManualSelection() {
         let config = ResolvedHostConfig(
             hostAlias: "prod",
             hostName: "prod.example.com",
@@ -328,7 +408,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 server: server,
                 records: records
             ),
-            ["other"]
+            ["work"]
         )
     }
 
@@ -382,5 +462,29 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             for: schema,
             configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
         )
+    }
+
+    private func waitForPrompt(timeout: TimeInterval = 1.0) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if KnownHostsPromptCoordinator.shared.pendingRequest != nil {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
+    }
+}
+
+private struct StaticSSHFPResolver: SSHFPResolving {
+    var allRecords: [SSHFPRecord]
+
+    init(records: [SSHFPRecord]) {
+        self.allRecords = records
+    }
+
+    func records(hostname: String) async throws -> [SSHFPRecord] {
+        _ = hostname
+        return allRecords
     }
 }

@@ -1,10 +1,12 @@
-import SwiftUI
 import SwiftData
+import SwiftUI
 
 struct TerminalPaneView: View {
     @Environment(\.modelContext) private var modelContext
     private var viewModel: TerminalSessionViewModel
-    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
+    private var theme: TerminalColorScheme {
+        AppSettings.shared.terminalColorScheme
+    }
 
     let server: ServerProfile
     let onClose: () -> Void
@@ -13,11 +15,11 @@ struct TerminalPaneView: View {
         self.server = server
         self.onClose = onClose
         if let vm = SessionStore.shared.viewModel(for: server) {
-            self.viewModel = vm
+            viewModel = vm
         } else {
             let vm = TerminalSessionViewModel(server: server)
             vm.errorMessage = "Session limit reached (\(SessionStore.maxSessions)). Close an existing session first."
-            self.viewModel = vm
+            viewModel = vm
         }
     }
 
@@ -29,35 +31,33 @@ struct TerminalPaneView: View {
                     .fill(statusColor)
                     .frame(width: 6, height: 6)
                 Text(server.displayName)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(TermexDesign.Typography.chromeMeta)
                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.85))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                Button {
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.6))
-                        .frame(width: 18, height: 18)
-                        .background(Color(uiColor: theme.chromeElevatedColor))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
+                TermexIconButton(
+                    systemName: "xmark",
+                    variant: .inline,
+                    foreground: Color(uiColor: theme.chromeForegroundColor).opacity(0.6),
+                    background: Color(uiColor: theme.chromeElevatedColor),
+                    action: {
+                        onClose()
+                    }
+                )
                 .accessibilityIdentifier("terminal.pane.close")
             }
             .padding(.horizontal, 10)
-            .frame(height: 26)
+            .frame(height: TermexDesign.Control.compactPillMinHeight)
             .background(Color(uiColor: theme.chromeBackgroundColor))
 
             TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, onReconnect: {
                 viewModel.connect(using: modelContext)
             })
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.card)
                 .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
         )
         .onAppear {

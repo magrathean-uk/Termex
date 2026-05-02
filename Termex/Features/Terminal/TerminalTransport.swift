@@ -1,0 +1,417 @@
+import AgentKit
+import Foundation
+import SSHCore
+
+protocol TerminalTransportSession: Sendable {
+    var output: AsyncStream<[UInt8]> { get }
+    var bannerMessage: String? { get }
+
+    func send(_ data: Data) async throws
+    func send(_ text: String) async throws
+    func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int)
+    func close() async
+}
+
+extension TerminalTransportSession {
+    func send(_ text: String) async throws {
+        try await send(Data(text.utf8))
+    }
+}
+
+struct TerminalTransportSize: Equatable, Sendable {
+    var columns: Int
+    var rows: Int
+}
+
+struct TerminalRuntimeSettings: Equatable, Sendable {
+    var terminalType: String
+    var textEncoding: TerminalTextEncoding
+    var mouseReporting: Bool
+    var optionAsMeta: Bool
+    var deleteSendsBackspace: Bool
+    var forceLineMode: Bool
+    var allowClipboardWriting: Bool
+    var closeOnDisconnect: Bool
+    var sshfpCheck: Bool
+    var agentForwarding: Bool
+    var keepAliveInterval: TimeInterval?
+
+    init(
+        terminalType: String = "xterm-256color",
+        textEncoding: TerminalTextEncoding = .utf8,
+        mouseReporting: Bool = true,
+        optionAsMeta: Bool = true,
+        deleteSendsBackspace: Bool = false,
+        forceLineMode: Bool = false,
+        allowClipboardWriting: Bool = true,
+        closeOnDisconnect: Bool = false,
+        sshfpCheck: Bool = false,
+        agentForwarding: Bool = false,
+        keepAliveInterval: TimeInterval? = nil
+    ) {
+        self.terminalType = terminalType
+        self.textEncoding = textEncoding
+        self.mouseReporting = mouseReporting
+        self.optionAsMeta = optionAsMeta
+        self.deleteSendsBackspace = deleteSendsBackspace
+        self.forceLineMode = forceLineMode
+        self.allowClipboardWriting = allowClipboardWriting
+        self.closeOnDisconnect = closeOnDisconnect
+        self.sshfpCheck = sshfpCheck
+        self.agentForwarding = agentForwarding
+        self.keepAliveInterval = keepAliveInterval
+    }
+}
+
+enum TerminalRuntimeSettingsResolver {
+    static func resolve(
+        server: ServerSnapshot,
+        settings: AppSettingsValues?,
+        keepAliveInterval: TimeInterval?
+    ) -> TerminalRuntimeSettings {
+        let defaults = settings ?? .defaults
+        let terminalType = server.terminalTypeOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultTerminalType = defaults.defaultTerminalType.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return TerminalRuntimeSettings(
+            terminalType: terminalType?.isEmpty == false
+                ? terminalType!
+                : (defaultTerminalType.isEmpty ? "xterm-256color" : defaultTerminalType),
+            textEncoding: server.textEncoding ?? defaults.defaultTerminalTextEncoding,
+            mouseReporting: server.mouseReportingOverride ?? defaults.defaultMouseReporting,
+            optionAsMeta: server.optionAsMetaOverride ?? defaults.defaultOptionAsMeta,
+            deleteSendsBackspace: server.deleteSendsBackspaceOverride ?? defaults.defaultDeleteSendsBackspace,
+            forceLineMode: server.forceLineModeOverride ?? defaults.defaultForceLineMode,
+            allowClipboardWriting: server.allowClipboardWritingOverride ?? defaults.defaultAllowClipboardWriting,
+            closeOnDisconnect: server.closeOnDisconnectOverride ?? defaults.defaultCloseOnDisconnect,
+            sshfpCheck: server.sshfpCheckOverride ?? defaults.defaultSSHFPCheck,
+            agentForwarding: server.agentForwardingOverride ?? defaults.defaultAgentForwarding,
+            keepAliveInterval: keepAliveInterval
+        )
+    }
+}
+
+struct TerminalTransportContext: Sendable {
+    var server: ServerSnapshot
+    var connectionPlan: ConnectionPlan?
+    var terminalSize: TerminalTransportSize
+    var timeouts: SSHConnectionTimeouts
+    var runtimeSettings: TerminalRuntimeSettings
+
+    init(
+        server: ServerSnapshot,
+        connectionPlan: ConnectionPlan?,
+        terminalSize: TerminalTransportSize,
+        timeouts: SSHConnectionTimeouts = .default,
+        runtimeSettings: TerminalRuntimeSettings = TerminalRuntimeSettings()
+    ) {
+        self.server = server
+        self.connectionPlan = connectionPlan
+        self.terminalSize = terminalSize
+        self.timeouts = timeouts
+        self.runtimeSettings = runtimeSettings
+    }
+}
+
+protocol TerminalTransportDriver: Sendable {
+    var kind: ConnectionTransport { get }
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession
+}
+
+struct AnyTerminalTransportDriver: TerminalTransportDriver {
+    let kind: ConnectionTransport
+    private let openBody: @Sendable (
+        TerminalTransportContext,
+        (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession
+
+    init<D: TerminalTransportDriver>(_ driver: D) {
+        kind = driver.kind
+        openBody = driver.open
+    }
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        try await openBody(context, progress)
+    }
+}
+
+struct TerminalTransportRegistry: Sendable {
+    private let sshDriver: AnyTerminalTransportDriver
+    private let localDriver: AnyTerminalTransportDriver
+    private let moshDriver: AnyTerminalTransportDriver
+    private let eternalTerminalDriver: AnyTerminalTransportDriver
+
+    init(
+        sshTransport: SSHTransportAdapter,
+        localRootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    ) {
+        sshDriver = AnyTerminalTransportDriver(SSHTerminalTransportDriver(transport: sshTransport))
+        localDriver = AnyTerminalTransportDriver(LocalTerminalTransportDriver(rootURL: localRootURL))
+        moshDriver = AnyTerminalTransportDriver(MoshTerminalTransportDriver())
+        eternalTerminalDriver = AnyTerminalTransportDriver(EternalTerminalTransportDriver())
+    }
+
+    func transport(for server: ServerProfile) -> AnyTerminalTransportDriver {
+        switch server.connectionTransport {
+        case .ssh:
+            return sshDriver
+        case .local:
+            return localDriver
+        case .mosh:
+            return moshDriver
+        case .eternalTerminal:
+            return eternalTerminalDriver
+        }
+    }
+}
+
+enum TerminalTransportError: LocalizedError {
+    case missingConnectionPlan(ConnectionTransport)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingConnectionPlan(let transport):
+            return "\(transport.displayName) needs a resolved SSH connection plan before opening."
+        }
+    }
+}
+
+struct SSHTerminalTransportDriver: TerminalTransportDriver {
+    let kind: ConnectionTransport = .ssh
+    var transport: SSHTransportAdapter
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        guard let plan = context.connectionPlan else {
+            throw TerminalTransportError.missingConnectionPlan(kind)
+        }
+
+        let shell = try await transport.openShell(
+            plan.host,
+            plan.auth,
+            plan.proxyHops,
+            plan.forwardAgent,
+            plan.agentProvider,
+            context.timeouts,
+            plan.keepAliveInterval,
+            context.terminalSize.columns,
+            context.terminalSize.rows,
+            progress
+        )
+        return SSHTerminalTransportSession(shell)
+    }
+}
+
+final class SSHTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
+    private let shell: SSHShellSession
+
+    init(_ shell: SSHShellSession) {
+        self.shell = shell
+    }
+
+    var output: AsyncStream<[UInt8]> {
+        shell.output
+    }
+
+    var bannerMessage: String? {
+        shell.bannerMessage
+    }
+
+    func send(_ data: Data) async throws {
+        try await shell.send(data)
+    }
+
+    func send(_ text: String) async throws {
+        try await shell.send(text)
+    }
+
+    func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {
+        shell.resize(columns: columns, rows: rows, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+    }
+
+    func close() async {
+        await shell.close()
+    }
+}
+
+struct LocalTerminalTransportDriver: TerminalTransportDriver {
+    let kind: ConnectionTransport = .local
+    var rootURL: URL
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        _ = progress
+        return LocalTerminalTransportSession(
+            rootURL: rootURL,
+            username: context.server.username.isEmpty ? "local" : context.server.username
+        )
+    }
+}
+
+final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
+    let output: AsyncStream<[UInt8]>
+    var bannerMessage: String? { nil }
+
+    private let continuation: AsyncStream<[UInt8]>.Continuation
+    private let shell: LocalTerminalSession
+    private let lock = NSLock()
+    private var commandBuffer = ""
+    private var escapeSequenceBuffer: [UInt8] = []
+    private var isClosed = false
+
+    init(
+        rootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+        username: String = NSUserName()
+    ) {
+        var continuation: AsyncStream<[UInt8]>.Continuation!
+        output = AsyncStream { streamContinuation in
+            continuation = streamContinuation
+        }
+        self.continuation = continuation
+        shell = LocalTerminalSession(rootURL: rootURL, username: username)
+        emit("Termex local terminal\r\n\(prompt())")
+    }
+
+    func send(_ data: Data) async throws {
+        lock.withLock {
+            guard !isClosed else { return }
+            for byte in data {
+                handle(byte)
+            }
+        }
+    }
+
+    func send(_ text: String) async throws {
+        try await send(Data(text.utf8))
+    }
+
+    func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {
+        _ = (columns, rows, pixelWidth, pixelHeight)
+    }
+
+    func close() async {
+        lock.withLock {
+            guard !isClosed else { return }
+            isClosed = true
+            continuation.finish()
+        }
+    }
+
+    private func handle(_ byte: UInt8) {
+        if byte == 0x1B || !escapeSequenceBuffer.isEmpty {
+            handleEscapeSequenceByte(byte)
+            return
+        }
+
+        switch byte {
+        case 0x0D, 0x0A:
+            let command = commandBuffer
+            commandBuffer = ""
+            emit("\r\n")
+            let output = shell.execute(command)
+            emit(output.replacingOccurrences(of: "\n", with: "\r\n"))
+            emit(prompt())
+        case 0x7F, 0x08:
+            if !commandBuffer.isEmpty {
+                commandBuffer.removeLast()
+                emit("\u{8} \u{8}")
+            }
+        default:
+            guard let scalar = UnicodeScalar(Int(byte)),
+                  !CharacterSet.controlCharacters.contains(scalar)
+            else {
+                return
+            }
+            commandBuffer.append(Character(scalar))
+            emit(String(Character(scalar)))
+        }
+    }
+
+    private func handleEscapeSequenceByte(_ byte: UInt8) {
+        if byte == 0x1B {
+            escapeSequenceBuffer = [byte]
+            return
+        }
+
+        escapeSequenceBuffer.append(byte)
+        if escapeSequenceBuffer.count == 2, byte != 0x5B {
+            escapeSequenceBuffer.removeAll(keepingCapacity: true)
+            return
+        }
+        if escapeSequenceBuffer.count >= 3, (0x40...0x7E).contains(byte) {
+            escapeSequenceBuffer.removeAll(keepingCapacity: true)
+            return
+        }
+        if escapeSequenceBuffer.count > 8 {
+            escapeSequenceBuffer.removeAll(keepingCapacity: true)
+        }
+    }
+
+    private func prompt() -> String {
+        "\(shell.currentDirectoryPath)$ "
+    }
+
+    private func emit(_ text: String) {
+        continuation.yield(Array(text.utf8))
+    }
+}
+
+enum MoshTransportError: Equatable, LocalizedError {
+    case requiresUTF8
+    case clientCoreUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .requiresUTF8:
+            return "Mosh requires UTF-8. Change this server encoding to UTF-8 before connecting."
+        case .clientCoreUnavailable:
+            return "Mosh client core is not bundled in this build. Install bundled Mosh support before using Mosh."
+        }
+    }
+}
+
+struct MoshTerminalTransportDriver: TerminalTransportDriver {
+    let kind: ConnectionTransport = .mosh
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        _ = progress
+        guard context.runtimeSettings.textEncoding == .utf8 else {
+            throw MoshTransportError.requiresUTF8
+        }
+        throw MoshTransportError.clientCoreUnavailable
+    }
+}
+
+enum EternalTerminalTransportError: Equatable, LocalizedError {
+    case clientCoreUnavailable
+
+    var errorDescription: String? {
+        "Eternal Terminal client core is not bundled in this build. Install bundled ET support before using Eternal Terminal."
+    }
+}
+
+struct EternalTerminalTransportDriver: TerminalTransportDriver {
+    let kind: ConnectionTransport = .eternalTerminal
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        _ = (context, progress)
+        throw EternalTerminalTransportError.clientCoreUnavailable
+    }
+}

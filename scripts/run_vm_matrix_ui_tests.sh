@@ -3,13 +3,16 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source /Users/bolyki/dev/source/build-env.sh
+umask 077
 
 LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-/Users/bolyki/dev/test/termex-vms/login.json}"
+TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-/Users/bolyki/dev/test/termex-vms}"
 DESTINATION="${TERMEX_UI_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
 VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 TEST_SET="${TERMEX_UI_TEST_SET:-full}"
 PREPARE_PLAIN_KEYS="${TERMEX_VM_PREPARE_PLAIN_KEYS:-1}"
 PREPARE_TMUX="${TERMEX_VM_PREPARE_TMUX:-1}"
+XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$BOLYKI_DEV_LIBS/derived-data-termex}"
 XCODEBUILD_FLAGS=()
 if [[ "${TERMEX_XCODEBUILD_QUIET:-0}" == "1" ]]; then
   XCODEBUILD_FLAGS+=("-quiet")
@@ -56,12 +59,48 @@ for test_name in "${ONLY_TESTING[@]}"; do
 done
 
 cd "$ROOT"
+mkdir -p "$XCODE_DERIVED_DATA_PATH"
+
+TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
+TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
+TERMEX_VM_LIST="$VM_LIST" \
+TERMEX_VM_PREFLIGHT_REQUIRE_START_SCRIPT=0 \
+TERMEX_VM_PREFLIGHT_REQUIRE_PORTS=1 \
+scripts/preflight_vm_fixtures.sh
+
+run_ui_xcodebuild() {
+  local log_file
+  log_file="$(mktemp -t termex-ui-xcodebuild.XXXXXX.log)"
+  local status
+  set +e
+  xcodebuild "$@" 2>&1 | tee "$log_file"
+  status=${PIPESTATUS[0]}
+  set -e
+
+  if [[ "$status" -eq 0 ]]; then
+    rm -f "$log_file"
+    return 0
+  fi
+
+  if grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil' "$log_file"; then
+    echo "UI test runner launch failed in simulator; retrying once after simulator shutdown." >&2
+    rm -f "$log_file"
+    xcrun simctl shutdown all >/dev/null 2>&1 || true
+    sleep 5
+    xcodebuild "$@"
+    return
+  fi
+
+  rm -f "$log_file"
+  return "$status"
+}
 
 for vm in $VM_LIST; do
   echo "=== Termex VM UI matrix: $vm ==="
   eval "$(
     python3 - "$LOGIN_JSON" "$vm" <<'PY'
 import json
+import os
 import plistlib
 import shlex
 import sys
@@ -116,6 +155,7 @@ for k, v in values.items():
 
 with open("/tmp/termex-ui-test-config.plist", "wb") as f:
     plistlib.dump(values, f)
+os.chmod("/tmp/termex-ui-test-config.plist", 0o600)
 PY
   )"
 
@@ -129,6 +169,18 @@ PY
       "root@$TERMEX_UI_TEST_LIVE_HOST" \
       "$@"
   }
+
+  root_ssh 'set -e
+    mkdir -p /etc/ssh/sshd_config.d
+    if ! grep -Rqs "^[[:space:]]*Subsystem[[:space:]]\+sftp" /etc/ssh/sshd_config /etc/ssh/sshd_config.d; then
+      cat > /etc/ssh/sshd_config.d/98-termex-sftp.conf <<'"'"'TERMEX_SFTP'"'"'
+Subsystem sftp internal-sftp
+TERMEX_SFTP
+      systemctl restart ssh.service 2>/dev/null || true
+      systemctl restart sshd.service 2>/dev/null || true
+      service ssh restart 2>/dev/null || true
+      service sshd restart 2>/dev/null || true
+    fi'
 
   if [[ "$PREPARE_PLAIN_KEYS" == "1" ]]; then
     public_key="$(ssh-keygen -y -f "$TERMEX_VM_KEY_PATH")"
@@ -166,7 +218,7 @@ PY
       valid_tmux'
   fi
 
-  xcodebuild \
+  run_ui_xcodebuild \
     "${XCODEBUILD_FLAGS[@]}" \
     -project Termex.xcodeproj \
     -scheme "Termex (Dev)" \

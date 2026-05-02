@@ -1,5 +1,5 @@
-import os
 @preconcurrency import NIOSSH
+import os
 import SSHCore
 import SwiftData
 import SwiftUI
@@ -79,7 +79,7 @@ enum KeyImportService {
         let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw NSError(domain: "Termex.KeyImport", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Key text is required."
+                NSLocalizedDescriptionKey: "Key text is required.",
             ])
         }
 
@@ -134,16 +134,11 @@ struct KeysView: View {
             } else {
                 ForEach(keys) { key in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(key.displayName)
-                            .font(.headline)
-                        Text(key.keyType)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        if let fingerprint = key.fingerprint {
-                            Text("SHA256:\(fingerprint)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                        TermexRowLabel(
+                            key.displayName,
+                            subtitle: key.keyType,
+                            meta: key.fingerprint.map { "SHA256:\($0)" }
+                        )
                         let state = encryptionState(for: key)
                         let isUnlocked =
                             state == .unlocked || unlockCache.isMarkedUnlocked(key.keychainID)
@@ -170,12 +165,12 @@ struct KeysView: View {
                         }
                         if !key.certificateIDs.isEmpty {
                             Text("Certificates: \(key.certificateIDs.count)")
-                                .font(.caption2)
+                                .font(TermexDesign.Typography.chromeMeta)
                                 .foregroundStyle(.secondary)
                         }
                         if let localSecretIssue {
                             Text(localSecretIssue.detail)
-                                .font(.caption2)
+                                .font(TermexDesign.Typography.chromeMeta)
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -325,7 +320,7 @@ struct KeyImportView: View {
             if self.viewModel.isEncrypted {
                 Section("Passphrase") {
                     SecureField("Passphrase", text: $viewModel.passphrase)
-                        .textContentType(.none)
+                        .textContentType(.oneTimeCode)
                         .autocorrectionDisabled()
                     Toggle("Save passphrase", isOn: $viewModel.savePassphrase)
                 }
@@ -348,7 +343,7 @@ struct KeyImportView: View {
             allowedContentTypes: [.data, .plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
+            if case let .success(urls) = result, let url = urls.first {
                 viewModel.loadFile(url: url)
             }
         }

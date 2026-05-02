@@ -12,13 +12,22 @@ final class LivenessGuardTests: XCTestCase {
         XCTAssertTrue(guarder.shouldConfirmQuit())
     }
 
-    func testBackgroundCancelsActiveTransfers() {
+    func testBackgroundRequestsPauseInsteadOfCancel() {
         let guarder = LivenessGuard()
         var cancelled = false
+        var paused = false
         guarder.cancelAllActive = { cancelled = true }
+        guarder.pauseAllActive = { paused = true }
+        guarder.activeTransferCount = 1
 
         guarder.handleAppDidEnterBackground()
 
-        XCTAssertTrue(cancelled)
+        XCTAssertFalse(cancelled)
+        XCTAssertFalse(paused)
+
+        guarder.expireBackgroundTask()
+
+        XCTAssertFalse(cancelled)
+        XCTAssertTrue(paused)
     }
 }

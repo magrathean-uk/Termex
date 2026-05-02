@@ -39,12 +39,12 @@ struct SharedServersView: View {
             loadingState
         case .empty:
             emptyState
-        case .offline(let message):
+        case let .offline(message):
             failureState(
                 title: "Discovery Offline",
                 message: message.isEmpty ? "The network browser is offline or waiting for permission." : message
             )
-        case .failed(let message):
+        case let .failed(message):
             failureState(
                 title: "Discovery Failed",
                 message: message.isEmpty ? "Bonjour discovery could not start." : message
@@ -65,15 +65,15 @@ struct SharedServersView: View {
     private var heroCard: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: "dot.radiowaves.left.and.right")
-                .font(.system(size: 18, weight: .semibold))
-                .frame(width: 40, height: 40)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
+                .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Nearby SSH Discovery")
-                    .font(.headline)
+                    .font(TermexDesign.Typography.rowTitle)
                 Text(heroSubtitle)
-                    .font(.footnote)
+                    .font(TermexDesign.Typography.helper)
                     .foregroundStyle(.secondary)
             }
 
@@ -84,9 +84,9 @@ struct SharedServersView: View {
                 .monospacedDigit()
         }
         .padding(18)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
                 .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
         )
     }
@@ -113,16 +113,16 @@ struct SharedServersView: View {
             ProgressView()
                 .controlSize(.large)
             Text("Searching for shared servers")
-                .font(.headline)
+                .font(TermexDesign.Typography.rowTitle)
             Text("Bonjour discovery is scanning the local network now.")
-                .font(.footnote)
+                .font(TermexDesign.Typography.helper)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(28)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
                 .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
         )
         .padding(.top, 24)
@@ -152,17 +152,11 @@ struct SharedServersView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "server.rack")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
+                    .frame(width: TermexDesign.Control.compactPillMinHeight, height: TermexDesign.Control.compactPillMinHeight)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(service.serviceName)
-                        .font(.headline)
-                    Text(service.endpointDescription)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                TermexRowLabel(service.serviceName, subtitle: service.endpointDescription)
 
                 Spacer(minLength: 0)
             }
@@ -170,9 +164,10 @@ struct SharedServersView: View {
             if service.canSave {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
                         .foregroundStyle(.green)
                     Text("Resolved and ready to save.")
-                        .font(.footnote.weight(.semibold))
+                        .font(TermexDesign.Typography.helper.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -181,8 +176,9 @@ struct SharedServersView: View {
                     seedToSave = service.serverSeed
                 } label: {
                     Label("Save as Server", systemImage: "plus.circle.fill")
-                        .font(.subheadline.weight(.semibold))
+                        .font(TermexDesign.Typography.chromeTitle)
                         .frame(maxWidth: .infinity)
+                        .frame(minHeight: TermexDesign.Control.compactPillMinHeight)
                 }
                 .buttonStyle(.borderedProminent)
             } else {
@@ -190,16 +186,16 @@ struct SharedServersView: View {
                     ProgressView()
                         .controlSize(.small)
                     Text("Resolving host details.")
-                        .font(.footnote.weight(.semibold))
+                        .font(TermexDesign.Typography.helper.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
                 .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
         )
     }

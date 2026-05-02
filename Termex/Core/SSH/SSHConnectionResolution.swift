@@ -20,6 +20,18 @@ struct ServerSnapshot: Sendable {
     let usePersistentTmux: Bool
     let tmuxWorkingDirectory: String?
     let startupCommand: String?
+    let connectionTransport: ConnectionTransport
+    let terminalTypeOverride: String?
+    let textEncoding: TerminalTextEncoding?
+    let mouseReportingOverride: Bool?
+    let optionAsMetaOverride: Bool?
+    let deleteSendsBackspaceOverride: Bool?
+    let forceLineModeOverride: Bool?
+    let allowClipboardWritingOverride: Bool?
+    let closeOnDisconnectOverride: Bool?
+    let keepAliveIntervalOverride: Int?
+    let sshfpCheckOverride: Bool?
+    let agentForwardingOverride: Bool?
 
     init(
         id: UUID,
@@ -36,7 +48,19 @@ struct ServerSnapshot: Sendable {
         jumpHostID: UUID?,
         usePersistentTmux: Bool = false,
         tmuxWorkingDirectory: String? = nil,
-        startupCommand: String? = nil
+        startupCommand: String? = nil,
+        connectionTransport: ConnectionTransport = .ssh,
+        terminalTypeOverride: String? = nil,
+        textEncoding: TerminalTextEncoding? = nil,
+        mouseReportingOverride: Bool? = nil,
+        optionAsMetaOverride: Bool? = nil,
+        deleteSendsBackspaceOverride: Bool? = nil,
+        forceLineModeOverride: Bool? = nil,
+        allowClipboardWritingOverride: Bool? = nil,
+        closeOnDisconnectOverride: Bool? = nil,
+        keepAliveIntervalOverride: Int? = nil,
+        sshfpCheckOverride: Bool? = nil,
+        agentForwardingOverride: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -53,6 +77,18 @@ struct ServerSnapshot: Sendable {
         self.usePersistentTmux = usePersistentTmux
         self.tmuxWorkingDirectory = tmuxWorkingDirectory
         self.startupCommand = startupCommand
+        self.connectionTransport = connectionTransport
+        self.terminalTypeOverride = terminalTypeOverride
+        self.textEncoding = textEncoding
+        self.mouseReportingOverride = mouseReportingOverride
+        self.optionAsMetaOverride = optionAsMetaOverride
+        self.deleteSendsBackspaceOverride = deleteSendsBackspaceOverride
+        self.forceLineModeOverride = forceLineModeOverride
+        self.allowClipboardWritingOverride = allowClipboardWritingOverride
+        self.closeOnDisconnectOverride = closeOnDisconnectOverride
+        self.keepAliveIntervalOverride = keepAliveIntervalOverride
+        self.sshfpCheckOverride = sshfpCheckOverride
+        self.agentForwardingOverride = agentForwardingOverride
     }
 
     init(server: ServerProfile) {
@@ -71,7 +107,19 @@ struct ServerSnapshot: Sendable {
             jumpHostID: server.jumpHostID,
             usePersistentTmux: server.usePersistentTmux,
             tmuxWorkingDirectory: server.tmuxWorkingDirectory,
-            startupCommand: server.startupCommand
+            startupCommand: server.startupCommand,
+            connectionTransport: server.connectionTransport,
+            terminalTypeOverride: server.terminalTypeOverride,
+            textEncoding: server.textEncoding,
+            mouseReportingOverride: server.mouseReportingOverride,
+            optionAsMetaOverride: server.optionAsMetaOverride,
+            deleteSendsBackspaceOverride: server.deleteSendsBackspaceOverride,
+            forceLineModeOverride: server.forceLineModeOverride,
+            allowClipboardWritingOverride: server.allowClipboardWritingOverride,
+            closeOnDisconnectOverride: server.closeOnDisconnectOverride,
+            keepAliveIntervalOverride: server.keepAliveIntervalOverride,
+            sshfpCheckOverride: server.sshfpCheckOverride,
+            agentForwardingOverride: server.agentForwardingOverride
         )
     }
 
@@ -332,7 +380,13 @@ func resolveAuthentication(
     let records = (try? context.fetch(descriptor)) ?? []
     let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
     let certificateLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
-    let preferredIDs = preferredKeyIDs(from: config, server: server, records: records)
+    let defaultKeyID = await MainActor.run { AppSettings.shared.defaultKeyID }
+    let preferredIDs = preferredKeyIDs(
+        from: config,
+        server: server,
+        records: records,
+        globalDefaultKeyID: defaultKeyID
+    )
     let preferredCertificateIDs = server.preferredCertificateIDs
     let identitiesOnly = config?.identitiesOnly ?? server.identitiesOnly
     let keyResult = await keyResolver.loadKeyMaterials(
@@ -516,10 +570,16 @@ func resolveProxyHops(
 func preferredKeyIDs(
     from config: ResolvedHostConfig?,
     server: ServerSnapshot,
-    records: [KeyRecord]
+    records: [KeyRecord],
+    globalDefaultKeyID: String? = nil
 ) -> [String] {
     let matchedKeyIDs = matchingImportedKeyIDs(for: config, records: records)
     guard !matchedKeyIDs.isEmpty else {
+        if server.preferredKeyIDs.isEmpty,
+           let globalDefaultKeyID,
+           records.contains(where: { $0.keychainID == globalDefaultKeyID }) {
+            return [globalDefaultKeyID]
+        }
         return server.preferredKeyIDs
     }
     return effectivePreferredKeyIDs(
@@ -596,12 +656,12 @@ func effectivePreferredKeyIDs(
     server: ServerSnapshot,
     records: [KeyRecord]
 ) -> [String] {
-    if !manuallySelected.isEmpty {
-        return manuallySelected
-    }
     let matched = matchingImportedKeyIDs(for: config, records: records)
     if !matched.isEmpty {
         return matched
+    }
+    if !manuallySelected.isEmpty {
+        return manuallySelected
     }
     return server.preferredKeyIDs
 }

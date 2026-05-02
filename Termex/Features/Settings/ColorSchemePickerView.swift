@@ -40,10 +40,10 @@ struct ColorSchemePickerView: View {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(scheme.displayName)
-                            .font(.headline)
+                            .font(TermexDesign.Typography.rowTitle)
                             .foregroundStyle(.primary)
                         Text(scheme.detail)
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.helper)
                             .foregroundStyle(.secondary)
                     }
 
@@ -51,7 +51,7 @@ struct ColorSchemePickerView: View {
 
                     if settings.terminalColorScheme == scheme {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.title3)
+                            .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
                     }
                 }
@@ -72,17 +72,17 @@ struct ColorSchemePickerView: View {
                     .padding(.vertical, 12)
                     .background(Color(uiColor: scheme.backgroundColor))
                     .foregroundStyle(Color(uiColor: scheme.foregroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
                             .stroke(Color(uiColor: scheme.chromeBorderColor), lineWidth: 1)
                     )
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
                     .stroke(
                         settings.terminalColorScheme == scheme ? Color.accentColor.opacity(0.35) : Color(.separator).opacity(0.18),
                         lineWidth: 1

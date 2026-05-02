@@ -212,6 +212,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
     private var pendingRedraw = false
     private let redrawLock = NSLock()
 #if DEBUG
+    private static let debugFPSLoggingEnabled = ProcessInfo.processInfo.environment["SWIFTTERM_METAL_FPS_LOG"] == "1"
     private var debugFrameCount = 0
     private var debugLastLogTime = CFAbsoluteTimeGetCurrent()
     private var debugRowsRebuilt = 0
@@ -370,15 +371,17 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         }
 #endif
 #if DEBUG
-        debugFrameCount += 1
-        let now = CFAbsoluteTimeGetCurrent()
-        let elapsed = now - debugLastLogTime
-        if elapsed >= 1.0 {
-            let totalRows = debugRowsRebuilt + debugRowsCached
-            let fps = Double(debugFrameCount) / elapsed
-            print(String(format: "Metal FPS: %.1f (rows rebuilt: %d/%d)", fps, debugRowsRebuilt, totalRows))
-            debugFrameCount = 0
-            debugLastLogTime = now
+        if MetalTerminalRenderer.debugFPSLoggingEnabled {
+            debugFrameCount += 1
+            let now = CFAbsoluteTimeGetCurrent()
+            let elapsed = now - debugLastLogTime
+            if elapsed >= 1.0 {
+                let totalRows = debugRowsRebuilt + debugRowsCached
+                let fps = Double(debugFrameCount) / elapsed
+                print(String(format: "Metal FPS: %.1f (rows rebuilt: %d/%d)", fps, debugRowsRebuilt, totalRows))
+                debugFrameCount = 0
+                debugLastLogTime = now
+            }
         }
 #endif
         let bgColor = colorToSIMD(terminalView.nativeBackgroundColor)

@@ -140,7 +140,7 @@ public actor SSHClient {
             retainConnection(key)
             do {
                 progress?(.openingShell)
-                return try await openSFTPSession(on: connection, timeout: timeouts.shellChannelOpen)
+                return try await openSFTPSession(on: connection, key: key, timeout: timeouts.shellChannelOpen)
             } catch {
                 await releaseConnection(key)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
@@ -673,7 +673,7 @@ public actor SSHClient {
         }
     }
 
-    private func openSFTPSession(on connection: SSHConnection, timeout: TimeInterval) async throws -> SFTPSession {
+    private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, timeout: TimeInterval) async throws -> SFTPSession {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
         }
@@ -700,7 +700,9 @@ public actor SSHClient {
                         }
 
                         let writer = SFTPChannelWriter(channel: childChannel)
-                        let session = SFTPSession(writer: writer, channel: childChannel)
+                        let session = SFTPSession(writer: writer, channel: childChannel) {
+                            await self.releaseConnection(key)
+                        }
                         let handler = SFTPChannelHandler(session: session) { result in
                             resumeOnce(result)
                         }

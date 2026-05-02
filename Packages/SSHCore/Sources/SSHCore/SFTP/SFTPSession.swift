@@ -22,14 +22,16 @@ public actor SFTPSession {
 
     private let writer: SFTPWriter
     private let channel: Channel?
+    private let onClose: (@Sendable () async -> Void)?
     private var nextID: UInt32 = 1
     private var initializeContinuation: CheckedContinuation<Void, Error>?
     private var pending: [UInt32: Pending] = [:]
     private var closed = false
 
-    public init(writer: SFTPWriter, channel: Channel? = nil) {
+    public init(writer: SFTPWriter, channel: Channel? = nil, onClose: (@Sendable () async -> Void)? = nil) {
         self.writer = writer
         self.channel = channel
+        self.onClose = onClose
     }
 
     public func initialize() async throws {
@@ -186,6 +188,7 @@ public actor SFTPSession {
         closed = true
         fail(SFTPError.channelClosed)
         try? await channel?.close(mode: .all).get()
+        await onClose?()
     }
 
     private func request(_ packet: SFTPPacket, id: UInt32, path: String?) async throws -> SFTPPacket {

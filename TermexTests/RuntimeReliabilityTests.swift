@@ -73,6 +73,53 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(totalTransportCalls, 0)
     }
 
+    func testTerminalSessionEngineLocalTransportAvoidsSSH() async throws {
+        let context = ModelContext(try makeContainer())
+        let transport = RecordingSSHTransport()
+        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
+        server.connectionTransport = .local
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: transport.adapter
+        )
+
+        engine.start(using: context)
+        engine.send(ArraySlice(Array("pwd\r".utf8)))
+        engine.disconnect()
+
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertEqual(engine.connectionPhase, .idle)
+        let totalTransportCalls = await transport.totalCalls()
+        XCTAssertEqual(totalTransportCalls, 0)
+    }
+
+    func testManualReconnectShowsWaitingStateWhenPreviousSessionStaysOpen() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
+        server.connectionTransport = .local
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: .live
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == .connected }
+        XCTAssertTrue(reachedConnected)
+
+        engine.requestReconnect(using: context)
+
+        let showedWaitingState = await waitFor(timeout: 3.5) {
+            engine.showReconnectPrompt
+                && engine.statusText == "Reconnect is still waiting for the previous session to close."
+        }
+        XCTAssertTrue(showedWaitingState)
+        XCTAssertEqual(engine.connectionPhase, .connected)
+
+        engine.disconnect()
+    }
+
     func testTerminalSessionEngineUsesTrustProgressEventsForAwaitingTrust() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
@@ -228,7 +275,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(knownHosts.count, 1)
         XCTAssertEqual(knownHosts[0].hostname, "example.com")
         XCTAssertEqual(knownHosts[0].port, 22)
-        XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:second")
+        XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:first")
     }
 
     func testArchiveImportSkipsConflictingKnownHostFingerprint() throws {

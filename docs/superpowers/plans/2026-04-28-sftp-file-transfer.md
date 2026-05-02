@@ -574,7 +574,7 @@ public final class ShellIntegrationOfferState {
 
 - [ ] **Step 3: Run tests, expect green**
 
-Run: `xcodebuild test -project Termex.xcodeproj -scheme Termex -only-testing:TermexTests/ShellIntegrationOfferStateTests`
+Run: `source ../build-env.sh && xcodebuild test -project Termex.xcodeproj -scheme 'Termex (Dev)' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -only-testing:TermexTests/ShellIntegrationOfferStateTests`
 Expected: PASS.
 
 - [ ] **Step 4: Commit**
@@ -707,7 +707,7 @@ import SwiftUI
 
 - [ ] **Step 3: Build to verify it compiles**
 
-Run: `xcodebuild build -project Termex.xcodeproj -scheme Termex -destination 'platform=macOS'`
+Run: `source ../build-env.sh && xcodebuild build -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE"`
 Expected: BUILD SUCCEEDED.
 
 - [ ] **Step 4: Commit**
@@ -2099,7 +2099,7 @@ final class TransferRecordPersistenceTests: XCTestCase {
 
 - [ ] **Step 4: Run**
 
-Run: `xcodebuild test -project Termex.xcodeproj -scheme Termex -only-testing:TermexTests/TransferRecordPersistenceTests`
+Run: `source ../build-env.sh && xcodebuild test -project Termex.xcodeproj -scheme 'Termex (Dev)' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -only-testing:TermexTests/TransferRecordPersistenceTests`
 Expected: PASS.
 
 - [ ] **Step 5: App-launch migration: stale `running` → `failed/appTerminated`**
@@ -2145,7 +2145,7 @@ func testStaleRunningMigratesToFailed() throws {
 
 - [ ] **Step 7: Run, commit**
 
-Run: `xcodebuild test -project Termex.xcodeproj -scheme Termex -only-testing:TermexTests/TransferRecordPersistenceTests`
+Run: `source ../build-env.sh && xcodebuild test -project Termex.xcodeproj -scheme 'Termex (Dev)' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -only-testing:TermexTests/TransferRecordPersistenceTests`
 Expected: PASS.
 
 ```bash
@@ -2315,7 +2315,7 @@ func testVerifyMatchesAgainstDebian() async throws {
 
 - [ ] **Step 4: Run**
 
-Run: `xcodebuild test -project Termex.xcodeproj -scheme Termex -only-testing:TermexTests/IntegrityVerifierLiveTests`
+Run: `source ../build-env.sh && xcodebuild test -project Termex.xcodeproj -scheme 'Termex (Dev)' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -only-testing:TermexTests/IntegrityVerifierLiveTests`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -2412,7 +2412,7 @@ final class OverwritePolicy {
 
 - [ ] **Step 3: Run, commit**
 
-Run: `xcodebuild test -project Termex.xcodeproj -scheme Termex -only-testing:TermexTests/OverwritePolicyTests`
+Run: `source ../build-env.sh && xcodebuild test -project Termex.xcodeproj -scheme 'Termex (Dev)' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -only-testing:TermexTests/OverwritePolicyTests`
 Expected: PASS.
 
 ```bash
@@ -3316,7 +3316,7 @@ func testInstallIdempotent() async throws {
 
 - [ ] **Step 4: Run, commit**
 
-Run: `xcodebuild test -only-testing:TermexTests/ShellIntegrationLiveTests`
+Run: `source ../build-env.sh && xcodebuild test -project Termex.xcodeproj -scheme 'Termex (Dev)' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" -only-testing:TermexTests/ShellIntegrationLiveTests`
 Expected: PASS.
 
 ```bash
@@ -3385,7 +3385,7 @@ git commit -m "ci: SFTP step in run_full_feature_gate"
 Cover, in this order:
 1. The `+` and `↓` buttons; what they do; how the cwd is detected.
 2. How to install/uninstall shell integration (per server).
-3. The no-resume promise: backgrounding iOS or quitting macOS during a transfer cancels it. The 50 MiB warning.
+3. Historical note: the original no-resume promise was superseded by resumable transfer progress after post-v2 review. See `docs/file-transfer.md`.
 4. The `.termex-tmp-…` cleanup rule — what it is, when it is left behind, how to clean up by hand.
 5. SHA-256 verification: what `verified`, `unverified`, and `integrity mismatch` mean.
 6. Out of scope: directory transfer (use `tar` workaround), drag-drop, chmod, browser drawer.
@@ -3436,8 +3436,9 @@ git commit -m "test(ui): marketing screenshot for Transfers sheet"
 
 ---
 
-## Self-review checklist (engineer should run before declaring done)
+## Historical Self-review Checklist
 
+- This checklist is historical. Current post-v2 risks and fixes live under `docs/reviews/post-v2-risk-review/`.
 - [ ] All four VMs (debian/fedora/alma/opensuse) run the SFTP matrix test green.
 - [ ] Sizes 0, 1 MiB, 16 MiB, 100 MiB upload + download + SHA-256 match against debian + fedora.
 - [ ] Cancel mid-upload leaves no destination file; tmp file may exist with `.termex-tmp-` prefix only.

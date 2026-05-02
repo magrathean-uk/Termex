@@ -151,6 +151,9 @@ final class AppSettings {
     var extraKeyIDs: [String] {
         didSet { store.saveExtraKeyIDs(extraKeyIDs) }
     }
+    var defaultKeyID: String? {
+        didSet { store.saveDefaultKeyID(defaultKeyID) }
+    }
     var passphraseLifetime: PassphraseLifetime {
         didSet { store.savePassphraseLifetime(passphraseLifetime) }
     }
@@ -165,6 +168,36 @@ final class AppSettings {
     }
     var syncMode: SyncMode {
         didSet { store.saveSyncMode(syncMode) }
+    }
+    var defaultTerminalType: String {
+        didSet { store.saveDefaultTerminalType(defaultTerminalType) }
+    }
+    var defaultTerminalTextEncoding: TerminalTextEncoding {
+        didSet { store.saveDefaultTerminalTextEncoding(defaultTerminalTextEncoding) }
+    }
+    var defaultMouseReporting: Bool {
+        didSet { store.saveDefaultMouseReporting(defaultMouseReporting) }
+    }
+    var defaultOptionAsMeta: Bool {
+        didSet { store.saveDefaultOptionAsMeta(defaultOptionAsMeta) }
+    }
+    var defaultDeleteSendsBackspace: Bool {
+        didSet { store.saveDefaultDeleteSendsBackspace(defaultDeleteSendsBackspace) }
+    }
+    var defaultForceLineMode: Bool {
+        didSet { store.saveDefaultForceLineMode(defaultForceLineMode) }
+    }
+    var defaultAllowClipboardWriting: Bool {
+        didSet { store.saveDefaultAllowClipboardWriting(defaultAllowClipboardWriting) }
+    }
+    var defaultCloseOnDisconnect: Bool {
+        didSet { store.saveDefaultCloseOnDisconnect(defaultCloseOnDisconnect) }
+    }
+    var defaultSSHFPCheck: Bool {
+        didSet { store.saveDefaultSSHFPCheck(defaultSSHFPCheck) }
+    }
+    var defaultAgentForwarding: Bool {
+        didSet { store.saveDefaultAgentForwarding(defaultAgentForwarding) }
     }
 
     static let minFontSize: Double = TerminalFontCatalog.minFontSize
@@ -206,11 +239,22 @@ final class AppSettings {
         self.keepAliveInterval = values.keepAliveInterval
         self.connectionTimeout = values.connectionTimeout
         self.extraKeyIDs = values.extraKeyIDs
+        self.defaultKeyID = values.defaultKeyID
         self.passphraseLifetime = values.passphraseLifetime
         self.idleTimeout = values.idleTimeout
         self.bellMode = values.bellMode
         self.linkHandlingMode = values.linkHandlingMode
         self.syncMode = values.syncMode
+        self.defaultTerminalType = values.defaultTerminalType
+        self.defaultTerminalTextEncoding = values.defaultTerminalTextEncoding
+        self.defaultMouseReporting = values.defaultMouseReporting
+        self.defaultOptionAsMeta = values.defaultOptionAsMeta
+        self.defaultDeleteSendsBackspace = values.defaultDeleteSendsBackspace
+        self.defaultForceLineMode = values.defaultForceLineMode
+        self.defaultAllowClipboardWriting = values.defaultAllowClipboardWriting
+        self.defaultCloseOnDisconnect = values.defaultCloseOnDisconnect
+        self.defaultSSHFPCheck = values.defaultSSHFPCheck
+        self.defaultAgentForwarding = values.defaultAgentForwarding
     }
 
     func resetToDefaults() {
@@ -224,11 +268,37 @@ final class AppSettings {
         keepAliveInterval = values.keepAliveInterval
         connectionTimeout = values.connectionTimeout
         extraKeyIDs = values.extraKeyIDs
+        defaultKeyID = values.defaultKeyID
         passphraseLifetime = values.passphraseLifetime
         idleTimeout = values.idleTimeout
         bellMode = values.bellMode
         linkHandlingMode = values.linkHandlingMode
         syncMode = values.syncMode
+        defaultTerminalType = values.defaultTerminalType
+        defaultTerminalTextEncoding = values.defaultTerminalTextEncoding
+        defaultMouseReporting = values.defaultMouseReporting
+        defaultOptionAsMeta = values.defaultOptionAsMeta
+        defaultDeleteSendsBackspace = values.defaultDeleteSendsBackspace
+        defaultForceLineMode = values.defaultForceLineMode
+        defaultAllowClipboardWriting = values.defaultAllowClipboardWriting
+        defaultCloseOnDisconnect = values.defaultCloseOnDisconnect
+        defaultSSHFPCheck = values.defaultSSHFPCheck
+        defaultAgentForwarding = values.defaultAgentForwarding
+    }
+
+    var runtimeDefaults: AppSettingsValues {
+        var values = AppSettingsValues.defaults
+        values.defaultTerminalType = defaultTerminalType
+        values.defaultTerminalTextEncoding = defaultTerminalTextEncoding
+        values.defaultMouseReporting = defaultMouseReporting
+        values.defaultOptionAsMeta = defaultOptionAsMeta
+        values.defaultDeleteSendsBackspace = defaultDeleteSendsBackspace
+        values.defaultForceLineMode = defaultForceLineMode
+        values.defaultAllowClipboardWriting = defaultAllowClipboardWriting
+        values.defaultCloseOnDisconnect = defaultCloseOnDisconnect
+        values.defaultSSHFPCheck = defaultSSHFPCheck
+        values.defaultAgentForwarding = defaultAgentForwarding
+        return values
     }
 }
 
@@ -477,6 +547,7 @@ struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Environment(\.modelContext) private var modelContext
     @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
@@ -603,6 +674,14 @@ struct SettingsView: View {
                         Text(lifetime.displayName).tag(lifetime)
                     }
                 }
+
+                Picker("Default Key", selection: $settings.defaultKeyID) {
+                    Text("None").tag(nil as String?)
+                    ForEach(keys) { key in
+                        Text(key.displayName).tag(key.keychainID as String?)
+                    }
+                }
+                .accessibilityIdentifier("settings.defaultKey")
 
                 Picker("Idle Session Timeout", selection: $settings.idleTimeout) {
                     ForEach(IdleTimeout.allCases) { timeout in

@@ -1,6 +1,6 @@
+import os
 import SwiftData
 import SwiftUI
-import os
 
 struct RootView: View {
     private enum Route: Hashable {
@@ -69,18 +69,11 @@ struct RootView: View {
                                         Circle()
                                             .fill(Color.green)
                                             .frame(width: 8, height: 8)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(server.displayName)
-                                                .font(.headline)
-                                            Text("\(server.username)@\(server.hostname):\(server.port)")
-                                                .font(.subheadline)
-                                                .foregroundStyle(.secondary)
-                                            if let summary = credentialIssueSummary(for: server) {
-                                                Text(summary)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.orange)
-                                            }
-                                        }
+                                        TermexRowLabel(
+                                            server.displayName,
+                                            subtitle: "\(server.username)@\(server.hostname):\(server.port)",
+                                            warning: credentialIssueSummary(for: server)
+                                        )
                                     }
                                 }
                                 .swipeActions(edge: .trailing) {
@@ -111,13 +104,7 @@ struct RootView: View {
                                         workplaceBacked: true
                                     )
                                 } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(workplace.name)
-                                            .font(.headline)
-                                        Text("\(workplace.serverIDs.count) servers")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
+                                    TermexRowLabel(workplace.name, subtitle: "\(workplace.serverIDs.count) servers")
                                 }
                                 .swipeActions(edge: .leading) {
                                     Button {
@@ -152,18 +139,11 @@ struct RootView: View {
                                             Circle()
                                                 .fill(sessionStore.isConnected(serverID: server.id) ? Color.green : Color.clear)
                                                 .frame(width: 8, height: 8)
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(server.displayName)
-                                                    .font(.headline)
-                                                Text("\(server.username)@\(server.hostname):\(server.port)")
-                                                    .font(.subheadline)
-                                                    .foregroundStyle(.secondary)
-                                                if let summary = credentialIssueSummary(for: server) {
-                                                    Text(summary)
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.orange)
-                                                }
-                                            }
+                                            TermexRowLabel(
+                                                server.displayName,
+                                                subtitle: "\(server.username)@\(server.hostname):\(server.port)",
+                                                warning: credentialIssueSummary(for: server)
+                                            )
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,16 +152,13 @@ struct RootView: View {
                                     .buttonStyle(.plain)
                                     .accessibilityIdentifier("root.server.\(server.displayName)")
 
-                                    Button {
-                                        serverIDToEdit = server.id
-                                    } label: {
-                                        Image(systemName: "pencil.circle")
-                                            .font(.title3)
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 44, height: 44)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
+                                    TermexIconButton(
+                                        systemName: "pencil.circle",
+                                        variant: .inline,
+                                        action: {
+                                            serverIDToEdit = server.id
+                                        }
+                                    )
                                     .accessibilityLabel("Edit \(server.displayName)")
                                     .accessibilityIdentifier("root.server.\(server.displayName).edit")
                                 }
@@ -235,12 +212,12 @@ struct RootView: View {
                             SharedServersView()
                         }
                         #if DEBUG
-                        if UITestBootstrap.isEnabled {
-                            Button("Demo Terminal") {
-                                showingDemoTerminal = true
+                            if UITestBootstrap.isEnabled {
+                                Button("Demo Terminal") {
+                                    showingDemoTerminal = true
+                                }
+                                .accessibilityIdentifier("root.demoTerminal")
                             }
-                            .accessibilityIdentifier("root.demoTerminal")
-                        }
                         #endif
                         NavigationLink("Snippets") {
                             SnippetsView()
@@ -307,14 +284,14 @@ struct RootView: View {
                 }
                 .navigationDestination(for: Route.self) { route in
                     switch route {
-                    case .server(let serverID):
+                    case let .server(serverID):
                         ServerRouteView(
                             serverID: serverID,
                             initialServer: routeServerCache[serverID]
                         ) {
                             closeNavigationPath()
                         }
-                    case .workplace(let workplaceID):
+                    case let .workplace(workplaceID):
                         if let workplace = resolvedWorkplace(for: workplaceID) {
                             TerminalWorkspaceView(
                                 initialServers: getServers(for: workplace),
@@ -328,7 +305,7 @@ struct RootView: View {
                                 description: Text("The workplace could not be loaded.")
                             )
                         }
-                    case .workspace(let ids):
+                    case let .workspace(ids):
                         let workspaceServers = orderedServers(from: ids)
                         if workspaceServers.isEmpty {
                             ContentUnavailableView(
@@ -359,7 +336,8 @@ struct RootView: View {
                 )
             ) {
                 if let serverID = serverIDToEdit,
-                   let server = resolvedServer(for: serverID) {
+                   let server = resolvedServer(for: serverID)
+                {
                     EditServerView(server: server)
                 } else {
                     ContentUnavailableView(
@@ -464,6 +442,7 @@ struct RootView: View {
                 _ = workplace.removeServerID(server.id)
             }
 
+            try AppDataMaintenance.deleteTransferRecords(for: server.id, in: modelContext)
             modelContext.delete(server)
             try modelContext.save()
         } catch {
@@ -513,7 +492,7 @@ struct RootView: View {
         guard let serverID = pendingAutoOpenServerID else { return }
         pendingAutoOpenTask?.cancel()
         pendingAutoOpenTask = Task { @MainActor in
-            for attempt in 0..<20 {
+            for attempt in 0 ..< 20 {
                 if Task.isCancelled { return }
 
                 let resolved = servers.first(where: { $0.id == serverID }) ?? resolvedServer(for: serverID)
@@ -565,7 +544,8 @@ struct RootView: View {
             return
         case .server:
             guard let serverID = persistedRoute.id,
-                  servers.contains(where: { $0.id == serverID }) else {
+                  servers.contains(where: { $0.id == serverID })
+            else {
                 RootRoutePersistence.clear()
                 restoreResumableSessionsIfNeeded(target: resumeTarget)
                 return
@@ -573,7 +553,8 @@ struct RootView: View {
             path.append(Route.server(serverID))
         case .workplace:
             guard let workplaceID = persistedRoute.id,
-                  workplaces.contains(where: { $0.id == workplaceID }) else {
+                  workplaces.contains(where: { $0.id == workplaceID })
+            else {
                 RootRoutePersistence.clear()
                 restoreResumableSessionsIfNeeded(target: resumeTarget)
                 return
@@ -687,7 +668,7 @@ private struct ServerRouteView: View {
             predicate: #Predicate { $0.id == serverID }
         )
 
-        for attempt in 0..<20 {
+        for attempt in 0 ..< 20 {
             if let resolved = try? modelContext.fetch(descriptor).first {
                 Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt) name=\(resolved.displayName)")
                 server = resolved

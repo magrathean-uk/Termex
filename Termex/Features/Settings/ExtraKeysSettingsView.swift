@@ -10,16 +10,16 @@ struct ExtraKeysSettingsView: View {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Accessory Bar Preview")
-                        .font(.headline)
+                        .font(TermexDesign.Typography.rowTitle)
                     Text("Keep the most useful shell keys close. The terminal bar follows your current terminal theme.")
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.helper)
                         .foregroundStyle(.secondary)
 
                     ExtraKeysView(ctrlMode: .inactive, altMode: .inactive) { _, _ in }
                         .allowsHitTesting(false)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
                                 .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
                         )
                 }
@@ -31,13 +31,7 @@ struct ExtraKeysSettingsView: View {
                     Button {
                         applyPreset(preset)
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(preset.label)
-                                .font(.headline)
-                            Text(preset.detail)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
+                        TermexRowLabel(preset.label, subtitle: preset.detail)
                     }
                     .foregroundStyle(.primary)
                     .accessibilityIdentifier("settings.extraKeys.preset.\(preset.rawValue)")

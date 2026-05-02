@@ -12,6 +12,8 @@ cd Packages/TerminalKit && swift test
 
 Use `Termex (Dev)` for local iteration. The shared StoreKit config lives at `Termex/Resources/Products.storekit`.
 
+When running manual `xcodebuild`, always include `-derivedDataPath "$XCODE_DERIVED_DATA_PATH"` and `-clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE"` from `build-env.sh`.
+
 ## Live SSH UI
 
 Prepare one or two real VMs before running live UI coverage:
@@ -35,6 +37,21 @@ TERMEX_UI_TEST_SET=full bash scripts/run_live_ui_tests.sh
 - `full` adds slow trust, tmux, relaunch restore, certificate auth, jump host, and port forwarding.
 - `TermexUITests/MarketingScreenshotTests.swift` writes screenshots to `~/Desktop/TermexScreenshots/<device-family>/`.
 
+For local QEMU VM coverage, run preflight before live matrix or full gate:
+
+```bash
+TERMEX_VM_ROOT=/Users/bolyki/dev/test/termex-vms \
+TERMEX_VM_LIST="debian fedora alma opensuse" \
+scripts/bootstrap_vm_fixtures.sh
+```
+
+Use `scripts/preflight_vm_fixtures.sh` when you only want validation without starting VMs.
+
+Live SFTP coverage:
+
+- `scripts/run_full_feature_gate.sh` is the authoritative command. It exports fixture env values and runs both VM-matrix SFTP tests and `LiveSFTPIntegrationTests`.
+- Direct `swift test --package-path Packages/SSHCore --filter LiveSFTPIntegrationTests` can skip when live fixture env vars are not exported.
+
 ## Release
 
 Use local credentials only. The shared App Store Connect key stays under `~/dev/creds/`.
@@ -47,6 +64,15 @@ Use local credentials only. The shared App Store Connect key stays under `~/dev/
 ```
 
 The release script validates bundle id, marketing version, and build number before upload, then packages the IPA from the re-signed export payload on this Mac.
+
+App Store text metadata for v3 lives in `docs/releases/v3.0.0-app-store.md`. Upload that text to the existing App Store version before attaching or submitting the build.
+
+After Apple upload evidence exists, trigger the GitHub `Sentry Release` workflow manually with:
+
+- `release_tag` (`vX.Y.Z`)
+- `app_store_build` (numeric build number)
+- `apple_release_evidence_url`
+- `dsym_evidence_url`
 
 ## Guardrails
 

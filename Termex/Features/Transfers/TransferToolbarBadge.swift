@@ -16,23 +16,23 @@ struct TransferToolbarBadge: View {
 
     private func pill(records: [TransferRecord], width: CGFloat, label: String) -> some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemBackground))
             GeometryReader { geometry in
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
                     .fill(Color.green.opacity(0.75))
                     .frame(width: geometry.size.width * percent(for: records))
             }
             HStack(spacing: 5) {
                 Image(systemName: "arrow.up.arrow.down")
                 Text(label)
-                    .font(.caption.weight(.semibold))
+                    .font(TermexDesign.Typography.badge)
                     .monospacedDigit()
             }
             .padding(.horizontal, 8)
             .foregroundStyle(.primary)
         }
-        .frame(width: width, height: 26)
+        .frame(width: width, height: TermexDesign.Control.compactPillMinHeight)
         .accessibilityLabel("Transfers")
         .accessibilityIdentifier("transfers.toolbarBadge")
     }

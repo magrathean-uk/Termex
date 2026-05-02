@@ -264,7 +264,7 @@ struct TermexArchiveRestorePolicy {
         Dictionary(grouping: records, by: \.endpointKey)
             .values
             .compactMap { records -> KnownHostRecord? in
-                records.max {
+                records.min {
                     if $0.createdAt != $1.createdAt {
                         return $0.createdAt < $1.createdAt
                     }

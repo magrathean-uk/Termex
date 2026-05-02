@@ -18,6 +18,7 @@ struct TerminalInputModifierState: Equatable {
 
     private(set) var ctrlMode: TerminalModifierMode = .inactive
     private(set) var altMode: TerminalModifierMode = .inactive
+    private var lineModeBuffer: [UInt8] = []
 
     mutating func activate(_ modifier: Modifier, lock: Bool = false) {
         switch modifier {
@@ -33,6 +34,28 @@ struct TerminalInputModifierState: Equatable {
             return current == .locked ? .inactive : .locked
         }
         return current.isActive ? .inactive : .armed
+    }
+
+    mutating func appendLineMode(_ bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+        var output: [UInt8] = []
+        for byte in bytes {
+            switch byte {
+            case 0x0D, 0x0A:
+                output.append(contentsOf: lineModeBuffer)
+                output.append(byte)
+                lineModeBuffer.removeAll(keepingCapacity: true)
+            case 0x7F, 0x08:
+                if !lineModeBuffer.isEmpty {
+                    lineModeBuffer.removeLast()
+                }
+            case 0x00 ... 0x1F, 0x1B:
+                lineModeBuffer.removeAll(keepingCapacity: true)
+                output.append(byte)
+            default:
+                lineModeBuffer.append(byte)
+            }
+        }
+        return output[output.startIndex...]
     }
 }
 
@@ -93,6 +116,21 @@ enum TerminalInputRouter {
         state: inout TerminalInputModifierState
     ) -> ArraySlice<UInt8> {
         TerminalInputTransformer.transform(input, state: &state)
+    }
+
+    static func applyTypedInput(
+        _ input: ArraySlice<UInt8>,
+        state: inout TerminalInputModifierState,
+        settings: TerminalRuntimeSettings
+    ) -> ArraySlice<UInt8> {
+        var bytes = Array(input)
+        if settings.deleteSendsBackspace {
+            bytes = bytes.map { $0 == 0x7F ? 0x08 : $0 }
+        }
+        let slice = bytes[bytes.startIndex...]
+        let transformed = TerminalInputTransformer.transform(slice, state: &state)
+        guard settings.forceLineMode else { return transformed }
+        return state.appendLineMode(transformed)
     }
 
     static func applyExtraKey(

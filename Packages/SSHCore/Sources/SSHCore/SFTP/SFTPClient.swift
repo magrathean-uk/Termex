@@ -83,6 +83,50 @@ public struct SFTPClient: Sendable {
     }
 
     @discardableResult
+    public func uploadResumable(
+        localURL: URL,
+        remotePath: String,
+        temporaryRemotePath: String,
+        resumeOffset: UInt64,
+        chunkSize: Int = Self.defaultChunkSize,
+        progress: (Progress) -> Void = { _ in }
+    ) async throws -> String {
+        let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
+        let handle = try await session.openHandle(path: temporaryRemotePath, flags: flags)
+        let file = try FileHandle(forReadingFrom: localURL)
+        let total = try localByteCount(localURL)
+        var offset = resumeOffset
+        var closedHandle = false
+
+        do {
+            if resumeOffset > 0 {
+                try file.seek(toOffset: resumeOffset)
+            }
+            while true {
+                try Task.checkCancellation()
+                let chunk = try file.read(upToCount: chunkSize) ?? Data()
+                if chunk.isEmpty { break }
+                try await session.write(handle: handle, offset: offset, data: chunk)
+                offset += UInt64(chunk.count)
+                progress(.init(bytesTransferred: offset, bytesTotal: total))
+            }
+            try? file.close()
+            try await session.close(handle: handle)
+            closedHandle = true
+            try await session.rename(oldPath: temporaryRemotePath, newPath: remotePath)
+            return try hashLocalFile(localURL)
+        } catch {
+            try? file.close()
+            if !closedHandle {
+                await bestEffort {
+                    try await session.close(handle: handle)
+                }
+            }
+            throw error
+        }
+    }
+
+    @discardableResult
     public func upload(
         local: URL,
         remoteFinal: String,
@@ -152,6 +196,58 @@ public struct SFTPClient: Sendable {
     }
 
     @discardableResult
+    public func downloadResumable(
+        remotePath: String,
+        localURL: URL,
+        temporaryLocalURL: URL,
+        resumeOffset: UInt64,
+        chunkSize: Int = Self.defaultChunkSize,
+        progress: (Progress) -> Void = { _ in }
+    ) async throws -> String {
+        let attrs = try await session.stat(path: remotePath)
+        let total = attrs.size ?? 0
+        let handle = try await session.openHandle(path: remotePath, flags: [.read])
+        if !FileManager.default.fileExists(atPath: temporaryLocalURL.path) {
+            FileManager.default.createFile(atPath: temporaryLocalURL.path, contents: nil)
+        }
+        let file = try FileHandle(forWritingTo: temporaryLocalURL)
+        var offset = resumeOffset
+        var closedHandle = false
+
+        do {
+            try file.seekToEnd()
+            while true {
+                do {
+                    try Task.checkCancellation()
+                    let chunk = try await session.read(handle: handle, offset: offset, length: UInt32(chunkSize))
+                    if chunk.isEmpty { break }
+                    try file.write(contentsOf: chunk)
+                    offset += UInt64(chunk.count)
+                    progress(.init(bytesTransferred: offset, bytesTotal: total))
+                } catch SFTPError.endOfFile {
+                    break
+                }
+            }
+            try? file.close()
+            try await session.close(handle: handle)
+            closedHandle = true
+            if FileManager.default.fileExists(atPath: localURL.path) {
+                try FileManager.default.removeItem(at: localURL)
+            }
+            try FileManager.default.moveItem(at: temporaryLocalURL, to: localURL)
+            return try hashLocalFile(localURL)
+        } catch {
+            try? file.close()
+            if !closedHandle {
+                await bestEffort {
+                    try await session.close(handle: handle)
+                }
+            }
+            throw error
+        }
+    }
+
+    @discardableResult
     public func download(
         remote: String,
         localFinal: URL,
@@ -194,6 +290,11 @@ public struct SFTPClient: Sendable {
             return size.uint64Value
         }
         return 0
+    }
+
+    private func hashLocalFile(_ url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        return SHA256.hash(data: data).hexString
     }
 
     private func bestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {

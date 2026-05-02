@@ -8,17 +8,20 @@ public struct SSHHost: Hashable, Sendable {
     public var port: Int
     public var username: String
     public var terminal: String
+    public var sshfpCheck: Bool
 
     public init(
         hostname: String,
         port: Int = 22,
         username: String,
-        terminal: String = "xterm-256color"
+        terminal: String = "xterm-256color",
+        sshfpCheck: Bool = false
     ) {
         self.hostname = hostname
         self.port = port
         self.username = username
         self.terminal = terminal
+        self.sshfpCheck = sshfpCheck
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import SSHCore
 
 struct SecretInventory: Equatable {
     enum SecretKind: String, Hashable {
@@ -234,5 +235,70 @@ enum CredentialHealth {
             )
         }
         return issues
+    }
+}
+
+@MainActor
+enum CredentialRepair {
+    static func savePassword(
+        _ password: String,
+        for server: ServerProfile,
+        secureStore: SecureStoreAdapter = .live
+    ) throws {
+        let id = server.passwordKeychainID ?? UUID().uuidString
+        try secureStore.save(id, Data(password.utf8))
+        server.passwordKeychainID = id
+    }
+
+    static func clearPassword(
+        for server: ServerProfile,
+        secureStore: SecureStoreAdapter = .live
+    ) {
+        guard let id = server.passwordKeychainID else { return }
+        secureStore.delete(id)
+        server.passwordKeychainID = nil
+    }
+
+    static func savePassphrase(
+        _ passphrase: String,
+        for key: KeyRecord,
+        secureStore: SecureStoreAdapter = .live
+    ) throws {
+        let id = key.passphraseKeychainID ?? UUID().uuidString
+        try secureStore.saveSensitive(id, Data(passphrase.utf8))
+        key.passphraseKeychainID = id
+        KeyUnlockCache.shared.storePassphrase(passphrase, for: key.keychainID)
+    }
+
+    static func clearPassphrase(
+        for key: KeyRecord,
+        secureStore: SecureStoreAdapter = .live
+    ) {
+        guard let id = key.passphraseKeychainID else { return }
+        secureStore.delete(id)
+        key.passphraseKeychainID = nil
+        KeyUnlockCache.shared.clear(id: key.keychainID)
+    }
+
+    static func reimportPrivateKey(
+        _ privateKeyData: Data,
+        for key: KeyRecord,
+        passphrase: String? = nil,
+        secureStore: SecureStoreAdapter = .live
+    ) throws {
+        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(privateKeyData)
+        let isEncrypted = (try? OpenSSHPrivateKeyParser.isEncrypted(privateKeyData)) ?? false
+        if isEncrypted {
+            _ = try OpenSSHPrivateKeyParser.parse(privateKeyData, passphrase: passphrase)
+        } else {
+            _ = try OpenSSHPrivateKeyParser.parse(privateKeyData, passphrase: nil)
+        }
+        try secureStore.saveSensitive(key.keychainID, privateKeyData)
+        key.keyType = publicInfo.type
+        key.publicKeyData = publicInfo.data
+        key.fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
+        if let passphrase, !passphrase.isEmpty {
+            try savePassphrase(passphrase, for: key, secureStore: secureStore)
+        }
     }
 }
