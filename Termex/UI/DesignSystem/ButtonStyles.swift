@@ -14,10 +14,7 @@ struct TermexPrimaryButtonStyle: ButtonStyle {
             .padding(.horizontal, TermexDesign.Spacing.m)
             .padding(.vertical, 10)
             .foregroundStyle(foreground)
-            .background(
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                    .fill(background)
-            )
+            .glassEffect(.regular.tint(background).interactive(), in: .rect(cornerRadius: TermexDesign.Radius.control))
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.9 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
@@ -36,10 +33,7 @@ struct TermexSecondaryButtonStyle: ButtonStyle {
             .padding(.horizontal, TermexDesign.Spacing.m)
             .padding(.vertical, 10)
             .foregroundStyle(isEmphasized ? Color.green : .primary)
-            .background(
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                    .fill(Color(.secondarySystemBackground))
-            )
+            .glassEffect(.regular.tint(Color(.secondarySystemBackground)).interactive(), in: .rect(cornerRadius: TermexDesign.Radius.control))
             .overlay(
                 RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
                     .stroke(Color(.separator).opacity(0.2), lineWidth: 1)

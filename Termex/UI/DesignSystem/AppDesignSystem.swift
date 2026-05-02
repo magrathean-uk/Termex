@@ -105,9 +105,11 @@ struct TermexIconButton: View {
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(resolvedForeground)
                 .frame(width: circleSize, height: circleSize)
-                .background {
-                    if let resolvedBackground {
-                        Circle().fill(resolvedBackground)
+                .modifier(TermexIconGlassModifier(tint: resolvedBackground))
+                .overlay {
+                    if resolvedBackground != nil {
+                        Circle()
+                            .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
                     }
                 }
                 .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
@@ -155,6 +157,19 @@ struct TermexIconButton: View {
             return Color(.secondarySystemBackground)
         case .toolbar, .inline:
             return nil
+        }
+    }
+}
+
+private struct TermexIconGlassModifier: ViewModifier {
+    let tint: Color?
+
+    func body(content: Content) -> some View {
+        if let tint {
+            content
+                .glassEffect(.regular.tint(tint).interactive(), in: Circle())
+        } else {
+            content
         }
     }
 }

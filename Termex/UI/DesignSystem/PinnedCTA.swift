@@ -20,7 +20,7 @@ struct TermexPinnedCTA<Content: View>: View {
             .padding(.horizontal, TermexDesign.Spacing.m)
             .padding(.top, TermexDesign.Spacing.s)
             .padding(.bottom, TermexDesign.Spacing.m)
-            .background(.thinMaterial)
+            .glassEffect(.regular, in: .rect(cornerRadius: 0))
         }
     }
 }

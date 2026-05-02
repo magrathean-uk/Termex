@@ -35,7 +35,7 @@ TERMEX_UI_TEST_SET=full bash scripts/run_live_ui_tests.sh
 
 - `smoke` covers key auth, password auth, bad password, and theme picker.
 - `full` adds slow trust, tmux, relaunch restore, certificate auth, jump host, and port forwarding.
-- `TermexUITests/MarketingScreenshotTests.swift` writes screenshots to `~/Desktop/TermexScreenshots/<device-family>/`.
+- `TermexUITests/MarketingScreenshotTests.swift` writes 9 App Store candidate screenshots to the UI test runner's `Desktop/TermexScreenshots/<device-family>/`. For v3, copy the final images into `marketing/app-store/v3.0.0/screenshots/`.
 
 For local QEMU VM coverage, run preflight before live matrix or full gate:
 

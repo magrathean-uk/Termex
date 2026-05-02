@@ -26,30 +26,32 @@ struct TerminalPaneView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Thin macOS-style title bar
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 6, height: 6)
-                Text(server.displayName)
-                    .font(TermexDesign.Typography.chromeMeta)
-                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                TermexIconButton(
-                    systemName: "xmark",
-                    variant: .inline,
-                    foreground: Color(uiColor: theme.chromeForegroundColor).opacity(0.6),
-                    background: Color(uiColor: theme.chromeElevatedColor),
-                    action: {
-                        onClose()
-                    }
-                )
-                .accessibilityIdentifier("terminal.pane.close")
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 6, height: 6)
+                    Text(server.displayName)
+                        .font(TermexDesign.Typography.chromeMeta)
+                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    TermexIconButton(
+                        systemName: "xmark",
+                        variant: .inline,
+                        foreground: Color(uiColor: theme.chromeForegroundColor).opacity(0.6),
+                        background: Color(uiColor: theme.chromeElevatedColor),
+                        action: {
+                            onClose()
+                        }
+                    )
+                    .accessibilityIdentifier("terminal.pane.close")
+                }
             }
             .padding(.horizontal, 10)
             .frame(height: TermexDesign.Control.compactPillMinHeight)
-            .background(Color(uiColor: theme.chromeBackgroundColor))
+            .background(Color(uiColor: theme.chromeBackgroundColor).opacity(theme.group == .dark ? 0.9 : 0.84))
 
             TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, onReconnect: {
                 viewModel.connect(using: modelContext)

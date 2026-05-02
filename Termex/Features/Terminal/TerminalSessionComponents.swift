@@ -20,6 +20,8 @@ struct TerminalSurfaceView: View {
     var onShowForwards: (() -> Void)?
     var onShowSearch: (() -> Void)?
     var onShowActions: (() -> Void)?
+    var onUpload: (() -> Void)?
+    var onDownload: (() -> Void)?
     private var theme: TerminalColorScheme {
         settings.terminalColorScheme
     }
@@ -39,7 +41,9 @@ struct TerminalSurfaceView: View {
         onClose: (() -> Void)? = nil,
         onShowForwards: (() -> Void)? = nil,
         onShowSearch: (() -> Void)? = nil,
-        onShowActions: (() -> Void)? = nil
+        onShowActions: (() -> Void)? = nil,
+        onUpload: (() -> Void)? = nil,
+        onDownload: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
@@ -49,6 +53,8 @@ struct TerminalSurfaceView: View {
         self.onShowForwards = onShowForwards
         self.onShowSearch = onShowSearch
         self.onShowActions = onShowActions
+        self.onUpload = onUpload
+        self.onDownload = onDownload
     }
 
     var body: some View {
@@ -116,13 +122,9 @@ struct TerminalSurfaceView: View {
                                 .accessibilityIdentifier("terminal.connectionStatus")
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                                        .fill(Color(uiColor: theme.chromeOverlayColor))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                                        .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
+                                .termexGlassSurface(
+                                    cornerRadius: TermexDesign.Radius.control,
+                                    tint: Color(uiColor: theme.chromeOverlayColor)
                                 )
                         }
                         Spacer()
@@ -145,13 +147,9 @@ struct TerminalSurfaceView: View {
                                     .padding(.vertical, 10)
                                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                                     .frame(maxWidth: .infinity)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color(uiColor: theme.chromeOverlayColor))
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
+                                    .termexGlassCapsule(
+                                        tint: Color(uiColor: theme.chromeOverlayColor),
+                                        interactive: true
                                     )
                             }
                             .accessibilityLabel("Reconnect to server")
@@ -167,13 +165,9 @@ struct TerminalSurfaceView: View {
                                         .padding(.vertical, 10)
                                         .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                                         .frame(maxWidth: .infinity)
-                                        .background(
-                                            Capsule()
-                                                .fill(Color(uiColor: theme.chromeElevatedColor))
-                                        )
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
+                                        .termexGlassCapsule(
+                                            tint: Color(uiColor: theme.chromeElevatedColor),
+                                            interactive: true
                                         )
                                 }
                                 .accessibilityIdentifier("terminal.reconnectWithoutTmux")
@@ -239,83 +233,108 @@ struct TerminalSurfaceView: View {
     }
 
     private var terminalOverlayChrome: some View {
-        HStack(spacing: 10) {
-            ZStack {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
                 ZStack {
-                    Circle()
-                        .fill(Color(uiColor: theme.chromeOverlayColor))
-                        .frame(width: TermexDesign.Control.chromeCircle, height: TermexDesign.Control.chromeCircle)
-                    Image(systemName: "xmark")
-                        .font(.system(size: TermexDesign.Icon.inline, weight: .bold))
-                        .foregroundStyle(.red)
+                    ZStack {
+                        Image(systemName: "xmark")
+                            .font(.system(size: TermexDesign.Icon.inline, weight: .bold))
+                            .foregroundStyle(.red)
+                            .frame(width: TermexDesign.Control.chromeCircle, height: TermexDesign.Control.chromeCircle)
+                            .glassEffect(.regular.tint(Color(uiColor: theme.chromeOverlayColor)).interactive(), in: Circle())
+                    }
+                    TerminalCloseTapControl(
+                        isConnected: viewModel.isConnected,
+                        onClose: {
+                            onClose?()
+                        }
+                    )
+                    .frame(width: 64, height: 60)
                 }
-                TerminalCloseTapControl(
-                    isConnected: viewModel.isConnected,
-                    onClose: {
-                        onClose?()
+                .frame(width: 64, height: 60, alignment: .center)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(viewModel.title)
+                        .font(TermexDesign.Typography.chromeTitle)
+                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                        .lineLimit(1)
+                    if viewModel.isDemoSession {
+                        Text("Simulated session")
+                            .font(TermexDesign.Typography.chromeMeta)
+                            .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                TermexIconButton(
+                    systemName: "arrow.triangle.branch",
+                    variant: .chrome,
+                    foreground: Color(uiColor: theme.chromeForegroundColor),
+                    background: Color(uiColor: theme.chromeOverlayColor),
+                    action: {
+                        if let onShowForwards {
+                            onShowForwards()
+                        } else {
+                            showingForwards = true
+                        }
                     }
                 )
-                .frame(width: 64, height: 60)
-            }
-            .frame(width: 64, height: 60, alignment: .center)
+                .accessibilityLabel("Port Forwards")
+                .accessibilityIdentifier("terminal.portForwards")
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(viewModel.title)
-                    .font(TermexDesign.Typography.chromeTitle)
-                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                    .lineLimit(1)
-                if viewModel.isDemoSession {
-                    Text("Simulated session")
-                        .font(TermexDesign.Typography.chromeMeta)
-                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                if let onUpload {
+                    TermexIconButton(
+                        systemName: "square.and.arrow.up",
+                        variant: .chrome,
+                        foreground: Color(uiColor: theme.chromeForegroundColor),
+                        background: Color(uiColor: theme.chromeOverlayColor),
+                        action: onUpload
+                    )
+                    .accessibilityLabel("Upload")
+                    .accessibilityIdentifier("terminal.transfer.upload")
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
-            TermexIconButton(
-                systemName: "arrow.triangle.branch",
-                variant: .chrome,
-                foreground: Color(uiColor: theme.chromeForegroundColor),
-                background: Color(uiColor: theme.chromeOverlayColor),
-                action: {
-                    if let onShowForwards {
-                        onShowForwards()
-                    } else {
-                        showingForwards = true
+                if let onDownload {
+                    TermexIconButton(
+                        systemName: "square.and.arrow.down",
+                        variant: .chrome,
+                        foreground: Color(uiColor: theme.chromeForegroundColor),
+                        background: Color(uiColor: theme.chromeOverlayColor),
+                        action: onDownload
+                    )
+                    .accessibilityLabel("Download")
+                    .accessibilityIdentifier("terminal.transfer.download")
+                }
+
+                TermexIconButton(
+                    systemName: "magnifyingglass",
+                    variant: .chrome,
+                    foreground: Color(uiColor: theme.chromeForegroundColor),
+                    background: Color(uiColor: theme.chromeOverlayColor),
+                    action: {
+                        onShowSearch?()
                     }
-                }
-            )
-            .accessibilityLabel("Port Forwards")
-            .accessibilityIdentifier("terminal.portForwards")
+                )
+                .accessibilityLabel("Search")
+                .accessibilityIdentifier("terminal.search")
 
-            TermexIconButton(
-                systemName: "magnifyingglass",
-                variant: .chrome,
-                foreground: Color(uiColor: theme.chromeForegroundColor),
-                background: Color(uiColor: theme.chromeOverlayColor),
-                action: {
-                    onShowSearch?()
-                }
-            )
-            .accessibilityLabel("Search")
-            .accessibilityIdentifier("terminal.search")
-
-            TermexIconButton(
-                systemName: "ellipsis",
-                variant: .chrome,
-                foreground: Color(uiColor: theme.chromeForegroundColor),
-                background: Color(uiColor: theme.chromeOverlayColor),
-                action: {
-                    onShowActions?()
-                }
-            )
-            .accessibilityLabel("More")
-            .accessibilityIdentifier("terminal.more")
+                TermexIconButton(
+                    systemName: "ellipsis",
+                    variant: .chrome,
+                    foreground: Color(uiColor: theme.chromeForegroundColor),
+                    background: Color(uiColor: theme.chromeOverlayColor),
+                    action: {
+                        onShowActions?()
+                    }
+                )
+                .accessibilityLabel("More")
+                .accessibilityIdentifier("terminal.more")
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .safeAreaPadding(.top, 4)
-        .background(Color(uiColor: theme.chromeBackgroundColor).opacity(0.92))
+        .background(Color(uiColor: theme.chromeBackgroundColor).opacity(theme.group == .dark ? 0.9 : 0.84))
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color(uiColor: theme.chromeBorderColor))

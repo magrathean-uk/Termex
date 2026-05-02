@@ -1423,7 +1423,7 @@ final class TerminalSessionEngine {
             feedDemoText("\u{1b}[32m●\u{1b}[0m System status: Nominal\r\n")
             feedDemoText("CPU: 12% | RAM: 2.4GB / 8GB | Net: 120ms\r\n")
         case "version":
-            feedDemoText("Termex SSH Client v2.0.1 (Demo Mode Simulator)\r\n")
+            feedDemoText("Termex SSH Client v3.0.0 (Demo Mode Simulator)\r\n")
         case "ls":
             feedDemoText("total 24\r\n")
             feedDemoText("drwxr-xr-x  4 user  staff   128 Apr  3 10:00 .\r\n")

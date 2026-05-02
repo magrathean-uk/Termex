@@ -17,7 +17,7 @@ struct TransferToolbarBadge: View {
     private func pill(records: [TransferRecord], width: CGFloat, label: String) -> some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground))
+                .fill(Color.clear)
             GeometryReader { geometry in
                 RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
                     .fill(Color.green.opacity(0.75))
@@ -33,6 +33,7 @@ struct TransferToolbarBadge: View {
             .foregroundStyle(.primary)
         }
         .frame(width: width, height: TermexDesign.Control.compactPillMinHeight)
+        .glassEffect(.regular.tint(Color(.secondarySystemBackground)).interactive(), in: .rect(cornerRadius: TermexDesign.Radius.field))
         .accessibilityLabel("Transfers")
         .accessibilityIdentifier("transfers.toolbarBadge")
     }

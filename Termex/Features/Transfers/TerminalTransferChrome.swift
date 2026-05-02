@@ -7,39 +7,65 @@ struct TerminalTransferChrome: View {
     let onDownload: () -> Void
     let onCWDInfoTap: () -> Void
     let onProgressTap: () -> Void
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "folder")
-                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-                    .foregroundStyle(.secondary)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "folder")
+                        .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
 
-                Text(displayCWD)
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityIdentifier("terminal.transfer.cwd")
+                    Text(displayCWD)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .accessibilityIdentifier("terminal.transfer.cwd")
 
-                if remoteCWD == nil {
-                    TermexIconButton(systemName: "info.circle", variant: .inline, action: onCWDInfoTap)
-                        .accessibilityLabel("Enable shell integration")
-                        .accessibilityIdentifier("terminal.transfer.cwdInfo")
+                    if remoteCWD == nil {
+                        TermexIconButton(
+                            systemName: "info.circle",
+                            variant: .inline,
+                            foreground: Color(uiColor: theme.chromeSecondaryColor),
+                            background: chromeButtonTint,
+                            action: onCWDInfoTap
+                        )
+                            .accessibilityLabel("Enable shell integration")
+                            .accessibilityIdentifier("terminal.transfer.cwdInfo")
+                    }
+
+                    Spacer(minLength: 8)
+
+                    TermexIconButton(
+                        systemName: "arrow.up.doc",
+                        variant: .chrome,
+                        foreground: Color(uiColor: theme.chromeForegroundColor),
+                        background: chromeButtonTint,
+                        action: onPlus
+                    )
+                        .accessibilityLabel("Upload")
+                        .accessibilityIdentifier("terminal.transfer.upload")
+
+                    TermexIconButton(
+                        systemName: "arrow.down.doc",
+                        variant: .chrome,
+                        foreground: Color(uiColor: theme.chromeForegroundColor),
+                        background: chromeButtonTint,
+                        action: onDownload
+                    )
+                        .accessibilityLabel("Download")
+                        .accessibilityIdentifier("terminal.transfer.download")
                 }
-
-                Spacer(minLength: 8)
-
-                TermexIconButton(systemName: "arrow.up.doc", variant: .chrome, action: onPlus)
-                    .accessibilityLabel("Upload")
-                    .accessibilityIdentifier("terminal.transfer.upload")
-
-                TermexIconButton(systemName: "arrow.down.doc", variant: .chrome, action: onDownload)
-                    .accessibilityLabel("Download")
-                    .accessibilityIdentifier("terminal.transfer.download")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.regularMaterial)
+            .padding(.vertical, 8)
+            .background(chromeBackground)
+            .overlay(alignment: .top) {
+                Divider()
+                    .overlay(Color(uiColor: theme.chromeBorderColor))
+            }
 
             if hasRunningTransfers {
                 ProgressView(value: aggregateProgress(), total: 1)
@@ -79,5 +105,13 @@ struct TerminalTransferChrome: View {
             return active
         }
         return TransferUITestFixtures.active.filter { $0.state == .running }
+    }
+
+    private var chromeBackground: Color {
+        Color(uiColor: theme.chromeBackgroundColor).opacity(theme.group == .dark ? 0.94 : 0.9)
+    }
+
+    private var chromeButtonTint: Color {
+        theme.group == .dark ? Color.white.opacity(0.1) : Color.black.opacity(0.1)
     }
 }

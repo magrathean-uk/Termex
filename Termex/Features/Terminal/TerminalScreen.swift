@@ -68,24 +68,16 @@ struct TerminalScreen: View {
                     showingSearch = true
                 }, onShowActions: {
                     showingActions = true
+                }, onUpload: {
+                    showingUploadImporter = true
+                }, onDownload: {
+                    showingDownloadPrompt = true
                 })
             }
         }
         .navigationTitle(viewModel.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .bottom) {
-            if !isClosing {
-                TerminalTransferChrome(
-                    engine: transferEngine,
-                    remoteCWD: currentRemoteCWD,
-                    onPlus: { showingUploadImporter = true },
-                    onDownload: { showingDownloadPrompt = true },
-                    onCWDInfoTap: { showingShellIntegrationOffer = true },
-                    onProgressTap: { showingTransfersSheet = true }
-                )
-            }
-        }
         .onAppear {
             Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
             RootRoutePersistence.save(.server(viewModel.server.id))
@@ -178,26 +170,34 @@ struct TerminalScreen: View {
                 try await uninstallShellIntegration(rcPath: rcPath)
             }
         }
-        .confirmationDialog("Terminal Actions", isPresented: $showingActions, titleVisibility: .visible) {
-            Button("Connection Report") {
-                showingConnectionReport = true
-            }
-
-            Button("Port Forwards") {
-                showingForwards = true
-            }
-
-            Button("Snippets") {
-                showingSnippets = true
-            }
-
-            Button("Share Diagnostics Bundle") {
-                prepareDiagnosticsExport()
-            }
-
-            Button("Export Transcript Only") {
-                prepareTranscriptExport()
-            }
+        .sheet(isPresented: $showingActions) {
+            TerminalActionsSheet(
+                onConnectionReport: {
+                    showingActions = false
+                    showingConnectionReport = true
+                },
+                onForwards: {
+                    showingActions = false
+                    showingForwards = true
+                },
+                onSnippets: {
+                    showingActions = false
+                    showingSnippets = true
+                },
+                onShareDiagnostics: {
+                    showingActions = false
+                    prepareDiagnosticsExport()
+                },
+                onExportTranscript: {
+                    showingActions = false
+                    prepareTranscriptExport()
+                }
+            )
+            .presentationDetents([.height(360)])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Color(uiColor: theme.chromeBackgroundColor).opacity(0.94))
+            .preferredColorScheme(theme.preferredChromeColorScheme)
         }
         .sheet(
             isPresented: Binding(
@@ -384,5 +384,55 @@ struct TerminalScreen: View {
             try? FileManager.default.removeItem(at: exportURL)
         }
         exportURL = nil
+    }
+}
+
+private struct TerminalActionsSheet: View {
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
+
+    let onConnectionReport: () -> Void
+    let onForwards: () -> Void
+    let onSnippets: () -> Void
+    let onShareDiagnostics: () -> Void
+    let onExportTranscript: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Terminal Actions")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+
+            VStack(spacing: 8) {
+                actionButton("Connection Report", systemName: "waveform.path.ecg", action: onConnectionReport)
+                actionButton("Port Forwards", systemName: "arrow.triangle.branch", action: onForwards)
+                actionButton("Snippets", systemName: "text.badge.plus", action: onSnippets)
+                actionButton("Share Diagnostics", systemName: "square.and.arrow.up", action: onShareDiagnostics)
+                actionButton("Export Transcript", systemName: "doc.text", action: onExportTranscript)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 20)
+        .padding(.bottom, 24)
+    }
+
+    private func actionButton(_ title: String, systemName: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: systemName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 24)
+                Text(title)
+                    .font(.body.weight(.medium))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+            }
+            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .termexGlassSurface(cornerRadius: 14, tint: Color(uiColor: theme.chromeElevatedColor), interactive: true)
+        }
+        .buttonStyle(.plain)
     }
 }

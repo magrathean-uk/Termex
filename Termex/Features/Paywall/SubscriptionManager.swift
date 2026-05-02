@@ -198,7 +198,7 @@ final class SubscriptionManager {
                     continue
                 }
 
-                if #available(iOS 17.2, *), let offer = transaction.offer, offer.type == .introductory {
+                if let offer = transaction.offer, offer.type == .introductory {
                     if case .inactive = nextStatus {
                         nextStatus = .trial(endDate: expirationDate)
                     }

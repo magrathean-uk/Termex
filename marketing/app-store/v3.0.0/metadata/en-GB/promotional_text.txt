@@ -1,0 +1,1 @@
+Termex 3.0 adds native SFTP upload/download, current-folder shell integration, SHA-256 verification, and safer transfer history.

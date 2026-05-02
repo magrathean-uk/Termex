@@ -407,7 +407,7 @@ private struct KnownHostPromptPillButtonStyle: ButtonStyle {
             .frame(minHeight: TermexDesign.Control.compactPillMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)
             .foregroundStyle(foreground)
-            .background(background, in: Capsule(style: .continuous))
+            .glassEffect(.regular.tint(background).interactive(), in: .capsule)
             .overlay(
                 Capsule(style: .continuous)
                     .stroke(border, lineWidth: 1)
