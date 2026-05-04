@@ -61,32 +61,35 @@ struct PaywallView: View {
 
             // Trial + Pricing Card
             if let product {
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
                     Text(product.displayName)
                         .font(.headline)
-                        .fontWeight(.bold)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.secondary)
 
-                    Text(product.description)
+                    VStack(spacing: 4) {
+                        Text(product.displayPrice)
+                            .font(.system(size: 36, weight: .bold, design: .rounded))
+                            .foregroundStyle(.primary)
+
+                        if let recurringLine = recurringLine(for: product) {
+                            Text(recurringLine)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                        }
+                    }
+
+                    if let trialLine = trialLine(for: product) {
+                        Text("Eligible new subscribers get \(trialLine.lowercased()).")
+                            .font(TermexDesign.Typography.helper)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    Text("Auto-renews unless cancelled at least 24 hours before renewal.")
                         .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-
-                    if let trialLine = trialLine(for: product) {
-                        Text(trialLine)
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                    }
-
-                    if let recurringLine = recurringLine(for: product) {
-                        Text(recurringLine)
-                            .font(trialLine(for: product) == nil ? .headline : .subheadline)
-                            .fontWeight(trialLine(for: product) == nil ? .semibold : .regular)
-                            .foregroundStyle(trialLine(for: product) == nil ? .primary : .secondary)
-                    }
-
-                    Text("Cancel anytime")
-                        .font(TermexDesign.Typography.chromeMeta)
-                        .foregroundStyle(.secondary)
                 }
                 .padding()
                 .frame(maxWidth: .infinity)
@@ -117,7 +120,7 @@ struct PaywallView: View {
                         ProgressView()
                             .tint(.white)
                     } else {
-                        Text(hasFreeTrial ? "Start Free Trial" : "Subscribe Now")
+                        Text("Subscribe Now")
                     }
                 }
                 .font(.headline)
@@ -136,6 +139,14 @@ struct PaywallView: View {
             }
             .disabled(subscriptionManager.isLoading || subscriptionManager.products.isEmpty)
             .padding(.horizontal, 24)
+
+            if let product, let purchaseDisclosure = purchaseDisclosure(for: product) {
+                Text(purchaseDisclosure)
+                    .font(TermexDesign.Typography.helper)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+            }
 
             if let onDemoMode {
                 Button("Enter Demo Mode") {
@@ -209,22 +220,18 @@ struct PaywallView: View {
 
     private func recurringLine(for product: Product) -> String? {
         guard let period = product.subscription?.subscriptionPeriod else {
-            return product.displayPrice
+            return nil
         }
 
-        if hasFreeTrial {
-            return "then \(product.displayPrice) per \(period.readableDuration)"
-        }
-
-        return "\(product.displayPrice) per \(period.readableDuration)"
+        return "Billed every \(period.readableDuration)"
     }
 
-    private func buttonCaption(for product: Product) -> String? {
+    private func purchaseDisclosure(for product: Product) -> String? {
         guard let period = product.subscription?.subscriptionPeriod else { return nil }
         if hasFreeTrial {
-            return "then \(product.displayPrice) per \(period.readableDuration)"
+            return "\(trialLine(for: product) ?? "") then \(product.displayPrice) billed every \(period.readableDuration)."
         }
-        return "\(product.displayPrice) per \(period.readableDuration)"
+        return "\(product.displayPrice) billed every \(period.readableDuration)."
     }
 }
 
