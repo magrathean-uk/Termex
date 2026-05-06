@@ -2,6 +2,8 @@
 
 Termex is an iOS SSH client built around reliable terminal work on real servers. The core promise is tmux-backed continuity: connect, disconnect, relaunch, and reattach without losing the session.
 
+Built by [Magrathean UK](https://magrathean.uk).
+
 ## Current Release
 
 - App Store: `3.0.0`
@@ -44,4 +46,3 @@ Termex is an iOS SSH client built around reliable terminal work on real servers.
 - The checked-in StoreKit config lives at `Termex/Resources/Products.storekit`.
 - Local development usually runs the `Termex (Dev)` scheme.
 
-Built by [Magrathean UK](https://magrathean.uk).
