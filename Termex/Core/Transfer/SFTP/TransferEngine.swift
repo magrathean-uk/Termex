@@ -17,7 +17,7 @@ protocol TransferBackend: Sendable {
         temporaryRemote: String,
         resumeOffset: UInt64,
         progress: (UInt64, UInt64) -> Void
-    ) async throws -> String
+    ) async throws -> UploadTransferResult
     func downloadFile(
         remote: String,
         localFinal: URL,
@@ -27,6 +27,11 @@ protocol TransferBackend: Sendable {
     ) async throws -> String
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome
     func close() async
+}
+
+struct UploadTransferResult: Sendable {
+    let localHash: String
+    let verification: IntegrityVerifier.Outcome
 }
 
 struct TransferBackendContext: Sendable {
@@ -47,6 +52,73 @@ struct TransferConnectionContext {
     let forwardAgent: Bool
     let agentProvider: AgentIdentityProvider?
     let keepAliveInterval: TimeInterval?
+}
+
+final class TransferProgressEmissionGate: @unchecked Sendable {
+    struct Decision: Equatable, Sendable {
+        let emit: Bool
+        let checkpoint: Bool
+    }
+
+    private let minimumInterval: TimeInterval
+    private let minimumBytes: UInt64
+    private let checkpointInterval: TimeInterval
+    private let checkpointBytes: UInt64
+    private let lock = NSLock()
+    private var lastEmitTime: TimeInterval
+    private var lastEmitBytes: UInt64
+    private var lastCheckpointTime: TimeInterval
+    private var lastCheckpointBytes: UInt64
+
+    init(
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        minimumInterval: TimeInterval = 0.12,
+        minimumBytes: UInt64 = 256 * 1024,
+        checkpointInterval: TimeInterval = 2,
+        checkpointBytes: UInt64 = 1 * 1024 * 1024
+    ) {
+        self.minimumInterval = minimumInterval
+        self.minimumBytes = minimumBytes
+        self.checkpointInterval = checkpointInterval
+        self.checkpointBytes = checkpointBytes
+        lastEmitTime = now
+        lastEmitBytes = 0
+        lastCheckpointTime = now
+        lastCheckpointBytes = 0
+    }
+
+    func decision(
+        transferred: UInt64,
+        total: UInt64,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Decision {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let firstProgress = transferred > 0 && lastEmitBytes == 0
+        let reachedEnd = total > 0 && transferred >= total
+        let bytesSinceEmit = transferred >= lastEmitBytes ? transferred - lastEmitBytes : UInt64.max
+        let bytesSinceCheckpoint = transferred >= lastCheckpointBytes ? transferred - lastCheckpointBytes : UInt64.max
+
+        let shouldEmit = firstProgress
+            || reachedEnd
+            || bytesSinceEmit >= minimumBytes
+            || now - lastEmitTime >= minimumInterval
+        let shouldCheckpoint = firstProgress
+            || reachedEnd
+            || bytesSinceCheckpoint >= checkpointBytes
+            || now - lastCheckpointTime >= checkpointInterval
+
+        if shouldEmit {
+            lastEmitBytes = transferred
+            lastEmitTime = now
+        }
+        if shouldCheckpoint {
+            lastCheckpointBytes = transferred
+            lastCheckpointTime = now
+        }
+        return Decision(emit: shouldEmit, checkpoint: shouldCheckpoint)
+    }
 }
 
 @MainActor
@@ -380,18 +452,21 @@ final class TransferEngine: ObservableObject {
             }
 
             let localHash: String
+            let verification: IntegrityVerifier.Outcome
             switch record.kind {
             case .upload:
                 let temporaryRemote = record.temporaryPath ?? stableRemoteTemporaryPath(for: record.remotePath, id: record.id)
                 record.temporaryPath = temporaryRemote
                 let resumeOffset = try await uploadResumeOffset(for: record, temporaryRemote: temporaryRemote, backend: transferBackend)
-                localHash = try await transferBackend.uploadFile(
+                let uploadResult = try await transferBackend.uploadFile(
                     local: URL(fileURLWithPath: record.localPath),
                     remoteFinal: record.remotePath,
                     temporaryRemote: temporaryRemote,
                     resumeOffset: resumeOffset,
                     progress: progressUpdater(for: record)
                 )
+                localHash = uploadResult.localHash
+                verification = uploadResult.verification
             case .download:
                 let temporaryLocal = URL(fileURLWithPath: record.temporaryPath ?? stableLocalTemporaryPath(for: record.localPath, id: record.id))
                 record.temporaryPath = temporaryLocal.path
@@ -403,11 +478,12 @@ final class TransferEngine: ObservableObject {
                     resumeOffset: resumeOffset,
                     progress: progressUpdater(for: record)
                 )
+                verification = try await transferBackend.verify(remotePath: record.remotePath, expectedLocalHex: localHash)
             }
 
             await Task.yield()
             record.sha256Local = localHash
-            switch try await transferBackend.verify(remotePath: record.remotePath, expectedLocalHex: localHash) {
+            switch verification {
             case .verified:
                 finish(record, state: .completedVerified)
             case .mismatch(let local, let remote):
@@ -486,12 +562,18 @@ final class TransferEngine: ObservableObject {
     }
 
     private func progressUpdater(for record: TransferRecord) -> (UInt64, UInt64) -> Void {
-        { transferred, total in
-            Task { @MainActor in
+        let gate = TransferProgressEmissionGate()
+        return { [weak self] transferred, total in
+            let decision = gate.decision(transferred: transferred, total: total)
+            guard decision.emit || decision.checkpoint else { return }
+            Task { @MainActor [weak self] in
                 record.bytesTransferred = Int64(transferred)
                 record.resumeOffset = Int64(transferred)
                 record.bytesTotal = Int64(total)
                 record.isResumable = transferred > 0 && transferred < total
+                if decision.checkpoint {
+                    self?.save()
+                }
             }
         }
     }
@@ -695,15 +777,16 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         temporaryRemote: String,
         resumeOffset: UInt64,
         progress: (UInt64, UInt64) -> Void
-    ) async throws -> String {
+    ) async throws -> UploadTransferResult {
         let session = try await sftpSession()
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
         let handle = try await session.openHandle(path: temporaryRemote, flags: flags)
         let file = try FileHandle(forReadingFrom: local)
         let total = UInt64((try? FileManager.default.attributesOfItem(atPath: local.path)[.size] as? NSNumber)?.uint64Value ?? 0)
-        let hash = try hashLocalFile(local)
+        var hasher = SHA256()
         if resumeOffset > 0 {
             try file.seek(toOffset: resumeOffset)
+            try hashFilePrefix(local, byteCount: resumeOffset, into: &hasher)
         }
         var offset = resumeOffset
         var closedHandle = false
@@ -713,10 +796,12 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
                 try Task.checkCancellation()
                 let chunk = try file.read(upToCount: SFTPClient.defaultChunkSize) ?? Data()
                 if chunk.isEmpty { break }
+                hasher.update(data: chunk)
                 try await session.write(handle: handle, offset: offset, data: chunk)
                 offset += UInt64(chunk.count)
                 progress(offset, total)
             }
+            let hash = hasher.finalize().hexString
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
@@ -732,7 +817,8 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
                     keepAliveInterval: keepAliveInterval
                 )
             )
-            switch try await verifier.verify(remotePath: temporaryRemote, expectedLocalHex: hash) {
+            let verification = try await verifier.verify(remotePath: temporaryRemote, expectedLocalHex: hash)
+            switch verification {
             case .verified:
                 try await session.rename(oldPath: temporaryRemote, newPath: remoteFinal)
             case .toolUnavailable:
@@ -741,7 +827,7 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
                 throw TransferIntegrityMismatch(local: local, remote: remote)
             }
             progress(total, total)
-            return hash
+            return UploadTransferResult(localHash: hash, verification: verification)
         } catch let mismatch as TransferIntegrityMismatch {
             try? file.close()
             if !closedHandle {
@@ -857,6 +943,19 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
             hasher.update(data: chunk)
         }
         return hasher.finalize().hexString
+    }
+
+    private func hashFilePrefix(_ url: URL, byteCount: UInt64, into hasher: inout SHA256) throws {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var remaining = byteCount
+        while remaining > 0 {
+            let size = min(Int(remaining), SFTPClient.defaultChunkSize)
+            let chunk = try file.read(upToCount: size) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+            remaining -= UInt64(chunk.count)
+        }
     }
 }
 

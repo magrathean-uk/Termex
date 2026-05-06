@@ -329,13 +329,17 @@ struct KnownHostsPromptPresenter: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Verify Host Key")
                                     .font(.title3.weight(.bold))
+                                Text("Trust only if this fingerprint matches the server you intended to reach.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
 
                             VStack(alignment: .leading, spacing: 10) {
                                 promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
                                 promptDetailRow(
                                     label: "Fingerprint",
-                                    value: request.fingerprint,
+                                    value: groupedFingerprint(request.fingerprint),
                                     monospaced: true
                                 )
                             }
@@ -375,6 +379,22 @@ struct KnownHostsPromptPresenter: View {
         .allowsHitTesting(coordinator.pendingRequest != nil)
     }
 
+    private func groupedFingerprint(_ fingerprint: String) -> String {
+        guard fingerprint.hasPrefix("SHA256:") else {
+            return fingerprint
+        }
+        let prefix = "SHA256:"
+        let body = String(fingerprint.dropFirst(prefix.count))
+        var groups: [String] = []
+        var index = body.startIndex
+        while index < body.endIndex {
+            let end = body.index(index, offsetBy: 4, limitedBy: body.endIndex) ?? body.endIndex
+            groups.append(String(body[index..<end]))
+            index = end
+        }
+        return prefix + groups.joined(separator: " ")
+    }
+
     @ViewBuilder
     private func promptDetailRow(label: String, value: String, monospaced: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -407,7 +427,7 @@ private struct KnownHostPromptPillButtonStyle: ButtonStyle {
             .frame(minHeight: TermexDesign.Control.compactPillMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)
             .foregroundStyle(foreground)
-            .glassEffect(.regular.tint(background).interactive(), in: .capsule)
+            .termexGlassCapsule(tint: background, interactive: true)
             .overlay(
                 Capsule(style: .continuous)
                     .stroke(border, lineWidth: 1)

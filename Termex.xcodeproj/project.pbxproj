@@ -16,7 +16,6 @@
 		C1C5D2E3F4B5A6C7D8E9F023 /* TerminalKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */; };
 		C1C5D2E3F4B5A6C7D8E9F024 /* AgentKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F014 /* AgentKit */; };
 		C1F87C75010B472A8AC80054 /* Crypto in Frameworks */ = {isa = PBXBuildFile; productRef = DA9151A23CD84D078C652F6A /* Crypto */; };
-		D382F8198F222D989AD28D86 /* Sentry in Frameworks */ = {isa = PBXBuildFile; productRef = 1473CA172A92C858B1933D14 /* Sentry */; };
 		E194DD52CD6D46F1AD7334AD /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */; };
 /* End PBXBuildFile section */
 
@@ -82,7 +81,6 @@
 				C1F87C75010B472A8AC80054 /* Crypto in Frameworks */,
 				B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */,
 				5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */,
-				D382F8198F222D989AD28D86 /* Sentry in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -153,7 +151,6 @@
 				DA9151A23CD84D078C652F6A /* Crypto */,
 				1C375ED7B561422CA4FF42EC /* SwiftTerm */,
 				F73C5724CA9B4877A09B8DA8 /* SshConfig */,
-				1473CA172A92C858B1933D14 /* Sentry */,
 			);
 			productName = Termex;
 			productReference = 5036BA1F2EFD49F000F25F10 /* Termex.app */;
@@ -243,7 +240,6 @@
 				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 				FEADB9815BA843349DDF6E9B /* XCLocalSwiftPackageReference "SwiftTerm" */,
 				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
-				C3DF110FF4631383D5F8EDEB /* XCRemoteSwiftPackageReference "sentry-cocoa" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5036BA202EFD49F000F25F10 /* Products */;
@@ -465,7 +461,6 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
-				INFOPLIST_KEY_SENTRY_DSN = "https://61fad00fbbfde9220b1d522facaa1437@o4511264196788224.ingest.de.sentry.io/4511291411923024";
 				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -524,7 +519,6 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
-				INFOPLIST_KEY_SENTRY_DSN = "https://61fad00fbbfde9220b1d522facaa1437@o4511264196788224.ingest.de.sentry.io/4511291411923024";
 				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -750,14 +744,6 @@
 				minimumVersion = 1.0.1;
 			};
 		};
-		C3DF110FF4631383D5F8EDEB /* XCRemoteSwiftPackageReference "sentry-cocoa" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/getsentry/sentry-cocoa.git";
-			requirement = {
-				kind = exactVersion;
-				version = 8.58.0;
-			};
-		};
 		FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/apple/swift-nio";
@@ -773,11 +759,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "swift-nio-ssh" */;
 			productName = NIOSSH;
-		};
-		1473CA172A92C858B1933D14 /* Sentry */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = C3DF110FF4631383D5F8EDEB /* XCRemoteSwiftPackageReference "sentry-cocoa" */;
-			productName = Sentry;
 		};
 		1C375ED7B561422CA4FF42EC /* SwiftTerm */ = {
 			isa = XCSwiftPackageProductDependency;

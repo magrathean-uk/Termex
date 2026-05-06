@@ -4,10 +4,6 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 #endif
-#if canImport(Sentry)
-import Sentry
-#endif
-
 @main
 struct TermexApp: App {
     @Environment(\.scenePhase) private var scenePhase
@@ -19,40 +15,21 @@ struct TermexApp: App {
     #endif
 
     init() {
-        UITestBootstrap.prepareProcess()
-        Self.startSentryIfConfigured()
-        syncMode = SyncMode.current
-        let syncedSchema = Schema([
-            ServerProfile.self,
-            KeyRecord.self,
-            CertificateRecord.self,
-            KnownHostRecord.self,
-            Workplace.self,
-            Snippet.self,
-        ])
-        let transferSchema = Schema([
-            TransferRecord.self,
-        ])
-        let schema = Schema([
-            ServerProfile.self,
-            KeyRecord.self,
-            CertificateRecord.self,
-            KnownHostRecord.self,
-            Workplace.self,
-            Snippet.self,
-            TransferRecord.self,
-        ])
+        UITestBootstrap.prepareProcess()        syncMode = SyncMode.current
         do {
             let configuration = ModelConfiguration(
                 "SyncedData",
-                schema: syncedSchema,
+                schema: TermexModelSchemas.synced,
                 cloudKitDatabase: syncMode.cloudKitDatabase
             )
-            let transferConfiguration = ModelConfiguration(
-                "TransferHistory",
-                schema: transferSchema
+            let localConfiguration = ModelConfiguration(
+                "LocalData",
+                schema: TermexModelSchemas.local
             )
-            let modelContainer = try ModelContainer(for: schema, configurations: [configuration, transferConfiguration])
+            let modelContainer = try ModelContainer(
+                for: TermexModelSchemas.all,
+                configurations: [configuration, localConfiguration]
+            )
             UITestBootstrap.resetPersistentStateIfNeeded(using: modelContainer)
             container = modelContainer
             initError = nil
@@ -88,36 +65,7 @@ struct TermexApp: App {
                 FatalErrorView(message: initError ?? "Unknown initialization error")
             }
         }
-    }
-
-    private static func startSentryIfConfigured() {
-        #if canImport(Sentry)
-        guard ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else {
-            return
-        }
-
-        let rawDSN = (Bundle.main.object(forInfoDictionaryKey: "SENTRY_DSN") as? String)
-            ?? ProcessInfo.processInfo.environment["SENTRY_DSN"]
-            ?? ""
-        let dsn = rawDSN.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard dsn.isEmpty == false else {
-            return
-        }
-
-        SentrySDK.start { options in
-            options.dsn = dsn
-            options.debug = false
-            options.enableSwizzling = false
-            options.sendDefaultPii = false
-            options.tracesSampleRate = 0.1
-            options.configureProfiling = { profiling in
-                profiling.lifecycle = .trace
-                profiling.sessionSampleRate = 0.01
-            }
-        }
-        #endif
-    }
-}
+    }}
 
 #if os(macOS)
 private final class TermexAppDelegate: NSObject, NSApplicationDelegate {

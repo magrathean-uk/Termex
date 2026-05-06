@@ -23,6 +23,20 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/a.txt"])
     }
 
+    func testUploadUsesBackendVerificationWithoutSecondRemoteVerify() async throws {
+        let harness = try EngineHarness()
+        harness.backend.uploadHash = "abc123"
+        harness.backend.verifyOutcome = .verified
+        let local = try harness.makeLocalFile(named: "verified.txt", contents: "hello")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .completedVerified)
+        XCTAssertEqual(harness.backend.verifyCalls, 0)
+    }
+
     func testBackendFailureMarksFailed() async throws {
         let harness = try EngineHarness()
         harness.backend.uploadError = TestTransferError.boom
@@ -368,6 +382,7 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var uploadedFileNames: [String] = []
     var uploadResumeOffsets: [UInt64] = []
     var downloadResumeOffsets: [UInt64] = []
+    var verifyCalls = 0
 
     func homeDirectory() async throws -> String {
         home
@@ -391,7 +406,7 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         temporaryRemote: String,
         resumeOffset: UInt64,
         progress: (UInt64, UInt64) -> Void
-    ) async throws -> String {
+    ) async throws -> UploadTransferResult {
         if let uploadError { throw uploadError }
         guard FileManager.default.fileExists(atPath: local.path) else {
             throw TestTransferError.boom
@@ -407,7 +422,7 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         if stallUploadAfterProgress {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         }
-        return uploadHash
+        return UploadTransferResult(localHash: uploadHash, verification: verifyOutcome)
     }
 
     func downloadFile(
@@ -430,7 +445,8 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {
-        verifyOutcome
+        verifyCalls += 1
+        return verifyOutcome
     }
 
     func close() async {}

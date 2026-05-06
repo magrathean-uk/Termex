@@ -67,13 +67,6 @@ The release script validates bundle id, marketing version, and build number befo
 
 App Store text metadata for v3 lives in `docs/releases/v3.0.0-app-store.md`. Upload that text to the existing App Store version before attaching or submitting the build.
 
-After Apple upload evidence exists, trigger the GitHub `Sentry Release` workflow manually with:
-
-- `release_tag` (`vX.Y.Z`)
-- `app_store_build` (numeric build number)
-- `apple_release_evidence_url`
-- `dsym_evidence_url`
-
 ## Guardrails
 
 - Keep Keychain-backed secrets out of SwiftData and docs.

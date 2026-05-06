@@ -771,8 +771,12 @@ final class TermexUITests: XCTestCase {
         demoServerRow.tap()
 
         XCTAssertTrue(app.staticTexts["~/"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["terminal.transfer.upload"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["terminal.transfer.download"].waitForExistence(timeout: 5))
+        let upload = app.buttons["terminal.transfer.upload"]
+        let download = app.buttons["terminal.transfer.download"]
+        XCTAssertTrue(upload.waitForExistence(timeout: 5))
+        XCTAssertTrue(download.waitForExistence(timeout: 5))
+        XCTAssertFalse(upload.isEnabled)
+        XCTAssertFalse(download.isEnabled)
     }
 
     @MainActor
@@ -1160,21 +1164,34 @@ final class TermexUITests: XCTestCase {
     ) {
         let nameField = app.textFields["onboarding.connection.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
-        nameField.clearAndTypeText(name)
+        clearAndType(name, in: nameField, app: app)
 
         let hostField = app.textFields["onboarding.connection.host"]
         XCTAssertTrue(hostField.exists)
-        hostField.clearAndTypeText(host)
+        clearAndType(host, in: hostField, app: app)
 
         let portField = app.textFields["onboarding.connection.port"]
         XCTAssertTrue(portField.exists)
-        portField.clearAndTypeText(port)
+        clearAndType(port, in: portField, app: app)
 
         let usernameField = app.textFields["onboarding.connection.username"]
         XCTAssertTrue(usernameField.exists)
-        usernameField.clearAndTypeText(username)
+        clearAndType(username, in: usernameField, app: app)
 
         dismissOnboardingKeyboard(in: app)
+    }
+
+    @MainActor
+    private func clearAndType(_ text: String, in field: XCUIElement, app: XCUIApplication) {
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !app.keyboards.element.waitForExistence(timeout: 1) {
+            field.tap()
+            _ = app.keyboards.element.waitForExistence(timeout: 1)
+        }
+        if let stringValue = field.value as? String, !stringValue.isEmpty {
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: stringValue.count))
+        }
+        app.typeText(text)
     }
 
     @MainActor
@@ -1520,22 +1537,24 @@ private extension XCUIElement {
         typeText(text)
     }
 
-    private func focusForTyping() {
+    @discardableResult
+    private func focusForTyping() -> Bool {
         if waitForKeyboardFocus(timeout: 0.15) {
-            return
+            return true
         }
 
-        for _ in 0..<2 {
+        for _ in 0..<4 {
             tapIfPossible()
             if waitForKeyboardFocus(timeout: 0.2) {
-                return
+                return true
             }
 
             coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             if waitForKeyboardFocus(timeout: 0.2) {
-                return
+                return true
             }
         }
+        return false
     }
 
     private func waitForKeyboardFocus(timeout: TimeInterval) -> Bool {

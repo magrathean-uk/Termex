@@ -26,10 +26,12 @@ struct TerminalScreen: View {
         AppSettings.shared.terminalColorScheme
     }
 
-    private var transferEngine: TransferEngine {
-        let fallback = fallbackTransferConnectionContext()
-        let context = viewModel.transferConnectionContext ?? fallback
-        return TransferEngineRegistry.shared.engine(
+    private var transfersAvailable: Bool {
+        viewModel.isConnected && viewModel.transferConnectionContext != nil
+    }
+
+    private func transferEngine(for context: TransferConnectionContext) -> TransferEngine {
+        TransferEngineRegistry.shared.engine(
             forServerID: viewModel.server.id.uuidString,
             host: context.host,
             auth: context.auth,
@@ -39,6 +41,38 @@ struct TerminalScreen: View {
             keepAliveInterval: context.keepAliveInterval,
             modelContext: modelContext
         )
+    }
+
+    private var transferChromeEngine: TransferEngine {
+        if let context = viewModel.transferConnectionContext {
+            return transferEngine(for: context)
+        }
+        let snapshot = ServerSnapshot(server: viewModel.server)
+        return TransferEngineRegistry.shared.engine(
+            forServerID: viewModel.server.id.uuidString,
+            host: SSHHost(hostname: snapshot.hostname, port: snapshot.port, username: snapshot.username),
+            auth: .none,
+            proxyHops: [],
+            forwardAgent: false,
+            agentProvider: nil,
+            keepAliveInterval: nil,
+            modelContext: modelContext
+        )
+    }
+
+    private func currentTransferEngine() -> TransferEngine? {
+        guard let context = viewModel.transferConnectionContext else {
+            return nil
+        }
+        return transferEngine(for: context)
+    }
+
+    private func requireTransferEngine(action: String) -> TransferEngine? {
+        guard let engine = currentTransferEngine() else {
+            viewModel.errorMessage = "\(action) is available after SSH authentication is complete."
+            return nil
+        }
+        return engine
     }
 
     init(server: ServerProfile, closeNavigation: (() -> Void)? = nil) {
@@ -58,21 +92,33 @@ struct TerminalScreen: View {
                 Color.clear
                     .accessibilityIdentifier("terminal.closing")
             } else {
-                TerminalSurfaceView(viewModel: viewModel, onReconnect: {
-                    viewModel.requestReconnect(using: modelContext)
-                }, onReconnectWithoutTmux: {
-                    viewModel.requestReconnectWithoutTmux(using: modelContext)
-                }, onClose: {
-                    disconnectAndClose()
-                }, onShowSearch: {
-                    showingSearch = true
-                }, onShowActions: {
-                    showingActions = true
-                }, onUpload: {
-                    showingUploadImporter = true
-                }, onDownload: {
-                    showingDownloadPrompt = true
-                })
+                VStack(spacing: 0) {
+                    TerminalSurfaceView(viewModel: viewModel, onReconnect: {
+                        viewModel.requestReconnect(using: modelContext)
+                    }, onReconnectWithoutTmux: {
+                        viewModel.requestReconnectWithoutTmux(using: modelContext)
+                    }, onClose: {
+                        disconnectAndClose()
+                    }, onShowSearch: {
+                        showingSearch = true
+                    }, onShowActions: {
+                        showingActions = true
+                    }, onUpload: {
+                        showingUploadImporter = true
+                    }, onDownload: {
+                        showingDownloadPrompt = true
+                    }, transfersAvailable: transfersAvailable)
+
+                    TerminalTransferChrome(
+                        engine: transferChromeEngine,
+                        transfersAvailable: transfersAvailable,
+                        remoteCWD: viewModel.terminalController.remoteCWD,
+                        onPlus: { showingUploadImporter = true },
+                        onDownload: { showingDownloadPrompt = true },
+                        onCWDInfoTap: { showingShellIntegrationOffer = true },
+                        onProgressTap: { showingTransfersSheet = true }
+                    )
+                }
             }
         }
         .navigationTitle(viewModel.title)
@@ -147,7 +193,10 @@ struct TerminalScreen: View {
                         UserDefaults.standard.set(true, forKey: "TermexHideLargeTransferWarning")
                     }
                     uploadWarningPrompt = nil
-                    transferEngine.enqueueUpload(localFiles: prompt.urls, to: resolvedRemoteCWD)
+                    guard let engine = requireTransferEngine(action: "Upload") else {
+                        return
+                    }
+                    engine.enqueueUpload(localFiles: prompt.urls, to: resolvedRemoteCWD)
                 },
                 onCancel: {
                     uploadWarningPrompt = nil
@@ -252,7 +301,10 @@ struct TerminalScreen: View {
     }
 
     private func enqueueUpload(_ urls: [URL]) {
-        let coordinator = UploadPickerCoordinator(engine: transferEngine, resolveCWD: { resolvedRemoteCWD })
+        guard let engine = requireTransferEngine(action: "Upload") else {
+            return
+        }
+        let coordinator = UploadPickerCoordinator(engine: engine, resolveCWD: { resolvedRemoteCWD })
         coordinator.enqueue(urls)
         if let prompt = coordinator.warningPrompt {
             uploadWarningPrompt = prompt
@@ -260,7 +312,10 @@ struct TerminalScreen: View {
     }
 
     private func startDownload() {
-        let coordinator = DownloadCoordinator(engine: transferEngine, resolveCWD: { resolvedRemoteCWD })
+        guard let engine = requireTransferEngine(action: "Download") else {
+            return
+        }
+        let coordinator = DownloadCoordinator(engine: engine, resolveCWD: { resolvedRemoteCWD })
         guard coordinator.start(remotePath: downloadPath, defaultLocalDir: downloadsDirectory) else { return }
         downloadPath = ""
         showingDownloadPrompt = false
@@ -297,29 +352,6 @@ struct TerminalScreen: View {
             keepAliveInterval: context.keepAliveInterval
         )
         return try await installer.uninstall(rcPath: rcPath)
-    }
-
-    private func fallbackTransferConnectionContext() -> TransferConnectionContext {
-        let snapshot = ServerSnapshot(server: viewModel.server)
-        let host = SSHHost(hostname: snapshot.hostname, port: snapshot.port, username: snapshot.username)
-        if let password = loadPassword(from: snapshot) {
-            return TransferConnectionContext(
-                host: host,
-                auth: .password(password),
-                proxyHops: [],
-                forwardAgent: false,
-                agentProvider: nil,
-                keepAliveInterval: nil
-            )
-        }
-        return TransferConnectionContext(
-            host: host,
-            auth: .none,
-            proxyHops: [],
-            forwardAgent: false,
-            agentProvider: nil,
-            keepAliveInterval: nil
-        )
     }
 
     private func disconnectAndClose() {

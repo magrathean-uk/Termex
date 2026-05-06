@@ -26,7 +26,7 @@ struct TerminalPaneView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Thin macOS-style title bar
-            GlassEffectContainer(spacing: 6) {
+            TermexGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(statusColor)

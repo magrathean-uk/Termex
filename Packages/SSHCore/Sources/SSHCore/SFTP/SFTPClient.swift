@@ -293,8 +293,15 @@ public struct SFTPClient: Sendable {
     }
 
     private func hashLocalFile(_ url: URL) throws -> String {
-        let data = try Data(contentsOf: url)
-        return SHA256.hash(data: data).hexString
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try file.read(upToCount: Self.defaultChunkSize) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().hexString
     }
 
     private func bestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {

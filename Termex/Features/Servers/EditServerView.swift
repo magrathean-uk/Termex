@@ -553,18 +553,18 @@ struct EditServerView: View {
     private func serverDraft() -> OnboardingServerDraft {
         let portValue = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         let keyIDs = Array(Set(selectedKeyIDs).union(resolvedConfigKeyIDs()))
-        return OnboardingServerDraft(
+        return ServerProfileDraftBuilder(
             name: name,
             hostname: hostname,
-            port: portValue,
+            port: String(portValue),
             username: username,
             password: password,
             authMode: authMode,
-            preferredKeyIDs: keyIDs,
-            preferredCertificateIDs: Array(selectedCertificateIDs),
+            selectedKeyIDs: keyIDs,
+            selectedCertificateIDs: Array(selectedCertificateIDs),
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
-            jumpHostID: selectedJumpHostID,
+            jumpHost: .existing(selectedJumpHostID),
             usePersistentTmux: usePersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
             startupCommand: startupCommand,
@@ -580,6 +580,18 @@ struct EditServerView: View {
             keepAliveIntervalOverride: Int(keepAliveIntervalOverride.trimmingCharacters(in: .whitespacesAndNewlines)),
             sshfpCheckOverride: sshfpCheck,
             agentForwardingOverride: agentForwarding
+        ).makeDraft() ?? OnboardingServerDraft(
+            name: name,
+            hostname: hostname,
+            port: portValue,
+            username: username,
+            password: password,
+            authMode: authMode,
+            preferredKeyIDs: keyIDs,
+            preferredCertificateIDs: Array(selectedCertificateIDs),
+            identitiesOnly: identitiesOnly,
+            portForwards: portForwards,
+            jumpHostID: selectedJumpHostID
         )
     }
 

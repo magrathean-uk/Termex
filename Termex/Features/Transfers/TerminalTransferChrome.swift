@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TerminalTransferChrome: View {
     @ObservedObject var engine: TransferEngine
+    let transfersAvailable: Bool
     let remoteCWD: String?
     let onPlus: () -> Void
     let onDownload: () -> Void
@@ -11,7 +12,7 @@ struct TerminalTransferChrome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            GlassEffectContainer(spacing: 8) {
+            TermexGlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "folder")
                         .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
@@ -46,7 +47,14 @@ struct TerminalTransferChrome: View {
                         action: onPlus
                     )
                         .accessibilityLabel("Upload")
+                        .accessibilityHint(
+                            transfersAvailable
+                                ? "Choose local files to upload to the current remote folder"
+                                : "Available after SSH authentication"
+                        )
                         .accessibilityIdentifier("terminal.transfer.upload")
+                        .disabled(!transfersAvailable)
+                        .opacity(transfersAvailable ? 1 : 0.45)
 
                     TermexIconButton(
                         systemName: "arrow.down.doc",
@@ -56,7 +64,14 @@ struct TerminalTransferChrome: View {
                         action: onDownload
                     )
                         .accessibilityLabel("Download")
+                        .accessibilityHint(
+                            transfersAvailable
+                                ? "Download a remote file from this session"
+                                : "Available after SSH authentication"
+                        )
                         .accessibilityIdentifier("terminal.transfer.download")
+                        .disabled(!transfersAvailable)
+                        .opacity(transfersAvailable ? 1 : 0.45)
                 }
             }
             .padding(.horizontal, 10)
@@ -68,10 +83,14 @@ struct TerminalTransferChrome: View {
             }
 
             if hasRunningTransfers {
-                ProgressView(value: aggregateProgress(), total: 1)
-                    .progressViewStyle(.linear)
-                    .tint(.green)
-                    .frame(height: 2)
+                ZStack {
+                    ProgressView(value: aggregateProgress(), total: 1)
+                        .progressViewStyle(.linear)
+                        .tint(.green)
+                        .frame(height: 2)
+                }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: TermexDesign.Control.minTapSize)
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onProgressTap)
                     .accessibilityLabel("Transfer progress")

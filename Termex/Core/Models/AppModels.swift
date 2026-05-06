@@ -400,7 +400,7 @@ final class CertificateRecord {
 
 @Model
 final class KnownHostRecord {
-    @Attribute(.unique) var id: UUID
+    var id: UUID
     var hostname: String
     var port: Int
     var keyFingerprint: String

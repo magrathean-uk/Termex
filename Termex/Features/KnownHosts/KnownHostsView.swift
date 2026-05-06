@@ -10,8 +10,11 @@ struct KnownHostsView: View {
     var body: some View {
         List {
             if knownHosts.isEmpty {
-                Text("No known hosts.")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView(
+                    "No Known Hosts",
+                    systemImage: "key.horizontal",
+                    description: Text("Trusted SSH hosts appear here.")
+                )
             } else {
                 ForEach(knownHosts) { host in
                     VStack(alignment: .leading, spacing: 4) {

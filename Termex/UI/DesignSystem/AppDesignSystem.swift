@@ -5,9 +5,9 @@ enum TermexDesign {
         static let rowTitle: Font = .headline
         static let rowSubtitle: Font = .subheadline
         static let helper: Font = .footnote
-        static let badge: Font = .caption2.weight(.semibold)
+        static let badge: Font = .caption.weight(.semibold)
         static let chromeTitle: Font = .subheadline.weight(.semibold)
-        static let chromeMeta: Font = .caption2
+        static let chromeMeta: Font = .caption
     }
 
     enum Icon {
@@ -22,7 +22,7 @@ enum TermexDesign {
         static let minTapSize: CGFloat = 44
         static let chromeCircle: CGFloat = 36
         static let fullButtonMinHeight: CGFloat = 50
-        static let compactPillMinHeight: CGFloat = 40
+        static let compactPillMinHeight: CGFloat = 44
     }
 
     enum Spacing {
@@ -167,7 +167,7 @@ private struct TermexIconGlassModifier: ViewModifier {
     func body(content: Content) -> some View {
         if let tint {
             content
-                .glassEffect(.regular.tint(tint).interactive(), in: Circle())
+                .termexGlassCircle(tint: tint, interactive: true)
         } else {
             content
         }

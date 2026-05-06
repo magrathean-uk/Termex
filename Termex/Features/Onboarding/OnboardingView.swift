@@ -1201,59 +1201,50 @@ struct OnboardingView: View {
     }
 
     private func buildServerDraft() -> OnboardingServerDraft? {
-        let trimmedHost = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedHost.isEmpty, !trimmedUser.isEmpty else {
+        guard let draft = serverDraftBuilder.makeDraft() else {
             errorMessage = "Host and username are required."
             return nil
         }
+        return draft
+    }
 
-        let portValue = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
-
-        var customJump: OnboardingJumpHostDraft?
-        if jumpHostMode == .custom {
-            let jumpPortValue = Int(jumpPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
+    private var serverDraftBuilder: ServerProfileDraftBuilder {
+        let jumpHost: ServerProfileDraftBuilder.JumpHost
+        switch jumpHostMode {
+        case .direct:
+            jumpHost = .direct
+        case .existing:
+            jumpHost = .existing(selectedJumpHostID)
+        case .custom:
             let useMainAuth = jumpReuseMainAuthentication
-            let resolvedAuthMode = useMainAuth ? authMode : jumpAuthMode
-            let resolvedPassword = useMainAuth ? password : jumpPassword
-            let resolvedKeyIDs = useMainAuth ? Array(selectedKeyIDs) : Array(jumpSelectedKeyIDs)
-            let resolvedCertificateIDs = useMainAuth
-                ? Array(selectedCertificateIDs)
-                : Array(jumpSelectedCertificateIDs)
-            let resolvedIdentitiesOnly = useMainAuth ? identitiesOnly : jumpIdentitiesOnly
-
-            customJump = OnboardingJumpHostDraft(
-                name: jumpName.trimmingCharacters(in: .whitespacesAndNewlines),
-                hostname: jumpHostname.trimmingCharacters(in: .whitespacesAndNewlines),
-                port: jumpPortValue,
-                username: jumpUsername.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: resolvedPassword,
-                authMode: resolvedAuthMode,
-                preferredKeyIDs: resolvedKeyIDs,
-                preferredCertificateIDs: resolvedCertificateIDs,
-                identitiesOnly: resolvedIdentitiesOnly
-            )
+            jumpHost = .custom(ServerProfileDraftBuilder.JumpHostFields(
+                name: jumpName,
+                hostname: jumpHostname,
+                port: jumpPort,
+                username: jumpUsername,
+                password: useMainAuth ? password : jumpPassword,
+                authMode: useMainAuth ? authMode : jumpAuthMode,
+                selectedKeyIDs: useMainAuth ? Array(selectedKeyIDs) : Array(jumpSelectedKeyIDs),
+                selectedCertificateIDs: useMainAuth ? Array(selectedCertificateIDs) : Array(jumpSelectedCertificateIDs),
+                identitiesOnly: useMainAuth ? identitiesOnly : jumpIdentitiesOnly
+            ))
         }
 
-        return OnboardingServerDraft(
-            name: trimmedName,
-            hostname: trimmedHost,
-            port: portValue,
-            username: trimmedUser,
+        return ServerProfileDraftBuilder(
+            name: name,
+            hostname: hostname,
+            port: port,
+            username: username,
             password: password,
             authMode: authMode,
-            preferredKeyIDs: Array(selectedKeyIDs),
-            preferredCertificateIDs: Array(selectedCertificateIDs),
+            selectedKeyIDs: Array(selectedKeyIDs),
+            selectedCertificateIDs: Array(selectedCertificateIDs),
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
-            jumpHostID: jumpHostMode == .existing ? selectedJumpHostID : nil,
+            jumpHost: jumpHost,
             usePersistentTmux: usePersistentTmux,
-            tmuxWorkingDirectory: tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : tmuxWorkingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
-            startupCommand: startupCommand,
-            customJumpHost: customJump
+            tmuxWorkingDirectory: tmuxWorkingDirectory,
+            startupCommand: startupCommand
         )
     }
 

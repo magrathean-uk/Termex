@@ -55,6 +55,29 @@ enum SSHFPError: LocalizedError, Equatable {
     }
 }
 
+enum SSHFPResolverError: LocalizedError, Equatable, Sendable {
+    case blockedNetwork(hostname: String, reason: String)
+    case timedOut(hostname: String)
+    case httpStatus(hostname: String, statusCode: Int)
+    case dnssecNotAuthenticated(hostname: String)
+    case malformedResponse(hostname: String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .blockedNetwork(hostname, reason):
+            return "Could not check SSHFP records for \(hostname): \(reason)."
+        case let .timedOut(hostname):
+            return "SSHFP lookup for \(hostname) timed out."
+        case let .httpStatus(hostname, statusCode):
+            return "SSHFP lookup for \(hostname) returned HTTP \(statusCode)."
+        case let .dnssecNotAuthenticated(hostname):
+            return "SSHFP records for \(hostname) were not DNSSEC authenticated."
+        case let .malformedResponse(hostname):
+            return "SSHFP records for \(hostname) could not be parsed."
+        }
+    }
+}
+
 struct EmptySSHFPResolver: SSHFPResolving {
     func records(hostname: String) async throws -> [SSHFPRecord] {
         _ = hostname
@@ -83,7 +106,19 @@ struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
         }
     }
 
-    private let endpoint = URL(string: "https://cloudflare-dns.com/dns-query")!
+    private let endpoint: URL
+    private let timeout: TimeInterval
+    private let session: URLSession?
+
+    init(
+        endpoint: URL = URL(string: "https://cloudflare-dns.com/dns-query")!,
+        timeout: TimeInterval = 4,
+        session: URLSession? = nil
+    ) {
+        self.endpoint = endpoint
+        self.timeout = timeout
+        self.session = session
+    }
 
     func records(hostname: String) async throws -> [SSHFPRecord] {
         var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
@@ -91,16 +126,61 @@ struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
             URLQueryItem(name: "name", value: hostname),
             URLQueryItem(name: "type", value: "SSHFP")
         ]
-        guard let url = components?.url else { return [] }
+        guard let url = components?.url else {
+            throw SSHFPResolverError.malformedResponse(hostname: hostname)
+        }
 
         var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
         request.setValue("application/dns-json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
 
-        let decoded = try JSONDecoder().decode(Response.self, from: data)
-        guard decoded.ad else { return [] }
-        return decoded.answer?.compactMap(Self.record(from:)) ?? []
+        let activeSession: URLSession
+        if let session {
+            activeSession = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = timeout
+            configuration.timeoutIntervalForResource = max(timeout, 6)
+            configuration.waitsForConnectivity = false
+            activeSession = URLSession(configuration: configuration)
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await activeSession.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw SSHFPResolverError.timedOut(hostname: hostname)
+        } catch let error as URLError {
+            throw SSHFPResolverError.blockedNetwork(hostname: hostname, reason: error.localizedDescription)
+        }
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw SSHFPResolverError.malformedResponse(hostname: hostname)
+        }
+        guard httpResponse.statusCode == 200 else {
+            throw SSHFPResolverError.httpStatus(hostname: hostname, statusCode: httpResponse.statusCode)
+        }
+
+        let decoded: Response
+        do {
+            decoded = try JSONDecoder().decode(Response.self, from: data)
+        } catch {
+            throw SSHFPResolverError.malformedResponse(hostname: hostname)
+        }
+
+        let answers = decoded.answer ?? []
+        if answers.isEmpty {
+            return []
+        }
+        guard decoded.ad else {
+            throw SSHFPResolverError.dnssecNotAuthenticated(hostname: hostname)
+        }
+        let records = answers.compactMap(Self.record(from:))
+        if records.isEmpty, answers.contains(where: { $0.type == 44 }) {
+            throw SSHFPResolverError.malformedResponse(hostname: hostname)
+        }
+        return records
     }
 
     private static func record(from answer: Answer) -> SSHFPRecord? {

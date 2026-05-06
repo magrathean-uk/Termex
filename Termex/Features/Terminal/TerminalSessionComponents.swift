@@ -22,6 +22,7 @@ struct TerminalSurfaceView: View {
     var onShowActions: (() -> Void)?
     var onUpload: (() -> Void)?
     var onDownload: (() -> Void)?
+    var transfersAvailable: Bool
     private var theme: TerminalColorScheme {
         settings.terminalColorScheme
     }
@@ -43,7 +44,8 @@ struct TerminalSurfaceView: View {
         onShowSearch: (() -> Void)? = nil,
         onShowActions: (() -> Void)? = nil,
         onUpload: (() -> Void)? = nil,
-        onDownload: (() -> Void)? = nil
+        onDownload: (() -> Void)? = nil,
+        transfersAvailable: Bool = true
     ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
@@ -55,6 +57,7 @@ struct TerminalSurfaceView: View {
         self.onShowActions = onShowActions
         self.onUpload = onUpload
         self.onDownload = onDownload
+        self.transfersAvailable = transfersAvailable
     }
 
     var body: some View {
@@ -105,15 +108,15 @@ struct TerminalSurfaceView: View {
                         }
                 )
 
-                if let status = viewModel.statusText {
+                if let status = viewModel.viewState.statusText {
                     VStack {
                         HStack(spacing: 8) {
-                            if !viewModel.isConnected && viewModel.sessionBadge != .error {
+                            if viewModel.viewState.showsProgress {
                                 ProgressView()
                                     .controlSize(.small)
                                     .tint(Color(uiColor: theme.chromeForegroundColor))
                             }
-                            if let badge = viewModel.sessionBadge {
+                            if let badge = viewModel.viewState.sessionBadge {
                                 StatusBadge(text: badge.label, color: badge.color)
                             }
                             Text(status)
@@ -233,7 +236,7 @@ struct TerminalSurfaceView: View {
     }
 
     private var terminalOverlayChrome: some View {
-        GlassEffectContainer(spacing: 10) {
+        TermexGlassGroup(spacing: 10) {
             HStack(spacing: 10) {
                 ZStack {
                     ZStack {
@@ -241,7 +244,7 @@ struct TerminalSurfaceView: View {
                             .font(.system(size: TermexDesign.Icon.inline, weight: .bold))
                             .foregroundStyle(.red)
                             .frame(width: TermexDesign.Control.chromeCircle, height: TermexDesign.Control.chromeCircle)
-                            .glassEffect(.regular.tint(Color(uiColor: theme.chromeOverlayColor)).interactive(), in: Circle())
+                            .termexGlassCircle(tint: Color(uiColor: theme.chromeOverlayColor), interactive: true)
                     }
                     TerminalCloseTapControl(
                         isConnected: viewModel.isConnected,
@@ -291,7 +294,14 @@ struct TerminalSurfaceView: View {
                         action: onUpload
                     )
                     .accessibilityLabel("Upload")
+                    .accessibilityHint(
+                        transfersAvailable
+                            ? "Choose local files to upload to the current remote folder"
+                            : "Available after SSH authentication"
+                    )
                     .accessibilityIdentifier("terminal.transfer.upload")
+                    .disabled(!transfersAvailable)
+                    .opacity(transfersAvailable ? 1 : 0.45)
                 }
 
                 if let onDownload {
@@ -303,7 +313,14 @@ struct TerminalSurfaceView: View {
                         action: onDownload
                     )
                     .accessibilityLabel("Download")
+                    .accessibilityHint(
+                        transfersAvailable
+                            ? "Download a remote file from this session"
+                            : "Available after SSH authentication"
+                    )
                     .accessibilityIdentifier("terminal.transfer.download")
+                    .disabled(!transfersAvailable)
+                    .opacity(transfersAvailable ? 1 : 0.45)
                 }
 
                 TermexIconButton(

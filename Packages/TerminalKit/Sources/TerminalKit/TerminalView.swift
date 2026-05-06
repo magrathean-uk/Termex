@@ -39,6 +39,61 @@ public struct TranscriptSearchMatch: Identifiable, Hashable {
     }
 }
 
+private struct TranscriptBuffer {
+    private var chunks: [Data] = []
+    private var startIndex = 0
+    private(set) var byteCount = 0
+    private let maxBytes: Int
+    private let trimSlackBytes: Int
+
+    init(maxBytes: Int, trimSlackBytes: Int) {
+        self.maxBytes = maxBytes
+        self.trimSlackBytes = trimSlackBytes
+    }
+
+    var isEmpty: Bool {
+        byteCount == 0
+    }
+
+    var storedChunks: ArraySlice<Data> {
+        chunks[startIndex...]
+    }
+
+    mutating func append(_ data: Data) {
+        guard !data.isEmpty else { return }
+        chunks.append(data)
+        byteCount += data.count
+        trimIfNeeded()
+    }
+
+    mutating func removeAll(keepingCapacity: Bool) {
+        chunks.removeAll(keepingCapacity: keepingCapacity)
+        startIndex = 0
+        byteCount = 0
+    }
+
+    func flattenedData() -> Data {
+        var transcript = Data(capacity: byteCount)
+        for chunk in storedChunks {
+            transcript.append(chunk)
+        }
+        return transcript
+    }
+
+    private mutating func trimIfNeeded() {
+        guard byteCount > maxBytes else { return }
+        let retainedCount = maxBytes - trimSlackBytes
+        while byteCount > retainedCount, startIndex < chunks.count {
+            byteCount -= chunks[startIndex].count
+            startIndex += 1
+        }
+        if startIndex > 128, startIndex * 2 > chunks.count {
+            chunks.removeFirst(startIndex)
+            startIndex = 0
+        }
+    }
+}
+
 private struct TerminalViewConfiguration {
     let delegateID: ObjectIdentifier
     let fontName: String
@@ -68,11 +123,7 @@ public final class TerminalController {
     @ObservationIgnored
     fileprivate var terminalView: TerminalView?
     @ObservationIgnored
-    private var transcriptChunks: [Data] = []
-    @ObservationIgnored
-    private var transcriptByteCount = 0
-    private let maxTranscriptBytes = 2 * 1024 * 1024 // 2 MB
-    private let transcriptTrimSlackBytes = 256 * 1024
+    private var transcript = TranscriptBuffer(maxBytes: 2 * 1024 * 1024, trimSlackBytes: 256 * 1024)
     @ObservationIgnored
     private let utf8Decoder = UTF8StreamDecoder()
     @ObservationIgnored
@@ -307,8 +358,8 @@ public final class TerminalController {
             allowClipboardWriting: allowClipboardWriting
         )
 
-        if !isReusingExistingView, !transcriptChunks.isEmpty {
-            for chunk in transcriptChunks where !chunk.isEmpty {
+        if !isReusingExistingView, !transcript.isEmpty {
+            for chunk in transcript.storedChunks where !chunk.isEmpty {
                 let bytes = Array(chunk)
                 view.feed(byteArray: bytes[bytes.startIndex...])
             }
@@ -318,8 +369,7 @@ public final class TerminalController {
     }
 
     public func reset() {
-        transcriptChunks.removeAll(keepingCapacity: true)
-        transcriptByteCount = 0
+        transcript.removeAll(keepingCapacity: true)
         searchRefreshWorkItem?.cancel()
         pendingRendererActivationWorkItem?.cancel()
         pendingRendererActivationAttempts = 0
@@ -492,7 +542,7 @@ public final class TerminalController {
                 pixelWidth: nil,
                 pixelHeight: nil,
                 visibleRange: lastVisibleRange,
-                transcriptBytes: transcriptByteCount
+                transcriptBytes: transcript.byteCount
             )
             return
         }
@@ -508,7 +558,7 @@ public final class TerminalController {
             pixelWidth: frame.width > 0 ? Int(frame.width) : nil,
             pixelHeight: frame.height > 0 ? Int(frame.height) : nil,
             visibleRange: lastVisibleRange,
-            transcriptBytes: transcriptByteCount,
+            transcriptBytes: transcript.byteCount,
             rowsRebuilt: {
                 #if canImport(MetalKit)
                 return metalStats.rowsRebuilt
@@ -550,20 +600,9 @@ public final class TerminalController {
     private func appendToTranscript(_ bytes: ArraySlice<UInt8>) {
         guard !bytes.isEmpty else { return }
         let chunk = Data(bytes)
-        transcriptChunks.append(chunk)
-        transcriptByteCount += chunk.count
-        trimTranscriptIfNeeded()
+        transcript.append(chunk)
         if isLiveSearchActive, !currentSearchQuery.isEmpty {
             scheduleSearchRefresh()
-        }
-    }
-
-    private func trimTranscriptIfNeeded() {
-        guard transcriptByteCount > maxTranscriptBytes else { return }
-        let retainedCount = maxTranscriptBytes - transcriptTrimSlackBytes
-        while transcriptByteCount > retainedCount, !transcriptChunks.isEmpty {
-            let removed = transcriptChunks.removeFirst()
-            transcriptByteCount -= removed.count
         }
     }
 
@@ -580,11 +619,7 @@ public final class TerminalController {
     }
 
     private func flattenedTranscriptData() -> Data {
-        var transcript = Data(capacity: transcriptByteCount)
-        for chunk in transcriptChunks {
-            transcript.append(chunk)
-        }
-        return transcript
+        transcript.flattenedData()
     }
 
     @MainActor

@@ -1,10 +1,69 @@
 import SwiftData
 import SSHCore
+import SwiftUI
 import XCTest
 @testable import Termex
 
 @MainActor
 final class ArchitectureDeepeningTests: XCTestCase {
+    func testServerProfileDraftBuilderTrimsFieldsAndBuildsCustomJumpHost() {
+        let keyID = "key-id"
+        let certificateID = UUID()
+        let builder = ServerProfileDraftBuilder(
+            name: " Prod ",
+            hostname: " prod.example.com ",
+            port: " 2200 ",
+            username: " deploy ",
+            password: "secret",
+            authMode: .password,
+            selectedKeyIDs: [keyID],
+            selectedCertificateIDs: [certificateID],
+            identitiesOnly: true,
+            portForwards: [],
+            jumpHost: .custom(
+                ServerProfileDraftBuilder.JumpHostFields(
+                    name: " Jump ",
+                    hostname: " jump.example.com ",
+                    port: " 2201 ",
+                    username: " jump ",
+                    password: "jump-secret",
+                    authMode: .password,
+                    selectedKeyIDs: [],
+                    selectedCertificateIDs: [],
+                    identitiesOnly: false
+                )
+            ),
+            usePersistentTmux: true,
+            tmuxWorkingDirectory: " ~/prod ",
+            startupCommand: " uptime "
+        )
+
+        let draft = builder.makeDraft()
+
+        XCTAssertEqual(draft?.name, "Prod")
+        XCTAssertEqual(draft?.hostname, "prod.example.com")
+        XCTAssertEqual(draft?.port, 2200)
+        XCTAssertEqual(draft?.username, "deploy")
+        XCTAssertEqual(draft?.preferredKeyIDs, [keyID])
+        XCTAssertEqual(draft?.preferredCertificateIDs, [certificateID])
+        XCTAssertEqual(draft?.tmuxWorkingDirectory, "~/prod")
+        XCTAssertEqual(draft?.startupCommand, " uptime ")
+        XCTAssertEqual(draft?.customJumpHost?.name, "Jump")
+        XCTAssertEqual(draft?.customJumpHost?.hostname, "jump.example.com")
+        XCTAssertEqual(draft?.customJumpHost?.port, 2201)
+    }
+
+    func testSyncedSchemaLeavesKnownHostsLocalOnly() {
+        XCTAssertFalse(TermexModelSchemas.syncedModelTypes.containsType(KnownHostRecord.self))
+        XCTAssertTrue(TermexModelSchemas.localModelTypes.containsType(KnownHostRecord.self))
+    }
+
+    func testDesignBaselineKeepsCompactControlsAccessible() {
+        XCTAssertGreaterThanOrEqual(TermexDesign.Control.compactPillMinHeight, TermexDesign.Control.minTapSize)
+        XCTAssertEqual(TermexDesign.Typography.chromeMeta, .caption)
+    }
+
+
     func testSecretInventoryMapsRecordsAndCleanupOwnership() {
         let passwordID = "password-id"
         let keyID = "key-id"

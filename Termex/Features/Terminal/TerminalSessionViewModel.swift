@@ -35,6 +35,13 @@ final class TerminalSessionViewModel {
     var connectionReport: ConnectionReport { engine.connectionReport }
     var sessionBadge: SessionBadge? { engine.sessionBadge }
     var transferConnectionContext: TransferConnectionContext? { engine.transferConnectionContext }
+    var viewState: TerminalSessionViewState {
+        TerminalSessionViewState(
+            statusText: engine.statusText,
+            isConnected: engine.isConnected,
+            sessionBadge: engine.sessionBadge
+        )
+    }
 
     var errorMessage: String? {
         get { engine.errorMessage }
@@ -161,3 +168,13 @@ final class TerminalSessionViewModel {
 }
 
 extension TerminalSessionViewModel: SnippetDispatchTarget {}
+
+struct TerminalSessionViewState: Equatable {
+    var statusText: String?
+    var isConnected: Bool
+    var sessionBadge: SessionBadge?
+
+    var showsProgress: Bool {
+        !isConnected && sessionBadge != .error
+    }
+}

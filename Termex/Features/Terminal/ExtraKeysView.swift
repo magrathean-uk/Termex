@@ -116,7 +116,7 @@ struct ExtraKeysView: View {
         .frame(minWidth: 44, minHeight: 36)
         .foregroundStyle(foregroundColor(for: key))
         .background(buttonBackground(for: key))
-        .glassEffect(.regular.tint(keyTintColor(for: key)).interactive(), in: .rect(cornerRadius: 10))
+        .termexGlassSurface(cornerRadius: 10, tint: keyTintColor(for: key), interactive: true)
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .gesture(doubleTap.exclusively(before: singleTap))
         .accessibilityAddTraits(.isButton)

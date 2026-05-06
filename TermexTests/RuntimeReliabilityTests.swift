@@ -42,6 +42,13 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(91)))
     }
 
+    func testTerminalSessionViewStateOwnsStatusOverlayPolicy() {
+        XCTAssertTrue(TerminalSessionViewState(statusText: "Connecting", isConnected: false, sessionBadge: nil).showsProgress)
+        XCTAssertFalse(TerminalSessionViewState(statusText: "Connected", isConnected: true, sessionBadge: nil).showsProgress)
+        XCTAssertFalse(TerminalSessionViewState(statusText: "Failed", isConnected: false, sessionBadge: .error).showsProgress)
+    }
+
+
     func testTerminalSessionEngineDemoInterfaceAvoidsNetworkLifecycle() async throws {
         let context = ModelContext(try makeContainer())
         let transport = RecordingSSHTransport()

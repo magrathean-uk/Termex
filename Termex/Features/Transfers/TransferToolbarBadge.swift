@@ -33,7 +33,7 @@ struct TransferToolbarBadge: View {
             .foregroundStyle(.primary)
         }
         .frame(width: width, height: TermexDesign.Control.compactPillMinHeight)
-        .glassEffect(.regular.tint(Color(.secondarySystemBackground)).interactive(), in: .rect(cornerRadius: TermexDesign.Radius.field))
+        .termexGlassSurface(cornerRadius: TermexDesign.Radius.field, tint: Color(.secondarySystemBackground), interactive: true)
         .accessibilityLabel("Transfers")
         .accessibilityIdentifier("transfers.toolbarBadge")
     }
