@@ -43,3 +43,5 @@ Termex is an iOS SSH client built around reliable terminal work on real servers.
 - Known-host validation is required before connect.
 - The checked-in StoreKit config lives at `Termex/Resources/Products.storekit`.
 - Local development usually runs the `Termex (Dev)` scheme.
+
+Built by [Magrathean UK](https://magrathean.uk).
