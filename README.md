@@ -46,3 +46,37 @@ Built by [Magrathean UK](https://magrathean.uk).
 - The checked-in StoreKit config lives at `Termex/Resources/Products.storekit`.
 - Local development usually runs the `Termex (Dev)` scheme.
 
+## Legal
+
+Copyright © 2026 Magrathean UK Ltd. All rights reserved.
+
+Termex is proprietary software. See [`LICENSE`](./LICENSE) for the full licence text. Third-party components (notably swift-nio-ssh under Apache-2.0 and SwiftTerm under MIT, both vendored under `Packages/`) and their licences are listed in [`LICENSE.md`](./LICENSE.md). Public availability of this repository does not grant any right to copy, modify, redistribute, or use the Termex source outside the licence terms.
+
+The published Termex application (iOS) is governed by the user-facing terms published at:
+
+- Privacy Policy — <https://magrathean.uk/apps/termex/privacy/>
+- Terms of Service — <https://magrathean.uk/apps/termex/terms/>
+
+### Authorised use only
+
+Termex is an SSH client. **You may use Termex only to connect to systems you own, or to which you have explicit authorisation from the lawful owner**, and to traverse only networks you are authorised to use. Unauthorised access to a computer system is a criminal offence under the **Computer Misuse Act 1990** in the United Kingdom, the **Computer Fraud and Abuse Act** in the United States, and equivalent laws elsewhere. You bear sole responsibility for ensuring compliance with applicable law and with any contractual or organisational obligations.
+
+Port forwarding, SOCKS5 proxying, and jump-host routing must not be used to bypass network access controls or content restrictions imposed by the operator of any network you do not own or are not authorised to traverse.
+
+### Cryptography and export
+
+Termex contains and links to cryptographic functionality (SSH, SFTP, the Apple platform crypto libraries) and may be subject to UK, US, EU, and other export-control and sanctions laws. By using Termex you confirm you are not in a comprehensively embargoed country and not on any UK, US, EU, or UN list of restricted parties.
+
+### Trademarks and disclaimers
+
+Linux is a registered trademark of Linus Torvalds. SSH and OpenSSH are projects of the OpenBSD project and others. tmux is a project by Nicholas Marriott and contributors. SwiftTerm is the work of Miguel de Icaza and the xterm.js authors. Apple, the Apple logo, iPhone, iPad, iOS, and Swift are trademarks of Apple Inc.
+
+Termex is **not affiliated with, endorsed by, sponsored by, or in any way officially connected to** any of these projects, companies, or rights holders. References to these names exist solely for descriptive interoperability. All trademarks remain the property of their respective owners.
+
+### Reporting
+
+For security issues, see [`SECURITY.md`](./SECURITY.md). For licensing or commercial enquiries, email <contact@magrathean.uk>.
+
+---
+
+Magrathean UK Ltd. is a company registered in England and Wales (Company No. 16955343) with registered office at 16 Caledonian Court West Street, Watford, England, WD17 1RY.

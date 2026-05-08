@@ -2,8 +2,12 @@
 
 ## This Project
 
-No top-level license file is present. The application is treated as proprietary
-unless a licence is added explicitly.
+Termex is **proprietary software** owned by Magrathean UK Ltd.
+
+> See [`LICENSE`](./LICENSE) for the full proprietary licence text.
+> Copyright © 2026 Magrathean UK Ltd. All rights reserved.
+
+This file (`LICENSE.md`) is the **third-party notice and component inventory** for Termex. It does not grant any licence to the Termex source itself; the Termex source is governed exclusively by [`LICENSE`](./LICENSE).
 
 ---
 
