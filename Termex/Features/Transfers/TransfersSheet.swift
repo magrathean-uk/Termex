@@ -19,6 +19,7 @@ struct TransfersSheet: View {
                         systemImage: "arrow.up.arrow.down",
                         description: Text("Uploads and downloads will appear here.")
                     )
+                    .transition(.opacity)
                 } else {
                     Section("Active") {
                         if activeRecords.isEmpty {
@@ -32,6 +33,12 @@ struct TransfersSheet: View {
                                     onCancel: { engine(for: record)?.cancel(recordID: record.id) },
                                     onRetry: { engine(for: record)?.retry(record) },
                                     onReveal: { engine(for: record)?.reveal(record) }
+                                )
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
+                                        removal: .opacity.combined(with: .move(edge: .leading))
+                                    )
                                 )
                             }
                         }
@@ -50,11 +57,16 @@ struct TransfersSheet: View {
                                     onRetry: { engine(for: record)?.retry(record) },
                                     onReveal: { engine(for: record)?.reveal(record) }
                                 )
+                                .transition(
+                                    .opacity.combined(with: .move(edge: .top))
+                                )
                             }
                         }
                     }
                 }
             }
+            .animation(TermexDesign.Motion.standard, value: activeRecords.map(\.id))
+            .animation(TermexDesign.Motion.standard, value: recentRecords.map(\.id))
             .navigationTitle("Transfers")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

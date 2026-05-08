@@ -1,0 +1,335 @@
+import Foundation
+
+struct TailnetImportRequest: Equatable, Sendable {
+    var tailnet: String
+    var apiToken: String
+
+    var normalizedTailnet: String {
+        let trimmed = tailnet.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "-" : trimmed
+    }
+
+    var normalizedToken: String {
+        apiToken.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+enum TailnetImportError: LocalizedError, Equatable {
+    case missingToken
+    case invalidTailnet
+    case invalidEndpoint
+    case transport(String)
+    case httpStatus(Int, String?)
+    case malformedResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .missingToken:
+            return "API token is required."
+        case .invalidTailnet:
+            return "Tailnet name is invalid."
+        case .invalidEndpoint:
+            return "Tailscale API endpoint is invalid."
+        case let .transport(message):
+            return "Tailscale API request failed. \(message)"
+        case let .httpStatus(status, message):
+            if let message, !message.isEmpty {
+                return "Tailscale API returned HTTP \(status). \(message)"
+            }
+            return "Tailscale API returned HTTP \(status)."
+        case .malformedResponse:
+            return "Tailscale API response could not be read."
+        }
+    }
+}
+
+struct TailnetDevice: Decodable, Equatable, Identifiable, Sendable {
+    var id: String
+    var nodeID: String?
+    var name: String?
+    var hostname: String?
+    var addresses: [String]
+    var user: String?
+    var os: String?
+    var clientVersion: String?
+    var blocksIncomingConnections: Bool?
+    var authorized: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case nodeID = "nodeId"
+        case name
+        case hostname
+        case addresses
+        case user
+        case os
+        case clientVersion
+        case blocksIncomingConnections
+        case authorized
+    }
+
+    init(
+        id: String,
+        nodeID: String? = nil,
+        name: String? = nil,
+        hostname: String? = nil,
+        addresses: [String] = [],
+        user: String? = nil,
+        os: String? = nil,
+        clientVersion: String? = nil,
+        blocksIncomingConnections: Bool? = nil,
+        authorized: Bool? = nil
+    ) {
+        self.id = id
+        self.nodeID = nodeID
+        self.name = name
+        self.hostname = hostname
+        self.addresses = addresses
+        self.user = user
+        self.os = os
+        self.clientVersion = clientVersion
+        self.blocksIncomingConnections = blocksIncomingConnections
+        self.authorized = authorized
+    }
+
+    var stableID: String {
+        nodeID?.nilIfBlank ?? id.nilIfBlank ?? preferredSSHHost ?? UUID().uuidString
+    }
+
+    var displayName: String {
+        hostname?.nilIfBlank
+            ?? name?.split(separator: ".").first.map(String.init)
+            ?? preferredSSHHost
+            ?? "Tailnet Device"
+    }
+
+    var preferredSSHHost: String? {
+        if let name = name?.nilIfBlank {
+            return name
+        }
+        if let hostname = hostname?.nilIfBlank {
+            return hostname
+        }
+        return addresses.first { $0.contains(".") } ?? addresses.first
+    }
+
+    var canImportForSSH: Bool {
+        authorized != false && blocksIncomingConnections != true && preferredSSHHost != nil
+    }
+}
+
+struct TailnetAPIClient {
+    private struct WrappedDevicesResponse: Decodable {
+        var devices: [TailnetDevice]
+    }
+
+    private struct ErrorResponse: Decodable {
+        var message: String?
+        var error: String?
+    }
+
+    var baseURL: URL
+    var timeout: TimeInterval
+    var session: URLSession?
+
+    init(
+        baseURL: URL = URL(string: "https://api.tailscale.com/api/v2")!,
+        timeout: TimeInterval = 10,
+        session: URLSession? = nil
+    ) {
+        self.baseURL = baseURL
+        self.timeout = timeout
+        self.session = session
+    }
+
+    func devices(for request: TailnetImportRequest) async throws -> [TailnetDevice] {
+        let token = request.normalizedToken
+        guard !token.isEmpty else {
+            throw TailnetImportError.missingToken
+        }
+        guard let url = devicesURL(tailnet: request.normalizedTailnet) else {
+            throw TailnetImportError.invalidTailnet
+        }
+
+        var urlRequest = URLRequest(url: url)
+        urlRequest.timeoutInterval = timeout
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+        urlRequest.setValue(basicAuthorizationHeader(token: token), forHTTPHeaderField: "Authorization")
+
+        let activeSession: URLSession
+        if let session {
+            activeSession = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = timeout
+            configuration.timeoutIntervalForResource = max(timeout, 15)
+            configuration.waitsForConnectivity = false
+            activeSession = URLSession(configuration: configuration)
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await activeSession.data(for: urlRequest)
+        } catch let error as URLError {
+            throw TailnetImportError.transport(error.localizedDescription)
+        }
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw TailnetImportError.malformedResponse
+        }
+        guard httpResponse.statusCode == 200 else {
+            throw TailnetImportError.httpStatus(httpResponse.statusCode, errorMessage(from: data))
+        }
+
+        let decoder = JSONDecoder()
+        if let wrapped = try? decoder.decode(WrappedDevicesResponse.self, from: data) {
+            return wrapped.devices
+        }
+        if let devices = try? decoder.decode([TailnetDevice].self, from: data) {
+            return devices
+        }
+        throw TailnetImportError.malformedResponse
+    }
+
+    private func devicesURL(tailnet: String) -> URL? {
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        let pathBase = components?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        guard let encodedTailnet = tailnet.addingPercentEncoding(withAllowedCharacters: .termexURLPathComponent),
+              !encodedTailnet.isEmpty
+        else {
+            return nil
+        }
+        components?.path = "/\(pathBase)/tailnet/\(encodedTailnet)/devices"
+        components?.queryItems = [URLQueryItem(name: "fields", value: "default")]
+        return components?.url
+    }
+
+    private func basicAuthorizationHeader(token: String) -> String {
+        let encoded = Data("\(token):".utf8).base64EncodedString()
+        return "Basic \(encoded)"
+    }
+
+    private func errorMessage(from data: Data) -> String? {
+        guard !data.isEmpty else { return nil }
+        if let decoded = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
+            return decoded.message?.nilIfBlank ?? decoded.error?.nilIfBlank
+        }
+        return String(data: data.prefix(512), encoding: .utf8)?.nilIfBlank
+    }
+}
+
+struct TailnetCredentialStore {
+    private static let tailnetDefaultsKey = "termex.tailnet.defaultTailnet"
+    private static let tokenKeychainID = "termex.tailnet.apiToken"
+
+    var defaults: UserDefaults
+    var secureStore: SecureStoreAdapter
+
+    init(
+        defaults: UserDefaults = .standard,
+        secureStore: SecureStoreAdapter = .live
+    ) {
+        self.defaults = defaults
+        self.secureStore = secureStore
+    }
+
+    func loadTailnet() -> String {
+        defaults.string(forKey: Self.tailnetDefaultsKey)?.nilIfBlank ?? "-"
+    }
+
+    func loadToken() -> String {
+        guard let data = secureStore.read(Self.tokenKeychainID),
+              let token = String(data: data, encoding: .utf8)?.nilIfBlank
+        else {
+            return ""
+        }
+        return token
+    }
+
+    func save(tailnet: String, apiToken: String, rememberToken: Bool) throws {
+        defaults.set(TailnetImportRequest(tailnet: tailnet, apiToken: apiToken).normalizedTailnet, forKey: Self.tailnetDefaultsKey)
+        if rememberToken {
+            try secureStore.saveSensitive(Self.tokenKeychainID, Data(apiToken.utf8))
+        } else {
+            secureStore.delete(Self.tokenKeychainID)
+        }
+    }
+
+    func clearToken() {
+        secureStore.delete(Self.tokenKeychainID)
+    }
+}
+
+struct TailnetServerImportCandidate: Equatable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var hostname: String
+    var port: Int
+    var username: String
+    var detail: String
+    var isDuplicate: Bool
+}
+
+enum TailnetServerImportPlanner {
+    static func candidates(
+        from devices: [TailnetDevice],
+        username: String,
+        existingServers: [ServerProfile]
+    ) -> [TailnetServerImportCandidate] {
+        let normalizedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedUser.isEmpty else { return [] }
+        return devices.compactMap {
+            candidate(from: $0, username: normalizedUser, existingServers: existingServers)
+        }
+    }
+
+    static func candidate(
+        from device: TailnetDevice,
+        username: String,
+        existingServers: [ServerProfile]
+    ) -> TailnetServerImportCandidate? {
+        let normalizedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedUser.isEmpty,
+              device.canImportForSSH,
+              let host = device.preferredSSHHost?.nilIfBlank
+        else {
+            return nil
+        }
+
+        let duplicate = existingServers.contains {
+            $0.hostname.caseInsensitiveCompare(host) == .orderedSame
+                && $0.port == 22
+                && $0.username.caseInsensitiveCompare(normalizedUser) == .orderedSame
+        }
+        let detailParts = [
+            device.os?.nilIfBlank,
+            device.user?.nilIfBlank,
+            device.addresses.first
+        ].compactMap { $0 }
+        return TailnetServerImportCandidate(
+            id: device.stableID,
+            name: device.displayName,
+            hostname: host,
+            port: 22,
+            username: normalizedUser,
+            detail: detailParts.joined(separator: " · "),
+            isDuplicate: duplicate
+        )
+    }
+}
+
+private extension String {
+    var nilIfBlank: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+private extension CharacterSet {
+    static var termexURLPathComponent: CharacterSet {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#[]@!$&'()*+,;=")
+        return allowed
+    }
+}

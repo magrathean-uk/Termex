@@ -113,6 +113,9 @@ private struct ArchivedServer: Codable {
     var usePersistentTmux: Bool
     var tmuxWorkingDirectory: String?
     var startupCommand: String?
+    var startupSnippetIDs: [UUID]?
+    var startupSnippetCommands: [String]?
+    var environmentVariables: [ServerEnvironmentVariable]?
     var preferredKeyRecordIDs: [UUID]
     var preferredCertificateIDs: [UUID]
     var passwordData: Data?
@@ -455,6 +458,9 @@ private struct TermexArchivePayloadBuilder {
                 usePersistentTmux: server.usePersistentTmux,
                 tmuxWorkingDirectory: server.tmuxWorkingDirectory,
                 startupCommand: server.startupCommand,
+                startupSnippetIDs: server.startupSnippetIDs,
+                startupSnippetCommands: server.startupSnippetCommands,
+                environmentVariables: server.environmentVariables,
                 preferredKeyRecordIDs: server.preferredKeyIDs.compactMap { keyByKeychainID[$0]?.id },
                 preferredCertificateIDs: server.preferredCertificateIDs,
                 passwordData: try secureData(for: server.passwordKeychainID, label: "the password for \(server.displayName)")
@@ -762,6 +768,9 @@ enum TermexArchiveTransfer {
                 record.usePersistentTmux = server.usePersistentTmux
                 record.tmuxWorkingDirectory = server.tmuxWorkingDirectory
                 record.startupCommand = server.startupCommand
+                record.startupSnippetIDs = server.startupSnippetIDs ?? []
+                record.startupSnippetCommands = server.startupSnippetCommands ?? []
+                record.environmentVariables = server.environmentVariables ?? []
                 record.preferredKeyIDs = server.preferredKeyRecordIDs.compactMap { keychainIDsByKeyRecordID[$0] }
                 record.preferredCertificateIDs = server.preferredCertificateIDs
 

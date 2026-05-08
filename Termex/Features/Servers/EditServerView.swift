@@ -60,6 +60,8 @@ struct EditServerView: View {
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
     @Query(sort: \ServerProfile.name) private var allServers: [ServerProfile]
+    @Query(sort: [SortDescriptor(\Snippet.sortOrderValue), SortDescriptor(\Snippet.createdAt, order: .reverse)])
+    private var snippets: [Snippet]
 
     private let server: ServerProfile?
     private let seed: ServerDraftSeed?
@@ -80,6 +82,8 @@ struct EditServerView: View {
     @State private var usePersistentTmux: Bool
     @State private var tmuxWorkingDirectory: String
     @State private var startupCommand: String
+    @State private var startupSnippetIDs: Set<UUID>
+    @State private var environmentText: String
     @State private var connectionTransport: ConnectionTransport
     @State private var terminalTypeOverride: String
     @State private var textEncoding: TerminalTextEncoding?
@@ -113,6 +117,8 @@ struct EditServerView: View {
         _usePersistentTmux = State(initialValue: server?.usePersistentTmux ?? false)
         _tmuxWorkingDirectory = State(initialValue: server?.tmuxWorkingDirectory ?? "")
         _startupCommand = State(initialValue: server?.startupCommand ?? "")
+        _startupSnippetIDs = State(initialValue: Set(server?.startupSnippetIDs ?? []))
+        _environmentText = State(initialValue: Self.environmentText(from: server?.environmentVariables ?? []))
         _connectionTransport = State(initialValue: server?.connectionTransport ?? .ssh)
         _terminalTypeOverride = State(initialValue: server?.terminalTypeOverride ?? "")
         _textEncoding = State(initialValue: server?.textEncoding)
@@ -202,13 +208,15 @@ struct EditServerView: View {
                 Section("Connection") {
                     Picker("Transport", selection: $connectionTransport) {
                         ForEach(ConnectionTransport.allCases) { transport in
-                            Text(transport.displayName).tag(transport)
+                            Text(transportLabel(for: transport))
+                                .tag(transport)
+                                .disabled(!transport.isSelectable())
                         }
                     }
                     .accessibilityIdentifier("editServer.transport")
 
-                    if connectionTransport != .ssh {
-                        Text("This build keeps SSH as the active transport until the client library is available.")
+                    if let transportUnavailableMessage {
+                        Text(transportUnavailableMessage)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -344,6 +352,39 @@ struct EditServerView: View {
                         .submitLabel(.done)
                         .onSubmit { focusedField = nil }
                         .accessibilityIdentifier("editServer.startupCommand")
+
+                    if snippets.isEmpty {
+                        Text("No startup snippets saved.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(snippets) { snippet in
+                            Button {
+                                toggleStartupSnippet(snippet.id)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(snippet.displayName)
+                                        Text(snippet.command)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: startupSnippetIDs.contains(snippet.id) ? "checkmark.circle.fill" : "circle")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Startup Environment") {
+                    TextEditor(text: $environmentText)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(minHeight: 86)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("editServer.environment")
                 }
 
                 Section("Terminal Overrides") {
@@ -529,8 +570,22 @@ struct EditServerView: View {
         #endif
     }
 
+    private var transportUnavailableMessage: String? {
+        connectionTransport.unavailableReason()
+    }
+
+    private func transportLabel(for transport: ConnectionTransport) -> String {
+        guard !transport.isSelectable() else { return transport.displayName }
+        return "\(transport.displayName) (Unavailable)"
+    }
+
     private func save() {
         errorMessage = nil
+
+        if let transportUnavailableMessage {
+            errorMessage = transportUnavailableMessage
+            return
+        }
 
         if let jumpHostValidationMessage {
             errorMessage = jumpHostValidationMessage
@@ -568,6 +623,9 @@ struct EditServerView: View {
             usePersistentTmux: usePersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
             startupCommand: startupCommand,
+            startupSnippetIDs: Array(startupSnippetIDs),
+            startupSnippetCommands: selectedStartupSnippetCommands(),
+            environmentVariables: StartupCommandPlan.parseEnvironmentLines(environmentText),
             connectionTransport: connectionTransport,
             terminalTypeOverride: terminalTypeOverride,
             textEncoding: textEncoding,
@@ -591,7 +649,10 @@ struct EditServerView: View {
             preferredCertificateIDs: Array(selectedCertificateIDs),
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
-            jumpHostID: selectedJumpHostID
+            jumpHostID: selectedJumpHostID,
+            startupSnippetIDs: Array(startupSnippetIDs),
+            startupSnippetCommands: selectedStartupSnippetCommands(),
+            environmentVariables: StartupCommandPlan.parseEnvironmentLines(environmentText)
         )
     }
 
@@ -684,6 +745,31 @@ struct EditServerView: View {
         } else {
             selectedCertificateIDs.insert(id)
         }
+    }
+
+    private func toggleStartupSnippet(_ id: UUID) {
+        if startupSnippetIDs.contains(id) {
+            startupSnippetIDs.remove(id)
+        } else {
+            startupSnippetIDs.insert(id)
+        }
+    }
+
+    private func selectedStartupSnippetCommands() -> [String] {
+        snippets
+            .filter { startupSnippetIDs.contains($0.id) }
+            .sorted {
+                if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
+                return $0.createdAt < $1.createdAt
+            }
+            .map(\.command)
+    }
+
+    private static func environmentText(from variables: [ServerEnvironmentVariable]) -> String {
+        variables
+            .filter(\.enabled)
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: "\n")
     }
 
     private var selectedKeys: [KeyRecord] {

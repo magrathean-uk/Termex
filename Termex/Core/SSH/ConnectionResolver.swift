@@ -26,7 +26,10 @@ enum ConnectionResolver {
         keepAliveInterval: TimeInterval? = nil,
         agentForwardingDefault: Bool = false
     ) async throws -> ConnectionPlan {
-        let resolver = keyResolver.usingSecureStore(secureStore)
+        let securityKeyProvider = SecurityKeySignProviderFactory.makeProvider()
+        let resolver = keyResolver
+            .usingSecureStore(secureStore)
+            .usingSecurityKeyProvider(securityKeyProvider)
         let config = try resolveConfig(for: snapshot)
         let authOutcome = try await resolveAuthentication(
             server: snapshot,
@@ -48,7 +51,8 @@ enum ConnectionResolver {
             config: config,
             context: context,
             passphraseLookup: passphraseLookup,
-            secureStore: secureStore
+            secureStore: secureStore,
+            securityKeyProvider: securityKeyProvider
         )
         let forwardAgent = snapshot.agentForwardingOverride ?? config?.forwardAgent ?? agentForwardingDefault
         let host = SSHHost(

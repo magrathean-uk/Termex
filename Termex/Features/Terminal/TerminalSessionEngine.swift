@@ -734,8 +734,7 @@ final class TerminalSessionEngine {
     // MARK: - I/O
 
     private var startupCommand: String? {
-        let command = server.startupCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return command?.isEmpty == false ? command : nil
+        server.startupExecutionScript
     }
 
     func send(_ data: ArraySlice<UInt8>) {
@@ -977,14 +976,15 @@ final class TerminalSessionEngine {
     }
 
     @MainActor
-    func startForward(_ forward: SSHForward, source: ForwardSource) async {
+    @discardableResult
+    func startForward(_ forward: SSHForward, source: ForwardSource) async -> ForwardSession? {
         if isDemoModeEnabled {
             forwardError = "Demo mode does not support live forwarding."
-            return
+            return nil
         }
         guard let host = cachedHost, let auth = cachedAuth else {
             forwardError = "No active connection."
-            return
+            return nil
         }
         do {
             let handle = try await transport.startForward(
@@ -996,15 +996,18 @@ final class TerminalSessionEngine {
                 cachedAgentProvider,
                 keepAliveInterval
             )
-            activeForwards.append(ForwardSession(handle: handle, forward: forward, source: source))
+            let session = ForwardSession(handle: handle, forward: forward, source: source)
+            activeForwards.append(session)
             recordEvent(kind: "forward.start", message: "Started \(describeForward(forward)) from \(source.rawValue) configuration.")
             Log.forwardInfo("Started \(self.describeForward(forward))", serverID: server.id)
             forwardError = nil
+            return session
         } catch {
             let diagnostic = SSHDiagnostic.from(error)
             forwardError = "\(diagnostic.summary) \(diagnostic.suggestion)"
             recordEvent(kind: "forward.failed", message: "Failed to start \(describeForward(forward)): \(diagnostic.summary)")
             Log.forwardError("Failed to start \(self.describeForward(forward)): \(diagnostic.summary)", serverID: server.id)
+            return nil
         }
     }
 

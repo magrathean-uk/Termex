@@ -53,11 +53,6 @@ else
   esac
 fi
 
-ARGS=()
-for test_name in "${ONLY_TESTING[@]}"; do
-  ARGS+=("-only-testing:$test_name")
-done
-
 cd "$ROOT"
 mkdir -p "$XCODE_DERIVED_DATA_PATH"
 
@@ -93,6 +88,12 @@ run_ui_xcodebuild() {
 
   rm -f "$log_file"
   return "$status"
+}
+
+reset_simulator_app_if_possible() {
+  if [[ "$DESTINATION" =~ id=([^,]+) ]]; then
+    xcrun simctl uninstall "${BASH_REMATCH[1]}" com.magrathean.TermexApp >/dev/null 2>&1 || true
+  fi
 }
 
 for vm in $VM_LIST; do
@@ -218,13 +219,17 @@ TERMEX_SFTP
       valid_tmux'
   fi
 
-  run_ui_xcodebuild \
-    "${XCODEBUILD_FLAGS[@]}" \
-    -project Termex.xcodeproj \
-    -scheme "Termex (Dev)" \
-    -destination "$DESTINATION" \
-    -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
-    -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
-    "${ARGS[@]}" \
-    test
+  for test_name in "${ONLY_TESTING[@]}"; do
+    echo "--- $vm: $test_name"
+    reset_simulator_app_if_possible
+    run_ui_xcodebuild \
+      "${XCODEBUILD_FLAGS[@]}" \
+      -project Termex.xcodeproj \
+      -scheme "Termex (Dev)" \
+      -destination "$DESTINATION" \
+      -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
+      -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
+      "-only-testing:$test_name" \
+      test
+  done
 done

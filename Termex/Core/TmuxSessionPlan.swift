@@ -9,7 +9,8 @@ extension ServerProfile {
             username: username,
             hostname: hostname,
             workingDirectory: tmuxWorkingDirectory,
-            startupCommand: startupCommand
+            startupCommand: StartupCommandPlan.joinCommands(startupSnippetCommands + [startupCommand].compactMap { $0 }),
+            environment: StartupCommandPlan.environmentDictionary(from: environmentVariables)
         )
     }
 }

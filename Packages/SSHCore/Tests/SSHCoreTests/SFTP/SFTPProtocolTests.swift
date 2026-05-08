@@ -32,6 +32,30 @@ final class SFTPProtocolTests: XCTestCase {
         XCTAssertEqual(buffer.getInteger(at: 5, as: UInt32.self), 42)
     }
 
+    func testDirectoryPacketsEncodeRequestIDAndPath() {
+        let packets: [(SFTPPacket, SFTPPacketType)] = [
+            (.opendir(requestID: 7, path: "/srv/app"), .opendir),
+            (.mkdir(requestID: 8, path: "/srv/app/logs", attrs: .empty), .mkdir),
+            (.rmdir(requestID: 9, path: "/srv/app/old"), .rmdir)
+        ]
+
+        for (packet, type) in packets {
+            var buffer = ByteBufferAllocator().buffer(capacity: 64)
+
+            packet.encode(into: &buffer)
+
+            XCTAssertEqual(buffer.getInteger(at: 4, as: UInt8.self), type.rawValue)
+            XCTAssertEqual(buffer.getInteger(at: 5, as: UInt32.self), {
+                switch type {
+                case .opendir: return 7
+                case .mkdir: return 8
+                case .rmdir: return 9
+                default: return 0
+                }
+            }())
+        }
+    }
+
     func testStatusPacketDecodes() throws {
         var buffer = ByteBufferAllocator().buffer(capacity: 64)
         buffer.writeInteger(UInt8(101))

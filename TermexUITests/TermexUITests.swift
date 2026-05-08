@@ -636,6 +636,15 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["App Lock"].waitForExistence(timeout: 5))
         app.navigationBars["App Lock"].buttons.element(boundBy: 0).tap()
 
+        let capabilitiesButton = app.buttons["settings.capabilities"]
+        XCTAssertTrue(scrollToElement(capabilitiesButton, in: app))
+        capabilitiesButton.tap()
+        XCTAssertTrue(app.navigationBars["Capabilities"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.capability.mosh").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.capability.securityKeySSH").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Ready"].waitForExistence(timeout: 5))
+        app.navigationBars["Capabilities"].buttons.element(boundBy: 0).tap()
+
         let diagnosticsButton = app.buttons["settings.diagnostics"]
         XCTAssertTrue(scrollToElement(diagnosticsButton, in: app))
         diagnosticsButton.tap()
@@ -947,6 +956,7 @@ final class TermexUITests: XCTestCase {
         keyText: String? = nil
     ) -> XCUIApplication {
         let app = XCUIApplication()
+        app.terminate()
         var arguments = [
             "-TERMEX_UI_TESTING",
             "-TERMEX_UI_TEST_RESET",
@@ -957,7 +967,7 @@ final class TermexUITests: XCTestCase {
         if directImport {
             arguments.append("-TERMEX_UI_TEST_DIRECT_IMPORT")
         }
-        app.launchArguments += arguments
+        app.launchArguments = arguments
         app.launchEnvironment["TERMEX_UI_TEST_KEY_NAME"] = keyName ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_NAME") ?? fixtureKeyName
         app.launchEnvironment["TERMEX_UI_TEST_KEY_TEXT"] = keyText ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_TEXT") ?? fixtureKeyText
         if let certificateName = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_CERT_NAME") {
@@ -1464,6 +1474,17 @@ final class TermexUITests: XCTestCase {
                 scrollable.swipeUp()
             } else {
                 app.swipeUp()
+            }
+        }
+
+        for _ in 0..<maxScrolls {
+            if element.isHittable {
+                return true
+            }
+            if let scrollable {
+                scrollable.swipeDown()
+            } else {
+                app.swipeDown()
             }
         }
 

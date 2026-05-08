@@ -39,7 +39,105 @@ enum TermexDesign {
         static let field: CGFloat = 8
     }
 
+    /// Shared motion language. Use these instead of inline curves so the whole
+    /// app feels coherent — see `using-the-motion-tokens` in the design notes.
+    enum Motion {
+        /// Tactile button / press feedback. Short and snappy.
+        static let quick: Animation = .spring(response: 0.22, dampingFraction: 0.78)
+        /// Default for content updates: list inserts, value changes, badge toggles.
+        static let standard: Animation = .spring(response: 0.32, dampingFraction: 0.86)
+        /// Hero transitions: paywall ↔ main, onboarding step changes, sheet entrance.
+        static let emphasis: Animation = .spring(response: 0.42, dampingFraction: 0.86)
+        /// Close / dismiss easing — directional, slightly faster than entrance.
+        static let dismissal: Animation = .easeIn(duration: 0.20)
+        /// Slow ambient loops (status pulses, breathing dots).
+        static let pulse: Animation = .easeInOut(duration: 1.2).repeatForever(autoreverses: true)
+        /// Skeleton / shimmer cadence.
+        static let shimmer: Animation = .easeInOut(duration: 1.4).repeatForever(autoreverses: false)
+    }
+
     static let contentMaxWidth: CGFloat = 560
+}
+
+/// Animated status dot — pulses while `isPending`, settles to a steady fill otherwise.
+/// Use anywhere a connection / activity state is shown (terminal chrome, server rows,
+/// transfer toolbar badge).
+struct TermexStatusDot: View {
+    let color: Color
+    var isPending: Bool = false
+    var size: CGFloat = 8
+
+    @State private var pulseScale: CGFloat = 1
+    @State private var pulseOpacity: Double = 0.55
+
+    var body: some View {
+        ZStack {
+            if isPending {
+                Circle()
+                    .fill(color.opacity(pulseOpacity))
+                    .frame(width: size * pulseScale, height: size * pulseScale)
+                    .blur(radius: 1.5)
+            }
+            Circle()
+                .fill(color)
+                .frame(width: size, height: size)
+        }
+        .frame(width: size * 2.2, height: size * 2.2)
+        .onAppear { restart() }
+        .onChange(of: isPending) { _, _ in restart() }
+    }
+
+    private func restart() {
+        pulseScale = 1
+        pulseOpacity = 0.55
+        guard isPending else { return }
+        withAnimation(TermexDesign.Motion.pulse) {
+            pulseScale = 2.2
+            pulseOpacity = 0
+        }
+    }
+}
+
+/// Subtle horizontal shimmer used during auth-in-flight skeleton states.
+/// Apply with `.termexShimmer(active:)` — when inactive it's a no-op.
+struct TermexShimmerModifier: ViewModifier {
+    let active: Bool
+    @State private var phase: CGFloat = -1
+
+    func body(content: Content) -> some View {
+        if active {
+            content
+                .overlay(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0),
+                            Color.white.opacity(0.18),
+                            Color.white.opacity(0)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 140)
+                    .offset(x: phase * 220)
+                    .blendMode(.plusLighter)
+                    .allowsHitTesting(false)
+                )
+                .clipped()
+                .onAppear {
+                    withAnimation(TermexDesign.Motion.shimmer) {
+                        phase = 1
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func termexShimmer(active: Bool) -> some View {
+        modifier(TermexShimmerModifier(active: active))
+    }
 }
 
 struct TermexRowLabel: View {

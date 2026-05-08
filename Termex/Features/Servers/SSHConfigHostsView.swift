@@ -1,5 +1,6 @@
 import SwiftUI
 import ConfigKit
+import SwiftData
 import UniformTypeIdentifiers
 
 @MainActor @Observable
@@ -50,6 +51,8 @@ final class SSHConfigHostsViewModel {
 struct SSHConfigHostsView: View {
     @State private var viewModel = SSHConfigHostsViewModel()
     @State private var showingImporter = false
+    @State private var exportURL: URL?
+    @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
 
     var body: some View {
         List {
@@ -66,6 +69,11 @@ struct SSHConfigHostsView: View {
                 Button("Import Config") {
                     showingImporter = true
                 }
+
+                Button("Export Saved Servers") {
+                    exportSavedServers()
+                }
+                .disabled(servers.isEmpty)
 
                 if viewModel.locationDescription != nil {
                     Button("Clear Config", role: .destructive) {
@@ -124,6 +132,37 @@ struct SSHConfigHostsView: View {
                 viewModel.errorMessage = UserFacingMessage.config(error)
             }
         }
+        .sheet(
+            isPresented: Binding(
+                get: { exportURL != nil },
+                set: { if !$0 { cleanupExportURL() } }
+            )
+        ) {
+            if let exportURL {
+                ActivityView(activityItems: [exportURL])
+                    .ignoresSafeArea()
+            }
+        }
+    }
+
+    private func exportSavedServers() {
+        do {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TermexExports", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("ssh_config")
+            try SSHConfigImportSupport.exportConfig(servers: servers).write(to: url, atomically: true, encoding: .utf8)
+            exportURL = url
+        } catch {
+            viewModel.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func cleanupExportURL() {
+        if let exportURL {
+            try? FileManager.default.removeItem(at: exportURL)
+        }
+        exportURL = nil
     }
 }
 

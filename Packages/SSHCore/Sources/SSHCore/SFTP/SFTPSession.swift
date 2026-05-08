@@ -162,6 +162,15 @@ public actor SFTPSession {
         return attrs
     }
 
+    public func setAttributes(path: String, attrs: SFTPFileAttributes) async throws {
+        let id = allocateRequestID()
+        _ = try await request(.setstat(requestID: id, path: path, attrs: attrs), id: id, path: path)
+    }
+
+    public func chmod(path: String, permissions: UInt32) async throws {
+        try await setAttributes(path: path, attrs: SFTPFileAttributes(permissions: permissions))
+    }
+
     public func realpath(_ path: String) async throws -> String {
         let id = allocateRequestID()
         let response = try await request(.realpath(requestID: id, path: path), id: id, path: path)
@@ -171,6 +180,53 @@ public actor SFTPSession {
             throw SFTPError.unexpectedPacket
         }
         return first.filename
+    }
+
+    public func openDirectory(path: String) async throws -> SFTPHandle {
+        let id = allocateRequestID()
+        let response = try await request(.opendir(requestID: id, path: path), id: id, path: path)
+        guard case .handle(_, let handle) = response else {
+            throw SFTPError.unexpectedPacket
+        }
+        return SFTPHandle(rawValue: handle)
+    }
+
+    public func readDirectory(handle: SFTPHandle) async throws -> [SFTPNameItem] {
+        let id = allocateRequestID()
+        let response = try await request(.readdir(requestID: id, handle: handle.rawValue), id: id, path: nil)
+        guard case .name(_, let items) = response else {
+            throw SFTPError.unexpectedPacket
+        }
+        return items
+    }
+
+    public func listDirectory(path: String) async throws -> [SFTPNameItem] {
+        let handle = try await openDirectory(path: path)
+        var items: [SFTPNameItem] = []
+        do {
+            while true {
+                do {
+                    items.append(contentsOf: try await readDirectory(handle: handle))
+                } catch SFTPError.endOfFile {
+                    break
+                }
+            }
+            try await close(handle: handle)
+            return items
+        } catch {
+            try? await close(handle: handle)
+            throw error
+        }
+    }
+
+    public func createDirectory(path: String, attrs: SFTPFileAttributes = .empty) async throws {
+        let id = allocateRequestID()
+        _ = try await request(.mkdir(requestID: id, path: path, attrs: attrs), id: id, path: path)
+    }
+
+    public func removeDirectory(path: String) async throws {
+        let id = allocateRequestID()
+        _ = try await request(.rmdir(requestID: id, path: path), id: id, path: path)
     }
 
     public func remove(path: String) async throws {

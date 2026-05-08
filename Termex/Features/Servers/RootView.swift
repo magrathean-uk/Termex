@@ -30,6 +30,10 @@ struct RootView: View {
     @State private var routeServerCache: [UUID: ServerProfile] = [:]
     @State private var showingDemoTerminal = false
     @State private var showingTransfersSheet = false
+    @State private var showingQuickConnect = false
+    @State private var showingTailnetImport = false
+    @State private var quickConnectInput = ""
+    @State private var quickConnectError: String?
     @StateObject private var transferRegistry = TransferEngineRegistry.shared
     private let onAutoOpenConsumed: (() -> Void)?
 
@@ -58,6 +62,30 @@ struct RootView: View {
                         }
                     }
 
+                    Section("Dashboard") {
+                        HStack(spacing: 14) {
+                            dashboardMetric("Active", value: "\(activeSessionCount)", systemImage: "bolt.horizontal")
+                            dashboardMetric("Servers", value: "\(servers.count)", systemImage: "server.rack")
+                            dashboardMetric("Transfers", value: "\(runningTransferCount)", systemImage: "arrow.up.arrow.down")
+                            dashboardMetric("Issues", value: "\(credentialIssueCount)", systemImage: "exclamationmark.triangle")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button {
+                            showingQuickConnect = true
+                        } label: {
+                            Label("Quick Connect", systemImage: "terminal")
+                        }
+                        .accessibilityIdentifier("root.quickConnect")
+
+                        Button {
+                            showingTailnetImport = true
+                        } label: {
+                            Label("Import Tailnet", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
+                        .accessibilityIdentifier("root.importTailnet")
+                    }
+
                     let activeSessions = servers.filter { sessionStore.isConnected(serverID: $0.id) }
                     if !activeSessions.isEmpty {
                         Section("Active Sessions") {
@@ -66,9 +94,10 @@ struct RootView: View {
                                     TerminalScreen(server: server)
                                 } label: {
                                     HStack(spacing: 10) {
-                                        Circle()
-                                            .fill(Color.green)
-                                            .frame(width: 8, height: 8)
+                                        TermexStatusDot(
+                                            color: sessionStatusColor(for: server),
+                                            isPending: sessionIsPending(for: server)
+                                        )
                                         TermexRowLabel(
                                             server.displayName,
                                             subtitle: "\(server.username)@\(server.hostname):\(server.port)",
@@ -127,8 +156,38 @@ struct RootView: View {
 
                     Section("Servers") {
                         if servers.isEmpty {
-                            Text("Add a server to start a session.")
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Add a server to start a session.")
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 12) {
+                                    Button {
+                                        showingAddServer = true
+                                    } label: {
+                                        Label("Add Server", systemImage: "server.rack")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("root.empty.addServer")
+
+                                    Button {
+                                        showingQuickConnect = true
+                                    } label: {
+                                        Label("Quick Connect", systemImage: "terminal")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("root.empty.quickConnect")
+                                }
+
+                                NavigationLink {
+                                    SSHConfigHostsView()
+                                } label: {
+                                    Label("Import from ~/.ssh/config", systemImage: "doc.text.magnifyingglass")
+                                        .font(.footnote)
+                                }
+                                .accessibilityIdentifier("root.empty.importConfig")
+                            }
+                            .padding(.vertical, 4)
                         } else {
                             ForEach(servers) { server in
                                 HStack(spacing: 10) {
@@ -136,9 +195,10 @@ struct RootView: View {
                                         openServer(server)
                                     } label: {
                                         HStack(spacing: 10) {
-                                            Circle()
-                                                .fill(sessionStore.isConnected(serverID: server.id) ? Color.green : Color.clear)
-                                                .frame(width: 8, height: 8)
+                                            TermexStatusDot(
+                                                color: sessionStatusColor(for: server),
+                                                isPending: sessionIsPending(for: server)
+                                            )
                                             TermexRowLabel(
                                                 server.displayName,
                                                 subtitle: "\(server.username)@\(server.hostname):\(server.port)",
@@ -358,17 +418,40 @@ struct RootView: View {
             .sheet(isPresented: $showingTransfersSheet) {
                 TransfersSheet(registry: transferRegistry)
             }
+            .sheet(isPresented: $showingTailnetImport) {
+                TailnetImportView()
+            }
+            .alert("Quick Connect", isPresented: $showingQuickConnect) {
+                TextField("user@host:port", text: $quickConnectInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Connect") {
+                    handleQuickConnect()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(quickConnectError ?? "Enter a saved-server target.")
+            }
             if appLock.isEnabled, scenePhase != .active {
                 PrivacyShieldOverlay()
                     .allowsHitTesting(false)
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
             if appLock.isLocked {
                 AppLockOverlay()
-                    .transition(.opacity)
+                    .transition(
+                        .asymmetric(
+                            insertion: .opacity.combined(with: .scale(scale: 0.96)),
+                            removal: .opacity
+                        )
+                    )
             }
         }
+        .animation(TermexDesign.Motion.standard, value: appLock.isLocked)
+        .animation(TermexDesign.Motion.standard, value: scenePhase)
         .onAppear {
+            consumeShortcutRequestIfNeeded()
+            scheduleLiveActivityUpdate()
             guard !didAutoOpenOnboardingServer, !didRestoreLastRoute else { return }
 
             if let serverID = pendingAutoOpenServerID {
@@ -399,6 +482,7 @@ struct RootView: View {
                 if !appLock.isLocked {
                     sessionStore.applicationDidBecomeActive(using: modelContext)
                 }
+                consumeShortcutRequestIfNeeded()
             case .inactive:
                 break
             @unknown default:
@@ -416,12 +500,94 @@ struct RootView: View {
             guard isConnected, !previousConnection, scenePhase == .active, !appLock.isLocked else { return }
             sessionStore.networkDidRestore(using: modelContext)
         }
+        .onChange(of: activeSessionCount) { _, _ in
+            scheduleLiveActivityUpdate()
+        }
+        .onChange(of: runningTransferCount) { _, _ in
+            scheduleLiveActivityUpdate()
+        }
     }
 
     private func openServer(_ server: ServerProfile) {
         routeServerCache[server.id] = server
         RootRoutePersistence.save(.server(server.id))
         path.append(Route.server(server.id))
+    }
+
+    private var activeSessionCount: Int {
+        servers.filter { sessionStore.isConnected(serverID: $0.id) }.count
+    }
+
+    private var runningTransferCount: Int {
+        (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
+            .filter { $0.state == .running }
+            .count
+    }
+
+    private func scheduleLiveActivityUpdate() {
+        let snapshot = TermexActivitySnapshot(
+            activeSessions: activeSessionCount,
+            runningTransfers: runningTransferCount,
+            latestRenderHealth: nil
+        )
+        Task {
+            await TermexLiveActivityController.shared.update(snapshot: snapshot)
+        }
+    }
+
+    private var credentialIssueCount: Int {
+        servers.filter { credentialIssueSummary(for: $0) != nil }.count
+    }
+
+    private func dashboardMetric(_ title: String, value: String, systemImage: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.headline.monospacedDigit())
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func handleQuickConnect() {
+        quickConnectError = nil
+        guard let request = QuickConnectParser.parse(quickConnectInput),
+              let username = request.username
+        else {
+            quickConnectError = "Use user@host or user@host:port."
+            showingQuickConnect = true
+            return
+        }
+
+        let server = ServerProfile(
+            name: request.hostname,
+            hostname: request.hostname,
+            port: request.port ?? 22,
+            username: username,
+            authModeRaw: AuthMode.auto.rawValue
+        )
+        modelContext.insert(server)
+        do {
+            try modelContext.save()
+            quickConnectInput = ""
+            routeServerCache[server.id] = server
+            RootRoutePersistence.save(.server(server.id))
+            path.append(Route.server(server.id))
+        } catch {
+            quickConnectError = "Could not save quick connect target."
+            showingQuickConnect = true
+        }
+    }
+
+    private func consumeShortcutRequestIfNeeded() {
+        guard let serverID = TermexShortcutRequestStore.consumePendingServerID() else { return }
+        pendingAutoOpenServerID = serverID
+        didRestoreLastRoute = true
+        schedulePendingAutoOpen()
     }
 
     private func deleteServer(_ server: ServerProfile) {
@@ -528,6 +694,18 @@ struct RootView: View {
 
     private func credentialIssueSummary(for server: ServerProfile) -> String? {
         CredentialHealth.check(server: server, keys: keys)?.summary
+    }
+
+    private func sessionStatusColor(for server: ServerProfile) -> Color {
+        sessionStore.isConnected(serverID: server.id) ? .green : .clear
+    }
+
+    private func sessionIsPending(for server: ServerProfile) -> Bool {
+        // Active Sessions section only renders connected servers; the Servers
+        // section uses .clear when not connected so the dot is invisible. We
+        // never pulse from this list — the per-session pulse lives on the
+        // terminal pane status dot.
+        false
     }
 
     private func restoreLastRoute() {

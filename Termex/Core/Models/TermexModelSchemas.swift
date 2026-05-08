@@ -12,6 +12,7 @@ enum TermexModelSchemas {
     static let localModelTypes: [any PersistentModel.Type] = [
         KnownHostRecord.self,
         TransferRecord.self,
+        SessionLogEntry.self,
     ]
 
     static let synced = Schema(syncedModelTypes)

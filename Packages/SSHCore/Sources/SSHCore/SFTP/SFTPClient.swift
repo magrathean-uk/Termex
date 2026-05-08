@@ -5,6 +5,32 @@ public struct SFTPClient: Sendable {
     public static let defaultChunkSize = 32 * 1024
     public static let defaultInFlightWindow = 32
 
+    public struct DirectoryEntry: Identifiable, Hashable, Sendable {
+        public enum Kind: Hashable, Sendable {
+            case file
+            case directory
+            case symlink
+            case unknown
+        }
+
+        public let filename: String
+        public let path: String
+        public let longname: String
+        public let attrs: SFTPFileAttributes
+        public let kind: Kind
+
+        public var id: String { path }
+        public var isDirectory: Bool { kind == .directory }
+
+        public init(filename: String, path: String, longname: String, attrs: SFTPFileAttributes, kind: Kind) {
+            self.filename = filename
+            self.path = path
+            self.longname = longname
+            self.attrs = attrs
+            self.kind = kind
+        }
+    }
+
     public struct Progress: Equatable, Sendable {
         public let bytesTransferred: UInt64
         public let bytesTotal: UInt64
@@ -12,6 +38,16 @@ public struct SFTPClient: Sendable {
         public init(bytesTransferred: UInt64, bytesTotal: UInt64) {
             self.bytesTransferred = bytesTransferred
             self.bytesTotal = bytesTotal
+        }
+    }
+
+    public struct LoadedFile: Equatable, Sendable {
+        public let contents: Data
+        public let hash: String
+
+        public init(contents: Data, hash: String) {
+            self.contents = contents
+            self.hash = hash
         }
     }
 
@@ -27,7 +63,7 @@ public struct SFTPClient: Sendable {
         remotePath: String,
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
-        progress: (Progress) -> Void = { _ in }
+        progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let tmpPath = temporaryRemotePath(for: remotePath)
         let handle = try await session.openHandle(path: tmpPath, flags: [.write, .create, .truncate])
@@ -89,7 +125,7 @@ public struct SFTPClient: Sendable {
         temporaryRemotePath: String,
         resumeOffset: UInt64,
         chunkSize: Int = Self.defaultChunkSize,
-        progress: (Progress) -> Void = { _ in }
+        progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
         let handle = try await session.openHandle(path: temporaryRemotePath, flags: flags)
@@ -132,7 +168,7 @@ public struct SFTPClient: Sendable {
         remoteFinal: String,
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
-        progress: (Progress) -> Void = { _ in }
+        progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         try await upload(
             localURL: local,
@@ -148,7 +184,7 @@ public struct SFTPClient: Sendable {
         remotePath: String,
         localURL: URL,
         chunkSize: Int = Self.defaultChunkSize,
-        progress: (Progress) -> Void = { _ in }
+        progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let attrs = try await session.stat(path: remotePath)
         let total = attrs.size ?? 0
@@ -202,7 +238,7 @@ public struct SFTPClient: Sendable {
         temporaryLocalURL: URL,
         resumeOffset: UInt64,
         chunkSize: Int = Self.defaultChunkSize,
-        progress: (Progress) -> Void = { _ in }
+        progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let attrs = try await session.stat(path: remotePath)
         let total = attrs.size ?? 0
@@ -252,7 +288,7 @@ public struct SFTPClient: Sendable {
         remote: String,
         localFinal: URL,
         chunkSize: Int = Self.defaultChunkSize,
-        progress: (Progress) -> Void = { _ in }
+        progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         try await download(remotePath: remote, localURL: localFinal, chunkSize: chunkSize, progress: progress)
     }
@@ -261,8 +297,236 @@ public struct SFTPClient: Sendable {
         try await session.stat(path: path)
     }
 
+    public func readFile(
+        path: String,
+        chunkSize: Int = Self.defaultChunkSize,
+        maxBytes: UInt64 = 2 * 1024 * 1024
+    ) async throws -> LoadedFile {
+        let attrs = try await session.stat(path: path)
+        if let size = attrs.size, size > maxBytes {
+            throw SFTPError.status(.failure, message: "File is too large to edit.", path: path) ?? SFTPError.unexpectedPacket
+        }
+
+        let handle = try await session.openHandle(path: path, flags: [.read])
+        var contents = Data()
+        var hasher = SHA256()
+        var offset: UInt64 = 0
+        var closedHandle = false
+
+        do {
+            while true {
+                do {
+                    try Task.checkCancellation()
+                    let chunk = try await session.read(handle: handle, offset: offset, length: UInt32(chunkSize))
+                    if chunk.isEmpty { break }
+                    if UInt64(contents.count + chunk.count) > maxBytes {
+                        throw SFTPError.status(.failure, message: "File is too large to edit.", path: path)
+                            ?? SFTPError.unexpectedPacket
+                    }
+                    contents.append(chunk)
+                    hasher.update(data: chunk)
+                    offset += UInt64(chunk.count)
+                } catch SFTPError.endOfFile {
+                    break
+                }
+            }
+            try await session.close(handle: handle)
+            closedHandle = true
+            return LoadedFile(contents: contents, hash: hasher.finalize().hexString)
+        } catch {
+            if !closedHandle {
+                await bestEffort {
+                    try await session.close(handle: handle)
+                }
+            }
+            throw error
+        }
+    }
+
+    @discardableResult
+    public func writeFile(
+        path: String,
+        contents: Data,
+        chunkSize: Int = Self.defaultChunkSize
+    ) async throws -> String {
+        let tmpPath = temporaryRemotePath(for: path)
+        let handle = try await session.openHandle(path: tmpPath, flags: [.write, .create, .truncate])
+        var hasher = SHA256()
+        var offset = 0
+        var closedHandle = false
+
+        do {
+            while offset < contents.count {
+                try Task.checkCancellation()
+                let end = min(offset + chunkSize, contents.count)
+                let chunk = contents.subdata(in: offset..<end)
+                try await session.write(handle: handle, offset: UInt64(offset), data: chunk)
+                hasher.update(data: chunk)
+                offset = end
+            }
+            try await session.close(handle: handle)
+            closedHandle = true
+            try await session.rename(oldPath: tmpPath, newPath: path)
+            return hasher.finalize().hexString
+        } catch {
+            if !closedHandle {
+                await bestEffort {
+                    try await session.close(handle: handle)
+                }
+            }
+            await bestEffort {
+                try await session.remove(path: tmpPath)
+            }
+            throw error
+        }
+    }
+
+    @discardableResult
+    public func uploadDirectory(
+        localURL: URL,
+        remotePath: String,
+        chunkSize: Int = Self.defaultChunkSize,
+        progress: @Sendable (Progress) -> Void = { _ in }
+    ) async throws -> String {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return try await upload(localURL: localURL, remotePath: remotePath, chunkSize: chunkSize, progress: progress)
+        }
+
+        let total = try localDirectoryByteCount(localURL)
+        var transferred: UInt64 = 0
+        var manifest = Data()
+        try await ensureRemoteDirectory(remotePath)
+
+        for itemURL in try localDirectoryItems(localURL) {
+            try Task.checkCancellation()
+            let relative = relativePath(of: itemURL, root: localURL)
+            guard !relative.isEmpty else { continue }
+            let destination = join(remoteDirectory: remotePath, name: relative)
+            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            if values.isDirectory == true {
+                try await ensureRemoteDirectory(destination)
+            } else if values.isRegularFile == true {
+                let baseTransferred = transferred
+                try await upload(localURL: itemURL, remotePath: destination, chunkSize: chunkSize) { update in
+                    progress(.init(bytesTransferred: baseTransferred + update.bytesTransferred, bytesTotal: total))
+                }
+                let count = try localByteCount(itemURL)
+                transferred += count
+                manifest.append(Data("\(relative):\(count)\n".utf8))
+                progress(.init(bytesTransferred: transferred, bytesTotal: total))
+            }
+        }
+
+        return SHA256.hash(data: manifest).hexString
+    }
+
+    @discardableResult
+    public func downloadDirectory(
+        remotePath: String,
+        localURL: URL,
+        chunkSize: Int = Self.defaultChunkSize,
+        progress: @Sendable (Progress) -> Void = { _ in }
+    ) async throws -> String {
+        try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
+        var manifest = Data()
+        var transferred: UInt64 = 0
+        try await downloadDirectoryContents(
+            remotePath: remotePath,
+            localURL: localURL,
+            chunkSize: chunkSize,
+            manifest: &manifest,
+            transferred: &transferred,
+            progress: progress
+        )
+        return SHA256.hash(data: manifest).hexString
+    }
+
+    public func chmod(path: String, permissions: UInt32) async throws {
+        try await session.chmod(path: path, permissions: permissions)
+    }
+
     public func realpath(_ path: String) async throws -> String {
         try await session.realpath(path)
+    }
+
+    public func listDirectory(_ path: String) async throws -> [DirectoryEntry] {
+        let resolvedPath = try await session.realpath(path)
+        let items = try await session.listDirectory(path: resolvedPath)
+        return items
+            .filter { $0.filename != "." && $0.filename != ".." }
+            .map { item in
+                DirectoryEntry(
+                    filename: item.filename,
+                    path: join(remoteDirectory: resolvedPath, name: item.filename),
+                    longname: item.longname,
+                    attrs: item.attrs,
+                    kind: kind(for: item.attrs)
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.isDirectory != rhs.isDirectory {
+                    return lhs.isDirectory
+                }
+                return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
+            }
+    }
+
+    public func createDirectory(path: String) async throws {
+        try await session.createDirectory(path: path)
+    }
+
+    public func removeFile(path: String) async throws {
+        try await session.remove(path: path)
+    }
+
+    public func removeDirectory(path: String) async throws {
+        try await session.removeDirectory(path: path)
+    }
+
+    public func rename(oldPath: String, newPath: String) async throws {
+        try await session.rename(oldPath: oldPath, newPath: newPath)
+    }
+
+    private func downloadDirectoryContents(
+        remotePath: String,
+        localURL: URL,
+        chunkSize: Int,
+        manifest: inout Data,
+        transferred: inout UInt64,
+        progress: @Sendable (Progress) -> Void
+    ) async throws {
+        let entries = try await listDirectory(remotePath)
+        for entry in entries {
+            try Task.checkCancellation()
+            let destination = localURL.appendingPathComponent(entry.filename, isDirectory: entry.isDirectory)
+            switch entry.kind {
+            case .directory:
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+                try await downloadDirectoryContents(
+                    remotePath: entry.path,
+                    localURL: destination,
+                    chunkSize: chunkSize,
+                    manifest: &manifest,
+                    transferred: &transferred,
+                    progress: progress
+                )
+            case .file:
+                let baseTransferred = transferred
+                let hash = try await download(remotePath: entry.path, localURL: destination, chunkSize: chunkSize) { update in
+                    progress(.init(
+                        bytesTransferred: baseTransferred + update.bytesTransferred,
+                        bytesTotal: baseTransferred + max(update.bytesTotal, update.bytesTransferred)
+                    ))
+                }
+                let size = try localByteCount(destination)
+                transferred += size
+                manifest.append(Data("\(entry.path):\(size):\(hash)\n".utf8))
+                progress(.init(bytesTransferred: transferred, bytesTotal: transferred))
+            case .symlink, .unknown:
+                continue
+            }
+        }
     }
 
     private func temporaryRemotePath(for remotePath: String) -> String {
@@ -276,6 +540,78 @@ public struct SFTPClient: Sendable {
             return "/\(tmpName)"
         }
         return "\(directory)/\(tmpName)"
+    }
+
+    private func join(remoteDirectory: String, name: String) -> String {
+        if remoteDirectory == "/" {
+            return "/\(name)"
+        }
+        if remoteDirectory.hasSuffix("/") {
+            return remoteDirectory + name
+        }
+        return "\(remoteDirectory)/\(name)"
+    }
+
+    private func ensureRemoteDirectory(_ path: String) async throws {
+        do {
+            try await session.createDirectory(path: path)
+        } catch {
+            let attrs = try await session.stat(path: path)
+            guard kind(for: attrs) == .directory else {
+                throw error
+            }
+        }
+    }
+
+    private func localDirectoryByteCount(_ url: URL) throws -> UInt64 {
+        var total: UInt64 = 0
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: []
+        ) else {
+            return 0
+        }
+        for case let itemURL as URL in enumerator {
+            let values = try itemURL.resourceValues(forKeys: [.isRegularFileKey])
+            if values.isRegularFile == true {
+                total += try localByteCount(itemURL)
+            }
+        }
+        return total
+    }
+
+    private func localDirectoryItems(_ url: URL) throws -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            options: []
+        ) else {
+            return []
+        }
+        var urls: [URL] = []
+        for case let itemURL as URL in enumerator {
+            urls.append(itemURL)
+        }
+        return urls
+    }
+
+    private func relativePath(of url: URL, root: URL) -> String {
+        let rootPath = root.standardizedFileURL.path
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix(rootPath) else { return url.lastPathComponent }
+        let start = path.index(path.startIndex, offsetBy: rootPath.count)
+        return path[start...].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private func kind(for attrs: SFTPFileAttributes) -> DirectoryEntry.Kind {
+        guard let permissions = attrs.permissions else { return .unknown }
+        switch permissions & 0o170000 {
+        case 0o040000: return .directory
+        case 0o120000: return .symlink
+        case 0o100000: return .file
+        default: return .unknown
+        }
     }
 
     private func localByteCount(_ url: URL) throws -> UInt64 {

@@ -15,7 +15,8 @@ struct TermexApp: App {
     #endif
 
     init() {
-        UITestBootstrap.prepareProcess()        syncMode = SyncMode.current
+        UITestBootstrap.prepareProcess()
+        syncMode = SyncMode.current
         do {
             let configuration = ModelConfiguration(
                 "SyncedData",
@@ -24,7 +25,8 @@ struct TermexApp: App {
             )
             let localConfiguration = ModelConfiguration(
                 "LocalData",
-                schema: TermexModelSchemas.local
+                schema: TermexModelSchemas.local,
+                cloudKitDatabase: .none
             )
             let modelContainer = try ModelContainer(
                 for: TermexModelSchemas.all,

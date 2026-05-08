@@ -37,6 +37,181 @@ public struct OpenSSHPublicKeyInfo: Sendable {
     }
 }
 
+public struct OpenSSHSecurityKeyInfo: Equatable, Sendable {
+    public let type: String
+    public let publicKey: Data
+    public let application: String
+    public let flags: UInt8
+    public let keyHandle: Data
+    public let reserved: Data
+    public let curveName: String?
+
+    public init(
+        type: String,
+        publicKey: Data,
+        application: String,
+        flags: UInt8,
+        keyHandle: Data,
+        reserved: Data,
+        curveName: String? = nil
+    ) {
+        self.type = type
+        self.publicKey = publicKey
+        self.application = application
+        self.flags = flags
+        self.keyHandle = keyHandle
+        self.reserved = reserved
+        self.curveName = curveName
+    }
+}
+
+public enum OpenSSHSecurityKeyAlgorithm: UInt32, Equatable, Sendable {
+    case ecdsaP256 = 0
+    case ed25519 = 1
+}
+
+public struct OpenSSHSecurityKeyFlags: OptionSet, Sendable {
+    public let rawValue: UInt8
+
+    public init(rawValue: UInt8) {
+        self.rawValue = rawValue
+    }
+
+    public static let userPresenceRequired = OpenSSHSecurityKeyFlags(rawValue: 0x01)
+    public static let userVerificationRequired = OpenSSHSecurityKeyFlags(rawValue: 0x04)
+    public static let residentKey = OpenSSHSecurityKeyFlags(rawValue: 0x20)
+}
+
+public struct OpenSSHSecurityKeySignRequest: Equatable, Sendable {
+    public let algorithm: OpenSSHSecurityKeyAlgorithm
+    public let application: String
+    public let keyHandle: Data
+    public let flags: OpenSSHSecurityKeyFlags
+    public let message: Data
+
+    public init(
+        algorithm: OpenSSHSecurityKeyAlgorithm,
+        application: String,
+        keyHandle: Data,
+        flags: OpenSSHSecurityKeyFlags,
+        message: Data
+    ) {
+        self.algorithm = algorithm
+        self.application = application
+        self.keyHandle = keyHandle
+        self.flags = flags
+        self.message = message
+    }
+
+    public init(keyInfo: OpenSSHSecurityKeyInfo, message: Data) throws {
+        guard let algorithm = keyInfo.algorithm else {
+            throw OpenSSHKeyParserError.invalidKeyType
+        }
+        self.init(
+            algorithm: algorithm,
+            application: keyInfo.application,
+            keyHandle: keyInfo.keyHandle,
+            flags: OpenSSHSecurityKeyFlags(rawValue: keyInfo.flags),
+            message: message
+        )
+    }
+}
+
+public enum OpenSSHSecurityKeySignatureMaterial: Equatable, Sendable {
+    case ed25519(Data)
+    case ecdsaP256RFC5656(Data)
+    case ecdsaP256RawRS(Data)
+}
+
+public struct OpenSSHSecurityKeySignResponse: Equatable, Sendable {
+    public let signature: OpenSSHSecurityKeySignatureMaterial
+    public let flags: UInt8
+    public let counter: UInt32
+
+    public init(
+        signature: OpenSSHSecurityKeySignatureMaterial,
+        flags: UInt8,
+        counter: UInt32
+    ) {
+        self.signature = signature
+        self.flags = flags
+        self.counter = counter
+    }
+}
+
+public protocol OpenSSHSecurityKeySignProvider: Sendable {
+    func sign(_ request: OpenSSHSecurityKeySignRequest) async throws -> OpenSSHSecurityKeySignResponse
+}
+
+public struct OpenSSHSecurityKeyChallengeSigner: Sendable {
+    private let keyInfo: OpenSSHSecurityKeyInfo
+    private let provider: any OpenSSHSecurityKeySignProvider
+
+    public init(
+        keyInfo: OpenSSHSecurityKeyInfo,
+        provider: any OpenSSHSecurityKeySignProvider
+    ) {
+        self.keyInfo = keyInfo
+        self.provider = provider
+    }
+
+    public func sign(message: Data) async throws -> Data {
+        let request = try OpenSSHSecurityKeySignRequest(keyInfo: keyInfo, message: message)
+        let response = try await provider.sign(request)
+        return try OpenSSHSecurityKeySignatureEncoder.encode(
+            keyInfo: keyInfo,
+            signature: response.signature,
+            flags: response.flags,
+            counter: response.counter
+        )
+    }
+}
+
+public enum OpenSSHSecurityKeySignatureEncoder {
+    public static func encode(
+        keyInfo: OpenSSHSecurityKeyInfo,
+        signature: OpenSSHSecurityKeySignatureMaterial,
+        flags: UInt8,
+        counter: UInt32
+    ) throws -> Data {
+        var writer = SSHWireWriter()
+        switch (keyInfo.algorithm, signature) {
+        case (.some(.ed25519), .ed25519(let value)):
+            writer.writeString("sk-ssh-ed25519@openssh.com".utf8)
+            writer.writeString(value)
+        case (.some(.ecdsaP256), .ecdsaP256RFC5656(let value)):
+            writer.writeString("sk-ecdsa-sha2-nistp256@openssh.com".utf8)
+            writer.writeString(value)
+        case (.some(.ecdsaP256), .ecdsaP256RawRS(let value)):
+            guard value.count == 64 else {
+                throw OpenSSHKeyParserError.invalidKeyData
+            }
+            writer.writeString("sk-ecdsa-sha2-nistp256@openssh.com".utf8)
+            writer.writeString(encodeECDSASignature(value, partSize: 32))
+        case (.none, _):
+            throw OpenSSHKeyParserError.invalidKeyType
+        default:
+            throw OpenSSHKeyParserError.invalidKeyData
+        }
+        writer.writeUInt8(flags)
+        writer.writeUInt32(counter)
+        return writer.data
+    }
+}
+
+public extension OpenSSHSecurityKeyInfo {
+    var algorithm: OpenSSHSecurityKeyAlgorithm? {
+        switch type {
+        case "sk-ecdsa-sha2-nistp256@openssh.com":
+            return .ecdsaP256
+        case "sk-ssh-ed25519@openssh.com":
+            return .ed25519
+        default:
+            return nil
+        }
+    }
+}
+
 public struct OpenSSHPrivateKeyParser {
     public static func parse(_ data: Data, passphrase: String?) throws -> NIOSSHPrivateKey {
         guard let text = String(data: data, encoding: .utf8) else {
@@ -79,6 +254,60 @@ public struct OpenSSHPrivateKeyParser {
             throw OpenSSHKeyParserError.invalidKeyData
         }
         return OpenSSHPublicKeyInfo(type: keyType, data: publicKeyData)
+    }
+
+    public static func securityKeyInfo(_ data: Data, passphrase: String?) throws -> OpenSSHSecurityKeyInfo {
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw OpenSSHKeyParserError.invalidFormat
+        }
+        return try securityKeyInfo(text, passphrase: passphrase)
+    }
+
+    public static func securityKeyInfo(_ text: String, passphrase: String?) throws -> OpenSSHSecurityKeyInfo {
+        var privateKeyBuffer = try parsePrivateKeyBuffer(from: text, passphrase: passphrase)
+        guard let keyType = privateKeyBuffer.readSSHStringAsString() else {
+            throw OpenSSHKeyParserError.invalidKeyType
+        }
+        switch keyType {
+        case "sk-ecdsa-sha2-nistp256@openssh.com":
+            guard let curveName = privateKeyBuffer.readSSHStringAsString(),
+                  let publicKey = privateKeyBuffer.readSSHString(),
+                  let application = privateKeyBuffer.readSSHStringAsString(),
+                  let flags = privateKeyBuffer.readInteger(as: UInt8.self),
+                  let keyHandle = privateKeyBuffer.readSSHString(),
+                  let reserved = privateKeyBuffer.readSSHString()
+            else {
+                throw OpenSSHKeyParserError.invalidKeyData
+            }
+            return OpenSSHSecurityKeyInfo(
+                type: keyType,
+                publicKey: publicKey,
+                application: application,
+                flags: flags,
+                keyHandle: keyHandle,
+                reserved: reserved,
+                curveName: curveName
+            )
+        case "sk-ssh-ed25519@openssh.com":
+            guard let publicKey = privateKeyBuffer.readSSHString(),
+                  let application = privateKeyBuffer.readSSHStringAsString(),
+                  let flags = privateKeyBuffer.readInteger(as: UInt8.self),
+                  let keyHandle = privateKeyBuffer.readSSHString(),
+                  let reserved = privateKeyBuffer.readSSHString()
+            else {
+                throw OpenSSHKeyParserError.invalidKeyData
+            }
+            return OpenSSHSecurityKeyInfo(
+                type: keyType,
+                publicKey: publicKey,
+                application: application,
+                flags: flags,
+                keyHandle: keyHandle,
+                reserved: reserved
+            )
+        default:
+            throw OpenSSHKeyParserError.invalidKeyType
+        }
     }
 
     public static func isEncrypted(_ data: Data) throws -> Bool {
@@ -500,6 +729,10 @@ private func encodeMPInt(_ data: Data) -> Data {
 
 private struct SSHWireWriter {
     private(set) var data = Data()
+
+    mutating func writeUInt8(_ value: UInt8) {
+        data.append(value)
+    }
 
     mutating func writeUInt32(_ value: UInt32) {
         var bigEndian = value.bigEndian

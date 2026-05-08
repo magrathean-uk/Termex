@@ -19,7 +19,6 @@ struct ContentGate: View {
     var body: some View {
         Group {
             if !hasCompletedOnboarding {
-                // First launch: show onboarding → paywall
                 OnboardingView(
                     onComplete: { draft in
                         pendingOnboardingServer = draft
@@ -53,6 +52,12 @@ struct ContentGate: View {
                         onboardingTerminalServerID = nil
                     }
                 )
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .trailing)),
+                        removal: .opacity
+                    )
+                )
                 .fullScreenCover(isPresented: $showPaywall) {
                     PaywallView(
                         onSubscribed: { showPaywall = false },
@@ -63,7 +68,8 @@ struct ContentGate: View {
                 }
             }
         }
-        .animation(.easeInOut, value: subscriptionManager.hasAccess)
+        .animation(TermexDesign.Motion.emphasis, value: hasCompletedOnboarding)
+        .animation(TermexDesign.Motion.standard, value: subscriptionManager.hasAccess)
         .overlay(KnownHostsPromptPresenter(coordinator: .shared))
         .alert(item: $startupMaintenanceAlert) { alert in
             Alert(

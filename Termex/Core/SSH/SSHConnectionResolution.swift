@@ -20,6 +20,8 @@ struct ServerSnapshot: Sendable {
     let usePersistentTmux: Bool
     let tmuxWorkingDirectory: String?
     let startupCommand: String?
+    let startupSnippetCommands: [String]
+    let environmentVariables: [ServerEnvironmentVariable]
     let connectionTransport: ConnectionTransport
     let terminalTypeOverride: String?
     let textEncoding: TerminalTextEncoding?
@@ -49,6 +51,8 @@ struct ServerSnapshot: Sendable {
         usePersistentTmux: Bool = false,
         tmuxWorkingDirectory: String? = nil,
         startupCommand: String? = nil,
+        startupSnippetCommands: [String] = [],
+        environmentVariables: [ServerEnvironmentVariable] = [],
         connectionTransport: ConnectionTransport = .ssh,
         terminalTypeOverride: String? = nil,
         textEncoding: TerminalTextEncoding? = nil,
@@ -77,6 +81,8 @@ struct ServerSnapshot: Sendable {
         self.usePersistentTmux = usePersistentTmux
         self.tmuxWorkingDirectory = tmuxWorkingDirectory
         self.startupCommand = startupCommand
+        self.startupSnippetCommands = startupSnippetCommands
+        self.environmentVariables = environmentVariables
         self.connectionTransport = connectionTransport
         self.terminalTypeOverride = terminalTypeOverride
         self.textEncoding = textEncoding
@@ -108,6 +114,8 @@ struct ServerSnapshot: Sendable {
             usePersistentTmux: server.usePersistentTmux,
             tmuxWorkingDirectory: server.tmuxWorkingDirectory,
             startupCommand: server.startupCommand,
+            startupSnippetCommands: server.startupSnippetCommands,
+            environmentVariables: server.environmentVariables,
             connectionTransport: server.connectionTransport,
             terminalTypeOverride: server.terminalTypeOverride,
             textEncoding: server.textEncoding,
@@ -176,18 +184,35 @@ struct AuthResolutionOutcome: Sendable {
 
 struct KeyMaterialResolver {
     let secureStore: SecureStoreAdapter
+    let securityKeyProvider: (any OpenSSHSecurityKeySignProvider)?
     let requestPassphrase: (KeyPrompt) async -> String?
 
     init(
         secureStore: SecureStoreAdapter = .live,
+        securityKeyProvider: (any OpenSSHSecurityKeySignProvider)? = nil,
         _ requestPassphrase: @escaping (KeyPrompt) async -> String?
     ) {
         self.secureStore = secureStore
+        self.securityKeyProvider = securityKeyProvider
         self.requestPassphrase = requestPassphrase
     }
 
     func usingSecureStore(_ secureStore: SecureStoreAdapter) -> KeyMaterialResolver {
-        KeyMaterialResolver(secureStore: secureStore, requestPassphrase)
+        KeyMaterialResolver(
+            secureStore: secureStore,
+            securityKeyProvider: securityKeyProvider,
+            requestPassphrase
+        )
+    }
+
+    func usingSecurityKeyProvider(
+        _ securityKeyProvider: (any OpenSSHSecurityKeySignProvider)?
+    ) -> KeyMaterialResolver {
+        KeyMaterialResolver(
+            secureStore: secureStore,
+            securityKeyProvider: securityKeyProvider,
+            requestPassphrase
+        )
     }
 
     func loadKeyMaterials(
@@ -261,8 +286,21 @@ struct KeyMaterialResolver {
         prompt: KeyPrompt,
         storedPassphrase: String?
     ) async -> ([NIOSSHPrivateKey], Bool) {
+        if SecureEnclaveKeyStore.isStoredReference(keyData) {
+            do {
+                if let privateKey = try SecureEnclaveKeyStore.privateKey(from: keyData) {
+                    await MainActor.run {
+                        KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
+                    }
+                    return ([privateKey], false)
+                }
+            } catch {
+                return ([], false)
+            }
+        }
+
         do {
-            let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: nil)
+            let parsedKeys = try parseAuthenticationPrivateKeys(keyData, passphrase: nil)
             await MainActor.run {
                 KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
             }
@@ -274,7 +312,7 @@ struct KeyMaterialResolver {
 
         if let storedPassphrase {
             do {
-                let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(
+                let parsedKeys = try parseAuthenticationPrivateKeys(
                     keyData,
                     passphrase: storedPassphrase
                 )
@@ -294,7 +332,7 @@ struct KeyMaterialResolver {
         }
 
         do {
-            let parsedKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(
+            let parsedKeys = try parseAuthenticationPrivateKeys(
                 keyData,
                 passphrase: passphrase
             )
@@ -308,6 +346,22 @@ struct KeyMaterialResolver {
             }
             return ([], true)
         }
+    }
+
+    private func parseAuthenticationPrivateKeys(
+        _ keyData: Data,
+        passphrase: String?
+    ) throws -> [NIOSSHPrivateKey] {
+        if let securityKeyProvider,
+           let privateKey = try? OpenSSHPrivateKeyParser.securityKeyPrivateKey(
+               keyData,
+               passphrase: passphrase,
+               provider: securityKeyProvider
+           )
+        {
+            return [privateKey]
+        }
+        return try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: passphrase)
     }
 
     /// Loads key materials by reading key files directly from the filesystem.

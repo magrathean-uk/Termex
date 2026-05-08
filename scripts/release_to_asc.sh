@@ -16,7 +16,7 @@ project_path="$repo_root/Termex.xcodeproj"
 scheme_name="Termex (Release)"
 source "$repo_root/../build-env.sh"
 
-api_key_path="${TERMEX_ASC_KEY_PATH:-$HOME/dev/creds/AuthKey_96SRQR4URV.p8}"
+api_key_path="${TERMEX_ASC_KEY_PATH:-$BOLYKI_CREDS_DIR/apple/app-store-connect-api-96SRQR4URV.p8}"
 api_key_id="${TERMEX_ASC_KEY_ID:-96SRQR4URV}"
 api_issuer_id="${TERMEX_ASC_ISSUER_ID:-68675105-ed73-42b2-82dc-2110ada5ee03}"
 
@@ -145,6 +145,17 @@ EOF
 
 : >"$export_marker"
 
+echo "==> Patching mosh.xcframework Info.plists (vendored 4-component version + placeholder MinimumOSVersion)"
+mosh_root="$SWIFTPM_SHARED_CACHE/artifacts/moshcore/mosh/mosh.xcframework"
+if [[ -d "$mosh_root" ]]; then
+  for variant in ios-arm64_arm64e ios-arm64_x86_64-simulator; do
+    plist="$mosh_root/$variant/mosh.framework/Info.plist"
+    [[ -f "$plist" ]] || continue
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$plist" 2>/dev/null || true
+    /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$plist" 2>/dev/null || true
+  done
+fi
+
 echo "==> Archiving ${marketing_version} (${build_number})"
 xcodebuild \
   -project "$project_path" \
@@ -169,6 +180,7 @@ xcodebuild \
   -authenticationKeyPath "$api_key_path" \
   -authenticationKeyID "$api_key_id" \
   -authenticationKeyIssuerID "$api_issuer_id" \
+  -allowProvisioningUpdates \
   2>&1 | tee "$export_log"
 export_status=${pipestatus[1]}
 set -e

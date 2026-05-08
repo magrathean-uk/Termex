@@ -7,6 +7,21 @@ struct KnownHostTrustRequest: Equatable, Hashable, Sendable {
     let port: Int
     let fingerprint: String
     let keyType: String
+    let publicKeyLine: String?
+
+    init(
+        hostname: String,
+        port: Int,
+        fingerprint: String,
+        keyType: String,
+        publicKeyLine: String? = nil
+    ) {
+        self.hostname = hostname
+        self.port = port
+        self.fingerprint = fingerprint
+        self.keyType = keyType
+        self.publicKeyLine = publicKeyLine
+    }
 }
 
 enum KnownHostTrustEvent: Equatable, Sendable {

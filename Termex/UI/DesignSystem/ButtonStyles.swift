@@ -18,7 +18,7 @@ struct TermexPrimaryButtonStyle: ButtonStyle {
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.9 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(TermexDesign.Motion.quick, value: configuration.isPressed)
     }
 }
 
@@ -37,6 +37,6 @@ struct TermexSecondaryButtonStyle: ButtonStyle {
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.82 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(TermexDesign.Motion.quick, value: configuration.isPressed)
     }
 }

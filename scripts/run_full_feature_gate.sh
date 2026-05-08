@@ -63,6 +63,7 @@ NON_LIVE_UI_TESTS=(
   "TermexUITests/TermexUITests/testOnboardingImportKeyPresentsDocumentPicker"
   "TermexUITests/TermexUITests/testAddServerImportKeyPresentsDocumentPicker"
   "TermexUITests/TermexUITests/testSettingsThemePickerShowsCuratedThemes"
+  "TermexUITests/TermexUITests/testSettingsCoreControlsAndDiagnosticsOpen"
   "TermexUITests/TermexUITests/testOnboardingDemoModeSeedsFakeDataAndAvoidsLiveSSH"
   "TermexUITests/TermexUITests/testDemoTerminalTapTogglesKeyboardFocus"
   "TermexUITests/TermexUITests/testDemoTerminalCtrlModifierAppliesToTypedInput"

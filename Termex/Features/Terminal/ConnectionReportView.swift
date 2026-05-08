@@ -1,4 +1,5 @@
 import SwiftUI
+import TerminalKit
 
 struct ConnectionReportView: View {
     var viewModel: TerminalSessionViewModel
@@ -20,6 +21,17 @@ struct ConnectionReportView: View {
                 Section("Config") {
                     row("Resolved Config", viewModel.connectionReport.configSummary)
                     row("Identity Files", viewModel.connectionReport.identitySummary)
+                }
+
+                Section("Terminal") {
+                    let metrics = viewModel.terminalController.renderMetrics
+                    row("Renderer", "\(metrics.activeBackend.displayName) / \(metrics.requestedBackend.displayName)")
+                    row("Surface", "\(metrics.visibleColumns ?? 0)x\(metrics.visibleRows ?? 0)")
+                    row("Transcript", ByteCountFormatter.string(fromByteCount: Int64(metrics.transcriptBytes), countStyle: .file))
+                    row("Render Health", metrics.healthSummary)
+                    if let bufferingMode = metrics.activeBufferingMode {
+                        row("Metal Buffering", bufferingMode)
+                    }
                 }
 
                 if let lastError = viewModel.connectionReport.lastError {

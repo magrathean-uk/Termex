@@ -35,9 +35,21 @@ public struct SSHForward: Sendable {
 
 public struct SSHForwardHandle: Sendable, Hashable {
     public let id: UUID
+    public let boundAddress: String?
+    public let boundPort: Int?
 
-    public init(id: UUID = UUID()) {
+    public init(id: UUID = UUID(), boundAddress: String? = nil, boundPort: Int? = nil) {
         self.id = id
+        self.boundAddress = boundAddress
+        self.boundPort = boundPort
+    }
+
+    public static func == (lhs: SSHForwardHandle, rhs: SSHForwardHandle) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
     }
 }
 
@@ -84,9 +96,9 @@ actor SSHForwardManager {
                 }
             }
         }
-        try await server.run()
+        let boundPort = try await server.run()
         localServers[id] = server
-        return SSHForwardHandle(id: id)
+        return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: boundPort)
     }
 
     func startDynamicForward(_ forward: SSHForward) async throws -> SSHForwardHandle {
@@ -106,9 +118,9 @@ actor SSHForwardManager {
                 })
             )
         }
-        try await server.run()
+        let boundPort = try await server.run()
         dynamicServers[id] = server
-        return SSHForwardHandle(id: id)
+        return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: boundPort)
     }
 
     func startRemoteForward(_ forward: SSHForward) async throws -> SSHForwardHandle {
@@ -129,7 +141,7 @@ actor SSHForwardManager {
         )
         let id = UUID()
         remoteForwards[id] = key
-        return SSHForwardHandle(id: id)
+        return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: actualPort)
     }
 
     func stopForward(_ handle: SSHForwardHandle) async {
@@ -226,7 +238,7 @@ final class PortForwardingServer: @unchecked Sendable {
         self.childInitializer = childInitializer
     }
 
-    func run() async throws {
+    func run() async throws -> Int {
         try await ServerBootstrap(group: serverLoop, childGroup: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer(childInitializer)
@@ -236,6 +248,7 @@ final class PortForwardingServer: @unchecked Sendable {
                 return channel.eventLoop.makeSucceededVoidFuture()
             }
             .get()
+        return serverChannel?.localAddress?.port ?? bindPort
     }
 
     func close() async {

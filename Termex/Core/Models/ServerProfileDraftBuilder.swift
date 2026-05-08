@@ -33,6 +33,9 @@ struct ServerProfileDraftBuilder {
     var usePersistentTmux: Bool = false
     var tmuxWorkingDirectory: String = ""
     var startupCommand: String = ""
+    var startupSnippetIDs: [UUID] = []
+    var startupSnippetCommands: [String] = []
+    var environmentVariables: [ServerEnvironmentVariable] = []
     var connectionTransport: ConnectionTransport = .ssh
     var terminalTypeOverride: String?
     var textEncoding: TerminalTextEncoding?
@@ -67,6 +70,9 @@ struct ServerProfileDraftBuilder {
             usePersistentTmux: usePersistentTmux,
             tmuxWorkingDirectory: trimmedTmux.isEmpty ? nil : trimmedTmux,
             startupCommand: startupCommand,
+            startupSnippetIDs: startupSnippetIDs,
+            startupSnippetCommands: startupSnippetCommands,
+            environmentVariables: environmentVariables,
             connectionTransport: connectionTransport,
             terminalTypeOverride: terminalTypeOverride,
             textEncoding: textEncoding,

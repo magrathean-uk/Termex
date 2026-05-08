@@ -317,6 +317,42 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.connectionTransport, .local)
     }
 
+    func testServerProfileWriterRejectsUnavailableNativeTransportsBeforeSavingSecrets() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let store = RecordingSecureStore()
+        let draft = OnboardingServerDraft(
+            name: "ET",
+            hostname: "example.com",
+            port: 22,
+            username: "deploy",
+            password: "secret",
+            authMode: .password,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: false,
+            portForwards: [],
+            jumpHostID: nil,
+            connectionTransport: .eternalTerminal
+        )
+
+        XCTAssertThrowsError(
+            try ServerProfileWriter.save(
+                draft,
+                mode: .insert,
+                context: context,
+                secureStore: store.adapter
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? ServerProfileWriterError,
+                .unavailableTransport("Eternal Terminal needs a bundled client core before it can be used.")
+            )
+        }
+        XCTAssertTrue(store.savedIDs.isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
+    }
+
     func testServerProfileWriterCreatesCustomJumpHostAndNormalizesTerminalFields() throws {
         let container = try makeContainer()
         let context = ModelContext(container)
@@ -594,7 +630,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         ])
         return try ModelContainer(
             for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
         )
     }
 }

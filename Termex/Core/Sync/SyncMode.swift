@@ -7,7 +7,7 @@ enum SyncMode: String, CaseIterable, Identifiable {
 
     static let defaultsKey = "syncMode"
     static var defaultMode: SyncMode {
-        UserDefaults.standard.object(forKey: "hasCompletedOnboarding") == nil ? .localOnly : .appleCloud
+        .localOnly
     }
 
     var id: String { rawValue }

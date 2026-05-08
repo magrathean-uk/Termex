@@ -16,14 +16,14 @@ protocol TransferBackend: Sendable {
         remoteFinal: String,
         temporaryRemote: String,
         resumeOffset: UInt64,
-        progress: (UInt64, UInt64) -> Void
+        progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult
     func downloadFile(
         remote: String,
         localFinal: URL,
         temporaryLocal: URL,
         resumeOffset: UInt64,
-        progress: (UInt64, UInt64) -> Void
+        progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> String
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome
     func close() async
@@ -420,11 +420,11 @@ final class TransferEngine: ObservableObject {
 
         do {
             record.remotePath = try await resolvedRemotePath(record.remotePath, backend: transferBackend)
-            if record.kind == .download, try await transferBackend.remoteIsDirectory(record.remotePath) {
-                finish(record, state: .failed, reason: "directoryDownloadUnsupported")
-                save()
-                moveToRecentIfFinal(record)
-                return
+            let isDirectoryDownload: Bool
+            if record.kind == .download {
+                isDirectoryDownload = (try? await transferBackend.remoteIsDirectory(record.remotePath)) == true
+            } else {
+                isDirectoryDownload = false
             }
 
             if try await shouldPromptForOverwrite(record, backend: transferBackend) {
@@ -478,7 +478,9 @@ final class TransferEngine: ObservableObject {
                     resumeOffset: resumeOffset,
                     progress: progressUpdater(for: record)
                 )
-                verification = try await transferBackend.verify(remotePath: record.remotePath, expectedLocalHex: localHash)
+                verification = isDirectoryDownload
+                    ? .toolUnavailable
+                    : try await transferBackend.verify(remotePath: record.remotePath, expectedLocalHex: localHash)
             }
 
             await Task.yield()
@@ -561,18 +563,24 @@ final class TransferEngine: ObservableObject {
         return offset
     }
 
-    private func progressUpdater(for record: TransferRecord) -> (UInt64, UInt64) -> Void {
+    private func progressUpdater(for record: TransferRecord) -> @Sendable (UInt64, UInt64) -> Void {
         let gate = TransferProgressEmissionGate()
-        return { [weak self] transferred, total in
+        let recordID = record.id
+        return { [weak self, gate] transferred, total in
             let decision = gate.decision(transferred: transferred, total: total)
             guard decision.emit || decision.checkpoint else { return }
             Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let record = self.active.first(where: { $0.id == recordID })
+                    ?? self.recent.first(where: { $0.id == recordID }) else {
+                    return
+                }
                 record.bytesTransferred = Int64(transferred)
                 record.resumeOffset = Int64(transferred)
                 record.bytesTotal = Int64(total)
                 record.isResumable = transferred > 0 && transferred < total
                 if decision.checkpoint {
-                    self?.save()
+                    self.save()
                 }
             }
         }
@@ -776,8 +784,16 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         remoteFinal: String,
         temporaryRemote: String,
         resumeOffset: UInt64,
-        progress: (UInt64, UInt64) -> Void
+        progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: local.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            let hash = try await sftp().uploadDirectory(localURL: local, remotePath: remoteFinal) { update in
+                progress(update.bytesTransferred, update.bytesTotal)
+            }
+            return UploadTransferResult(localHash: hash, verification: .toolUnavailable)
+        }
+
         let session = try await sftpSession()
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
         let handle = try await session.openHandle(path: temporaryRemote, flags: flags)
@@ -848,8 +864,14 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         localFinal: URL,
         temporaryLocal: URL,
         resumeOffset: UInt64,
-        progress: (UInt64, UInt64) -> Void
+        progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> String {
+        if try await remoteIsDirectory(remote) {
+            return try await sftp().downloadDirectory(remotePath: remote, localURL: localFinal) { update in
+                progress(update.bytesTransferred, update.bytesTotal)
+            }
+        }
+
         let session = try await sftpSession()
         let attrs = try await session.stat(path: remote)
         let total = attrs.size ?? 0

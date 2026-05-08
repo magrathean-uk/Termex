@@ -56,6 +56,68 @@ final class SFTPSessionTests: XCTestCase {
         }
     }
 
+    func testListDirectoryReadsUntilEOFAndClosesHandle() async throws {
+        let writer = MockSFTPWriter()
+        let session = SFTPSession(writer: writer)
+
+        async let result = session.listDirectory(path: "/srv/app")
+
+        let open = try await writer.nextPacket()
+        guard case .opendir(let openID, let openPath) = open else {
+            return XCTFail("Expected OPENDIR")
+        }
+        XCTAssertEqual(openPath, "/srv/app")
+        await session.receive(.handle(requestID: openID, handle: Data([9])))
+
+        let firstRead = try await writer.nextPacket()
+        guard case .readdir(let firstReadID, let handle) = firstRead else {
+            return XCTFail("Expected READDIR")
+        }
+        XCTAssertEqual(handle, Data([9]))
+        await session.receive(.name(requestID: firstReadID, items: [
+            SFTPNameItem(filename: "app.log", longname: "-rw-r--r-- app.log", attrs: .init(size: 10, permissions: 0o100644))
+        ]))
+
+        let secondRead = try await writer.nextPacket()
+        guard case .readdir(let secondReadID, _) = secondRead else {
+            return XCTFail("Expected second READDIR")
+        }
+        await session.receive(.status(requestID: secondReadID, code: .eof, message: "", language: ""))
+
+        let close = try await writer.nextPacket()
+        guard case .close(let closeID, let closeHandle) = close else {
+            return XCTFail("Expected CLOSE")
+        }
+        XCTAssertEqual(closeHandle, Data([9]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        let items = try await result
+        XCTAssertEqual(items.map(\.filename), ["app.log"])
+    }
+
+    func testCreateAndRemoveDirectorySendSFTPOps() async throws {
+        let writer = MockSFTPWriter()
+        let session = SFTPSession(writer: writer)
+
+        async let created: Void = session.createDirectory(path: "/srv/app/new")
+        let mkdir = try await writer.nextPacket()
+        guard case .mkdir(let mkdirID, let mkdirPath, _) = mkdir else {
+            return XCTFail("Expected MKDIR")
+        }
+        XCTAssertEqual(mkdirPath, "/srv/app/new")
+        await session.receive(.status(requestID: mkdirID, code: .ok, message: "", language: ""))
+        try await created
+
+        async let removed: Void = session.removeDirectory(path: "/srv/app/new")
+        let rmdir = try await writer.nextPacket()
+        guard case .rmdir(let rmdirID, let rmdirPath) = rmdir else {
+            return XCTFail("Expected RMDIR")
+        }
+        XCTAssertEqual(rmdirPath, "/srv/app/new")
+        await session.receive(.status(requestID: rmdirID, code: .ok, message: "", language: ""))
+        try await removed
+    }
+
     func testCancellingPendingRequestResumesWithCancellation() async throws {
         let writer = MockSFTPWriter()
         let session = SFTPSession(writer: writer)

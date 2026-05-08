@@ -27,6 +27,35 @@ enum SSHConfigImportSupport {
         })?.id
     }
 
+    static func exportConfig(servers: [ServerProfile]) -> String {
+        let serverByID = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+        return servers
+            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            .map { server in
+                var lines = [
+                    "Host \(hostAlias(for: server))",
+                    "  HostName \(server.hostname)",
+                    "  User \(server.username)",
+                    "  Port \(server.port)",
+                ]
+                if server.agentForwardingOverride == true {
+                    lines.append("  ForwardAgent yes")
+                }
+                if server.identitiesOnly {
+                    lines.append("  IdentitiesOnly yes")
+                }
+                if let jumpHostID = server.jumpHostID,
+                   let jump = serverByID[jumpHostID] {
+                    lines.append("  ProxyJump \(jump.username)@\(jump.hostname):\(jump.port)")
+                }
+                for forward in server.portForwards {
+                    lines.append("  \(exportForward(forward))")
+                }
+                return lines.joined(separator: "\n")
+            }
+            .joined(separator: "\n\n")
+    }
+
     private static func mapPortForward(_ forward: SSHForwardSpec) -> PortForwardConfig? {
         switch forward.kind {
         case .local:
@@ -57,6 +86,25 @@ enum SSHConfigImportSupport {
                 bindAddress: forward.bindAddress,
                 bindPort: forward.bindPort
             )
+        }
+    }
+
+    private static func hostAlias(for server: ServerProfile) -> String {
+        let source = server.displayName.isEmpty ? server.hostname : server.displayName
+        let alias = source
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: "-", options: .regularExpression)
+        return alias.isEmpty ? server.hostname : alias
+    }
+
+    private static func exportForward(_ forward: PortForwardConfig) -> String {
+        switch forward.type {
+        case .local:
+            return "LocalForward \(forward.bindAddress):\(forward.bindPort) \(forward.targetAddress):\(forward.targetPort)"
+        case .remote:
+            return "RemoteForward \(forward.bindAddress):\(forward.bindPort) \(forward.targetAddress):\(forward.targetPort)"
+        case .dynamic:
+            return "DynamicForward \(forward.bindAddress):\(forward.bindPort)"
         }
     }
 }

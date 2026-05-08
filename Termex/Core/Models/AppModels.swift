@@ -99,23 +99,40 @@ enum TerminalTextEncoding: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct ServerEnvironmentVariable: Codable, Equatable, Identifiable, Sendable {
+    var id: UUID
+    var key: String
+    var value: String
+    var enabled: Bool
+
+    init(id: UUID = UUID(), key: String, value: String, enabled: Bool = true) {
+        self.id = id
+        self.key = key
+        self.value = value
+        self.enabled = enabled
+    }
+}
+
 @Model
 final class ServerProfile {
-    var id: UUID
-    var name: String
-    var hostname: String
-    var port: Int
-    var username: String
+    var id: UUID = UUID()
+    var name: String = ""
+    var hostname: String = ""
+    var port: Int = 22
+    var username: String = ""
     var passwordKeychainID: String?
-    var authModeRaw: String
+    var authModeRaw: String = AuthMode.password.rawValue
     var preferredKeyIDsData: Data?
     var preferredCertificateIDsData: Data?
-    var identitiesOnly: Bool
+    var identitiesOnly: Bool = false
     var portForwardsData: Data?
     var jumpHostID: UUID?
-    var usePersistentTmux: Bool
+    var usePersistentTmux: Bool = false
     var tmuxWorkingDirectory: String?
     var startupCommand: String?
+    var startupSnippetIDsData: Data?
+    var startupSnippetCommandsData: Data?
+    var environmentVariablesData: Data?
     var connectionTransportRaw: String?
     var terminalTypeOverride: String?
     var textEncodingRaw: String?
@@ -145,6 +162,9 @@ final class ServerProfile {
         usePersistentTmux: Bool = false,
         tmuxWorkingDirectory: String? = nil,
         startupCommand: String? = nil,
+        startupSnippetIDsData: Data? = nil,
+        startupSnippetCommandsData: Data? = nil,
+        environmentVariablesData: Data? = nil,
         connectionTransportRaw: String? = nil,
         terminalTypeOverride: String? = nil,
         textEncodingRaw: String? = nil,
@@ -173,6 +193,9 @@ final class ServerProfile {
         self.usePersistentTmux = usePersistentTmux
         self.tmuxWorkingDirectory = tmuxWorkingDirectory
         self.startupCommand = startupCommand
+        self.startupSnippetIDsData = startupSnippetIDsData
+        self.startupSnippetCommandsData = startupSnippetCommandsData
+        self.environmentVariablesData = environmentVariablesData
         self.connectionTransportRaw = connectionTransportRaw
         self.terminalTypeOverride = terminalTypeOverride
         self.textEncodingRaw = textEncodingRaw
@@ -223,6 +246,36 @@ final class ServerProfile {
         }
         set {
             portForwardsData = try? sharedJSONEncoder.encode(newValue)
+        }
+    }
+
+    var startupSnippetIDs: [UUID] {
+        get {
+            guard let data = startupSnippetIDsData else { return [] }
+            return (try? sharedJSONDecoder.decode([UUID].self, from: data)) ?? []
+        }
+        set {
+            startupSnippetIDsData = try? sharedJSONEncoder.encode(newValue)
+        }
+    }
+
+    var startupSnippetCommands: [String] {
+        get {
+            guard let data = startupSnippetCommandsData else { return [] }
+            return (try? sharedJSONDecoder.decode([String].self, from: data)) ?? []
+        }
+        set {
+            startupSnippetCommandsData = try? sharedJSONEncoder.encode(newValue)
+        }
+    }
+
+    var environmentVariables: [ServerEnvironmentVariable] {
+        get {
+            guard let data = environmentVariablesData else { return [] }
+            return (try? sharedJSONDecoder.decode([ServerEnvironmentVariable].self, from: data)) ?? []
+        }
+        set {
+            environmentVariablesData = try? sharedJSONEncoder.encode(newValue)
         }
     }
 
@@ -299,10 +352,10 @@ enum AuthMode: String, CaseIterable, Identifiable {
 
 @Model
 final class KeyRecord {
-    var id: UUID
-    var name: String
-    var keyType: String
-    var keychainID: String
+    var id: UUID = UUID()
+    var name: String = ""
+    var keyType: String = ""
+    var keychainID: String = ""
     var passphraseKeychainID: String?
     var publicKeyData: Data?
     var fingerprint: String?
@@ -348,10 +401,10 @@ final class KeyRecord {
 
 @Model
 final class CertificateRecord {
-    var id: UUID
-    var name: String
-    var certType: String
-    var publicKeyData: Data
+    var id: UUID = UUID()
+    var name: String = ""
+    var certType: String = ""
+    var publicKeyData: Data = Data()
     var fingerprint: String?
     var comment: String?
     var principalsData: Data?
@@ -400,12 +453,13 @@ final class CertificateRecord {
 
 @Model
 final class KnownHostRecord {
-    var id: UUID
-    var hostname: String
-    var port: Int
-    var keyFingerprint: String
-    var keyType: String
-    var createdAt: Date
+    var id: UUID = UUID()
+    var hostname: String = ""
+    var port: Int = 22
+    var keyFingerprint: String = ""
+    var keyType: String = ""
+    var publicKeyLine: String?
+    var createdAt: Date = Date()
 
     init(
         id: UUID = UUID(),
@@ -413,6 +467,7 @@ final class KnownHostRecord {
         port: Int,
         keyFingerprint: String,
         keyType: String,
+        publicKeyLine: String? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -420,6 +475,7 @@ final class KnownHostRecord {
         self.port = port
         self.keyFingerprint = keyFingerprint
         self.keyType = keyType
+        self.publicKeyLine = publicKeyLine
         self.createdAt = createdAt
     }
 
@@ -433,10 +489,45 @@ final class KnownHostRecord {
 }
 
 @Model
+final class SessionLogEntry {
+    var id: UUID = UUID()
+    var serverID: UUID
+    var hostname: String
+    var title: String
+    var transcript: String
+    var comment: String
+    var isBookmarked: Bool
+    var createdAt: Date
+    var updatedAt: Date
+
+    init(
+        id: UUID = UUID(),
+        serverID: UUID,
+        hostname: String,
+        title: String,
+        transcript: String,
+        comment: String = "",
+        isBookmarked: Bool = false,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.serverID = serverID
+        self.hostname = hostname
+        self.title = title
+        self.transcript = transcript
+        self.comment = comment
+        self.isBookmarked = isBookmarked
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+@Model
 final class Workplace {
-    var id: UUID
-    var name: String
-    var serverIDsData: Data
+    var id: UUID = UUID()
+    var name: String = ""
+    var serverIDsData: Data = Data()
 
     init(
         id: UUID = UUID(),
@@ -481,13 +572,13 @@ final class Workplace {
 
 @Model
 final class Snippet {
-    var id: UUID
-    var name: String
-    var command: String
-    var createdAt: Date
-    var sortOrderValue: Int?
-    var insertModeRaw: String?
-    var sendModeRaw: String?
+    var id: UUID = UUID()
+    var name: String = ""
+    var command: String = ""
+    var createdAt: Date = Date()
+    var sortOrderValue: Int? = 0
+    var insertModeRaw: String? = SnippetInsertMode.send.rawValue
+    var sendModeRaw: String? = SnippetSendMode.enter.rawValue
 
     init(
         id: UUID = UUID(),

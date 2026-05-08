@@ -1,5 +1,6 @@
 import XCTest
 import Crypto
+import NIOCore
 import SSHCore
 @preconcurrency import NIOSSH
 
@@ -120,6 +121,267 @@ z00jQkHg==
         XCTAssertTrue(privateKey.publicKey.isValidSignature(signature, for: digest))
     }
 
+    func testSecurityKeyInfoParsesEd25519KeyHandleAndApplication() throws {
+        let publicKey = Data((0..<32).map(UInt8.init))
+        let keyHandle = Data("opaque-key-handle".utf8)
+        let text = makeSecurityKeyFixture(
+            type: "sk-ssh-ed25519@openssh.com",
+            publicFields: [
+                .string(publicKey),
+                .string(Data("ssh:".utf8)),
+            ],
+            privateFields: [
+                .string(publicKey),
+                .string(Data("ssh:".utf8)),
+                .byte(0x01),
+                .string(keyHandle),
+                .string(Data()),
+            ]
+        )
+
+        let info = try OpenSSHPrivateKeyParser.securityKeyInfo(text, passphrase: nil)
+
+        XCTAssertEqual(info.type, "sk-ssh-ed25519@openssh.com")
+        XCTAssertEqual(info.publicKey, publicKey)
+        XCTAssertEqual(info.application, "ssh:")
+        XCTAssertEqual(info.flags, 0x01)
+        XCTAssertEqual(info.keyHandle, keyHandle)
+        XCTAssertNil(info.curveName)
+    }
+
+    func testSecurityKeyInfoParsesECDSAKeyHandleCurveAndApplication() throws {
+        let publicKey = Data([0x04] + (0..<64).map(UInt8.init))
+        let keyHandle = Data("ecdsa-key-handle".utf8)
+        let text = makeSecurityKeyFixture(
+            type: "sk-ecdsa-sha2-nistp256@openssh.com",
+            publicFields: [
+                .string(Data("nistp256".utf8)),
+                .string(publicKey),
+                .string(Data("ssh:termex".utf8)),
+            ],
+            privateFields: [
+                .string(Data("nistp256".utf8)),
+                .string(publicKey),
+                .string(Data("ssh:termex".utf8)),
+                .byte(0x05),
+                .string(keyHandle),
+                .string(Data("reserved".utf8)),
+            ]
+        )
+
+        let info = try OpenSSHPrivateKeyParser.securityKeyInfo(Data(text.utf8), passphrase: nil)
+
+        XCTAssertEqual(info.type, "sk-ecdsa-sha2-nistp256@openssh.com")
+        XCTAssertEqual(info.curveName, "nistp256")
+        XCTAssertEqual(info.publicKey, publicKey)
+        XCTAssertEqual(info.application, "ssh:termex")
+        XCTAssertEqual(info.flags, 0x05)
+        XCTAssertEqual(info.keyHandle, keyHandle)
+        XCTAssertEqual(info.reserved, Data("reserved".utf8))
+    }
+
+    func testSecurityKeyInfoRejectsNonSecurityKey() {
+        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.securityKeyInfo(unencryptedRSAPrivateKey, passphrase: nil)) { error in
+            XCTAssertEqual(error as? OpenSSHKeyParserError, .invalidKeyType)
+        }
+    }
+
+    func testSecurityKeySignRequestCopiesOpenSSHMetadata() throws {
+        let flags: OpenSSHSecurityKeyFlags = [.userPresenceRequired, .userVerificationRequired]
+        let info = OpenSSHSecurityKeyInfo(
+            type: "sk-ssh-ed25519@openssh.com",
+            publicKey: Data((0..<32).map(UInt8.init)),
+            application: "ssh:termex",
+            flags: flags.rawValue,
+            keyHandle: Data("handle".utf8),
+            reserved: Data()
+        )
+        let message = Data("ssh-auth-message".utf8)
+
+        let request = try OpenSSHSecurityKeySignRequest(keyInfo: info, message: message)
+
+        XCTAssertEqual(request.algorithm, .ed25519)
+        XCTAssertEqual(request.application, "ssh:termex")
+        XCTAssertEqual(request.keyHandle, Data("handle".utf8))
+        XCTAssertEqual(request.flags, flags)
+        XCTAssertEqual(request.message, message)
+    }
+
+    func testSecurityKeySignatureEncoderBuildsEd25519WireSignature() throws {
+        let info = OpenSSHSecurityKeyInfo(
+            type: "sk-ssh-ed25519@openssh.com",
+            publicKey: Data((0..<32).map(UInt8.init)),
+            application: "ssh:",
+            flags: 0x01,
+            keyHandle: Data("handle".utf8),
+            reserved: Data()
+        )
+        let signature = Data(repeating: 0xab, count: 64)
+
+        let wire = try OpenSSHSecurityKeySignatureEncoder.encode(
+            keyInfo: info,
+            signature: .ed25519(signature),
+            flags: 0x01,
+            counter: 42
+        )
+
+        var reader = SSHTestWireReader(data: wire)
+        XCTAssertEqual(reader.readStringAsString(), "sk-ssh-ed25519@openssh.com")
+        XCTAssertEqual(reader.readString(), signature)
+        XCTAssertEqual(reader.readUInt8(), 0x01)
+        XCTAssertEqual(reader.readUInt32(), 42)
+    }
+
+    func testSecurityKeySignatureEncoderBuildsECDSARawRSWireSignature() throws {
+        let info = OpenSSHSecurityKeyInfo(
+            type: "sk-ecdsa-sha2-nistp256@openssh.com",
+            publicKey: Data([0x04] + (0..<64).map(UInt8.init)),
+            application: "ssh:",
+            flags: 0x01,
+            keyHandle: Data("handle".utf8),
+            reserved: Data(),
+            curveName: "nistp256"
+        )
+        let rawRS = Data(
+            [UInt8(0x80)]
+                + Array(repeating: UInt8(0x01), count: 31)
+                + Array(repeating: UInt8(0x02), count: 32)
+        )
+
+        let wire = try OpenSSHSecurityKeySignatureEncoder.encode(
+            keyInfo: info,
+            signature: .ecdsaP256RawRS(rawRS),
+            flags: 0x05,
+            counter: 7
+        )
+
+        var reader = SSHTestWireReader(data: wire)
+        XCTAssertEqual(reader.readStringAsString(), "sk-ecdsa-sha2-nistp256@openssh.com")
+        let encodedSignature = try XCTUnwrap(reader.readString())
+        XCTAssertEqual(reader.readUInt8(), 0x05)
+        XCTAssertEqual(reader.readUInt32(), 7)
+
+        var signatureReader = SSHTestWireReader(data: encodedSignature)
+        let r = try XCTUnwrap(signatureReader.readString())
+        let s = try XCTUnwrap(signatureReader.readString())
+        XCTAssertEqual(r.first, 0)
+        XCTAssertEqual(r.dropFirst(), rawRS.prefix(32))
+        XCTAssertEqual(s, rawRS.suffix(32))
+    }
+
+    func testSecurityKeyChallengeSignerDelegatesToProviderAndEncodesResponse() async throws {
+        let info = OpenSSHSecurityKeyInfo(
+            type: "sk-ssh-ed25519@openssh.com",
+            publicKey: Data((0..<32).map(UInt8.init)),
+            application: "ssh:termex",
+            flags: OpenSSHSecurityKeyFlags.userPresenceRequired.rawValue,
+            keyHandle: Data("provider-handle".utf8),
+            reserved: Data()
+        )
+        let message = Data("auth-payload".utf8)
+        let provider = ProbeSecurityKeySignProvider(
+            response: OpenSSHSecurityKeySignResponse(
+                signature: .ed25519(Data(repeating: 0xcd, count: 64)),
+                flags: 0x01,
+                counter: 9
+            )
+        )
+        let signer = OpenSSHSecurityKeyChallengeSigner(keyInfo: info, provider: provider)
+
+        let wire = try await signer.sign(message: message)
+        let recordedRequest = await provider.recordedRequest()
+        let request = try XCTUnwrap(recordedRequest)
+
+        XCTAssertEqual(request.algorithm, .ed25519)
+        XCTAssertEqual(request.application, "ssh:termex")
+        XCTAssertEqual(request.keyHandle, Data("provider-handle".utf8))
+        XCTAssertEqual(request.message, message)
+
+        var reader = SSHTestWireReader(data: wire)
+        XCTAssertEqual(reader.readStringAsString(), "sk-ssh-ed25519@openssh.com")
+        XCTAssertEqual(reader.readString(), Data(repeating: 0xcd, count: 64))
+        XCTAssertEqual(reader.readUInt8(), 0x01)
+        XCTAssertEqual(reader.readUInt32(), 9)
+    }
+
+    func testSecurityKeyPrivateKeyBuildsNIOSSHCustomKey() throws {
+        let publicKey = Data((0..<32).map(UInt8.init))
+        let text = makeSecurityKeyFixture(
+            type: "sk-ssh-ed25519@openssh.com",
+            publicFields: [
+                .string(publicKey),
+                .string(Data("ssh:termex".utf8)),
+            ],
+            privateFields: [
+                .string(publicKey),
+                .string(Data("ssh:termex".utf8)),
+                .byte(0x01),
+                .string(Data("termex-sk-handle".utf8)),
+                .string(Data()),
+            ]
+        )
+        let provider = ProbeSecurityKeySignProvider(
+            response: OpenSSHSecurityKeySignResponse(
+                signature: .ed25519(Data(repeating: 0xee, count: 64)),
+                flags: 0x01,
+                counter: 15
+            )
+        )
+
+        let privateKey = try OpenSSHPrivateKeyParser.securityKeyPrivateKey(
+            Data(text.utf8),
+            passphrase: nil,
+            provider: provider
+        )
+        let publicLine = String(openSSHPublicKey: privateKey.publicKey)
+        let parsedPublic = try XCTUnwrap(parsePublicKeyLine(publicLine))
+
+        XCTAssertEqual(parsedPublic.type, "sk-ssh-ed25519@openssh.com")
+        XCTAssertEqual(try OpenSSHPrivateKeyParser.publicKeyInfo(text).data, parsedPublic.data)
+        XCTAssertNoThrow(try NIOSSHPublicKey(openSSHPublicKey: publicLine))
+    }
+
+    func testSecurityKeyPrivateKeySignsThroughProvider() async throws {
+        let publicKey = Data((0..<32).map(UInt8.init))
+        let keyHandle = Data("termex-sk-handle".utf8)
+        let text = makeSecurityKeyFixture(
+            type: "sk-ssh-ed25519@openssh.com",
+            publicFields: [
+                .string(publicKey),
+                .string(Data("ssh:termex".utf8)),
+            ],
+            privateFields: [
+                .string(publicKey),
+                .string(Data("ssh:termex".utf8)),
+                .byte(0x01),
+                .string(keyHandle),
+                .string(Data()),
+            ]
+        )
+        let provider = ProbeSecurityKeySignProvider(
+            response: OpenSSHSecurityKeySignResponse(
+                signature: .ed25519(Data(repeating: 0xab, count: 64)),
+                flags: 0x01,
+                counter: 16
+            )
+        )
+        let privateKey = try OpenSSHPrivateKeyParser.securityKeyPrivateKey(
+            Data(text.utf8),
+            passphrase: nil,
+            provider: provider
+        )
+        let digest = SHA256.hash(data: Data("direct-yubi-auth".utf8))
+
+        _ = try privateKey.sign(digest: digest)
+        let recordedRequest = await provider.recordedRequest()
+        let request = try XCTUnwrap(recordedRequest)
+
+        XCTAssertEqual(request.algorithm, .ed25519)
+        XCTAssertEqual(request.application, "ssh:termex")
+        XCTAssertEqual(request.keyHandle, keyHandle)
+        XCTAssertEqual(request.message, Data(digest))
+    }
+
     private func parsePublicKeyLine(_ line: String) -> (type: String, data: Data)? {
         let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
         guard parts.count >= 2,
@@ -127,5 +389,112 @@ z00jQkHg==
             return nil
         }
         return (String(parts[0]), data)
+    }
+
+    fileprivate enum SSHFixtureField {
+        case string(Data)
+        case byte(UInt8)
+    }
+
+    private func makeSecurityKeyFixture(
+        type: String,
+        publicFields: [SSHFixtureField],
+        privateFields: [SSHFixtureField]
+    ) -> String {
+        var publicBlob = Data()
+        publicBlob.appendSSHString(Data(type.utf8))
+        for field in publicFields {
+            publicBlob.append(field)
+        }
+
+        var privateBlob = Data()
+        privateBlob.appendUInt32(0x11223344)
+        privateBlob.appendUInt32(0x11223344)
+        privateBlob.appendSSHString(Data(type.utf8))
+        for field in privateFields {
+            privateBlob.append(field)
+        }
+
+        var raw = Data("openssh-key-v1".utf8)
+        raw.append(0)
+        raw.appendSSHString(Data("none".utf8))
+        raw.appendSSHString(Data("none".utf8))
+        raw.appendSSHString(Data())
+        raw.appendUInt32(1)
+        raw.appendSSHString(publicBlob)
+        raw.appendSSHString(privateBlob)
+
+        return """
+        -----BEGIN OPENSSH PRIVATE KEY-----
+        \(raw.base64EncodedString())
+        -----END OPENSSH PRIVATE KEY-----
+        """
+    }
+}
+
+private actor ProbeSecurityKeySignProvider: OpenSSHSecurityKeySignProvider {
+    private let response: OpenSSHSecurityKeySignResponse
+    private var request: OpenSSHSecurityKeySignRequest?
+
+    init(response: OpenSSHSecurityKeySignResponse) {
+        self.response = response
+    }
+
+    func sign(_ request: OpenSSHSecurityKeySignRequest) async throws -> OpenSSHSecurityKeySignResponse {
+        self.request = request
+        return response
+    }
+
+    func recordedRequest() -> OpenSSHSecurityKeySignRequest? {
+        request
+    }
+}
+
+private struct SSHTestWireReader {
+    private var buffer: ByteBuffer
+
+    init(data: Data) {
+        buffer = ByteBuffer(data: data)
+    }
+
+    mutating func readStringAsString() -> String? {
+        guard let data = readString() else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    mutating func readString() -> Data? {
+        guard let length = buffer.readInteger(as: UInt32.self) else { return nil }
+        return buffer.readData(length: Int(length))
+    }
+
+    mutating func readUInt8() -> UInt8? {
+        buffer.readInteger(as: UInt8.self)
+    }
+
+    mutating func readUInt32() -> UInt32? {
+        buffer.readInteger(as: UInt32.self)
+    }
+}
+
+private extension Data {
+    mutating func append(_ field: OpenSSHKeyParserTests.SSHFixtureField) {
+        switch field {
+        case .string(let value):
+            appendSSHString(value)
+        case .byte(let value):
+            append(value)
+        }
+    }
+
+    mutating func appendSSHString(_ value: Data) {
+        appendUInt32(UInt32(value.count))
+        append(value)
+    }
+
+    mutating func appendUInt32(_ value: UInt32) {
+        append(UInt8((value >> 24) & 0xff))
+        append(UInt8((value >> 16) & 0xff))
+        append(UInt8((value >> 8) & 0xff))
+        append(UInt8(value & 0xff))
     }
 }

@@ -10,6 +10,10 @@
 		1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 0C297FB9CD2A4F268BFF87A4 /* NIOSSH */; };
 		4A0FD59788A1468EB5B59125 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6F3BDD965AEE46EA8A4E5A30 /* NIOCore */; };
 		5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */ = {isa = PBXBuildFile; productRef = F73C5724CA9B4877A09B8DA8 /* SshConfig */; };
+		9D4B5E6F7A8B9C0D1E2F3011 /* YubiKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9D4B5E6F7A8B9C0D1E2F3010 /* YubiKit */; };
+		9E4C6A107F2940C1B8A49021 /* MoshCoreBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */; };
+		A300001A0000000000000001 /* TermexWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A30000010000000000000001 /* TermexWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A300001B0000000000000001 /* TermexLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000020000000000000001 /* TermexLiveActivityAttributes.swift */; };
 		B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 1C375ED7B561422CA4FF42EC /* SwiftTerm */; };
 		C1C5D2E3F4B5A6C7D8E9F021 /* SSHCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */; };
 		C1C5D2E3F4B5A6C7D8E9F022 /* ConfigKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */; };
@@ -19,7 +23,28 @@
 		E194DD52CD6D46F1AD7334AD /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		A30000040000000000000001 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A300001A0000000000000001 /* TermexWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXContainerItemProxy section */
+		A30000110000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5036BA172EFD49F000F25F10 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A30000080000000000000001;
+			remoteInfo = TermexWidgets;
+		};
 		F10000100000000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 5036BA172EFD49F000F25F10 /* Project object */;
@@ -38,16 +63,44 @@
 
 /* Begin PBXFileReference section */
 		5036BA1F2EFD49F000F25F10 /* Termex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Termex.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A30000010000000000000001 /* TermexWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TermexWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A30000020000000000000001 /* TermexLiveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Termex/Core/Activity/TermexLiveActivityAttributes.swift; sourceTree = "<group>"; };
 		F10000010000000000000001 /* TermexUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TermexUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F20000010000000000000001 /* TermexTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TermexTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		5036BA4A2EFD49F100F25F10 /* Exceptions for "Termex" folder in "Termex" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Resources/Termex-Info.plist,
+			);
+			target = 5036BA1E2EFD49F000F25F10 /* Termex */;
+		};
+		A300001C0000000000000001 /* Exceptions for "TermexWidgets" folder in "TermexWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A30000080000000000000001 /* TermexWidgets */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		5036BA212EFD49F000F25F10 /* Termex */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
+				5036BA4A2EFD49F100F25F10 /* Exceptions for "Termex" folder in "Termex" target */,
 			);
 			path = Termex;
+			sourceTree = "<group>";
+		};
+		A30000030000000000000001 /* TermexWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A300001C0000000000000001 /* Exceptions for "TermexWidgets" folder in "TermexWidgets" target */,
+			);
+			path = TermexWidgets;
 			sourceTree = "<group>";
 		};
 		F10000020000000000000001 /* TermexUITests */ = {
@@ -81,6 +134,8 @@
 				C1F87C75010B472A8AC80054 /* Crypto in Frameworks */,
 				B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */,
 				5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */,
+				9D4B5E6F7A8B9C0D1E2F3011 /* YubiKit in Frameworks */,
+				9E4C6A107F2940C1B8A49021 /* MoshCoreBridge in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -98,26 +153,35 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000050000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		5036BA162EFD49F000F25F10 = {
 			isa = PBXGroup;
-			children = (
-				5036BA212EFD49F000F25F10 /* Termex */,
-				F20000020000000000000001 /* TermexTests */,
-				F10000020000000000000001 /* TermexUITests */,
-				5036BA202EFD49F000F25F10 /* Products */,
+				children = (
+					5036BA212EFD49F000F25F10 /* Termex */,
+					A30000030000000000000001 /* TermexWidgets */,
+					F20000020000000000000001 /* TermexTests */,
+					F10000020000000000000001 /* TermexUITests */,
+					5036BA202EFD49F000F25F10 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
 		5036BA202EFD49F000F25F10 /* Products */ = {
 			isa = PBXGroup;
-			children = (
-				5036BA1F2EFD49F000F25F10 /* Termex.app */,
-				F20000010000000000000001 /* TermexTests.xctest */,
-				F10000010000000000000001 /* TermexUITests.xctest */,
-			);
+				children = (
+					5036BA1F2EFD49F000F25F10 /* Termex.app */,
+					A30000010000000000000001 /* TermexWidgets.appex */,
+					F20000010000000000000001 /* TermexTests.xctest */,
+					F10000010000000000000001 /* TermexUITests.xctest */,
+				);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -131,10 +195,12 @@
 				5036BA1B2EFD49F000F25F10 /* Sources */,
 				5036BA1C2EFD49F000F25F10 /* Frameworks */,
 				5036BA1D2EFD49F000F25F10 /* Resources */,
+				A30000040000000000000001 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A30000100000000000000001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				5036BA212EFD49F000F25F10 /* Termex */,
@@ -151,10 +217,34 @@
 				DA9151A23CD84D078C652F6A /* Crypto */,
 				1C375ED7B561422CA4FF42EC /* SwiftTerm */,
 				F73C5724CA9B4877A09B8DA8 /* SshConfig */,
+				9D4B5E6F7A8B9C0D1E2F3010 /* YubiKit */,
+				9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */,
 			);
 			productName = Termex;
 			productReference = 5036BA1F2EFD49F000F25F10 /* Termex.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A30000080000000000000001 /* TermexWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A30000090000000000000001 /* Build configuration list for PBXNativeTarget "TermexWidgets" */;
+			buildPhases = (
+				A30000070000000000000001 /* Sources */,
+				A30000050000000000000001 /* Frameworks */,
+				A30000060000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A30000030000000000000001 /* TermexWidgets */,
+			);
+			name = TermexWidgets;
+			packageProductDependencies = (
+			);
+			productName = TermexWidgets;
+			productReference = A30000010000000000000001 /* TermexWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		F10000060000000000000001 /* TermexUITests */ = {
 			isa = PBXNativeTarget;
@@ -211,6 +301,9 @@
 					5036BA1E2EFD49F000F25F10 = {
 						CreatedOnToolsVersion = 26.2;
 					};
+					A30000080000000000000001 = {
+						CreatedOnToolsVersion = 26.4;
+					};
 					F10000060000000000000001 = {
 						CreatedOnToolsVersion = 26.2;
 						TestTargetID = 5036BA1E2EFD49F000F25F10;
@@ -240,16 +333,19 @@
 				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 				FEADB9815BA843349DDF6E9B /* XCLocalSwiftPackageReference "SwiftTerm" */,
 				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
+				9D4B5E6F7A8B9C0D1E2F300F /* XCRemoteSwiftPackageReference "yubikit-swift" */,
+				9E4C6A107F2940C1B8A4901F /* XCLocalSwiftPackageReference "MoshCore" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5036BA202EFD49F000F25F10 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (
-				5036BA1E2EFD49F000F25F10 /* Termex */,
-				F20000060000000000000001 /* TermexTests */,
-				F10000060000000000000001 /* TermexUITests */,
-			);
+				targets = (
+					5036BA1E2EFD49F000F25F10 /* Termex */,
+					A30000080000000000000001 /* TermexWidgets */,
+					F20000060000000000000001 /* TermexTests */,
+					F10000060000000000000001 /* TermexUITests */,
+				);
 		};
 /* End PBXProject section */
 
@@ -269,6 +365,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		F20000050000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000060000000000000001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -299,9 +402,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000070000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A300001B0000000000000001 /* TermexLiveActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		A30000100000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A30000080000000000000001 /* TermexWidgets */;
+			targetProxy = A30000110000000000000001 /* PBXContainerItemProxy */;
+		};
 		F10000110000000000000001 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 5036BA1E2EFD49F000F25F10 /* Termex */;
@@ -448,19 +564,24 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_ENTITLEMENTS = Termex/Resources/Termex.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Termex/Resources/Termex-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Termex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NFCReaderUsageDescription = "Termex uses NFC to sign SSH challenges with your YubiKey.";
 				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -470,6 +591,7 @@
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedExternalAccessoryProtocols = "[\"com.yubico.ylp\"]";
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
@@ -477,10 +599,11 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				"INFOPLIST_KEY_com.apple.developer.nfc.readersession.iso7816.select-identifiers" = "[\"A0000006472F0001\"]";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -506,19 +629,24 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "";
+				CODE_SIGN_ENTITLEMENTS = Termex/Resources/Termex.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Termex/Resources/Termex-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Termex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NFCReaderUsageDescription = "Termex uses NFC to sign SSH challenges with your YubiKey.";
 				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -528,6 +656,7 @@
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedExternalAccessoryProtocols = "[\"com.yubico.ylp\"]";
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
@@ -535,10 +664,11 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				"INFOPLIST_KEY_com.apple.developer.nfc.readersession.iso7816.select-identifiers" = "[\"A0000006472F0001\"]";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -561,11 +691,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -583,11 +713,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -606,7 +736,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -615,7 +745,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -635,7 +765,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -644,7 +774,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -656,6 +786,66 @@
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Termex.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Termex";
 				TEST_TARGET_NAME = Termex;
+			};
+			name = Release;
+		};
+		A30000120000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 13;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TermexWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 3.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexApp.TermexWidgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A30000130000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_IDENTITY = "";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 13;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TermexWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 3.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TermexApp.TermexWidgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -698,6 +888,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A30000090000000000000001 /* Build configuration list for PBXNativeTarget "TermexWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A30000120000000000000001 /* Debug */,
+				A30000130000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -725,6 +924,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/SwiftTerm;
 		};
+		9E4C6A107F2940C1B8A4901F /* XCLocalSwiftPackageReference "MoshCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/MoshCore;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -742,6 +945,14 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 1.0.1;
+			};
+		};
+		9D4B5E6F7A8B9C0D1E2F300F /* XCRemoteSwiftPackageReference "yubikit-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Yubico/yubikit-swift.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.3.0;
 			};
 		};
 		FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
@@ -769,6 +980,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */;
 			productName = NIOCore;
+		};
+		9D4B5E6F7A8B9C0D1E2F3010 /* YubiKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9D4B5E6F7A8B9C0D1E2F300F /* XCRemoteSwiftPackageReference "yubikit-swift" */;
+			productName = YubiKit;
+		};
+		9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9E4C6A107F2940C1B8A4901F /* XCLocalSwiftPackageReference "MoshCore" */;
+			productName = MoshCoreBridge;
 		};
 		B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */ = {
 			isa = XCSwiftPackageProductDependency;

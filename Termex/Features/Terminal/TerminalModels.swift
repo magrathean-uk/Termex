@@ -68,4 +68,5 @@ struct ForwardSession: Identifiable {
 enum ForwardSource: String {
     case config
     case manual
+    case preview
 }

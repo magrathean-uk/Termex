@@ -14,6 +14,7 @@ enum ServerProfileWriterError: LocalizedError, Equatable {
     case missingKey
     case invalidPortForward
     case invalidJumpHost(String)
+    case unavailableTransport(String)
 
     var errorDescription: String? {
         switch self {
@@ -30,6 +31,8 @@ enum ServerProfileWriterError: LocalizedError, Equatable {
         case .invalidPortForward:
             return "Port forwards need valid bind and target ports."
         case .invalidJumpHost(let message):
+            return message
+        case .unavailableTransport(let message):
             return message
         }
     }
@@ -93,6 +96,9 @@ enum ServerProfileWriter {
                 usePersistentTmux: draft.usePersistentTmux,
                 tmuxWorkingDirectory: normalizedOptional(draft.tmuxWorkingDirectory),
                 startupCommand: normalizedOptional(draft.startupCommand),
+                startupSnippetIDsData: try? JSONEncoder().encode(draft.startupSnippetIDs),
+                startupSnippetCommandsData: try? JSONEncoder().encode(normalizedStartupCommands(draft.startupSnippetCommands)),
+                environmentVariablesData: try? JSONEncoder().encode(normalizedEnvironmentVariables(draft.environmentVariables)),
                 connectionTransportRaw: draft.connectionTransport == .ssh ? nil : draft.connectionTransport.rawValue,
                 terminalTypeOverride: normalizedOptional(draft.terminalTypeOverride),
                 textEncodingRaw: draft.textEncoding?.rawValue,
@@ -173,6 +179,10 @@ enum ServerProfileWriter {
         serverID: UUID?,
         context: ModelContext
     ) throws {
+        if let message = draft.connectionTransport.unavailableReason() {
+            throw ServerProfileWriterError.unavailableTransport(message)
+        }
+
         if draft.connectionTransport != .local {
             guard !normalizedRequired(draft.hostname).isEmpty else {
                 throw ServerProfileWriterError.missingHostname
@@ -334,6 +344,9 @@ enum ServerProfileWriter {
         server.usePersistentTmux = draft.usePersistentTmux
         server.tmuxWorkingDirectory = normalizedOptional(draft.tmuxWorkingDirectory)
         server.startupCommand = normalizedOptional(draft.startupCommand)
+        server.startupSnippetIDs = draft.startupSnippetIDs
+        server.startupSnippetCommands = normalizedStartupCommands(draft.startupSnippetCommands)
+        server.environmentVariables = normalizedEnvironmentVariables(draft.environmentVariables)
         server.connectionTransport = draft.connectionTransport
         server.terminalTypeOverride = normalizedOptional(draft.terminalTypeOverride)
         server.textEncoding = draft.textEncoding
@@ -389,6 +402,20 @@ enum ServerProfileWriter {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    private static func normalizedStartupCommands(_ commands: [String]) -> [String] {
+        commands
+            .map { normalizedRequired($0) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func normalizedEnvironmentVariables(_ variables: [ServerEnvironmentVariable]) -> [ServerEnvironmentVariable] {
+        variables.compactMap { variable in
+            let key = normalizedRequired(variable.key)
+            guard !key.isEmpty else { return nil }
+            return ServerEnvironmentVariable(id: variable.id, key: key, value: variable.value, enabled: variable.enabled)
+        }
+    }
+
     private static func rollbackSecureIDs(_ ids: [String], secureStore: SecureStoreAdapter) {
         for id in ids.reversed() {
             secureStore.delete(id)
@@ -411,6 +438,9 @@ private struct ServerProfileSnapshot {
     let usePersistentTmux: Bool
     let tmuxWorkingDirectory: String?
     let startupCommand: String?
+    let startupSnippetIDsData: Data?
+    let startupSnippetCommandsData: Data?
+    let environmentVariablesData: Data?
     let connectionTransportRaw: String?
     let terminalTypeOverride: String?
     let textEncodingRaw: String?
@@ -439,6 +469,9 @@ private struct ServerProfileSnapshot {
         usePersistentTmux = server.usePersistentTmux
         tmuxWorkingDirectory = server.tmuxWorkingDirectory
         startupCommand = server.startupCommand
+        startupSnippetIDsData = server.startupSnippetIDsData
+        startupSnippetCommandsData = server.startupSnippetCommandsData
+        environmentVariablesData = server.environmentVariablesData
         connectionTransportRaw = server.connectionTransportRaw
         terminalTypeOverride = server.terminalTypeOverride
         textEncodingRaw = server.textEncodingRaw
@@ -468,6 +501,9 @@ private struct ServerProfileSnapshot {
         server.usePersistentTmux = usePersistentTmux
         server.tmuxWorkingDirectory = tmuxWorkingDirectory
         server.startupCommand = startupCommand
+        server.startupSnippetIDsData = startupSnippetIDsData
+        server.startupSnippetCommandsData = startupSnippetCommandsData
+        server.environmentVariablesData = environmentVariablesData
         server.connectionTransportRaw = connectionTransportRaw
         server.terminalTypeOverride = terminalTypeOverride
         server.textEncodingRaw = textEncodingRaw

@@ -74,6 +74,7 @@ enum KeyImportService {
         keyText: String,
         passphrase: String = "",
         savePassphrase: Bool = false,
+        nativeCoreAvailability: NativeCoreAvailability = .current,
         modelContext: ModelContext
     ) throws -> KeyRecord {
         let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,18 +88,34 @@ enum KeyImportService {
         let keychainID = UUID().uuidString
         let keyData = Data(trimmed.utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
+        let securityKeyMessage = SecurityKeyImportPolicy.rejectionMessage(
+            keyType: publicInfo.type,
+            availability: nativeCoreAvailability
+        )
+        if let securityKeyMessage {
+            throw NSError(domain: "Termex.KeyImport", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: securityKeyMessage,
+            ])
+        }
         let isEncrypted = (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) ?? false
+        let isSecurityKey = SecurityKeySSHSupport.detectKeyType(publicInfo.type) != .notSecurityKey
 
         var passphraseKeychainID: String?
         if isEncrypted {
             if !passphrase.isEmpty {
-                _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: passphrase)
+                if isSecurityKey {
+                    _ = try OpenSSHPrivateKeyParser.securityKeyInfo(keyData, passphrase: passphrase)
+                } else {
+                    _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: passphrase)
+                }
                 if savePassphrase {
                     let ppID = UUID().uuidString
                     try LocalSecureStore.saveSensitive(id: ppID, data: Data(passphrase.utf8))
                     passphraseKeychainID = ppID
                 }
             }
+        } else if isSecurityKey {
+            _ = try OpenSSHPrivateKeyParser.securityKeyInfo(keyData, passphrase: nil)
         } else {
             _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
         }

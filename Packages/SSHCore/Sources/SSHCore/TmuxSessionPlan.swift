@@ -7,6 +7,7 @@ public struct TmuxSessionConfig: Hashable, Sendable {
     public var hostname: String
     public var workingDirectory: String?
     public var startupCommand: String?
+    public var environment: [String: String]
 
     public init(
         id: UUID,
@@ -14,7 +15,8 @@ public struct TmuxSessionConfig: Hashable, Sendable {
         username: String,
         hostname: String,
         workingDirectory: String? = nil,
-        startupCommand: String? = nil
+        startupCommand: String? = nil,
+        environment: [String: String] = [:]
     ) {
         self.id = id
         self.name = name
@@ -22,6 +24,7 @@ public struct TmuxSessionConfig: Hashable, Sendable {
         self.hostname = hostname
         self.workingDirectory = workingDirectory
         self.startupCommand = startupCommand
+        self.environment = environment
     }
 }
 
@@ -102,6 +105,7 @@ public enum TmuxSessionPlan {
 
         return """
         \(remotePathBootstrap)
+        \(environmentExports(for: config.environment))
         \(workingDirectorySetup(for: config.workingDirectory))
         \(tmuxAvailabilityCheck)
             echo "ERROR: tmux is required on the remote host. Install tmux and reconnect."
@@ -132,6 +136,7 @@ public enum TmuxSessionPlan {
         return """
         \(remotePathBootstrap)
         \(markerBootstrap)
+        \(environmentExports(for: config.environment))
         \(workingDirectorySetup(for: config.workingDirectory, failureResult: .workingDirectoryMissing))
         \(tmuxAvailabilityCheck)
             echo "ERROR: tmux is required on the remote host. Install tmux and reconnect."
@@ -221,6 +226,25 @@ public enum TmuxSessionPlan {
             fi
         fi
         """
+    }
+
+    private static func environmentExports(for environment: [String: String]) -> String {
+        environment
+            .filter { isValidEnvironmentName($0.key) }
+            .sorted { $0.key < $1.key }
+            .map { "export \($0.key)=\(shellQuoted($0.value))" }
+            .joined(separator: "\n")
+    }
+
+    private static func isValidEnvironmentName(_ value: String) -> Bool {
+        guard let first = value.unicodeScalars.first,
+              (CharacterSet.letters.contains(first) || first == "_")
+        else {
+            return false
+        }
+        return value.unicodeScalars.dropFirst().allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || $0 == "_"
+        }
     }
 
     private static func markerVariableName(for result: TmuxAttachResult) -> String {

@@ -744,6 +744,16 @@ struct SettingsView: View {
 
             Section("Diagnostics") {
                 NavigationLink {
+                    AdvancedCapabilitiesView()
+                } label: {
+                    SettingsFeatureRow(
+                        title: "Capabilities",
+                        subtitle: AdvancedCapabilityCatalog.summary(statuses: advancedCapabilityStatuses)
+                    )
+                }
+                .accessibilityIdentifier("settings.capabilities")
+
+                NavigationLink {
                     DiagnosticsView()
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
@@ -882,6 +892,10 @@ struct SettingsView: View {
         .padding(.vertical, 4)
     }
 
+    private var advancedCapabilityStatuses: [AdvancedCapabilityStatus] {
+        AdvancedCapabilityCatalog.statuses()
+    }
+
     private func wipeAllAppData() {
         Task {
             do {
@@ -893,6 +907,67 @@ struct SettingsView: View {
             } catch {
                 wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"
             }
+        }
+    }
+}
+
+private struct AdvancedCapabilitiesView: View {
+    private let statuses = AdvancedCapabilityCatalog.statuses()
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(statuses) { status in
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: iconName(for: status.availability))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(color(for: status.availability))
+                            .frame(width: 26)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(status.title)
+                                    .font(.headline)
+                                Spacer(minLength: 12)
+                                Text(status.availability.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(color(for: status.availability))
+                            }
+                            Text(status.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityIdentifier("settings.capability.\(status.capability.rawValue)")
+                    .accessibilityElement(children: .combine)
+                }
+            } footer: {
+                Text("Mosh uses the bundled GPL core. FIDO uses YubiKit when linked in this build.")
+            }
+        }
+        .navigationTitle("Capabilities")
+    }
+
+    private func iconName(for availability: AdvancedCapabilityStatus.Availability) -> String {
+        switch availability {
+        case .ready:
+            return "checkmark.circle.fill"
+        case .partial:
+            return "circle.lefthalf.filled"
+        case .blocked:
+            return "xmark.circle.fill"
+        }
+    }
+
+    private func color(for availability: AdvancedCapabilityStatus.Availability) -> Color {
+        switch availability {
+        case .ready:
+            return .green
+        case .partial:
+            return .orange
+        case .blocked:
+            return .red
         }
     }
 }

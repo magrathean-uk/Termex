@@ -13,13 +13,17 @@ struct TerminalScreen: View {
     @State private var showingConnectionReport = false
     @State private var showingSearch = false
     @State private var showingActions = false
+    @State private var showingPalette = false
     @State private var showingTransfersSheet = false
     @State private var showingUploadImporter = false
     @State private var showingDownloadPrompt = false
+    @State private var showingRemoteFiles = false
+    @State private var showingKeyDeployment = false
     @State private var showingShellIntegrationOffer = false
     @State private var downloadPath = ""
     @State private var uploadWarningPrompt: UploadPickerCoordinator.WarningPrompt?
     @State private var exportURL: URL?
+    @State private var webPreviewRequest: WebPreviewRequest?
     @State private var isClosing = false
     private let closeNavigation: (() -> Void)?
     private var theme: TerminalColorScheme {
@@ -106,7 +110,7 @@ struct TerminalScreen: View {
                     }, onUpload: {
                         showingUploadImporter = true
                     }, onDownload: {
-                        showingDownloadPrompt = true
+                        showingRemoteFiles = true
                     }, transfersAvailable: transfersAvailable)
 
                     TerminalTransferChrome(
@@ -114,7 +118,7 @@ struct TerminalScreen: View {
                         transfersAvailable: transfersAvailable,
                         remoteCWD: viewModel.terminalController.remoteCWD,
                         onPlus: { showingUploadImporter = true },
-                        onDownload: { showingDownloadPrompt = true },
+                        onDownload: { showingRemoteFiles = true },
                         onCWDInfoTap: { showingShellIntegrationOffer = true },
                         onProgressTap: { showingTransfersSheet = true }
                     )
@@ -128,12 +132,18 @@ struct TerminalScreen: View {
             Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
             RootRoutePersistence.save(.server(viewModel.server.id))
             viewModel.connect(using: modelContext)
+            sendPendingShortcutSnippetIfPossible()
+        }
+        .onChange(of: viewModel.isConnected) { _, _ in
+            sendPendingShortcutSnippetIfPossible()
         }
         .terminalAlerts(viewModel, onReconnect: {
             viewModel.requestReconnect(using: modelContext)
         })
         .sheet(isPresented: $showingForwards) {
-            ForwardsView(viewModel: viewModel)
+            ForwardsView(viewModel: viewModel) { url in
+                webPreviewRequest = WebPreviewRequest(url: url)
+            }
         }
         .sheet(isPresented: $showingSnippets) {
             SnippetsView { snippet in
@@ -157,6 +167,9 @@ struct TerminalScreen: View {
         }
         .sheet(isPresented: $showingTransfersSheet) {
             TransfersSheet(registry: .shared, serverFilter: viewModel.server.id.uuidString)
+        }
+        .sheet(item: $webPreviewRequest) { request in
+            WebTunnelPreviewView(url: request.url)
         }
         .sheet(isPresented: $showingDownloadPrompt) {
             NavigationStack {
@@ -182,6 +195,27 @@ struct TerminalScreen: View {
                 }
             }
             .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showingRemoteFiles) {
+            if let browserViewModel = remoteFileBrowserViewModel() {
+                RemoteFileBrowserSheet(viewModel: browserViewModel)
+            } else {
+                NavigationStack {
+                    ContentUnavailableView(
+                        "Files Unavailable",
+                        systemImage: "folder.badge.questionmark",
+                        description: Text("Remote files are available after SSH authentication.")
+                    )
+                    .navigationTitle("Files")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") {
+                                showingRemoteFiles = false
+                            }
+                        }
+                    }
+                }
+            }
         }
         .sheet(item: $uploadWarningPrompt) { prompt in
             PreTransferWarningSheet(
@@ -219,8 +253,33 @@ struct TerminalScreen: View {
                 try await uninstallShellIntegration(rcPath: rcPath)
             }
         }
+        .sheet(isPresented: $showingKeyDeployment) {
+            if let installer = authorizedKeysInstaller() {
+                KeyDeploymentSheet(installer: installer)
+            } else {
+                NavigationStack {
+                    ContentUnavailableView(
+                        "Key Deploy Unavailable",
+                        systemImage: "key.slash",
+                        description: Text("Install keys after SSH authentication.")
+                    )
+                    .navigationTitle("Install Key")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") {
+                                showingKeyDeployment = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showingActions) {
             TerminalActionsSheet(
+                onPalette: {
+                    showingActions = false
+                    showingPalette = true
+                },
                 onConnectionReport: {
                     showingActions = false
                     showingConnectionReport = true
@@ -229,9 +288,17 @@ struct TerminalScreen: View {
                     showingActions = false
                     showingForwards = true
                 },
+                onFiles: {
+                    showingActions = false
+                    showingRemoteFiles = true
+                },
                 onSnippets: {
                     showingActions = false
                     showingSnippets = true
+                },
+                onInstallKey: {
+                    showingActions = false
+                    showingKeyDeployment = true
                 },
                 onShareDiagnostics: {
                     showingActions = false
@@ -242,10 +309,29 @@ struct TerminalScreen: View {
                     prepareTranscriptExport()
                 }
             )
-            .presentationDetents([.height(360)])
+            .presentationDetents([.height(410)])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Color(uiColor: theme.chromeBackgroundColor).opacity(0.94))
+            .preferredColorScheme(theme.preferredChromeColorScheme)
+        }
+        .sheet(isPresented: $showingPalette) {
+            CommandPaletteSheet(
+                transferEngine: transferChromeEngine,
+                server: viewModel.server,
+                onSnippet: { snippet in
+                    viewModel.sendSnippetPayload(
+                        snippetPayload(
+                            command: snippet.command,
+                            insertMode: snippet.insertMode,
+                            sendMode: snippet.sendMode
+                        )
+                    )
+                },
+                onFiles: { showingRemoteFiles = true },
+                onForwards: { showingForwards = true },
+                onTransfers: { showingTransfersSheet = true }
+            )
             .preferredColorScheme(theme.preferredChromeColorScheme)
         }
         .sheet(
@@ -298,6 +384,57 @@ struct TerminalScreen: View {
     private var downloadsDirectory: URL {
         FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+    }
+
+    private func remoteFileBrowserViewModel() -> RemoteFileBrowserViewModel? {
+        guard let context = viewModel.transferConnectionContext else {
+            return nil
+        }
+        return RemoteFileBrowserViewModel(
+            serverID: viewModel.server.id,
+            initialPath: resolvedRemoteCWD,
+            backend: LiveRemoteFileBrowserBackend(context: context),
+            transferEngine: transferEngine(for: context),
+            defaultLocalDir: downloadsDirectory
+        )
+    }
+
+    private func authorizedKeysInstaller() -> AuthorizedKeysInstaller? {
+        guard let context = viewModel.transferConnectionContext else {
+            return nil
+        }
+        return AuthorizedKeysInstaller(
+            commandExecutor: SSHRemoteCommandExecutor(
+                client: .shared,
+                host: context.host,
+                auth: context.auth,
+                proxyHops: context.proxyHops,
+                forwardAgent: context.forwardAgent,
+                agentProvider: context.agentProvider,
+                keepAliveInterval: context.keepAliveInterval
+            )
+        )
+    }
+
+    private func sendPendingShortcutSnippetIfPossible() {
+        guard viewModel.isConnected,
+              let snippetID = TermexShortcutRequestStore.consumePendingSnippetID(for: viewModel.server.id)
+        else {
+            return
+        }
+        let descriptor = FetchDescriptor<Snippet>(
+            predicate: #Predicate { $0.id == snippetID }
+        )
+        guard let snippet = try? modelContext.fetch(descriptor).first else {
+            return
+        }
+        viewModel.sendSnippetPayload(
+            snippetPayload(
+                command: snippet.command,
+                insertMode: snippet.insertMode,
+                sendMode: snippet.sendMode
+            )
+        )
     }
 
     private func enqueueUpload(_ urls: [URL]) {
@@ -419,12 +556,20 @@ struct TerminalScreen: View {
     }
 }
 
+private struct WebPreviewRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 private struct TerminalActionsSheet: View {
     private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
+    let onPalette: () -> Void
     let onConnectionReport: () -> Void
     let onForwards: () -> Void
+    let onFiles: () -> Void
     let onSnippets: () -> Void
+    let onInstallKey: () -> Void
     let onShareDiagnostics: () -> Void
     let onExportTranscript: () -> Void
 
@@ -435,9 +580,12 @@ private struct TerminalActionsSheet: View {
                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
 
             VStack(spacing: 8) {
+                actionButton("Command Palette", systemName: "command", action: onPalette)
                 actionButton("Connection Report", systemName: "waveform.path.ecg", action: onConnectionReport)
                 actionButton("Port Forwards", systemName: "arrow.triangle.branch", action: onForwards)
+                actionButton("Remote Files", systemName: "folder", action: onFiles)
                 actionButton("Snippets", systemName: "text.badge.plus", action: onSnippets)
+                actionButton("Install Public Key", systemName: "key", action: onInstallKey)
                 actionButton("Share Diagnostics", systemName: "square.and.arrow.up", action: onShareDiagnostics)
                 actionButton("Export Transcript", systemName: "doc.text", action: onExportTranscript)
             }
@@ -466,5 +614,193 @@ private struct TerminalActionsSheet: View {
             .termexGlassSurface(cornerRadius: 14, tint: Color(uiColor: theme.chromeElevatedColor), interactive: true)
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct CommandPaletteSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
+    @Query(sort: [SortDescriptor(\Snippet.sortOrderValue), SortDescriptor(\Snippet.createdAt, order: .reverse)])
+    private var snippets: [Snippet]
+    @ObservedObject var transferEngine: TransferEngine
+    let server: ServerProfile
+    let onSnippet: (Snippet) -> Void
+    let onFiles: () -> Void
+    let onForwards: () -> Void
+    let onTransfers: () -> Void
+    @State private var query = ""
+
+    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(rankedItems) { item in
+                    Button {
+                        run(item)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: icon(for: item.category))
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title)
+                                    .lineLimit(1)
+                                Text(item.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+            .navigationTitle("Command Palette")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationBackground(Color(uiColor: theme.chromeBackgroundColor))
+    }
+
+    private var rankedItems: [CommandPaletteItem] {
+        CommandPaletteRanker.rankedItems(
+            query: query,
+            items: CommandPaletteIndex.build(
+                servers: servers,
+                snippets: snippets,
+                recentCommands: SessionEventStore.shared.recentEvents(for: server.id, limit: 12),
+                transfers: transferEngine.active + transferEngine.recent,
+                forwards: server.portForwards
+            )
+        )
+    }
+
+    private func run(_ item: CommandPaletteItem) {
+        if item.id.hasPrefix("snippet:"),
+           let id = UUID(uuidString: String(item.id.dropFirst("snippet:".count))),
+           let snippet = snippets.first(where: { $0.id == id }) {
+            onSnippet(snippet)
+            dismiss()
+            return
+        }
+        switch item.category {
+        case .transfer:
+            onTransfers()
+        case .forward:
+            onForwards()
+        case .setting where item.id == "setting:known-hosts":
+            onFiles()
+        default:
+            break
+        }
+        dismiss()
+    }
+
+    private func icon(for category: CommandPaletteCategory) -> String {
+        switch category {
+        case .server: return "server.rack"
+        case .snippet: return "text.badge.plus"
+        case .recentCommand: return "clock.arrow.circlepath"
+        case .transfer: return "arrow.up.arrow.down"
+        case .forward: return "arrow.triangle.branch"
+        case .setting: return "gearshape"
+        }
+    }
+}
+
+private struct KeyDeploymentSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
+    let installer: AuthorizedKeysInstaller
+    @State private var selectedKeychainID: String?
+    @State private var message: String?
+    @State private var isInstalling = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Key") {
+                    if keys.isEmpty {
+                        ContentUnavailableView(
+                            "No Keys",
+                            systemImage: "key",
+                            description: Text("Generate or import a key first.")
+                        )
+                    } else {
+                        Picker("Public Key", selection: $selectedKeychainID) {
+                            Text("Choose key").tag(String?.none)
+                            ForEach(keys) { key in
+                                Text(key.displayName).tag(Optional(key.keychainID))
+                            }
+                        }
+                    }
+                }
+
+                if let message {
+                    Section {
+                        Text(message)
+                            .foregroundStyle(message.hasPrefix("Failed") ? .red : .secondary)
+                    }
+                }
+            }
+            .navigationTitle("Install Key")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await install() }
+                    } label: {
+                        if isInstalling {
+                            ProgressView()
+                        } else {
+                            Text("Install")
+                        }
+                    }
+                    .disabled(isInstalling || selectedPublicKeyLine == nil)
+                }
+            }
+            .onAppear {
+                selectedKeychainID = selectedKeychainID ?? keys.first(where: { $0.publicKeyData != nil })?.keychainID
+            }
+        }
+    }
+
+    private var selectedKey: KeyRecord? {
+        guard let selectedKeychainID else { return nil }
+        return keys.first { $0.keychainID == selectedKeychainID }
+    }
+
+    private var selectedPublicKeyLine: String? {
+        guard let key = selectedKey,
+              let publicKeyData = key.publicKeyData
+        else {
+            return nil
+        }
+        return [key.keyType, publicKeyData.base64EncodedString(), key.comment ?? key.displayName]
+            .joined(separator: " ")
+    }
+
+    private func install() async {
+        guard let publicKey = selectedPublicKeyLine else { return }
+        isInstalling = true
+        message = nil
+        defer { isInstalling = false }
+
+        do {
+            message = try await installer.install(publicKey: publicKey)
+        } catch {
+            message = "Failed: \(error.localizedDescription)"
+        }
     }
 }

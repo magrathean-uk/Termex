@@ -12,10 +12,16 @@ actor TermexAgentProvider: AgentIdentityProvider {
 
     private let entries: [Entry]
     private let secureStore: SecureStoreAdapter
+    private let securityKeyProvider: (any OpenSSHSecurityKeySignProvider)?
 
-    init(entries: [Entry], secureStore: SecureStoreAdapter = .live) {
+    init(
+        entries: [Entry],
+        secureStore: SecureStoreAdapter = .live,
+        securityKeyProvider: (any OpenSSHSecurityKeySignProvider)? = nil
+    ) {
         self.entries = entries
         self.secureStore = secureStore
+        self.securityKeyProvider = securityKeyProvider
     }
 
     func listIdentities() async throws -> [AgentIdentity] {
@@ -30,9 +36,36 @@ actor TermexAgentProvider: AgentIdentityProvider {
             throw AgentProviderError.keyNotFound
         }
 
+        if let securityKeySignature = try await signSecurityKey(
+            entry: entry,
+            keyData: keyData,
+            data: data
+        ) {
+            return securityKeySignature
+        }
+
         let signer = try makeSigner(for: entry, keyData: keyData)
         let rsaAlgorithm = rsaAlgorithm(for: flags)
         return try signer.sign(data: data, rsaAlgorithm: rsaAlgorithm)
+    }
+
+    private func signSecurityKey(entry: Entry, keyData: Data, data: Data) async throws -> Data? {
+        guard let securityKeyProvider else { return nil }
+        let keyInfo =
+            (try? OpenSSHPrivateKeyParser.securityKeyInfo(keyData, passphrase: nil))
+            ?? (entry.passphrase.flatMap {
+                try? OpenSSHPrivateKeyParser.securityKeyInfo(keyData, passphrase: $0)
+            })
+        guard let keyInfo else { return nil }
+
+        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
+        guard publicInfo.data == entry.publicKey else {
+            throw AgentProviderError.keyNotFound
+        }
+        return try await OpenSSHSecurityKeyChallengeSigner(
+            keyInfo: keyInfo,
+            provider: securityKeyProvider
+        ).sign(message: data)
     }
 
     private func makeSigner(for entry: Entry, keyData: Data) throws -> SSHKeySigner {

@@ -126,7 +126,8 @@ final class TerminalSessionViewModel {
         engine.send(bytes[bytes.startIndex...])
     }
 
-    func startForward(_ forward: SSHForward, source: ForwardSource) async {
+    @discardableResult
+    func startForward(_ forward: SSHForward, source: ForwardSource) async -> ForwardSession? {
         await engine.startForward(forward, source: source)
     }
 

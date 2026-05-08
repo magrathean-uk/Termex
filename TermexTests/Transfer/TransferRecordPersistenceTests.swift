@@ -64,7 +64,7 @@ final class TransferRecordPersistenceTests: XCTestCase {
     }
 
     private func makeContainer() throws -> ModelContainer {
-        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         return try ModelContainer(for: TransferRecord.self, configurations: config)
     }
 }

@@ -439,6 +439,38 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
     }
 
+    func testSSHConfigExportKeepsSecretsOutAndIncludesForwards() {
+        let jumpID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        let jump = ServerProfile(
+            id: jumpID,
+            name: "Jump",
+            hostname: "jump.example.com",
+            port: 2200,
+            username: "jump"
+        )
+        let prod = ServerProfile(
+            name: "Prod Host",
+            hostname: "prod.example.com",
+            port: 2222,
+            username: "deploy",
+            passwordKeychainID: "secret-id",
+            identitiesOnly: true,
+            jumpHostID: jumpID,
+            agentForwardingOverride: true
+        )
+        prod.portForwards = [
+            PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 80)
+        ]
+
+        let config = SSHConfigImportSupport.exportConfig(servers: [prod, jump])
+
+        XCTAssertTrue(config.contains("Host Prod-Host"))
+        XCTAssertTrue(config.contains("  HostName prod.example.com"))
+        XCTAssertTrue(config.contains("  ProxyJump jump@jump.example.com:2200"))
+        XCTAssertTrue(config.contains("  LocalForward 127.0.0.1:8080 127.0.0.1:80"))
+        XCTAssertFalse(config.contains("secret-id"))
+    }
+
     private func makeKeyRecords(names: [String]) -> [KeyRecord] {
         names.map { name in
             KeyRecord(
@@ -460,7 +492,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         ])
         return try ModelContainer(
             for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
         )
     }
 

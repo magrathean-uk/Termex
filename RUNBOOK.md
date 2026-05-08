@@ -54,7 +54,7 @@ Live SFTP coverage:
 
 ## Release
 
-Use local credentials only. The shared App Store Connect key stays under `~/dev/creds/`.
+Use local credentials only. The shared App Store Connect key stays under `~/dev/creds/apple/`.
 
 ```bash
 ./scripts/test_release_dispatch.sh

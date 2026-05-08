@@ -2,6 +2,33 @@ import Foundation
 import ConfigKit
 import SSHCore
 
+enum ForwardWebPreviewPlanner {
+    static func previewURL(for session: ForwardSession, scheme: String = "http") -> URL? {
+        guard session.status == .active else { return nil }
+        guard session.forward.kind == .local else { return nil }
+        let port = session.handle.boundPort ?? session.forward.bindPort
+        guard port > 0, port < 65_536 else { return nil }
+
+        let host = browserHost(for: session.handle.boundAddress ?? session.forward.bindAddress)
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = host
+        components.port = port
+        components.path = "/"
+        return components.url
+    }
+
+    private static func browserHost(for bindAddress: String) -> String {
+        let trimmed = bindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed {
+        case "", "0.0.0.0", "::":
+            return "127.0.0.1"
+        default:
+            return trimmed
+        }
+    }
+}
+
 struct ForwardRestoreSummary: Equatable {
     var successfulCount: Int
     var skippedCount: Int

@@ -28,9 +28,7 @@ struct TerminalPaneView: View {
             // Thin macOS-style title bar
             TermexGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 6, height: 6)
+                    TermexStatusDot(color: statusColor, isPending: isPending, size: 6)
                     Text(server.displayName)
                         .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.85))
@@ -72,5 +70,9 @@ struct TerminalPaneView: View {
         if viewModel.errorMessage != nil { return .red }
         if viewModel.statusText != nil { return .orange }
         return .green
+    }
+
+    private var isPending: Bool {
+        viewModel.errorMessage == nil && viewModel.statusText != nil
     }
 }

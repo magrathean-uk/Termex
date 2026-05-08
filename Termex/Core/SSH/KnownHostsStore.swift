@@ -243,12 +243,13 @@ actor KnownHostsStore: KnownHostsTrustValidating {
     )
         async throws
     {
-        let (fingerprint, keyType) = fingerprintDetails(for: publicKey)
+        let (fingerprint, keyType, publicKeyLine) = fingerprintDetails(for: publicKey)
         let trustRequest = KnownHostTrustRequest(
             hostname: hostname,
             port: port,
             fingerprint: fingerprint,
-            keyType: keyType
+            keyType: keyType,
+            publicKeyLine: publicKeyLine
         )
         try await validate(trustRequest, container: container, sshfpPolicy: sshfpPolicy)
     }
@@ -290,6 +291,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
                 resolution,
                 keep: existing,
                 keyType: trustRequest.keyType,
+                publicKeyLine: trustRequest.publicKeyLine,
                 action: "save",
                 context: context
             )
@@ -332,6 +334,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
                 refreshedResolution,
                 keep: existing,
                 keyType: trustRequest.keyType,
+                publicKeyLine: trustRequest.publicKeyLine,
                 action: "save",
                 context: context
             )
@@ -350,7 +353,8 @@ actor KnownHostsStore: KnownHostsTrustValidating {
             hostname: trustRequest.hostname,
             port: trustRequest.port,
             keyFingerprint: trustRequest.fingerprint,
-            keyType: trustRequest.keyType
+            keyType: trustRequest.keyType,
+            publicKeyLine: trustRequest.publicKeyLine
         )
         context.insert(record)
         do {
@@ -393,12 +397,18 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         _ resolution: EndpointResolution,
         keep record: KnownHostRecord,
         keyType: String,
+        publicKeyLine: String?,
         action: String,
         context: ModelContext
     ) throws {
         var needsSave = false
         if record.keyType != keyType {
             record.keyType = keyType
+            needsSave = true
+        }
+        if let publicKeyLine,
+           record.publicKeyLine != publicKeyLine {
+            record.publicKeyLine = publicKeyLine
             needsSave = true
         }
         for duplicate in resolution.duplicateRecords where duplicate.id != record.id {
@@ -447,18 +457,18 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         )
     }
 
-    private func fingerprintDetails(for key: NIOSSHPublicKey) -> (String, String) {
+    private func fingerprintDetails(for key: NIOSSHPublicKey) -> (String, String, String) {
         let openSSHKey = String(openSSHPublicKey: key)
         let parts = openSSHKey.split(separator: " ")
         let keyType = parts.first.map(String.init) ?? "Unknown"
         guard parts.count > 1,
               let keyData = Data(base64Encoded: String(parts[1])) else {
-            return ("Unknown", keyType)
+            return ("Unknown", keyType, openSSHKey)
         }
 
         let digest = SHA256.hash(data: keyData)
         let fingerprint = "SHA256:\(Data(digest).base64EncodedString())"
-        return (fingerprint, keyType)
+        return (fingerprint, keyType, openSSHKey)
     }
 
     private func validateSSHFP(_ trustRequest: KnownHostTrustRequest, policy: SSHFPPolicy) async throws -> Bool {
@@ -485,7 +495,14 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         let records = try fetchRecords(hostname: trustRequest.hostname, port: trustRequest.port, context: context)
         let resolution = Self.resolveEndpointRecords(records, receivedFingerprint: trustRequest.fingerprint)
         if let existing = resolution.matchedRecord {
-            try persistResolvedEndpoint(resolution, keep: existing, keyType: trustRequest.keyType, action: "save", context: context)
+            try persistResolvedEndpoint(
+                resolution,
+                keep: existing,
+                keyType: trustRequest.keyType,
+                publicKeyLine: trustRequest.publicKeyLine,
+                action: "save",
+                context: context
+            )
             return
         }
         if let existing = resolution.canonicalRecord {
@@ -501,7 +518,8 @@ actor KnownHostsStore: KnownHostsTrustValidating {
                 hostname: trustRequest.hostname,
                 port: trustRequest.port,
                 keyFingerprint: trustRequest.fingerprint,
-                keyType: trustRequest.keyType
+                keyType: trustRequest.keyType,
+                publicKeyLine: trustRequest.publicKeyLine
             )
         )
         try context.save()

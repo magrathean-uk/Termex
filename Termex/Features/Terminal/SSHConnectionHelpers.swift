@@ -47,7 +47,8 @@ func makeAgentProvider(
     config: ResolvedHostConfig?,
     context: ModelContext,
     passphraseLookup: [String: String],
-    secureStore: SecureStoreAdapter = .live
+    secureStore: SecureStoreAdapter = .live,
+    securityKeyProvider: (any OpenSSHSecurityKeySignProvider)? = nil
 ) -> AgentIdentityProvider? {
     guard config?.forwardAgent ?? false else { return nil }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
@@ -61,18 +62,24 @@ func makeAgentProvider(
         records: records,
         certificateLookup: certificateLookup,
         passphraseLookup: passphraseLookup,
-        secureStore: secureStore
+        secureStore: secureStore,
+        securityKeyProvider: securityKeyProvider
     )
 
     if entries.isEmpty { return nil }
-    return TermexAgentProvider(entries: entries, secureStore: secureStore)
+    return TermexAgentProvider(
+        entries: entries,
+        secureStore: secureStore,
+        securityKeyProvider: securityKeyProvider
+    )
 }
 
 func buildAgentEntries(
     records: [KeyRecord],
     certificateLookup: [UUID: CertificateRecord],
     passphraseLookup: [String: String],
-    secureStore: SecureStoreAdapter = .live
+    secureStore: SecureStoreAdapter = .live,
+    securityKeyProvider: (any OpenSSHSecurityKeySignProvider)? = nil
 ) -> [TermexAgentProvider.Entry] {
     var entries: [TermexAgentProvider.Entry] = []
     for record in records {
@@ -83,6 +90,22 @@ func buildAgentEntries(
             ?? (passphrase.flatMap {
                 try? OpenSSHPrivateKeyParser.parseSigner(keyData, passphrase: $0)
             })
+        if signer == nil,
+           securityKeyProvider != nil,
+           let publicInfo = try? OpenSSHPrivateKeyParser.publicKeyInfo(keyData),
+           case .supported = SecurityKeySSHSupport.detectKeyType(publicInfo.type)
+        {
+            entries.append(
+                TermexAgentProvider.Entry(
+                    publicKey: publicInfo.data,
+                    keychainID: record.keychainID,
+                    comment: record.displayName,
+                    passphrase: passphrase
+                )
+            )
+            continue
+        }
+
         guard let signer, let publicKey = try? signer.publicKeyBlob() else {
             continue
         }

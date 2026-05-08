@@ -98,8 +98,13 @@ public enum SFTPPacket: Sendable {
     case lstat(requestID: UInt32, path: String)
     case fstat(requestID: UInt32, handle: Data)
     case stat(requestID: UInt32, path: String)
+    case setstat(requestID: UInt32, path: String, attrs: SFTPFileAttributes)
+    case opendir(requestID: UInt32, path: String)
+    case readdir(requestID: UInt32, handle: Data)
     case realpath(requestID: UInt32, path: String)
     case remove(requestID: UInt32, path: String)
+    case mkdir(requestID: UInt32, path: String, attrs: SFTPFileAttributes)
+    case rmdir(requestID: UInt32, path: String)
     case rename(requestID: UInt32, oldPath: String, newPath: String)
     case status(requestID: UInt32, code: SFTPStatusCode, message: String, language: String)
     case handle(requestID: UInt32, handle: Data)
@@ -233,12 +238,34 @@ public extension SFTPPacket {
             buffer.writeInteger(SFTPPacketType.stat.rawValue)
             buffer.writeInteger(id)
             Self.writeString(path, into: &buffer)
+        case .setstat(let id, let path, let attrs):
+            buffer.writeInteger(SFTPPacketType.setstat.rawValue)
+            buffer.writeInteger(id)
+            Self.writeString(path, into: &buffer)
+            SFTPFileAttributes.encode(attrs, into: &buffer)
+        case .opendir(let id, let path):
+            buffer.writeInteger(SFTPPacketType.opendir.rawValue)
+            buffer.writeInteger(id)
+            Self.writeString(path, into: &buffer)
+        case .readdir(let id, let handle):
+            buffer.writeInteger(SFTPPacketType.readdir.rawValue)
+            buffer.writeInteger(id)
+            Self.writeBinaryString(handle, into: &buffer)
         case .realpath(let id, let path):
             buffer.writeInteger(SFTPPacketType.realpath.rawValue)
             buffer.writeInteger(id)
             Self.writeString(path, into: &buffer)
         case .remove(let id, let path):
             buffer.writeInteger(SFTPPacketType.remove.rawValue)
+            buffer.writeInteger(id)
+            Self.writeString(path, into: &buffer)
+        case .mkdir(let id, let path, let attrs):
+            buffer.writeInteger(SFTPPacketType.mkdir.rawValue)
+            buffer.writeInteger(id)
+            Self.writeString(path, into: &buffer)
+            SFTPFileAttributes.encode(attrs, into: &buffer)
+        case .rmdir(let id, let path):
+            buffer.writeInteger(SFTPPacketType.rmdir.rawValue)
             buffer.writeInteger(id)
             Self.writeString(path, into: &buffer)
         case .rename(let id, let oldPath, let newPath):

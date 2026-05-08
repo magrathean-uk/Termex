@@ -241,6 +241,17 @@ final class MarketingScreenshotTests: XCTestCase {
             }
         }
 
+        for _ in 0..<10 {
+            if element.isHittable {
+                return
+            }
+            if let scrollable = scrollables.first {
+                scrollable.swipeDown()
+            } else {
+                app.swipeDown()
+            }
+        }
+
         XCTAssertTrue(element.waitForExistence(timeout: 5))
     }
 }

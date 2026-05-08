@@ -75,6 +75,53 @@ final class TerminalTransportRegistryTests: XCTestCase {
         }
     }
 
+    func testMoshDriverBootstrapsRemoteServerWhenClientCoreIsInjected() async throws {
+        let server = ServerProfile(name: "Mosh", hostname: "example.com", username: "deploy")
+        server.connectionTransport = .mosh
+        let executor = RecordingMoshCommandExecutor(
+            result: RemoteCommandResult(
+                stdout: Data("MOSH CONNECT 60012 abcDEF+/=\n".utf8),
+                stderr: Data(),
+                exitStatus: 0
+            )
+        )
+        let expectedOutput = [UInt8]("ready\r\n".utf8)
+        let driver = MoshTerminalTransportDriver(
+            clientCoreFactory: { connectInfo, terminalSize in
+                XCTAssertEqual(connectInfo, MoshConnectInfo(serverAddress: "example.com", udpPort: 60012, sessionKey: "abcDEF+/="))
+                XCTAssertEqual(terminalSize, TerminalTransportSize(columns: 100, rows: 30))
+                return StaticTerminalTransportSession(outputBytes: expectedOutput)
+            },
+            commandExecutorFactory: { _ in executor }
+        )
+
+        let session = try await driver.open(
+            context: TerminalTransportContext(
+                server: ServerSnapshot(server: server),
+                connectionPlan: ConnectionPlan(
+                    config: nil,
+                    host: SSHHost(hostname: "example.com", port: 22, username: "deploy"),
+                    auth: .password("secret"),
+                    proxyHops: [],
+                    forwardAgent: false,
+                    agentProvider: nil,
+                    keepAliveInterval: nil,
+                    report: ConnectionReport(serverName: "Mosh"),
+                    unlockFailures: []
+                ),
+                terminalSize: TerminalTransportSize(columns: 100, rows: 30),
+                runtimeSettings: TerminalRuntimeSettings(textEncoding: .utf8)
+            ),
+            progress: nil
+        )
+
+        let command = await executor.lastCommand
+        XCTAssertTrue(command?.contains("mosh-server new") == true)
+        var iterator = session.output.makeAsyncIterator()
+        let output = await iterator.next()
+        XCTAssertEqual(output, expectedOutput)
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("TermexTransportRegistryTests")
@@ -82,4 +129,40 @@ final class TerminalTransportRegistryTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
+}
+
+private actor RecordingMoshCommandExecutor: RemoteCommandExecuting {
+    private(set) var lastCommand: String?
+    let result: RemoteCommandResult
+
+    init(result: RemoteCommandResult) {
+        self.result = result
+    }
+
+    func execute(_ command: String) async throws -> RemoteCommandResult {
+        lastCommand = command
+        return result
+    }
+}
+
+private final class StaticTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
+    let output: AsyncStream<[UInt8]>
+    var bannerMessage: String? { nil }
+
+    init(outputBytes: [UInt8]) {
+        output = AsyncStream { continuation in
+            continuation.yield(outputBytes)
+            continuation.finish()
+        }
+    }
+
+    func send(_ data: Data) async throws {
+        _ = data
+    }
+
+    func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {
+        _ = (columns, rows, pixelWidth, pixelHeight)
+    }
+
+    func close() async {}
 }

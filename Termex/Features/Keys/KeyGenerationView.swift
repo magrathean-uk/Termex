@@ -4,10 +4,25 @@ import SwiftData
 import SwiftUI
 
 struct KeyGenerationView: View {
+    private enum KeyStorageMode: String, CaseIterable, Identifiable {
+        case ed25519
+        case secureEnclaveP256
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .ed25519: return "Ed25519"
+            case .secureEnclaveP256: return "Secure Enclave P-256"
+            }
+        }
+    }
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
     @State private var name: String = ""
+    @State private var keyStorageMode: KeyStorageMode = .ed25519
     @State private var generatedPublicKey: String?
     @State private var errorMessage: String?
     @State private var isSaved = false
@@ -18,12 +33,17 @@ struct KeyGenerationView: View {
                 TextField("Name (optional)", text: $name)
                     .autocorrectionDisabled()
                     .textContentType(.none)
+                Picker("Type", selection: $keyStorageMode) {
+                    ForEach(KeyStorageMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
             }
 
             Section {
-                Text("Type: Ed25519")
+                Text("Type: \(keyStorageMode.label)")
                     .foregroundStyle(.secondary)
-                Text("A new Ed25519 keypair will be generated and the private key stored securely on this device.")
+                Text(helpText)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -64,35 +84,65 @@ struct KeyGenerationView: View {
         }
     }
 
+    private var helpText: String {
+        switch keyStorageMode {
+        case .ed25519:
+            return "A new Ed25519 keypair will be generated and the private key stored securely on this device."
+        case .secureEnclaveP256:
+            return "A new P-256 keypair will be generated inside Secure Enclave; the private key is not exportable."
+        }
+    }
+
     private func generate() {
         errorMessage = nil
         let comment = name.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let (privateKeyData, publicKeyLine) = KeyGenerator.generateEd25519(name: comment)
-
         do {
-            // Parse to get fingerprint + validate
-            let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(privateKeyData)
-            let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
+            let generated = try generateKeyMaterial(comment: comment)
 
             let keychainID = UUID().uuidString
-            try LocalSecureStore.saveSensitive(id: keychainID, data: privateKeyData)
+            try LocalSecureStore.saveSensitive(id: keychainID, data: generated.privateKeyData)
 
             let record = KeyRecord(
                 name: comment,
-                keyType: publicInfo.type,
+                keyType: generated.keyType,
                 keychainID: keychainID,
-                publicKeyData: publicInfo.data,
-                fingerprint: fingerprint,
+                publicKeyData: generated.publicKeyData,
+                fingerprint: generated.fingerprint,
                 comment: comment.isEmpty ? nil : comment
             )
             modelContext.insert(record)
             try modelContext.save()
 
-            generatedPublicKey = publicKeyLine
+            generatedPublicKey = generated.publicKeyLine
             isSaved = true
         } catch {
             errorMessage = "Failed to generate key: \(error.localizedDescription)"
+        }
+    }
+
+    private func generateKeyMaterial(comment: String) throws -> (
+        privateKeyData: Data,
+        publicKeyLine: String,
+        keyType: String,
+        publicKeyData: Data,
+        fingerprint: String
+    ) {
+        switch keyStorageMode {
+        case .ed25519:
+            let (privateKeyData, publicKeyLine) = KeyGenerator.generateEd25519(name: comment)
+            let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(privateKeyData)
+            let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
+            return (privateKeyData, publicKeyLine, publicInfo.type, publicInfo.data, fingerprint)
+        case .secureEnclaveP256:
+            let generated = try SecureEnclaveKeyStore.generate(comment: comment)
+            return (
+                generated.keyData,
+                generated.publicKeyLine,
+                "ecdsa-sha2-nistp256",
+                generated.publicKeyData,
+                generated.fingerprint
+            )
         }
     }
 }

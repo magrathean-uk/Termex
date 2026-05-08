@@ -87,6 +87,13 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
         activeBackend == .metalExperimental
     }
 
+    public var healthSummary: String {
+        if droppedFeedBudgetCount == 0 {
+            return "Healthy"
+        }
+        return "Frame budget misses: \(droppedFeedBudgetCount)"
+    }
+
     public init(
         requestedBackend: TerminalRenderingBackend = .swiftTerm,
         activeBackend: TerminalRenderingBackend = .swiftTerm,

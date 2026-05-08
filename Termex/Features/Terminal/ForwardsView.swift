@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ForwardsView: View {
     var viewModel: TerminalSessionViewModel
+    var onPreview: ((URL) -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     @State private var kind: SSHForwardKind = .local
@@ -34,6 +35,11 @@ struct ForwardsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                if let previewURL = ForwardWebPreviewPlanner.previewURL(for: session) {
+                                    Button("Preview") {
+                                        onPreview?(previewURL)
+                                    }
+                                }
                                 Button("Stop") {
                                     Task {
                                         await viewModel.stopForward(session)
@@ -96,6 +102,13 @@ struct ForwardsView: View {
                         startManualForward()
                     }
                     .accessibilityIdentifier("forwards.start")
+
+                    if kind == .local {
+                        Button("Start & Preview") {
+                            startManualForward(preview: true)
+                        }
+                        .accessibilityIdentifier("forwards.startPreview")
+                    }
                 }
 
                 if let error = viewModel.forwardError {
@@ -113,8 +126,9 @@ struct ForwardsView: View {
         .accessibilityIdentifier("terminal.forwardsSheet")
     }
 
-    private func startManualForward() {
-        guard let bindPortValue = Int(bindPort), bindPortValue > 0, bindPortValue < 65536 else {
+    private func startManualForward(preview: Bool = false) {
+        let bindPortValue = Int(bindPort) ?? (preview ? 0 : -1)
+        guard bindPortValue >= 0, bindPortValue < 65536 else {
             viewModel.forwardError = "Valid bind port (1-65535) is required."
             return
         }
@@ -131,7 +145,10 @@ struct ForwardsView: View {
         }
 
         Task {
-            await viewModel.startForward(forward, source: .manual)
+            let session = await viewModel.startForward(forward, source: preview ? .preview : .manual)
+            if preview, let session, let url = ForwardWebPreviewPlanner.previewURL(for: session) {
+                onPreview?(url)
+            }
         }
     }
 

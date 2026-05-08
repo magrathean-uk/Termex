@@ -34,6 +34,9 @@ struct OnboardingServerDraft: Equatable {
     var usePersistentTmux: Bool = false
     var tmuxWorkingDirectory: String? = nil
     var startupCommand: String = ""
+    var startupSnippetIDs: [UUID] = []
+    var startupSnippetCommands: [String] = []
+    var environmentVariables: [ServerEnvironmentVariable] = []
     var connectionTransport: ConnectionTransport = .ssh
     var terminalTypeOverride: String? = nil
     var textEncoding: TerminalTextEncoding? = nil
@@ -2219,7 +2222,8 @@ private enum OnboardingSSHProbe {
         if fastUITestProbe {
             throw URLError(.cannotConnectToHost)
         }
-        let keyResolver = KeyMaterialResolver { prompt in
+        let securityKeyProvider = SecurityKeySignProviderFactory.makeProvider()
+        let keyResolver = KeyMaterialResolver(securityKeyProvider: securityKeyProvider) { prompt in
             await MainActor.run {
                 KeyUnlockCache.shared.passphrase(for: prompt.keychainID)
             }

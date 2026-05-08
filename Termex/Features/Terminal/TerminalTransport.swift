@@ -154,7 +154,9 @@ struct TerminalTransportRegistry: Sendable {
     ) {
         sshDriver = AnyTerminalTransportDriver(SSHTerminalTransportDriver(transport: sshTransport))
         localDriver = AnyTerminalTransportDriver(LocalTerminalTransportDriver(rootURL: localRootURL))
-        moshDriver = AnyTerminalTransportDriver(MoshTerminalTransportDriver())
+        moshDriver = AnyTerminalTransportDriver(
+            MoshTerminalTransportDriver(clientCoreFactory: MoshClientCoreProviderFactory.makeFactory())
+        )
         eternalTerminalDriver = AnyTerminalTransportDriver(EternalTerminalTransportDriver())
     }
 
@@ -381,18 +383,69 @@ enum MoshTransportError: Equatable, LocalizedError {
     }
 }
 
+typealias MoshClientCoreFactory = @Sendable (
+    MoshConnectInfo,
+    TerminalTransportSize
+) async throws -> any TerminalTransportSession
+
 struct MoshTerminalTransportDriver: TerminalTransportDriver {
     let kind: ConnectionTransport = .mosh
+    var clientCoreFactory: MoshClientCoreFactory?
+    var commandExecutorFactory: @Sendable (ConnectionPlan) -> any RemoteCommandExecuting = { plan in
+        SSHRemoteCommandExecutor(
+            client: .shared,
+            host: plan.host,
+            auth: plan.auth,
+            proxyHops: plan.proxyHops,
+            forwardAgent: plan.forwardAgent,
+            agentProvider: plan.agentProvider,
+            keepAliveInterval: plan.keepAliveInterval
+        )
+    }
+
+    var clientCoreAvailable: Bool {
+        clientCoreFactory != nil
+    }
 
     func open(
         context: TerminalTransportContext,
         progress: (@Sendable (SSHConnectionProgress) -> Void)?
     ) async throws -> TerminalTransportSession {
         _ = progress
-        guard context.runtimeSettings.textEncoding == .utf8 else {
+        switch MoshReadiness.evaluate(
+            textEncoding: context.runtimeSettings.textEncoding,
+            clientCoreAvailable: clientCoreAvailable
+        ) {
+        case .ready:
+            break
+        case .blocked(.requiresUTF8):
             throw MoshTransportError.requiresUTF8
+        case .blocked(.clientCoreUnavailable):
+            throw MoshTransportError.clientCoreUnavailable
         }
-        throw MoshTransportError.clientCoreUnavailable
+
+        guard let connectionPlan = context.connectionPlan else {
+            throw TerminalTransportError.missingConnectionPlan(kind)
+        }
+        guard let clientCoreFactory else {
+            throw MoshTransportError.clientCoreUnavailable
+        }
+
+        progress?(.openingShell)
+        let bootstrapPlan = MoshBootstrapPlan.make(
+            serverID: context.server.id,
+            usePersistentTmux: context.server.usePersistentTmux,
+            environment: StartupCommandPlan.environmentDictionary(from: context.server.environmentVariables)
+        )
+        let commandResult = try await commandExecutorFactory(connectionPlan)
+            .execute(bootstrapPlan.command)
+        let connectInfo = try MoshBootstrapParser.parse(
+            stdout: commandResult.stdout,
+            stderr: commandResult.stderr,
+            exitStatus: commandResult.exitStatus,
+            serverAddress: context.server.hostname
+        )
+        return try await clientCoreFactory(connectInfo, context.terminalSize)
     }
 }
 

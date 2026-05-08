@@ -11,7 +11,7 @@ Read in this order:
 Rules:
 
 - Source `/Users/bolyki/dev/source/build-env.sh` before build, test, or release work.
-- Keep secrets in Keychain or local `~/dev/creds/` material, never in repo docs or source.
+- Keep secrets in Keychain or structured local `~/dev/creds/` material, never in repo docs or source.
 - Preserve strict-concurrency assumptions, known-host enforcement, and tmux resume behavior.
 - Treat local packages and vendored SSH code as source of truth; do not edit generated Xcode state unless the task needs it.
 - Run `Packages/SSHCore` and `Packages/TerminalKit` tests when touching transport or terminal code.

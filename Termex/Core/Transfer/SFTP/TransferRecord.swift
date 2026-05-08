@@ -20,26 +20,26 @@ final class TransferRecord {
         case cancelled
     }
 
-    @Attribute(.unique) var id: UUID
-    var serverID: String
-    var kind: Kind
-    var localPath: String
-    var remotePath: String
-    var bytesTotal: Int64
-    var bytesTransferred: Int64
-    var state: State
+    @Attribute(.unique) var id: UUID = UUID()
+    var serverID: String = ""
+    var kind: Kind = Kind.upload
+    var localPath: String = ""
+    var remotePath: String = ""
+    var bytesTotal: Int64 = 0
+    var bytesTransferred: Int64 = 0
+    var state: State = State.queued
     var failureReason: String?
     var sha256Local: String?
     var sha256Remote: String?
-    var createdAt: Date
+    var createdAt: Date = Date()
     var finishedAt: Date?
-    var batchID: UUID
-    var batchSize: Int
-    var resumeOffset: Int64
+    var batchID: UUID = UUID()
+    var batchSize: Int = 1
+    var resumeOffset: Int64 = 0
     var temporaryPath: String?
-    var retryCount: Int
+    var retryCount: Int = 0
     var lastErrorAt: Date?
-    var isResumable: Bool
+    var isResumable: Bool = false
 
     init(
         id: UUID = UUID(),

@@ -1,0 +1,133 @@
+Magrathean UK Ltd. — Proprietary Software Licence (Termex)
+
+Copyright (c) 2026 Magrathean UK Ltd. All rights reserved.
+
+1. Ownership.
+   This repository and its original source code, documentation, configuration,
+   schemas, tests, designs, build scripts, generated artefacts, and all other
+   contents (the "Software") are the proprietary property of Magrathean UK Ltd.,
+   a company registered in England and Wales (Company No. 16955343) with
+   registered office at 16 Caledonian Court West Street, Watford, England,
+   WD17 1RY ("Magrathean"). All right, title, and interest in and to the
+   Software, including all associated intellectual-property rights, are owned
+   by Magrathean and its licensors.
+
+2. No Licence Granted by Default.
+   Public availability of this repository on a hosted code-sharing platform
+   (such as GitHub) does not constitute a grant of any licence to copy, modify,
+   publish, distribute, sublicense, sell, lease, host as a service, perform,
+   display, or create derivative works from the Software. No licence, express
+   or implied, is granted under any patent, copyright, trade mark, trade
+   secret, or other intellectual-property right of Magrathean except as
+   expressly set out in a separate written agreement signed by an authorised
+   representative of Magrathean.
+
+3. Permitted Internal Use.
+   Magrathean and its directors, employees, and authorised contractors may use,
+   modify, build, test, deploy, and improve the Software for internal business
+   purposes.
+
+4. Reading and Inspection.
+   Members of the public may view this repository through the hosted-platform
+   interface for the purpose of evaluating Magrathean's products, services, and
+   engineering practices. This permission does not include the right to clone,
+   fork, redistribute, modify, or incorporate the Software (or any portion of
+   it) into any other work.
+
+5. Third-Party Components.
+   The Software incorporates third-party components governed by their own
+   licences (notably swift-nio, swift-crypto, swift-nio-ssh, SwiftTerm,
+   swift-atomics, swift-argument-parser, package-benchmark, swift-docc-plugin,
+   and SshConfig). Those third-party components are listed in `LICENSE.md`
+   (and, where applicable, in `NOTICE`, `THIRD_PARTY_NOTICES.md`, or in-tree
+   licence files). Nothing in this Licence limits, modifies, or supersedes the
+   rights granted directly by those third-party licences for those third-party
+   components, nor the obligations they impose on the licensee of those
+   components.
+
+6. App Store Distribution.
+   Where the Software corresponds to an application distributed through the
+   Apple App Store, the end-user terms applicable to the binary distributed
+   through that store (including Apple's Licensed Application End User Licence
+   Agreement and the in-app or web-published Terms of Service published by
+   Magrathean at https://magrathean.uk/apps/termex/terms/) govern that end use,
+   in addition to and not in derogation of this Licence as it applies to the
+   source repository. The Privacy Policy applicable to the Termex application
+   is published at https://magrathean.uk/apps/termex/privacy/.
+
+7. Trade Marks.
+   "Magrathean", "Magrathean UK", and "Termex" are trade marks or unregistered
+   trade marks of Magrathean. References in the Software to third-party names,
+   logos, or trade marks (including, without limitation, Linux, OpenSSH, SSH,
+   tmux, SwiftTerm, Apple, iOS, and Swift) are for descriptive interoperability
+   only. All such marks remain the property of their respective owners. The
+   Software is not affiliated with, endorsed by, sponsored by, or in any way
+   officially connected to any such third party.
+
+8. Authorised Use Only — Computer Misuse.
+   The Software is an SSH client that enables connections to remote computer
+   systems and the routing of network traffic through those systems
+   (including SFTP file transfer, port forwarding, SOCKS5 proxying, and
+   agent forwarding). Use of the Software to access any computer system
+   without the lawful authorisation of the system owner, or to traverse any
+   network without authorisation, is prohibited and may constitute a criminal
+   offence under the Computer Misuse Act 1990 (United Kingdom), the Computer
+   Fraud and Abuse Act (United States), and equivalent laws in other
+   jurisdictions. The licensee is solely responsible for ensuring that all use
+   of the Software complies with applicable law and with any contractual or
+   organisational obligations to system owners and network operators.
+
+9. Cryptography and Export.
+   The Software contains, links to, or relies on cryptographic functionality
+   (including SSH, SFTP, and the Apple platform cryptographic libraries) and
+   may be subject to export-control and sanctions laws of the United Kingdom,
+   the United States, the European Union, and other jurisdictions. The
+   licensee may not use, export, or re-export the Software in violation of
+   those laws. The licensee represents that it is not located in, under the
+   control of, or a national or resident of any country to which the UK, US,
+   EU, or UN has imposed a comprehensive embargo, and is not on any UK, US,
+   EU, or UN list of prohibited or restricted parties.
+
+10. Termination.
+    Any unauthorised use of the Software automatically terminates any
+    permissions granted under sections 3 and 4 of this Licence and may give
+    rise to civil and criminal liability under applicable copyright, trade
+    mark, contract, computer-misuse, export-control, and trade-secret laws.
+
+11. No Warranty.
+    THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE" WITHOUT WARRANTY OF
+    ANY KIND, WHETHER EXPRESS, IMPLIED, STATUTORY, OR OTHERWISE, INCLUDING
+    WITHOUT LIMITATION ANY IMPLIED WARRANTY OF MERCHANTABILITY, SATISFACTORY
+    QUALITY, FITNESS FOR A PARTICULAR PURPOSE, ACCURACY, COMPLETENESS, OR
+    NON-INFRINGEMENT. MAGRATHEAN DOES NOT WARRANT THAT THE SOFTWARE WILL BE
+    UNINTERRUPTED, TIMELY, SECURE, OR ERROR-FREE; THAT FILE TRANSFERS WILL BE
+    FREE FROM CORRUPTION, INTERCEPTION, OR LOSS; OR THAT PORT FORWARDING,
+    AGENT FORWARDING, OR ANY OTHER FEATURE WILL OPERATE WITHOUT INTERRUPTION.
+    NOTHING IN THIS PARAGRAPH EXCLUDES OR LIMITS LIABILITY THAT CANNOT
+    LAWFULLY BE EXCLUDED OR LIMITED.
+
+12. Limitation of Liability.
+    TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT SHALL MAGRATHEAN, ITS
+    DIRECTORS, OFFICERS, EMPLOYEES, OR CONTRACTORS BE LIABLE FOR ANY INDIRECT,
+    INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR PUNITIVE DAMAGES, OR FOR
+    ANY LOSS OF PROFITS, REVENUE, DATA, BUSINESS OPPORTUNITY, GOODWILL, OR
+    ANTICIPATED SAVINGS, OR FOR ANY OPERATIONAL CONSEQUENCE OF SESSIONS,
+    TRANSFERS, OR PROXIED TRAFFIC INITIATED THROUGH THE SOFTWARE, ARISING OUT
+    OF OR IN CONNECTION WITH THE SOFTWARE OR THIS LICENCE, WHETHER IN
+    CONTRACT, TORT (INCLUDING NEGLIGENCE), STRICT LIABILITY, OR OTHERWISE,
+    EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. NOTHING IN THIS
+    PARAGRAPH EXCLUDES OR LIMITS LIABILITY FOR DEATH OR PERSONAL INJURY
+    CAUSED BY NEGLIGENCE, FRAUD OR FRAUDULENT MISREPRESENTATION, OR ANY OTHER
+    LIABILITY THAT CANNOT LAWFULLY BE EXCLUDED OR LIMITED.
+
+13. Governing Law and Jurisdiction.
+    This Licence and any non-contractual obligations arising out of or in
+    connection with it are governed by the laws of England and Wales. The
+    courts of England and Wales have exclusive jurisdiction to settle any
+    dispute or claim arising out of or in connection with this Licence or its
+    subject matter.
+
+14. Contact.
+    For licensing enquiries, contact: contact@magrathean.uk
+    Magrathean UK Ltd., 16 Caledonian Court West Street, Watford, England,
+    WD17 1RY.

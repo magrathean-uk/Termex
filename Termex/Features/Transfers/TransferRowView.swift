@@ -28,17 +28,21 @@ struct TransferRowView: View {
 
             if record.state == .running || record.state == .retrying {
                 ProgressView(value: Double(record.bytesTransferred), total: max(1, Double(record.bytesTotal)))
+                    .animation(TermexDesign.Motion.standard, value: record.bytesTransferred)
                 HStack {
                     Text(byteSummary)
                         .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
                     Spacer()
                     Button("Cancel", action: onCancel)
                         .buttonStyle(.borderless)
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .padding(.vertical, 4)
+        .animation(TermexDesign.Motion.standard, value: record.state)
     }
 
     private var fileName: String {

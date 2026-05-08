@@ -121,16 +121,17 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(harness.backend.uploadedFileNames, ["picked.txt"])
     }
 
-    func testDirectoryDownloadFailsBeforeWritingLocalFile() async throws {
+    func testDirectoryDownloadCompletesUnverified() async throws {
         let harness = try EngineHarness()
         harness.backend.directories.insert("/remote/dir")
+        let destination = harness.directory.appendingPathComponent("dir")
 
-        harness.engine.enqueueDownload(remotePath: "/remote/dir", to: harness.directory.appendingPathComponent("dir"))
+        harness.engine.enqueueDownload(remotePath: "/remote/dir", to: destination)
         try await harness.waitForRecentCount(1)
 
         let record = try XCTUnwrap(harness.engine.recent.first)
-        XCTAssertEqual(record.state, .failed)
-        XCTAssertEqual(record.failureReason, "directoryDownloadUnsupported")
+        XCTAssertEqual(record.state, .completedUnverified)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destination.path))
     }
 
     func testFailedUploadKeepsStableTemporaryPathAndRetriesFromRemoteTempSize() async throws {
@@ -298,7 +299,10 @@ private final class EngineHarness {
         isNetworkAvailable: @escaping @MainActor () -> Bool = { true },
         notificationsEnabled: @escaping @MainActor () -> Bool = { false }
     ) throws {
-        container = try ModelContainer(for: TransferRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        container = try ModelContainer(
+            for: TransferRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("termex-transfer-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -434,6 +438,11 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     ) async throws -> String {
         if let downloadError { throw downloadError }
         downloadResumeOffsets.append(resumeOffset)
+        if directories.contains(remote) {
+            try FileManager.default.createDirectory(at: localFinal, withIntermediateDirectories: true)
+            progress(1, 1)
+            return downloadHash
+        }
         FileManager.default.createFile(atPath: temporaryLocal.path, contents: nil)
         try? Data("done".utf8).write(to: temporaryLocal)
         if FileManager.default.fileExists(atPath: localFinal.path) {
