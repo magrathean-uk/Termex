@@ -297,6 +297,11 @@ public actor SFTPSession {
                 pending[id]?.writeTask = writeTask
             }
         } onCancel: {
+            // `onCancel` is a synchronous closure (`@Sendable () -> Void`),
+            // so a Task hop is the only way to call into the actor's
+            // isolated `cancelRequest(id:)`. Fire-and-forget is correct
+            // here — `cancelRequest` is idempotent and the parent's
+            // cancellation is already terminal for this request.
             Task {
                 await self.cancelRequest(id: id)
             }

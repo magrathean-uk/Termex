@@ -156,25 +156,27 @@ Action: add a justifying comment explaining the sync-bridge intent.
 
 ### Anti-pattern — remove
 
-#### `SFTPClient.swift:644` — `bestEffort` wrapper — **follow-up A2d**
+#### `SFTPClient.swift:644` — `bestEffort` wrapper — ~~**follow-up A2d**~~ **NO FIX (audit was wrong); regression-locked**
 
 ```swift
-private func bestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {
+internal func sftpBestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {
     _ = try? await Task {
         try await operation()
     }.value
 }
 ```
 
-The `Task { ... }.value` wrapper here is functionally equivalent to `try? await operation()` for the success path. **But it has a subtle anti-feature:** the unstructured `Task` shields `operation()` from caller cancellation. If the caller's task is cancelled while `bestEffort` is in flight, `await Task.value` *itself* throws `CancellationError`, which is then swallowed by `try?`. Meanwhile, the inner Task keeps running through to completion — exactly the same orphan-write problem A1 fixed, just one floor up.
+**Original audit reasoning was wrong.** This Task wrapper is *deliberate*, not an anti-pattern. The cleanup work (close SFTP handle, remove tmp file) is **server-state-critical** — if we propagated the caller's cancellation into `operation`, every cancelled upload would leak its tmp file on the remote and orphan its open handle.
 
-Used 8× in SFTPClient.swift (lines 110, 114, 157, 225, 278, 338, 373, 377) for cleanup work like closing a handle on error. If a transfer is cancelled mid-cleanup, the cleanup keeps running with no upstream consumer; in the worst case it still acquires the SFTP session actor and runs further `request()` calls, which **after A1's fix** will at least cancel themselves cleanly. Pre-A1 this was holding the channel open after cancellation.
+This is the inverse of A1's hazard:
+  - A1 cancelled an in-flight write because the server was about to do work the user no longer wanted.
+  - `sftpBestEffort` *keeps* its inner Task alive precisely because we want the server to do that work — it's cleanup, not new state.
 
-Fix: simplify `bestEffort` to `try? await operation()`. This:
-- Honors caller cancellation (failure path: cancellation throws, `try?` swallows — same surface behavior, but the operation was actually cancelled).
-- Removes one orphan Task per cleanup invocation.
+`SFTPClientTests.testCancelledUploadClosesHandleAndRemovesRemoteTemp` and `testCancelledDownloadClosesHandleAndRemovesLocalTemp` rely on this. Replacing the Task wrapper with `try? await operation()` (the audit's proposed fix) made the existing cancelled-upload test hang because the cleanup CLOSE/REMOVE packets never reached the test's mock writer.
 
-Worth a TDD test: spawn a long-running cleanup, cancel parent, assert cleanup was cancelled (mirror of `testCancellingRequestPropagatesCancellationToWriter`).
+**Action taken:** extracted to a file-scope `internal func sftpBestEffort` so it's directly testable, locked the contract with `SFTPBestEffortTests.testBestEffortRunsCleanupDespiteParentCancellation`, and replaced the file-internal anti-pattern note with a comment explaining the deliberate orphan semantics. Folded the comment-only sites (SFTPSession:273, OpenSSHSecurityKeyNIOSSHBridge:295) into the same commit per the original A2 plan.
+
+A2d is closed not because we changed code, but because we proved (via the new test) the existing behavior is the right behavior, and pinned it.
 
 ## Follow-up queue
 

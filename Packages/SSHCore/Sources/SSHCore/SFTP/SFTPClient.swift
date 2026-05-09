@@ -641,10 +641,31 @@ public struct SFTPClient: Sendable {
     }
 
     private func bestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {
-        _ = try? await Task {
-            try await operation()
-        }.value
+        await sftpBestEffort(operation)
     }
+}
+
+/// Best-effort executor for SFTP cleanup work (close handle, remove tmp file,
+/// etc.) on the error path. Swallows any thrown error from `operation` so the
+/// surrounding `catch` arm can re-throw the original cause unmolested.
+///
+/// **Deliberately wraps `operation` in a fresh unstructured `Task`.**
+/// This is the inverse of A1's orphan-write hazard. Here the cleanup is
+/// *server-state critical* (close the SFTP handle, delete the tmp file the
+/// transfer left behind). If we propagated the caller's cancellation into
+/// `operation`, every cancelled upload would leak its temp file on the
+/// remote. The unstructured Task isolates the cleanup from the caller's
+/// cancellation; `try?` swallows the `CancellationError` that bubbles out
+/// of `await Task.value` when the caller is cancelled, but the inner Task
+/// keeps running and the cleanup packets reach the server.
+///
+/// Locked in by `SFTPBestEffortTests` so the next reader doesn't "fix" it
+/// back. Internal-not-private so the test can drive it directly without
+/// constructing a full SFTPClient + SFTPSession + writer chain.
+internal func sftpBestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {
+    _ = try? await Task {
+        try await operation()
+    }.value
 }
 
 private extension Digest {
