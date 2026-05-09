@@ -272,7 +272,11 @@ public enum TmuxSessionPlan {
         return trimmed.isEmpty ? "termex" : trimmed
     }
 
-    private static func shellQuoted(_ value: String) -> String {
+    // Internal-not-private so `TmuxSessionPlanShellQuotingTests` can fuzz
+    // this against real shells (sh / bash / zsh / dash). The function is the
+    // entire injection-defense surface for `tmuxAttachCommand` etc., which
+    // splice user-controlled hostname / username text into shell scripts.
+    static func shellQuoted(_ value: String) -> String {
         guard !value.isEmpty else { return "''" }
         return "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
