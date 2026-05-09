@@ -153,6 +153,42 @@ final class SFTPSessionTests: XCTestCase {
         let count = await closeCounter.count
         XCTAssertEqual(count, 1)
     }
+
+    func testCancellingRequestPropagatesCancellationToWriter() async throws {
+        let writer = SlowCancellableWriter()
+        let session = SFTPSession(writer: writer)
+
+        let task = Task {
+            try await session.stat(path: "/slow")
+        }
+
+        // Block until writer.write(_:) is actually executing inside its inner Task.
+        await writer.waitUntilWriteStarted()
+
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // continuation resumed — required, but not sufficient.
+        }
+
+        // Poll up to 2 s for cancellation to propagate to the writer. Without
+        // structured cancellation, the orphan write Task keeps sleeping past
+        // the budget and the request still flushes to the SFTP server.
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if await writer.writeWasCancelled { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let cancelled = await writer.writeWasCancelled
+        XCTAssertTrue(
+            cancelled,
+            "Inner write Task must propagate cancellation; otherwise the SFTP request still flushes to the server after the user cancelled."
+        )
+    }
 }
 
 private actor MockSFTPWriter: SFTPWriter {
@@ -182,5 +218,36 @@ private actor CloseCounter {
 
     func increment() {
         count += 1
+    }
+}
+
+private actor SlowCancellableWriter: SFTPWriter {
+    private(set) var writeWasCancelled = false
+    private var startContinuation: CheckedContinuation<Void, Never>?
+    private var started = false
+
+    func write(_ packet: SFTPPacket) async throws {
+        signalStarted()
+        do {
+            // 1 s upper bound so the test self-heals even when no cancellation
+            // arrives — keeps post-test fallout small without masking the bug.
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        } catch is CancellationError {
+            writeWasCancelled = true
+            throw CancellationError()
+        }
+    }
+
+    private func signalStarted() {
+        started = true
+        startContinuation?.resume()
+        startContinuation = nil
+    }
+
+    func waitUntilWriteStarted() async {
+        if started { return }
+        await withCheckedContinuation { continuation in
+            startContinuation = continuation
+        }
     }
 }

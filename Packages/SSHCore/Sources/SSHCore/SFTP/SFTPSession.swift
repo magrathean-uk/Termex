@@ -18,6 +18,10 @@ public actor SFTPSession {
     private struct Pending {
         let path: String?
         let continuation: CheckedContinuation<SFTPPacket, Error>
+        // The unstructured Task that flushes the request packet to the writer.
+        // Tracked here so a parent cancellation tears the in-flight write down
+        // instead of leaving an orphan that still talks to the SFTP server.
+        var writeTask: Task<Void, Never>?
     }
 
     private let writer: SFTPWriter
@@ -78,6 +82,7 @@ public actor SFTPSession {
         let pendingRequests = pending
         pending.removeAll()
         for request in pendingRequests.values {
+            request.writeTask?.cancel()
             request.continuation.resume(throwing: error)
         }
     }
@@ -253,23 +258,32 @@ public actor SFTPSession {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending[id] = Pending(path: path, continuation: continuation)
-                Task {
+                let writeTask = Task {
                     do {
                         try await writer.write(packet)
                     } catch {
                         await self.failRequest(id: id, error: error)
                     }
                 }
+                // Track the write task so a cancellation can tear it down
+                // before the packet reaches the wire.
+                pending[id]?.writeTask = writeTask
             }
         } onCancel: {
             Task {
-                await self.failRequest(id: id, error: CancellationError())
+                await self.cancelRequest(id: id)
             }
         }
     }
 
     private func failRequest(id: UInt32, error: Error) {
         pending.removeValue(forKey: id)?.continuation.resume(throwing: error)
+    }
+
+    private func cancelRequest(id: UInt32) {
+        guard let entry = pending.removeValue(forKey: id) else { return }
+        entry.writeTask?.cancel()
+        entry.continuation.resume(throwing: CancellationError())
     }
 
     private func failInitialization(_ error: Error) {
