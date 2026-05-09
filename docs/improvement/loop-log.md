@@ -16,6 +16,7 @@ One line per iteration: `HH:MM | task-id | result | metric-delta | commit-sha`.
 10:50 | A7 | closed | original framing doesn't apply (SwiftData not raw file); A7a queued for save-error logging | ecb4ba2
 11:01 | A6 | green | 10× concurrent same-host trust-prompt coalesce pinned by regression test | 4bc3284
 11:14 | A8 | green | ExponentialBackoff helper + 8 deterministic test cases; A8a queued for wire-up | fb6975b
+21:56 | A8a | green | openShell/openSFTP/executeCommand/startForward single retry now sleeps via ExponentialBackoff; helper injection test added | 4a196c8
 
 ### Follow-ups discovered while doing A1 / A2 / A1b
 - ~~**A2a**~~ ✅ DONE in `2dd5958`
