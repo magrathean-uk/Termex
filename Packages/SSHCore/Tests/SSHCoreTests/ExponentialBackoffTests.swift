@@ -3,7 +3,7 @@ import XCTest
 
 /// Pins the math of `ExponentialBackoff` for deterministic, well-bounded
 /// retry delays. The helper itself is pure (no IO); SSH retry call sites
-/// will integrate it under A8a once the schedule is locked in here.
+/// inject sleep/randomness around it for testable pacing.
 final class ExponentialBackoffTests: XCTestCase {
     func testZerothAttemptHasNoDelay() {
         let backoff = ExponentialBackoff.default
