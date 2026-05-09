@@ -1163,10 +1163,18 @@ public enum SSHCoreError: LocalizedError {
     }
 }
 
-// NIO EventLoop guarantees single-threaded callback access for auth delegates
-private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+// NIO EventLoop guarantees single-threaded callback access for auth delegates.
+// Internal (not private) so @testable can reach it from
+// HostKeyValidationDelegateTests; nothing outside the package consumes it.
+final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let host: SSHHost
     private let validator: SSHHostKeyValidating?
+    // Tracks the validation Task so we can cancel it when the delegate is
+    // released — i.e. when the underlying NIO channel goes inactive and the
+    // SSHClientConfiguration drops its reference. Without this, a slow
+    // user-provided validator (typically a UI trust prompt) keeps running
+    // after the connection has died — UI prompt zombies.
+    private var validationTask: Task<Void, Never>?
 
     init(host: SSHHost, validator: SSHHostKeyValidating?) {
         self.host = host
@@ -1174,6 +1182,10 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
         #if DEBUG
         log.debug("HostKeyValidationDelegate initialized")
         #endif
+    }
+
+    deinit {
+        validationTask?.cancel()
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
@@ -1190,13 +1202,21 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
         }
 
         log.info("SSH: Asking validator to validate host key")
-        Task {
+        // Capture locals only — the Task closure must not retain `self` or
+        // the deinit-driven cancellation can never run (the Task would pin
+        // the delegate alive for the lifetime of the validator call).
+        let host = self.host
+        let task = Task { [hostKey, eventLoop, validationCompletePromise] in
             do {
-                try await validator.validate(host: self.host, key: hostKey)
+                try await validator.validate(host: host, key: hostKey)
                 log.info("SSH: Host key validation succeeded for \(hostname)")
                 eventLoop.execute {
                     validationCompletePromise.succeed(())
                 }
+            } catch is CancellationError {
+                log.info("SSH: Host key validation cancelled for \(hostname) — channel teardown")
+                // Do not touch the promise: NIO is tearing the channel
+                // down and the auth state machine owns it.
             } catch {
                 log.error("SSH: Host key validation failed: \(String(describing: error))")
                 eventLoop.execute {
@@ -1204,6 +1224,7 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
                 }
             }
         }
+        self.validationTask = task
     }
 }
 
