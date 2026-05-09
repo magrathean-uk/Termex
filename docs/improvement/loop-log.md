@@ -12,6 +12,7 @@ One line per iteration: `HH:MM | task-id | result | metric-delta | commit-sha`.
 10:04 | A4 | green | shellQuoted fuzz pinned: 4 shells × 33 payloads = 132 roundtrip cases | 6b664fc
 10:21 | hour-3 | green | draft PR #9 opened summarizing A1, A1b, A2, A2a, A2d, A4 | (no commit)
 10:23 | A3 | green | 30 @unchecked Sendable sites classified; 2 hazards queued (A3a, A3b) | 6fa438b
+10:32 | A3a+A3b | green | SFTPSessionGate closes lazy-init race in TransferEngine + RemoteFileBrowser | 481558a
 
 ### Follow-ups discovered while doing A1 / A2 / A1b
 - ~~**A2a**~~ ✅ DONE in `2dd5958`
