@@ -154,6 +154,64 @@ final class SFTPSessionTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    func testCancellingInitializePropagatesCancellation() async throws {
+        let writer = SlowCancellableWriter()
+        let session = SFTPSession(writer: writer)
+
+        // Observe the parent task's outcome via an actor box rather than
+        // awaiting `task.value` — `task.value` does not honor the awaiter's
+        // cancellation, which means a pre-fix hang would leak forever and
+        // wedge the test process. The box decouples outcome observation
+        // from the parent task's completion.
+        let outcome = InitializeOutcomeBox()
+        let task = Task {
+            do {
+                try await session.initialize()
+                await outcome.set(.completed)
+            } catch is CancellationError {
+                await outcome.set(.cancelled)
+            } catch {
+                await outcome.set(.otherError)
+            }
+        }
+        _ = task
+
+        await writer.waitUntilWriteStarted()
+        task.cancel()
+
+        // Poll for the parent task's outcome with a 2 s deadline. Pre-fix the
+        // continuation is unguarded so cancellation never resumes it — the
+        // outcome stays .pending until the cleanup `session.fail(...)` below
+        // forces the resume. That is the failing signal we assert against.
+        let outcomeDeadline = Date().addingTimeInterval(2.0)
+        while Date() < outcomeDeadline {
+            if await outcome.value != .pending { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let observed = await outcome.value
+
+        // Cleanup: ensure the parent Task drains pre-fix so the test process
+        // exits cleanly even when the assertion fails.
+        await session.fail(SFTPError.channelClosed)
+
+        XCTAssertEqual(
+            observed, .cancelled,
+            "initialize() must throw CancellationError when parent task is cancelled — currently the unguarded continuation hangs."
+        )
+
+        // Poll for inner-write cancellation propagation.
+        let writerDeadline = Date().addingTimeInterval(2.0)
+        while Date() < writerDeadline {
+            if await writer.writeWasCancelled { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let writerCancelled = await writer.writeWasCancelled
+        XCTAssertTrue(
+            writerCancelled,
+            "Inner write Task in initialize() must propagate cancellation to writer.write(_:)."
+        )
+    }
+
     func testCancellingRequestPropagatesCancellationToWriter() async throws {
         let writer = SlowCancellableWriter()
         let session = SFTPSession(writer: writer)
@@ -219,6 +277,17 @@ private actor CloseCounter {
     func increment() {
         count += 1
     }
+}
+
+private actor InitializeOutcomeBox {
+    enum Outcome: Equatable {
+        case pending
+        case completed
+        case cancelled
+        case otherError
+    }
+    private(set) var value: Outcome = .pending
+    func set(_ v: Outcome) { value = v }
 }
 
 private actor SlowCancellableWriter: SFTPWriter {
