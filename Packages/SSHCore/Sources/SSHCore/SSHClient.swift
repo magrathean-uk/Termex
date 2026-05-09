@@ -29,8 +29,31 @@ public actor SSHClient {
     private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
     private var isShutdown = false
+    private let reconnectBackoff: ExponentialBackoff
+    private let reconnectSleep: @Sendable (TimeInterval) async throws -> Void
+    private let reconnectRandomFraction: @Sendable () -> Double
 
     public init() {
+        self.reconnectBackoff = .default
+        self.reconnectSleep = { seconds in
+            let nanos = UInt64(max(seconds, 0) * 1_000_000_000)
+            try await Task.sleep(nanoseconds: nanos)
+        }
+        self.reconnectRandomFraction = {
+            Double.random(in: -1...1)
+        }
+        // iOS requires single-threaded NIO; multi-threading causes scheduler issues on iOS.
+        self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    }
+
+    init(
+        reconnectBackoff: ExponentialBackoff,
+        reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void,
+        reconnectRandomFraction: @escaping @Sendable () -> Double
+    ) {
+        self.reconnectBackoff = reconnectBackoff
+        self.reconnectSleep = reconnectSleep
+        self.reconnectRandomFraction = reconnectRandomFraction
         // iOS requires single-threaded NIO; multi-threading causes scheduler issues on iOS.
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     }
@@ -107,8 +130,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -146,8 +170,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -188,8 +213,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -263,8 +289,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -856,6 +883,16 @@ public actor SSHClient {
         }
 
         return false
+    }
+
+    func reconnectDelay(forAttempt attempt: Int, randomFraction: Double) -> TimeInterval {
+        reconnectBackoff.delay(forAttempt: attempt, randomFraction: randomFraction)
+    }
+
+    func sleepBeforeReconnectRetry(attempt: Int) async throws {
+        let delay = reconnectDelay(forAttempt: attempt, randomFraction: reconnectRandomFraction())
+        guard delay > 0 else { return }
+        try await reconnectSleep(delay)
     }
 
     private func withTimeout<T: Sendable>(seconds: TimeInterval, operation: @Sendable @escaping () async throws -> T) async throws -> T {

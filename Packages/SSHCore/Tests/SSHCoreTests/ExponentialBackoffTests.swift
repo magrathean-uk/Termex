@@ -84,4 +84,35 @@ final class ExponentialBackoffTests: XCTestCase {
             XCTAssertEqual(actual, expectedDelay, accuracy: 1e-9, "attempt \(attempt)")
         }
     }
+
+    func testSSHClientSleepsWithConfiguredReconnectBackoff() async throws {
+        let recorder = ReconnectSleepRecorder()
+        let client = SSHClient(
+            reconnectBackoff: ExponentialBackoff(
+                baseDelay: 2.0,
+                cap: 30.0,
+                multiplier: 1.6,
+                jitterFraction: 0.25
+            ),
+            reconnectSleep: { delay in
+                await recorder.record(delay)
+            },
+            reconnectRandomFraction: { 0.5 }
+        )
+        addTeardownBlock {
+            try? await client.shutdown()
+        }
+
+        try await client.sleepBeforeReconnectRetry(attempt: 1)
+        let delays = await recorder.delays
+        XCTAssertEqual(delays, [2.25])
+    }
+}
+
+private actor ReconnectSleepRecorder {
+    private(set) var delays: [TimeInterval] = []
+
+    func record(_ delay: TimeInterval) {
+        delays.append(delay)
+    }
 }
