@@ -15,6 +15,7 @@ One line per iteration: `HH:MM | task-id | result | metric-delta | commit-sha`.
 10:32 | A3a+A3b | green | SFTPSessionGate closes lazy-init race in TransferEngine + RemoteFileBrowser | 481558a
 10:50 | A7 | closed | original framing doesn't apply (SwiftData not raw file); A7a queued for save-error logging | ecb4ba2
 11:01 | A6 | green | 10× concurrent same-host trust-prompt coalesce pinned by regression test | 4bc3284
+11:14 | A8 | green | ExponentialBackoff helper + 8 deterministic test cases; A8a queued for wire-up | fb6975b
 
 ### Follow-ups discovered while doing A1 / A2 / A1b
 - ~~**A2a**~~ ✅ DONE in `2dd5958`
