@@ -223,7 +223,12 @@ final class RemoteFileBrowserViewModel {
 final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked Sendable {
     private let context: TransferConnectionContext
     private let client: SSHClient
-    private var session: SFTPSession?
+    // A3b: previously `private var session: SFTPSession?` lazy-init'd in
+    // `sftpSession()` without synchronization — concurrent SwiftUI surfaces
+    // (Files browser tabs, drag-drop) racing on the same SSHClient could
+    // both observe nil, both open SFTP, leak one of the sessions. Same
+    // hazard as A3a in TransferEngine; same fix via `SFTPSessionGate`.
+    private let sessionGate = SFTPSessionGate()
 
     init(context: TransferConnectionContext, client: SSHClient = .shared) {
         self.context = context
@@ -268,8 +273,7 @@ final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
     }
 
     func close() async {
-        await session?.close()
-        session = nil
+        await sessionGate.close()
     }
 
     private func sftp() async throws -> SFTPClient {
@@ -277,19 +281,16 @@ final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
     }
 
     private func sftpSession() async throws -> SFTPSession {
-        if let session {
-            return session
-        }
-        let opened = try await client.openSFTP(
-            on: context.host,
-            auth: context.auth,
-            proxyHops: context.proxyHops,
-            forwardAgent: context.forwardAgent,
-            agentProvider: context.agentProvider,
-            keepAliveInterval: context.keepAliveInterval
-        )
-        session = opened
-        return opened
+        try await sessionGate.open(using: { [client, context] in
+            try await client.openSFTP(
+                on: context.host,
+                auth: context.auth,
+                proxyHops: context.proxyHops,
+                forwardAgent: context.forwardAgent,
+                agentProvider: context.agentProvider,
+                keepAliveInterval: context.keepAliveInterval
+            )
+        })
     }
 }
 
