@@ -17,11 +17,12 @@ One line per iteration: `HH:MM | task-id | result | metric-delta | commit-sha`.
 11:01 | A6 | green | 10× concurrent same-host trust-prompt coalesce pinned by regression test | 4bc3284
 11:14 | A8 | green | ExponentialBackoff helper + 8 deterministic test cases; A8a queued for wire-up | fb6975b
 21:56 | A8a | green | openShell/openSFTP/executeCommand/startForward single retry now sleeps via ExponentialBackoff; helper injection test added | 4a196c8
+22:18 | A2b+A2c+A5+A7a+A9+A10 | green | SFTP init task tracked/cancelled; packet receive coalesced; known-host failures mirrored; path flips breadcrumbed; forwards marked inactive; cancelled transport closed | 9572308
 
 ### Follow-ups discovered while doing A1 / A2 / A1b
 - ~~**A2a**~~ ✅ DONE in `2dd5958`
-- **A2b** SFTP-initialize Task at `SSHClient.swift:1730` should be tracked + cancelled on channel teardown after A1b lands.
-- **A2c** Per-packet receive Task spawn at `SSHClient.swift:1756` — coalesce into one Task per channel read; comment the `fail()` spawns.
+- ~~**A2b**~~ ✅ DONE in `9572308`
+- ~~**A2c**~~ ✅ DONE in `9572308`
 - ~~**A2d**~~ ✅ CLOSED in `360160b` — audit was wrong, `sftpBestEffort` orphan-Task pattern is deliberate (cleanup must reach server even when caller is cancelled). Locked by regression test; comment-only sites folded in.
 
 ### Pivots

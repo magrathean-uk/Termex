@@ -68,9 +68,10 @@ Snapshot at first 4-commit checkpoint (after A1 → A2 → A1b → A2a).
 ## Next (post-iter10)
 
 - **A8** Connection retry exponential backoff with jitter (1s → 30s, factor 1.6, ±20% jitter).
-- **A5** Network change handling — Wi-Fi ↔ cellular flips reconnect audit.
-- **A9** Port-forwarding teardown on connection loss.
-- **A10** `TerminalSessionViewModel.resolveAuth → attachTmux → openShell` cancellation propagation.
-- **A7a** os_log on KnownHostsStore save/fetch failure paths so support archives carry the breadcrumb.
+- ~~**A5**~~ `9572308` — Wi-Fi/cellular/wired flips now publish a connected-path breadcrumb to active sessions without forcing reconnect of healthy sockets; loss/restored path still drives auto-reconnect.
+- ~~**A9**~~ `9572308` — active forwards are marked inactive and breadcrumbed when a session closes unexpectedly or connect fails.
+- ~~**A10**~~ `9572308` — if cancellation lands immediately after transport open, the just-opened session is closed before the task exits.
+- ~~**A7a**~~ `9572308` — KnownHostsStore fetch/save/remove failures mirror the underlying SwiftData error into local diagnostics before returning the user-facing enum.
+- ~~**A2b/A2c**~~ `9572308` — SFTP init task is tracked/cancelled on teardown; decoded packet delivery is coalesced to one Task per channel-read.
 
-Loop budget: ~2 hrs runway left until 6h elapsed mark (~12:58).
+Loop budget: queue drained through A10.
