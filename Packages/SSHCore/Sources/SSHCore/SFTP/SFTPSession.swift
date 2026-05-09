@@ -18,6 +18,10 @@ public actor SFTPSession {
     private struct Pending {
         let path: String?
         let continuation: CheckedContinuation<SFTPPacket, Error>
+        // The unstructured Task that flushes the request packet to the writer.
+        // Tracked here so a parent cancellation tears the in-flight write down
+        // instead of leaving an orphan that still talks to the SFTP server.
+        var writeTask: Task<Void, Never>?
     }
 
     private let writer: SFTPWriter
@@ -25,6 +29,10 @@ public actor SFTPSession {
     private let onClose: (@Sendable () async -> Void)?
     private var nextID: UInt32 = 1
     private var initializeContinuation: CheckedContinuation<Void, Error>?
+    // The unstructured Task that flushes the INIT packet during initialize().
+    // Tracked here so a parent cancellation tears the in-flight init write
+    // down rather than leaving an orphan that still INITs the SFTP server.
+    private var initializeWriteTask: Task<Void, Never>?
     private var pending: [UInt32: Pending] = [:]
     private var closed = false
 
@@ -35,17 +43,35 @@ public actor SFTPSession {
     }
 
     public func initialize() async throws {
+        try Task.checkCancellation()
         let writer = self.writer
-        try await withCheckedThrowingContinuation { continuation in
-            initializeContinuation = continuation
-            Task {
-                do {
-                    try await writer.write(.initialize(version: 3))
-                } catch {
-                    self.failInitialization(error)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                initializeContinuation = continuation
+                let writeTask = Task {
+                    do {
+                        try await writer.write(.initialize(version: 3))
+                    } catch {
+                        // Task closure inherits actor isolation, so no
+                        // explicit `await` for an isolated method call.
+                        self.failInitialization(error)
+                    }
                 }
+                initializeWriteTask = writeTask
+            }
+        } onCancel: {
+            Task {
+                await self.cancelInitialize()
             }
         }
+    }
+
+    private func cancelInitialize() {
+        initializeWriteTask?.cancel()
+        initializeWriteTask = nil
+        let continuation = initializeContinuation
+        initializeContinuation = nil
+        continuation?.resume(throwing: CancellationError())
     }
 
     public func receive(_ packet: SFTPPacket) {
@@ -53,6 +79,7 @@ public actor SFTPSession {
         case .version(let version):
             guard let continuation = initializeContinuation else { return }
             initializeContinuation = nil
+            initializeWriteTask = nil
             if version == 3 {
                 continuation.resume()
             } else {
@@ -73,11 +100,14 @@ public actor SFTPSession {
     }
 
     public func fail(_ error: Error) {
+        initializeWriteTask?.cancel()
+        initializeWriteTask = nil
         initializeContinuation?.resume(throwing: error)
         initializeContinuation = nil
         let pendingRequests = pending
         pending.removeAll()
         for request in pendingRequests.values {
+            request.writeTask?.cancel()
             request.continuation.resume(throwing: error)
         }
     }
@@ -253,17 +283,27 @@ public actor SFTPSession {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending[id] = Pending(path: path, continuation: continuation)
-                Task {
+                let writeTask = Task {
                     do {
                         try await writer.write(packet)
                     } catch {
-                        await self.failRequest(id: id, error: error)
+                        // Task closure inherits actor isolation, so no
+                        // explicit `await` for an isolated method call.
+                        self.failRequest(id: id, error: error)
                     }
                 }
+                // Track the write task so a cancellation can tear it down
+                // before the packet reaches the wire.
+                pending[id]?.writeTask = writeTask
             }
         } onCancel: {
+            // `onCancel` is a synchronous closure (`@Sendable () -> Void`),
+            // so a Task hop is the only way to call into the actor's
+            // isolated `cancelRequest(id:)`. Fire-and-forget is correct
+            // here — `cancelRequest` is idempotent and the parent's
+            // cancellation is already terminal for this request.
             Task {
-                await self.failRequest(id: id, error: CancellationError())
+                await self.cancelRequest(id: id)
             }
         }
     }
@@ -272,7 +312,14 @@ public actor SFTPSession {
         pending.removeValue(forKey: id)?.continuation.resume(throwing: error)
     }
 
+    private func cancelRequest(id: UInt32) {
+        guard let entry = pending.removeValue(forKey: id) else { return }
+        entry.writeTask?.cancel()
+        entry.continuation.resume(throwing: CancellationError())
+    }
+
     private func failInitialization(_ error: Error) {
+        initializeWriteTask = nil
         initializeContinuation?.resume(throwing: error)
         initializeContinuation = nil
     }

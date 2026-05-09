@@ -153,6 +153,100 @@ final class SFTPSessionTests: XCTestCase {
         let count = await closeCounter.count
         XCTAssertEqual(count, 1)
     }
+
+    func testCancellingInitializePropagatesCancellation() async throws {
+        let writer = SlowCancellableWriter()
+        let session = SFTPSession(writer: writer)
+
+        // Observe the parent task's outcome via an actor box rather than
+        // awaiting `task.value` — `task.value` does not honor the awaiter's
+        // cancellation, which means a pre-fix hang would leak forever and
+        // wedge the test process. The box decouples outcome observation
+        // from the parent task's completion.
+        let outcome = InitializeOutcomeBox()
+        let task = Task {
+            do {
+                try await session.initialize()
+                await outcome.set(.completed)
+            } catch is CancellationError {
+                await outcome.set(.cancelled)
+            } catch {
+                await outcome.set(.otherError)
+            }
+        }
+        _ = task
+
+        await writer.waitUntilWriteStarted()
+        task.cancel()
+
+        // Poll for the parent task's outcome with a 2 s deadline. Pre-fix the
+        // continuation is unguarded so cancellation never resumes it — the
+        // outcome stays .pending until the cleanup `session.fail(...)` below
+        // forces the resume. That is the failing signal we assert against.
+        let outcomeDeadline = Date().addingTimeInterval(2.0)
+        while Date() < outcomeDeadline {
+            if await outcome.value != .pending { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let observed = await outcome.value
+
+        // Cleanup: ensure the parent Task drains pre-fix so the test process
+        // exits cleanly even when the assertion fails.
+        await session.fail(SFTPError.channelClosed)
+
+        XCTAssertEqual(
+            observed, .cancelled,
+            "initialize() must throw CancellationError when parent task is cancelled — currently the unguarded continuation hangs."
+        )
+
+        // Poll for inner-write cancellation propagation.
+        let writerDeadline = Date().addingTimeInterval(2.0)
+        while Date() < writerDeadline {
+            if await writer.writeWasCancelled { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let writerCancelled = await writer.writeWasCancelled
+        XCTAssertTrue(
+            writerCancelled,
+            "Inner write Task in initialize() must propagate cancellation to writer.write(_:)."
+        )
+    }
+
+    func testCancellingRequestPropagatesCancellationToWriter() async throws {
+        let writer = SlowCancellableWriter()
+        let session = SFTPSession(writer: writer)
+
+        let task = Task {
+            try await session.stat(path: "/slow")
+        }
+
+        // Block until writer.write(_:) is actually executing inside its inner Task.
+        await writer.waitUntilWriteStarted()
+
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // continuation resumed — required, but not sufficient.
+        }
+
+        // Poll up to 2 s for cancellation to propagate to the writer. Without
+        // structured cancellation, the orphan write Task keeps sleeping past
+        // the budget and the request still flushes to the SFTP server.
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if await writer.writeWasCancelled { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let cancelled = await writer.writeWasCancelled
+        XCTAssertTrue(
+            cancelled,
+            "Inner write Task must propagate cancellation; otherwise the SFTP request still flushes to the server after the user cancelled."
+        )
+    }
 }
 
 private actor MockSFTPWriter: SFTPWriter {
@@ -182,5 +276,47 @@ private actor CloseCounter {
 
     func increment() {
         count += 1
+    }
+}
+
+private actor InitializeOutcomeBox {
+    enum Outcome: Equatable {
+        case pending
+        case completed
+        case cancelled
+        case otherError
+    }
+    private(set) var value: Outcome = .pending
+    func set(_ v: Outcome) { value = v }
+}
+
+private actor SlowCancellableWriter: SFTPWriter {
+    private(set) var writeWasCancelled = false
+    private var startContinuation: CheckedContinuation<Void, Never>?
+    private var started = false
+
+    func write(_ packet: SFTPPacket) async throws {
+        signalStarted()
+        do {
+            // 1 s upper bound so the test self-heals even when no cancellation
+            // arrives — keeps post-test fallout small without masking the bug.
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        } catch is CancellationError {
+            writeWasCancelled = true
+            throw CancellationError()
+        }
+    }
+
+    private func signalStarted() {
+        started = true
+        startContinuation?.resume()
+        startContinuation = nil
+    }
+
+    func waitUntilWriteStarted() async {
+        if started { return }
+        await withCheckedContinuation { continuation in
+            startContinuation = continuation
+        }
     }
 }

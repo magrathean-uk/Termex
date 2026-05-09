@@ -731,7 +731,13 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
     private let agentProvider: AgentIdentityProvider?
     private let keepAliveInterval: TimeInterval?
     private let client: SSHClient
-    private var session: SFTPSession?
+    // A3a: previously `private var session: SFTPSession?` lazy-init'd in
+    // `sftpSession()` without synchronization — concurrent callers (Transfers
+    // sheet + Files browser racing on the same SSHClient) could both observe
+    // nil, both open SFTP, and leak one of the two sessions. The gate
+    // serializes the lazy open via in-flight Task tracking; verified by
+    // `SFTPSessionGateTests.testGateInvokesOpenerExactlyOnceUnderConcurrentCallers`.
+    private let sessionGate = SFTPSessionGate()
 
     init(
         host: SSHHost,
@@ -931,8 +937,7 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func close() async {
-        await session?.close()
-        session = nil
+        await sessionGate.close()
     }
 
     private func sftp() async throws -> SFTPClient {
@@ -940,19 +945,16 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     private func sftpSession() async throws -> SFTPSession {
-        if let session {
-            return session
-        }
-        let opened = try await client.openSFTP(
-            on: host,
-            auth: auth,
-            proxyHops: proxyHops,
-            forwardAgent: forwardAgent,
-            agentProvider: agentProvider,
-            keepAliveInterval: keepAliveInterval
-        )
-        session = opened
-        return opened
+        try await sessionGate.open(using: { [client, host, auth, proxyHops, forwardAgent, agentProvider, keepAliveInterval] in
+            try await client.openSFTP(
+                on: host,
+                auth: auth,
+                proxyHops: proxyHops,
+                forwardAgent: forwardAgent,
+                agentProvider: agentProvider,
+                keepAliveInterval: keepAliveInterval
+            )
+        })
     }
 
     private func hashLocalFile(_ url: URL) throws -> String {

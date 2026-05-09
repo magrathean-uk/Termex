@@ -292,6 +292,12 @@ private func blockingSecurityKeySign(
     let semaphore = DispatchSemaphore(value: 0)
     let signer = OpenSSHSecurityKeyChallengeSigner(keyInfo: keyInfo, provider: provider)
 
+    // Sync→async bridge: the caller is sync (NIO-SSH plumbing) and uses a
+    // `DispatchSemaphore` to block. `Task.detached` is correct here because
+    // (a) we are not in an async context, so a regular `Task {}` would still
+    // be unstructured; (b) we deliberately do NOT want to inherit the
+    // (non-existent) caller's cancellation — the semaphore wait below is the
+    // only timeout that applies.
     Task.detached(priority: .userInitiated) {
         do {
             resultBox.set(.success(try await signer.sign(message: message)))

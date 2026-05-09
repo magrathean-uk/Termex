@@ -105,6 +105,10 @@ final class TerminalSessionViewModel {
         engine.networkDidRestore(using: modelContext)
     }
 
+    func networkPathDidChange() {
+        engine.networkPathDidChange()
+    }
+
     func send(_ data: ArraySlice<UInt8>) {
         engine.send(data)
     }

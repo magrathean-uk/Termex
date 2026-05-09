@@ -18,6 +18,7 @@ final class NetworkMonitor {
 
     private(set) var connectionType: ConnectionType = .wifi
     private(set) var isConnected: Bool = true
+    private(set) var connectedPathChangeID = UUID()
 
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.magrathean.Termex.network", qos: .utility)
@@ -38,6 +39,7 @@ final class NetworkMonitor {
 
     private func handlePathUpdate(_ path: NWPath) {
         let wasConnected = isConnected
+        let previousType = connectionType
         isConnected = path.status == .satisfied
 
         if path.usesInterfaceType(.wifi) {
@@ -54,6 +56,10 @@ final class NetworkMonitor {
             logger.warning("Network became unavailable")
         } else if !wasConnected && isConnected {
             logger.info("Network restored: \(String(describing: self.connectionType))")
+            connectedPathChangeID = UUID()
+        } else if isConnected, previousType != connectionType {
+            logger.info("Network path changed: \(String(describing: previousType)) -> \(String(describing: self.connectionType))")
+            connectedPathChangeID = UUID()
         }
     }
 

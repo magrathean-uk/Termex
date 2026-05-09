@@ -29,6 +29,14 @@ enum Log {
         capture(ssh, category: "SSH", level: "debug", message: message, serverID: serverID)
     }
 
+    static func sshInfo(_ message: String, serverID: UUID? = nil) {
+        capture(ssh, category: "SSH", level: "info", message: message, serverID: serverID)
+    }
+
+    static func sshError(_ message: String, serverID: UUID? = nil) {
+        capture(ssh, category: "SSH", level: "error", message: message, serverID: serverID)
+    }
+
     static func sessionDebug(_ message: String, serverID: UUID? = nil) {
         capture(session, category: "Session", level: "debug", message: message, serverID: serverID)
     }

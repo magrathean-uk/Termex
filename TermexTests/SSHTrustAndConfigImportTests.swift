@@ -90,6 +90,58 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertNil(coordinator.pendingRequest)
     }
 
+    func testKnownHostsPromptCoordinatorRaceUnder10ConcurrentCallers() async {
+        // A6 lock-in: 10 concurrent connect-equivalent calls for the SAME
+        // host must coalesce onto exactly one visible prompt; one user
+        // decision must resolve all 10 callers with the same value. The
+        // coordinator is `@MainActor @Observable` and its requestDecision
+        // closure body is synchronous (no awaits inside the
+        // `withCheckedContinuation` setup), so concurrent callers serialize
+        // on main actor and the matchingRequest dedup catches duplicates.
+        // This test pins that contract so a future "simplification" can't
+        // open a race window between matchingRequest() and queue.append().
+        let coordinator = KnownHostsPromptCoordinator.shared
+
+        let request = KnownHostTrustRequest(
+            hostname: "race.local",
+            port: 22,
+            fingerprint: "SHA256:racefingerprint",
+            keyType: "ssh-ed25519"
+        )
+
+        var decisions: [Task<Bool, Never>] = []
+        for _ in 0..<10 {
+            decisions.append(Task {
+                await coordinator.requestDecision(for: request)
+            })
+        }
+
+        // Yield enough times for all 10 tasks to enter the coordinator and
+        // either create or join the prompt request.
+        for _ in 0..<10 { await Task.yield() }
+
+        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        XCTAssertEqual(coordinator.pendingRequest?.id, visibleRequest.id)
+        XCTAssertEqual(
+            coordinator.queuedRequestCount,
+            0,
+            "All 10 concurrent same-host calls must coalesce onto the visible request; observed \(coordinator.queuedRequestCount) queued."
+        )
+
+        coordinator.respond(to: visibleRequest, approved: true)
+
+        var values: [Bool] = []
+        for task in decisions {
+            values.append(await task.value)
+        }
+        XCTAssertEqual(values.count, 10)
+        XCTAssertTrue(
+            values.allSatisfy { $0 },
+            "All 10 callers must receive the same approved=true response; observed: \(values)"
+        )
+        XCTAssertNil(coordinator.pendingRequest)
+    }
+
     func testKnownHostsPromptCoordinatorCancelsOnlyCanceledDuplicateWaiter() async {
         let coordinator = KnownHostsPromptCoordinator.shared
 

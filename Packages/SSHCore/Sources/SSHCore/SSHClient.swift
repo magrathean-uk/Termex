@@ -29,8 +29,31 @@ public actor SSHClient {
     private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
     private var isShutdown = false
+    private let reconnectBackoff: ExponentialBackoff
+    private let reconnectSleep: @Sendable (TimeInterval) async throws -> Void
+    private let reconnectRandomFraction: @Sendable () -> Double
 
     public init() {
+        self.reconnectBackoff = .default
+        self.reconnectSleep = { seconds in
+            let nanos = UInt64(max(seconds, 0) * 1_000_000_000)
+            try await Task.sleep(nanoseconds: nanos)
+        }
+        self.reconnectRandomFraction = {
+            Double.random(in: -1...1)
+        }
+        // iOS requires single-threaded NIO; multi-threading causes scheduler issues on iOS.
+        self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    }
+
+    init(
+        reconnectBackoff: ExponentialBackoff,
+        reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void,
+        reconnectRandomFraction: @escaping @Sendable () -> Double
+    ) {
+        self.reconnectBackoff = reconnectBackoff
+        self.reconnectSleep = reconnectSleep
+        self.reconnectRandomFraction = reconnectRandomFraction
         // iOS requires single-threaded NIO; multi-threading causes scheduler issues on iOS.
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     }
@@ -107,8 +130,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -146,8 +170,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -188,8 +213,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -263,8 +289,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                didRetry = true
                 await invalidateConnection(for: key)
+                try await sleepBeforeReconnectRetry(attempt: 1)
+                didRetry = true
             }
         }
     }
@@ -858,6 +885,16 @@ public actor SSHClient {
         return false
     }
 
+    func reconnectDelay(forAttempt attempt: Int, randomFraction: Double) -> TimeInterval {
+        reconnectBackoff.delay(forAttempt: attempt, randomFraction: randomFraction)
+    }
+
+    func sleepBeforeReconnectRetry(attempt: Int) async throws {
+        let delay = reconnectDelay(forAttempt: attempt, randomFraction: reconnectRandomFraction())
+        guard delay > 0 else { return }
+        try await reconnectSleep(delay)
+    }
+
     private func withTimeout<T: Sendable>(seconds: TimeInterval, operation: @Sendable @escaping () async throws -> T) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask {
@@ -1163,10 +1200,18 @@ public enum SSHCoreError: LocalizedError {
     }
 }
 
-// NIO EventLoop guarantees single-threaded callback access for auth delegates
-private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+// NIO EventLoop guarantees single-threaded callback access for auth delegates.
+// Internal (not private) so @testable can reach it from
+// HostKeyValidationDelegateTests; nothing outside the package consumes it.
+final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let host: SSHHost
     private let validator: SSHHostKeyValidating?
+    // Tracks the validation Task so we can cancel it when the delegate is
+    // released — i.e. when the underlying NIO channel goes inactive and the
+    // SSHClientConfiguration drops its reference. Without this, a slow
+    // user-provided validator (typically a UI trust prompt) keeps running
+    // after the connection has died — UI prompt zombies.
+    private var validationTask: Task<Void, Never>?
 
     init(host: SSHHost, validator: SSHHostKeyValidating?) {
         self.host = host
@@ -1174,6 +1219,10 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
         #if DEBUG
         log.debug("HostKeyValidationDelegate initialized")
         #endif
+    }
+
+    deinit {
+        validationTask?.cancel()
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
@@ -1190,13 +1239,21 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
         }
 
         log.info("SSH: Asking validator to validate host key")
-        Task {
+        // Capture locals only — the Task closure must not retain `self` or
+        // the deinit-driven cancellation can never run (the Task would pin
+        // the delegate alive for the lifetime of the validator call).
+        let host = self.host
+        let task = Task { [hostKey, eventLoop, validationCompletePromise] in
             do {
-                try await validator.validate(host: self.host, key: hostKey)
+                try await validator.validate(host: host, key: hostKey)
                 log.info("SSH: Host key validation succeeded for \(hostname)")
                 eventLoop.execute {
                     validationCompletePromise.succeed(())
                 }
+            } catch is CancellationError {
+                log.info("SSH: Host key validation cancelled for \(hostname) — channel teardown")
+                // Do not touch the promise: NIO is tearing the channel
+                // down and the auth state machine owns it.
             } catch {
                 log.error("SSH: Host key validation failed: \(String(describing: error))")
                 eventLoop.execute {
@@ -1204,6 +1261,7 @@ private final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationD
                 }
             }
         }
+        self.validationTask = task
     }
 }
 
@@ -1708,6 +1766,7 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     private var buffer = ByteBufferAllocator().buffer(capacity: 0)
     private var startedSubsystem = false
     private var completed = false
+    private var initializeTask: Task<Void, Never>?
 
     init(
         session: SFTPSession,
@@ -1727,7 +1786,8 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         switch event {
         case is ChannelSuccessEvent:
-            Task {
+            initializeTask?.cancel()
+            initializeTask = Task {
                 do {
                     try await self.session.initialize()
                     self.complete(.success(self.session))
@@ -1752,12 +1812,20 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
 
         buffer.writeBuffer(&incoming)
         do {
+            var packets: [SFTPPacket] = []
             while let packet = try SFTPPacket.decode(framed: &buffer) {
+                packets.append(packet)
+            }
+            if !packets.isEmpty {
                 Task {
-                    await self.session.receive(packet)
+                    for packet in packets {
+                        await self.session.receive(packet)
+                    }
                 }
             }
         } catch {
+            // NIO handlers are synchronous; hop to the SFTPSession actor to
+            // deliver terminal failure without blocking the event loop.
             Task {
                 await self.session.fail(error)
             }
@@ -1767,6 +1835,10 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        initializeTask?.cancel()
+        initializeTask = nil
+        // NIO handlers are synchronous; hop to the SFTPSession actor to
+        // deliver terminal failure without blocking the event loop.
         Task {
             await self.session.fail(SFTPError.channelClosed)
         }
@@ -1775,6 +1847,10 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        initializeTask?.cancel()
+        initializeTask = nil
+        // NIO handlers are synchronous; hop to the SFTPSession actor to
+        // deliver terminal failure without blocking the event loop.
         Task {
             await self.session.fail(error)
         }

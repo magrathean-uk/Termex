@@ -500,6 +500,10 @@ struct RootView: View {
             guard isConnected, !previousConnection, scenePhase == .active, !appLock.isLocked else { return }
             sessionStore.networkDidRestore(using: modelContext)
         }
+        .onChange(of: NetworkMonitor.shared.connectedPathChangeID) { _, _ in
+            guard scenePhase == .active, !appLock.isLocked else { return }
+            sessionStore.networkPathDidChange()
+        }
         .onChange(of: activeSessionCount) { _, _ in
             scheduleLiveActivityUpdate()
         }
