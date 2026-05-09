@@ -1766,6 +1766,7 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     private var buffer = ByteBufferAllocator().buffer(capacity: 0)
     private var startedSubsystem = false
     private var completed = false
+    private var initializeTask: Task<Void, Never>?
 
     init(
         session: SFTPSession,
@@ -1785,7 +1786,8 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         switch event {
         case is ChannelSuccessEvent:
-            Task {
+            initializeTask?.cancel()
+            initializeTask = Task {
                 do {
                     try await self.session.initialize()
                     self.complete(.success(self.session))
@@ -1810,12 +1812,20 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
 
         buffer.writeBuffer(&incoming)
         do {
+            var packets: [SFTPPacket] = []
             while let packet = try SFTPPacket.decode(framed: &buffer) {
+                packets.append(packet)
+            }
+            if !packets.isEmpty {
                 Task {
-                    await self.session.receive(packet)
+                    for packet in packets {
+                        await self.session.receive(packet)
+                    }
                 }
             }
         } catch {
+            // NIO handlers are synchronous; hop to the SFTPSession actor to
+            // deliver terminal failure without blocking the event loop.
             Task {
                 await self.session.fail(error)
             }
@@ -1825,6 +1835,10 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        initializeTask?.cancel()
+        initializeTask = nil
+        // NIO handlers are synchronous; hop to the SFTPSession actor to
+        // deliver terminal failure without blocking the event loop.
         Task {
             await self.session.fail(SFTPError.channelClosed)
         }
@@ -1833,6 +1847,10 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        initializeTask?.cancel()
+        initializeTask = nil
+        // NIO handlers are synchronous; hop to the SFTPSession actor to
+        // deliver terminal failure without blocking the event loop.
         Task {
             await self.session.fail(error)
         }

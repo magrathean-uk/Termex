@@ -279,7 +279,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
                 context: context
             )
         } catch {
-            throw KnownHostsError.persistenceFailed(action: "load")
+            throw persistenceFailure(action: "load", underlying: error)
         }
 
         let resolution = Self.resolveEndpointRecords(
@@ -323,7 +323,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
                 context: context
             )
         } catch {
-            throw KnownHostsError.persistenceFailed(action: "load")
+            throw persistenceFailure(action: "load", underlying: error)
         }
         let refreshedResolution = Self.resolveEndpointRecords(
             refreshedRecords,
@@ -360,7 +360,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         do {
             try context.save()
         } catch {
-            throw KnownHostsError.persistenceFailed(action: "save")
+            throw persistenceFailure(action: "save", underlying: error)
         }
     }
 
@@ -370,7 +370,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         do {
             existingRecords = try fetchRecords(hostname: hostname, port: port, context: context)
         } catch {
-            throw KnownHostsError.persistenceFailed(action: "load")
+            throw persistenceFailure(action: "load", underlying: error)
         }
         if !existingRecords.isEmpty {
             for existing in existingRecords {
@@ -379,7 +379,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
             do {
                 try context.save()
             } catch {
-                throw KnownHostsError.persistenceFailed(action: "remove")
+                throw persistenceFailure(action: "remove", underlying: error)
             }
         }
     }
@@ -419,7 +419,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         do {
             try context.save()
         } catch {
-            throw KnownHostsError.persistenceFailed(action: action)
+            throw persistenceFailure(action: action, underlying: error)
         }
     }
 
@@ -492,7 +492,12 @@ actor KnownHostsStore: KnownHostsTrustValidating {
 
     private func persistDNSVerified(_ trustRequest: KnownHostTrustRequest, container: ModelContainer) async throws {
         let context = ModelContext(container)
-        let records = try fetchRecords(hostname: trustRequest.hostname, port: trustRequest.port, context: context)
+        let records: [KnownHostRecord]
+        do {
+            records = try fetchRecords(hostname: trustRequest.hostname, port: trustRequest.port, context: context)
+        } catch {
+            throw persistenceFailure(action: "load", underlying: error)
+        }
         let resolution = Self.resolveEndpointRecords(records, receivedFingerprint: trustRequest.fingerprint)
         if let existing = resolution.matchedRecord {
             try persistResolvedEndpoint(
@@ -522,7 +527,16 @@ actor KnownHostsStore: KnownHostsTrustValidating {
                 publicKeyLine: trustRequest.publicKeyLine
             )
         )
-        try context.save()
+        do {
+            try context.save()
+        } catch {
+            throw persistenceFailure(action: "save", underlying: error)
+        }
+    }
+
+    private func persistenceFailure(action: String, underlying error: Error) -> KnownHostsError {
+        Log.sshError("KnownHostsStore \(action) failed: \(String(describing: error))")
+        return .persistenceFailed(action: action)
     }
 
     static func sshfpAlgorithm(for keyType: String) -> Int? {

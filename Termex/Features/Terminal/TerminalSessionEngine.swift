@@ -443,6 +443,9 @@ final class TerminalSessionEngine {
                         }
                     }
                 )
+                if Task.isCancelled {
+                    await terminalSession.close()
+                }
                 try Task.checkCancellation()
                 await MainActor.run {
                     Log.sessionDebug(
@@ -535,6 +538,7 @@ final class TerminalSessionEngine {
                                     ? "Connection paused while the app was in the background."
                                     : "Connection closed unexpectedly."
                             )
+                            self.markActiveForwardsInactive(reason: "connection closed")
                             if self.appInBackground {
                                 self.lifecycleState = .suspended
                                 self.setConnectionPhase(.suspended)
@@ -729,6 +733,7 @@ final class TerminalSessionEngine {
         showReconnectPrompt = !appInBackground
         connectionReport.lastStatus = "Failed"
         connectionReport.lastError = diagnostic.summary
+        markActiveForwardsInactive(reason: "connection failed")
     }
 
     // MARK: - I/O
@@ -884,6 +889,15 @@ final class TerminalSessionEngine {
         lifecycleState = .reconnecting
         connectionPhase = .reconnecting
         scheduleReconnect(using: modelContext, status: "Network restored...")
+    }
+
+    func networkPathDidChange() {
+        guard isConnected else { return }
+        let type = NetworkMonitor.shared.connectionType
+        let message = "Network path changed while connected: \(type)"
+        connectionReport.lastStatus = "Network path changed"
+        recordEvent(kind: "network.path.changed", message: message)
+        Log.sshInfo(message, serverID: server.id)
     }
 
     // MARK: - Port Forwarding
@@ -1049,6 +1063,16 @@ final class TerminalSessionEngine {
         for session in sessions {
             await transport.stopForward(host, session.handle)
         }
+    }
+
+    private func markActiveForwardsInactive(reason: String) {
+        guard activeForwards.contains(where: { $0.status == .active }) else { return }
+        for index in activeForwards.indices where activeForwards[index].status == .active {
+            activeForwards[index].status = .inactive
+            activeForwards[index].lastError = reason
+        }
+        recordEvent(kind: "forward.inactive", message: "Marked active forwards inactive after \(reason).")
+        Log.forwardInfo("Marked active forwards inactive after \(reason)", serverID: server.id)
     }
 
     private func failPendingTmuxAttach(

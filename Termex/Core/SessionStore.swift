@@ -122,6 +122,12 @@ final class SessionStore {
         }
     }
 
+    func networkPathDidChange() {
+        for viewModel in viewModels.values {
+            viewModel.networkPathDidChange()
+        }
+    }
+
     func applicationWillTerminate() {
         for viewModel in viewModels.values {
             viewModel.disconnect()
