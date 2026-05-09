@@ -9,6 +9,7 @@ One line per iteration: `HH:MM | task-id | result | metric-delta | commit-sha`.
 08:02 | A1b | green | initialize() hang→cancel-throws within ms; orphan INIT packet eliminated | 31db494
 08:13 | A2a | green | host-key validator Task cancelled on delegate deinit; UI prompt zombies eliminated | 2dd5958
 09:58 | A2d | green | regression test pins sftpBestEffort orphan-Task semantics; audit corrected | 360160b
+10:04 | A4 | green | shellQuoted fuzz pinned: 4 shells × 33 payloads = 132 roundtrip cases | 6b664fc
 
 ### Follow-ups discovered while doing A1 / A2 / A1b
 - ~~**A2a**~~ ✅ DONE in `2dd5958`
