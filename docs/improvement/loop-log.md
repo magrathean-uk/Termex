@@ -8,9 +8,14 @@ One line per iteration: `HH:MM | task-id | result | metric-delta | commit-sha`.
 07:38 | A2 | green | 14 Task sites classified, 4 follow-ups queued | fbe5071
 08:02 | A1b | green | initialize() hang→cancel-throws within ms; orphan INIT packet eliminated | 31db494
 08:13 | A2a | green | host-key validator Task cancelled on delegate deinit; UI prompt zombies eliminated | 2dd5958
+09:58 | A2d | green | regression test pins sftpBestEffort orphan-Task semantics; audit corrected | 360160b
 
 ### Follow-ups discovered while doing A1 / A2 / A1b
 - ~~**A2a**~~ ✅ DONE in `2dd5958`
 - **A2b** SFTP-initialize Task at `SSHClient.swift:1730` should be tracked + cancelled on channel teardown after A1b lands.
 - **A2c** Per-packet receive Task spawn at `SSHClient.swift:1756` — coalesce into one Task per channel read; comment the `fail()` spawns.
-- **A2d** `bestEffort` wrapper at `SFTPClient.swift:644` shields cleanup from cancellation (same orphan-Task hazard A1 fixed, one floor up). Simplify to `try? await operation()` with TDD around cancellation propagation. Fold comment-only sites (SFTPSession:273, OpenSSHSecurityKeyNIOSSHBridge:295) into this commit.
+- ~~**A2d**~~ ✅ CLOSED in `360160b` — audit was wrong, `sftpBestEffort` orphan-Task pattern is deliberate (cleanup must reach server even when caller is cancelled). Locked by regression test; comment-only sites folded in.
+
+### Pivots
+
+- **iter5 pivot**: tried A2b (SFTP-init Task on channel teardown) but the existing `await session.fail(...)` cascade post-A1b already routes cancellation through to the writer — couldn't construct a TDD-failing-first test that distinguished pre vs post. Reverted that attempt and pivoted to A2d. A2b stays in queue as a structural/cleanliness improvement to revisit if a behavioral hazard surfaces.
