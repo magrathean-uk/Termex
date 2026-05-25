@@ -171,12 +171,12 @@ struct PaywallView: View {
 
             // Legal Links
             HStack(spacing: 16) {
-                if let termsURL = URL(string: "https://magrathean.uk/apps/termex/terms") {
+                if let termsURL = URL(string: "https://termexapp.eu/terms/") {
                     Link("Terms of Use (EULA)", destination: termsURL)
                 }
                 Text("•")
                     .foregroundStyle(.secondary)
-                if let privacyURL = URL(string: "https://magrathean.uk/apps/termex/privacy") {
+                if let privacyURL = URL(string: "https://termexapp.eu/privacy/") {
                     Link("Privacy Policy", destination: privacyURL)
                 }
             }

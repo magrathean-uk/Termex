@@ -54,8 +54,8 @@ Termex is proprietary software. See [`LICENSE`](./LICENSE) for the full licence 
 
 The published Termex application (iOS) is governed by the user-facing terms published at:
 
-- Privacy Policy — <https://magrathean.uk/apps/termex/privacy/>
-- Terms of Service — <https://magrathean.uk/apps/termex/terms/>
+- Privacy Policy — <https://termexapp.eu/privacy/>
+- Terms of Service — <https://termexapp.eu/terms/>
 
 ### Authorised use only
 

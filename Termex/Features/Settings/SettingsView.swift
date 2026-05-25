@@ -782,10 +782,10 @@ struct SettingsView: View {
                 if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {
                     Link("Contact Developer", destination: contactURL)
                 }
-                if let termsURL = URL(string: "https://magrathean.uk/apps/termex/terms") {
+                if let termsURL = URL(string: "https://termexapp.eu/terms/") {
                     Link("Terms of Service", destination: termsURL)
                 }
-                if let privacyURL = URL(string: "https://magrathean.uk/apps/termex/privacy") {
+                if let privacyURL = URL(string: "https://termexapp.eu/privacy/") {
                     Link("Privacy Policy", destination: privacyURL)
                 }
             }
