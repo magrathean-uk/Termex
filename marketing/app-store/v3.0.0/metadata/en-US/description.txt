@@ -3,3 +3,6 @@ Termex is an SSH client for people who work on real servers from iPhone and iPad
 Upload and download files over SFTP, keep sessions readable, reconnect with tmux, manage keys and known hosts, export encrypted server archives, and create diagnostics when troubleshooting.
 
 Termex stores sensitive material using Keychain-backed storage and connects only to servers you configure.
+
+Privacy Policy: https://termexapp.eu/privacy/
+Terms of Use (EULA): https://termexapp.eu/terms/

@@ -50,4 +50,5 @@ SUBSCRIPTION
 
 Termex is offered as a yearly subscription. A free introductory period may apply at first launch. See the in-app paywall for current terms and price in your region. Subscriptions auto-renew unless cancelled in the App Store at least 24 hours before renewal.
 
-Privacy policy and terms are available from the in-app Settings tab.
+Privacy Policy: https://termexapp.eu/privacy/
+Terms of Use (EULA): https://termexapp.eu/terms/
