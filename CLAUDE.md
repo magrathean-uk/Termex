@@ -66,7 +66,7 @@ Live UI suites need real VMs. `scripts/prepare_live_ssh_ui_fixture.sh` writes `/
 
 ## Release
 
-Local credentials only; App Store Connect key lives at `~/dev/creds/apple/`. Use `scripts/test_release_dispatch.sh` (`--full` for the full path) and `scripts/release_to_asc.sh` (`--skip-upload` to dry-run). v3 App Store text lives in `docs/releases/v3.0.0-app-store.md`.
+Local credentials only; App Store Connect key lives at `~/dev/creds/apple/`. Use `scripts/test_release_dispatch.sh` (`--full` for the full path) and `scripts/release_to_asc.sh` (`--skip-upload` to dry-run). Current App Store text lives in `docs/releases/v3.1.0-app-store.md` and syncs from `marketing/app-store/v3.1.0/metadata/`.
 
 ## Canonical docs
 

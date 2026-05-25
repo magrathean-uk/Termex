@@ -3,24 +3,38 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/release_to_asc.sh [--skip-upload] [--archive-path PATH] [--export-path PATH] [--ipa-path PATH]
+Usage: scripts/release_to_asc.sh [--skip-upload] [--skip-metadata-sync] [--archive-path PATH] [--export-path PATH] [--ipa-path PATH]
 
 Builds the Termex release archive, exports an App Store package, falls back to
-manual IPA packaging if Xcode's export rsync step fails, and uploads to App
-Store Connect unless --skip-upload is passed.
+manual IPA packaging if Xcode's export rsync step fails, syncs the matching
+App Store metadata through asc-cli, and uploads to App Store Connect unless
+--skip-upload is passed.
 EOF
 }
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 project_path="$repo_root/Termex.xcodeproj"
 scheme_name="Termex (Release)"
-source "$repo_root/../build-env.sh"
+build_env_path="${TERMEX_BUILD_ENV_PATH:-$repo_root/../build-env.sh}"
+if [[ -f "$build_env_path" ]]; then
+  source "$build_env_path"
+fi
+: "${BOLYKI_DEV_LIBS:=$HOME/dev/library}"
+: "${BOLYKI_CREDS_DIR:=$HOME/dev/creds}"
+: "${XCODE_DERIVED_DATA_PATH:=${TERMEX_XCODE_DERIVED_DATA_PATH:-$BOLYKI_DEV_LIBS/derived-data-termex}}"
+: "${SWIFTPM_SHARED_CACHE:=${TERMEX_SWIFTPM_SHARED_CACHE:-$BOLYKI_DEV_LIBS/swiftpm}}"
+mkdir -p "$XCODE_DERIVED_DATA_PATH" "$SWIFTPM_SHARED_CACHE"
+rg_bin="${TERMEX_RG_BIN:-/opt/homebrew/bin/rg}"
+if [[ ! -x "$rg_bin" ]]; then
+  rg_bin="$(command -v rg)"
+fi
 
 api_key_path="${TERMEX_ASC_KEY_PATH:-$BOLYKI_CREDS_DIR/apple/app-store-connect-api-96SRQR4URV.p8}"
 api_key_id="${TERMEX_ASC_KEY_ID:-96SRQR4URV}"
 api_issuer_id="${TERMEX_ASC_ISSUER_ID:-68675105-ed73-42b2-82dc-2110ada5ee03}"
 
 skip_upload=0
+skip_metadata_sync=0
 archive_path=""
 export_path=""
 ipa_path=""
@@ -32,6 +46,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-upload)
       skip_upload=1
+      shift
+      ;;
+    --skip-metadata-sync)
+      skip_metadata_sync=1
       shift
       ;;
     --archive-path)
@@ -93,6 +111,11 @@ team_identifier="$(build_setting_value DEVELOPMENT_TEAM)"
   echo "failed to read DEVELOPMENT_TEAM" >&2
   exit 1
 }
+
+if [[ $skip_metadata_sync -eq 0 ]]; then
+  echo "==> Syncing App Store metadata for ${marketing_version}"
+  "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version"
+fi
 
 base_name="Termex-${marketing_version}-${build_number}"
 archive_path="${archive_path:-/tmp/${base_name}.xcarchive}"
@@ -316,12 +339,12 @@ validate_app_signing() {
   local entitlements_file=""
 
   sign_output="$(codesign -dvv "$app_path" 2>&1)"
-  printf '%s\n' "$sign_output" | grep -q "Authority=Apple Distribution" || {
+  printf '%s\n' "$sign_output" | "$rg_bin" -q "Authority=Apple Distribution" || {
     echo "app is not signed with Apple Distribution: $app_path" >&2
     printf '%s\n' "$sign_output" >&2
     return 1
   }
-  printf '%s\n' "$sign_output" | grep -q "TeamIdentifier=$expected_team_id" || {
+  printf '%s\n' "$sign_output" | "$rg_bin" -q "TeamIdentifier=$expected_team_id" || {
     echo "signed app has wrong team id: $app_path" >&2
     printf '%s\n' "$sign_output" >&2
     return 1
@@ -329,17 +352,17 @@ validate_app_signing() {
 
   entitlements_file="$(mktemp -t termex-ipa-entitlements)"
   codesign -d --entitlements :- "$app_path" >"$entitlements_file" 2>/dev/null
-  /usr/libexec/PlistBuddy -c "Print :application-identifier" "$entitlements_file" 2>/dev/null | grep -qx "${expected_team_id}.${expected_bundle_id}" || {
+  /usr/libexec/PlistBuddy -c "Print :application-identifier" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "${expected_team_id}\\.${expected_bundle_id}" || {
     echo "signed app has wrong application-identifier entitlement: $app_path" >&2
     rm -f "$entitlements_file"
     return 1
   }
-  /usr/libexec/PlistBuddy -c "Print :com.apple.developer.team-identifier" "$entitlements_file" 2>/dev/null | grep -qx "$expected_team_id" || {
+  /usr/libexec/PlistBuddy -c "Print :com.apple.developer.team-identifier" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "$expected_team_id" || {
     echo "signed app has wrong team entitlement: $app_path" >&2
     rm -f "$entitlements_file"
     return 1
   }
-  /usr/libexec/PlistBuddy -c "Print :get-task-allow" "$entitlements_file" 2>/dev/null | grep -qx "false" || {
+  /usr/libexec/PlistBuddy -c "Print :get-task-allow" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "false" || {
     echo "signed app still has get-task-allow enabled: $app_path" >&2
     rm -f "$entitlements_file"
     return 1
@@ -375,7 +398,7 @@ if [[ $export_status -eq 0 ]]; then
   }
   cp "$exported_ipa" "$ipa_path"
 else
-  grep -q "error: exportArchive Copy failed" "$export_log" || exit "$export_status"
+  "$rg_bin" -q "error: exportArchive Copy failed" "$export_log" || exit "$export_status"
   manual_root="$(find_manual_pipeline_root "$bundle_identifier" "$marketing_version" "$build_number" || true)"
   [[ -n "$manual_root" ]] || {
     echo "export failed and manual packaging root was not found" >&2

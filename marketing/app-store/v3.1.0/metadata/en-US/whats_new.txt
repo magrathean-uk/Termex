@@ -1,0 +1,6 @@
+Termex 3.1 improves reconnects, transfer reliability, and session cleanup.
+
+- Smooths reconnect retry pacing on unstable networks.
+- Makes SFTP startup and in-flight transfers more reliable around reconnects.
+- Tightens host-key prompt handling and session cleanup.
+- Updates release links and legal text to the Termex site.

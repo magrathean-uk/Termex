@@ -1,0 +1,1 @@
+Termex 3.1 improves reconnects, transfer reliability, host-key trust handling, and release polish while keeping the terminal-first SSH workflow intact.

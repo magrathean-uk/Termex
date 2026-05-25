@@ -1,0 +1,20 @@
+Termex 3.1 improves reconnects, transfer reliability, and session cleanup while keeping the terminal-first SSH workflow intact.
+
+Reliability and recovery
+- Reconnect retry pacing is smoother on unstable networks.
+- File transfers behave more predictably when a session closes or reconnects mid-flight.
+- Shared transfer session startup is more reliable during repeated actions.
+- Session teardown now cleans up in-flight work more consistently.
+
+Trust and connection safety
+- Host-key trust prompts behave more consistently during concurrent connection attempts.
+- Validation and cleanup paths around host-key decisions are tighter.
+- tmux resume planning and shell quoting are more robust for edge-case commands.
+
+Polish
+- Release metadata, support links, and legal links now point at the Termex site.
+- Motion and release-language polish landed across the v3.1 pass.
+
+Quality
+- Added targeted transport, transfer, and trust coverage across SSHCore and the app.
+- Hardened tests now cover reconnect backoff, shared-session races, cancellation, and shell-quoting edge cases.

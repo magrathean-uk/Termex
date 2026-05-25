@@ -6,18 +6,17 @@ Built by [Magrathean UK](https://magrathean.uk).
 
 ## Current Release
 
-- App Store: `3.0.0`
-- Build: `11`
-- Repository tag: `v3.0.0`
-- Headline areas in this release: native SFTP file transfer, SHA-256 verification, resumable progress, OSC 7 remote folder detection, shell integration installer, iOS 26 Liquid Glass terminal chrome, tmux-safe resume, known-host enforcement, demo mode, diagnostics, and architecture hardening.
-- App Store metadata for this release lives in [`docs/releases/v3.0.0-app-store.md`](./docs/releases/v3.0.0-app-store.md).
+- App Store: `3.1.0`
+- Build: `13`
+- Headline areas in this release: native SFTP file transfer, reconnect and transfer hardening, tighter host-key and session cleanup, updated legal links, and App Store release automation through `asc-cli`.
+- App Store metadata for this release lives in [`docs/releases/v3.1.0-app-store.md`](./docs/releases/v3.1.0-app-store.md).
 
 ## Canonical docs
 
 - [Agent guide](./AGENTS.md)
 - [Runbook](./RUNBOOK.md)
 - [File transfer guide](./docs/file-transfer.md)
-- [Release metadata](./docs/releases/v3.0.0-app-store.md)
+- [Release metadata](./docs/releases/v3.1.0-app-store.md)
 
 ## Repo map
 

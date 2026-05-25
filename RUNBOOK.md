@@ -35,7 +35,7 @@ TERMEX_UI_TEST_SET=full bash scripts/run_live_ui_tests.sh
 
 - `smoke` covers key auth, password auth, bad password, and theme picker.
 - `full` adds slow trust, tmux, relaunch restore, certificate auth, jump host, and port forwarding.
-- `TermexUITests/MarketingScreenshotTests.swift` writes 9 App Store candidate screenshots to the UI test runner's `Desktop/TermexScreenshots/<device-family>/`. For v3, copy the final images into `marketing/app-store/v3.0.0/screenshots/`.
+- `TermexUITests/MarketingScreenshotTests.swift` writes 9 App Store candidate screenshots to the UI test runner's `Desktop/TermexScreenshots/<device-family>/`. For v3.1, copy the final images into `marketing/app-store/v3.1.0/screenshots/`.
 
 For local QEMU VM coverage, run preflight before live matrix or full gate:
 
@@ -65,7 +65,7 @@ Use local credentials only. The shared App Store Connect key stays under `~/dev/
 
 The release script validates bundle id, marketing version, and build number before upload, then packages the IPA from the re-signed export payload on this Mac.
 
-App Store text metadata for v3 lives in `docs/releases/v3.0.0-app-store.md`. Upload that text to the existing App Store version before attaching or submitting the build.
+App Store text metadata for the current release lives in `docs/releases/v3.1.0-app-store.md`. `scripts/release_to_asc.sh` now syncs the matching `marketing/app-store/v<version>/metadata/` payload through `asc-cli` before upload.
 
 ## Guardrails
 
