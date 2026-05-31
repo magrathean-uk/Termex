@@ -16,6 +16,37 @@ protocol RemoteFileBrowserBackend: RemoteFileEditorBackend, Sendable {
     func close() async
 }
 
+struct RemoteBrowserDownloadSelectionPlan: Equatable {
+    var entries: [SFTPClient.DirectoryEntry]
+    var skippedDirectoryCount: Int
+    var selectedEntryCount: Int
+    var skippedPaths: Set<String>
+
+    var isEmpty: Bool {
+        entries.isEmpty
+    }
+
+    var skippedDirectoriesMessage: String? {
+        guard skippedDirectoryCount > 0 else { return nil }
+        let noun = skippedDirectoryCount == 1 ? "folder" : "folders"
+        return "Skipped \(skippedDirectoryCount) \(noun). Multi-select download currently transfers files only."
+    }
+}
+
+struct RemoteBrowserDeleteResult: Equatable {
+    var deletedPaths: Set<String>
+    var failedPaths: Set<String>
+    var deletedCount: Int
+    var failedCount: Int
+}
+
+struct RemoteBrowserChmodResult: Equatable {
+    var updatedPaths: Set<String>
+    var failedPaths: Set<String>
+    var updatedCount: Int
+    var failedCount: Int
+}
+
 @MainActor @Observable
 final class RemoteFileBrowserViewModel {
     private let backend: any RemoteFileBrowserBackend
@@ -96,13 +127,111 @@ final class RemoteFileBrowserViewModel {
         }
     }
 
+    func deleteEntries(matching paths: Set<String>) async -> RemoteBrowserDeleteResult {
+        let selectedEntries = entries.filter { paths.contains($0.path) }
+        guard !selectedEntries.isEmpty else {
+            errorMessage = "Select one or more files or folders to delete."
+            return RemoteBrowserDeleteResult(
+                deletedPaths: [],
+                failedPaths: [],
+                deletedCount: 0,
+                failedCount: 0
+            )
+        }
+
+        var deletedCount = 0
+        var firstFailure: String?
+        var failureCount = 0
+        var deletedPaths = Set<String>()
+        var failedPaths = Set<String>()
+
+        for entry in selectedEntries {
+            do {
+                if entry.isDirectory {
+                    try await backend.removeDirectory(path: entry.path)
+                } else {
+                    try await backend.removeFile(path: entry.path)
+                }
+                deletedCount += 1
+                deletedPaths.insert(entry.path)
+            } catch {
+                failureCount += 1
+                failedPaths.insert(entry.path)
+                if firstFailure == nil {
+                    firstFailure = "\(entry.filename): \(String(describing: error))"
+                }
+            }
+        }
+
+        await load()
+
+        guard failureCount > 0 else {
+            return RemoteBrowserDeleteResult(
+                deletedPaths: deletedPaths,
+                failedPaths: failedPaths,
+                deletedCount: deletedCount,
+                failedCount: failureCount
+            )
+        }
+        if deletedCount > 0 {
+            errorMessage = "Deleted \(deletedCount) item(s). Failed to delete \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+        } else {
+            errorMessage = "Failed to delete \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+        }
+        return RemoteBrowserDeleteResult(
+            deletedPaths: deletedPaths,
+            failedPaths: failedPaths,
+            deletedCount: deletedCount,
+            failedCount: failureCount
+        )
+    }
+
     func enqueueUpload(_ urls: [URL]) {
-        transferEngine?.enqueueUpload(localFiles: urls, to: currentPath)
+        guard let transferEngine = requireTransferEngine(action: "Upload") else { return }
+        transferEngine.enqueueUpload(localFiles: urls, to: currentPath)
     }
 
     func enqueueDownload(_ entry: SFTPClient.DirectoryEntry) {
+        guard let transferEngine = requireTransferEngine(action: "Download") else { return }
         let destination = defaultLocalDir.appendingPathComponent(entry.filename)
-        transferEngine?.enqueueDownload(remotePath: entry.path, to: destination)
+        transferEngine.enqueueDownload(remotePath: entry.path, to: destination)
+    }
+
+    func enqueueDownloads(_ entries: [SFTPClient.DirectoryEntry]) {
+        guard let transferEngine = requireTransferEngine(action: "Download") else { return }
+        let downloads = entries.map { entry in
+            (
+                remotePath: entry.path,
+                localFinal: defaultLocalDir.appendingPathComponent(entry.filename)
+            )
+        }
+        transferEngine.enqueueDownloads(downloads)
+    }
+
+    func downloadableEntries(matching paths: Set<String>) -> [SFTPClient.DirectoryEntry] {
+        entries.filter { paths.contains($0.path) && !$0.isDirectory }
+    }
+
+    func downloadSelectionPlan(matching paths: Set<String>) -> RemoteBrowserDownloadSelectionPlan {
+        let selectedEntries = entries.filter { paths.contains($0.path) }
+        let files = selectedEntries.filter { !$0.isDirectory }
+        let skippedPaths = Set(selectedEntries.filter(\.isDirectory).map(\.path))
+        let skippedDirectoryCount = selectedEntries.count - files.count
+        return RemoteBrowserDownloadSelectionPlan(
+            entries: files,
+            skippedDirectoryCount: skippedDirectoryCount,
+            selectedEntryCount: selectedEntries.count,
+            skippedPaths: skippedPaths
+        )
+    }
+
+    func handleUploadImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            enqueueUpload(urls)
+        case .failure(let error):
+            errorMessage = "Upload selection failed: \(error.localizedDescription)"
+        }
     }
 
     func chmod(_ entry: SFTPClient.DirectoryEntry, permissionsText: String) async {
@@ -117,6 +246,72 @@ final class RemoteFileBrowserViewModel {
         } catch {
             errorMessage = String(describing: error)
         }
+    }
+
+    func chmodEntries(matching paths: Set<String>, permissionsText: String) async -> RemoteBrowserChmodResult {
+        let cleaned = permissionsText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let permissions = UInt32(cleaned, radix: 8) else {
+            errorMessage = "Enter an octal mode like 644 or 755."
+            return RemoteBrowserChmodResult(
+                updatedPaths: [],
+                failedPaths: paths,
+                updatedCount: 0,
+                failedCount: paths.count
+            )
+        }
+
+        let selectedEntries = entries.filter { paths.contains($0.path) }
+        guard !selectedEntries.isEmpty else {
+            errorMessage = "Select one or more files or folders to update mode."
+            return RemoteBrowserChmodResult(
+                updatedPaths: [],
+                failedPaths: [],
+                updatedCount: 0,
+                failedCount: 0
+            )
+        }
+
+        var updatedCount = 0
+        var firstFailure: String?
+        var failureCount = 0
+        var updatedPaths = Set<String>()
+        var failedPaths = Set<String>()
+
+        for entry in selectedEntries {
+            do {
+                try await backend.chmod(path: entry.path, permissions: permissions)
+                updatedCount += 1
+                updatedPaths.insert(entry.path)
+            } catch {
+                failureCount += 1
+                failedPaths.insert(entry.path)
+                if firstFailure == nil {
+                    firstFailure = "\(entry.filename): \(String(describing: error))"
+                }
+            }
+        }
+
+        await load()
+
+        guard failureCount > 0 else {
+            return RemoteBrowserChmodResult(
+                updatedPaths: updatedPaths,
+                failedPaths: failedPaths,
+                updatedCount: updatedCount,
+                failedCount: failureCount
+            )
+        }
+        if updatedCount > 0 {
+            errorMessage = "Updated mode for \(updatedCount) item(s). Failed for \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+        } else {
+            errorMessage = "Failed to update mode for \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+        }
+        return RemoteBrowserChmodResult(
+            updatedPaths: updatedPaths,
+            failedPaths: failedPaths,
+            updatedCount: updatedCount,
+            failedCount: failureCount
+        )
     }
 
     func editorViewModel(for entry: SFTPClient.DirectoryEntry) -> RemoteFileEditorViewModel? {
@@ -218,6 +413,14 @@ final class RemoteFileBrowserViewModel {
         }
         return "\(directory)/\(name)"
     }
+
+    private func requireTransferEngine(action: String) -> TransferEngine? {
+        guard let transferEngine else {
+            errorMessage = "\(action) is available after SSH authentication is complete."
+            return nil
+        }
+        return transferEngine
+    }
 }
 
 final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked Sendable {
@@ -297,6 +500,7 @@ final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
 struct RemoteFileBrowserSheet: View {
     @State private var viewModel: RemoteFileBrowserViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.editMode) private var editMode
     @State private var showingUploadImporter = false
     @State private var showingNewFolder = false
     @State private var newFolderName = ""
@@ -304,7 +508,10 @@ struct RemoteFileBrowserSheet: View {
     @State private var renameName = ""
     @State private var chmodTarget: SFTPClient.DirectoryEntry?
     @State private var chmodMode = ""
+    @State private var showingBatchChmod = false
+    @State private var batchChmodMode = ""
     @State private var editorViewModel: RemoteFileEditorViewModel?
+    @State private var selectedEntryPaths: Set<String> = []
 
     init(viewModel: RemoteFileBrowserViewModel) {
         _viewModel = State(initialValue: viewModel)
@@ -312,7 +519,7 @@ struct RemoteFileBrowserSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            List(selection: $selectedEntryPaths) {
                 Section {
                     Button {
                         Task { await viewModel.goUp() }
@@ -330,25 +537,27 @@ struct RemoteFileBrowserSheet: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(viewModel.entries) { entry in
-                            Button {
+                            HStack(spacing: 10) {
+                                Image(systemName: icon(for: entry))
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(entry.filename)
+                                        .lineLimit(1)
+                                    Text(detail(for: entry))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                guard !isEditing else { return }
                                 if entry.isDirectory {
                                     Task { await viewModel.enter(entry) }
                                 } else {
                                     editorViewModel = viewModel.editorViewModel(for: entry)
                                 }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: icon(for: entry))
-                                        .frame(width: 24)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(entry.filename)
-                                            .lineLimit(1)
-                                        Text(detail(for: entry))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
                             }
+                            .tag(entry.path)
                             .swipeActions(edge: .leading) {
                                 Button {
                                     viewModel.enqueueDownload(entry)
@@ -387,11 +596,63 @@ struct RemoteFileBrowserSheet: View {
                 }
             }
             .navigationTitle("Files")
+            .onChange(of: viewModel.currentPath) { _, _ in
+                selectedEntryPaths.removeAll()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") {
                         Task { await viewModel.close() }
                         dismiss()
+                    }
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    if isEditing {
+                        Button {
+                            let plan = viewModel.downloadSelectionPlan(matching: selectedEntryPaths)
+                            if plan.isEmpty {
+                                viewModel.errorMessage = plan.selectedEntryCount > 0
+                                    ? "Select one or more files to download. Multi-select download currently skips folders."
+                                    : "Select one or more files to download."
+                                return
+                            }
+                            viewModel.enqueueDownloads(plan.entries)
+                            if let message = plan.skippedDirectoriesMessage {
+                                viewModel.errorMessage = message
+                            }
+                            selectedEntryPaths = plan.skippedPaths
+                        } label: {
+                            Label("Download Selected", systemImage: "arrow.down.doc")
+                        }
+                        .disabled(selectedEntryPaths.isEmpty)
+                        .accessibilityIdentifier("remoteFiles.downloadSelected")
+                    }
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    if isEditing {
+                        Button {
+                            batchChmodMode = defaultBatchMode(for: selectedEntryPaths)
+                            showingBatchChmod = true
+                        } label: {
+                            Label("Mode Selected", systemImage: "lock")
+                        }
+                        .disabled(selectedEntryPaths.isEmpty)
+                        .accessibilityIdentifier("remoteFiles.modeSelected")
+                    }
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    if isEditing {
+                        Button(role: .destructive) {
+                            let selectedPaths = selectedEntryPaths
+                            Task {
+                                let result = await viewModel.deleteEntries(matching: selectedPaths)
+                                selectedEntryPaths = result.failedPaths
+                            }
+                        } label: {
+                            Label("Delete Selected", systemImage: "trash")
+                        }
+                        .disabled(selectedEntryPaths.isEmpty)
+                        .accessibilityIdentifier("remoteFiles.deleteSelected")
                     }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -410,6 +671,7 @@ struct RemoteFileBrowserSheet: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    EditButton()
                 }
             }
             .task {
@@ -459,14 +721,27 @@ struct RemoteFileBrowserSheet: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
+            .alert("Batch Mode", isPresented: $showingBatchChmod) {
+                TextField("644", text: $batchChmodMode)
+                    .keyboardType(.numberPad)
+                Button("Apply") {
+                    let selectedPaths = selectedEntryPaths
+                    let mode = batchChmodMode
+                    Task {
+                        let result = await viewModel.chmodEntries(matching: selectedPaths, permissionsText: mode)
+                        selectedEntryPaths = result.failedPaths
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Apply one octal mode to all selected files or folders.")
+            }
             .fileImporter(
                 isPresented: $showingUploadImporter,
                 allowedContentTypes: [.item],
                 allowsMultipleSelection: true
             ) { result in
-                if case let .success(urls) = result {
-                    viewModel.enqueueUpload(urls)
-                }
+                viewModel.handleUploadImportResult(result)
             }
             .sheet(item: $editorViewModel) { viewModel in
                 RemoteFileEditorSheet(viewModel: viewModel)
@@ -496,6 +771,17 @@ struct RemoteFileBrowserSheet: View {
     private func defaultMode(for entry: SFTPClient.DirectoryEntry) -> String {
         let permissions = entry.attrs.permissions ?? (entry.isDirectory ? 0o755 : 0o644)
         return String(permissions & 0o777, radix: 8)
+    }
+
+    private func defaultBatchMode(for paths: Set<String>) -> String {
+        guard let first = viewModel.entries.first(where: { paths.contains($0.path) }) else {
+            return "644"
+        }
+        return defaultMode(for: first)
+    }
+
+    private var isEditing: Bool {
+        editMode?.wrappedValue.isEditing == true
     }
 }
 

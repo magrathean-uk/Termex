@@ -10,7 +10,6 @@
 		1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 0C297FB9CD2A4F268BFF87A4 /* NIOSSH */; };
 		4A0FD59788A1468EB5B59125 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6F3BDD965AEE46EA8A4E5A30 /* NIOCore */; };
 		5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */ = {isa = PBXBuildFile; productRef = F73C5724CA9B4877A09B8DA8 /* SshConfig */; };
-		9D4B5E6F7A8B9C0D1E2F3011 /* YubiKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9D4B5E6F7A8B9C0D1E2F3010 /* YubiKit */; };
 		9E4C6A107F2940C1B8A49021 /* MoshCoreBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */; };
 		A300001A0000000000000001 /* TermexWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A30000010000000000000001 /* TermexWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A300001B0000000000000001 /* TermexLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000020000000000000001 /* TermexLiveActivityAttributes.swift */; };
@@ -134,7 +133,6 @@
 				C1F87C75010B472A8AC80054 /* Crypto in Frameworks */,
 				B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */,
 				5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */,
-				9D4B5E6F7A8B9C0D1E2F3011 /* YubiKit in Frameworks */,
 				9E4C6A107F2940C1B8A49021 /* MoshCoreBridge in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -217,7 +215,6 @@
 				DA9151A23CD84D078C652F6A /* Crypto */,
 				1C375ED7B561422CA4FF42EC /* SwiftTerm */,
 				F73C5724CA9B4877A09B8DA8 /* SshConfig */,
-				9D4B5E6F7A8B9C0D1E2F3010 /* YubiKit */,
 				9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */,
 			);
 			productName = Termex;
@@ -333,7 +330,6 @@
 				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 				FEADB9815BA843349DDF6E9B /* XCLocalSwiftPackageReference "SwiftTerm" */,
 				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
-				9D4B5E6F7A8B9C0D1E2F300F /* XCRemoteSwiftPackageReference "yubikit-swift" */,
 				9E4C6A107F2940C1B8A4901F /* XCLocalSwiftPackageReference "MoshCore" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -566,7 +562,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_ENTITLEMENTS = Termex/Resources/Termex.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
@@ -581,7 +577,6 @@
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
-				INFOPLIST_KEY_NFCReaderUsageDescription = "Termex uses NFC to sign SSH challenges with your YubiKey.";
 				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -591,7 +586,6 @@
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedExternalAccessoryProtocols = "[\"com.yubico.ylp\"]";
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
@@ -599,7 +593,6 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
-				"INFOPLIST_KEY_com.apple.developer.nfc.readersession.iso7816.select-identifiers" = "[\"A0000006472F0001\"]";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
@@ -631,7 +624,7 @@
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_ENTITLEMENTS = Termex/Resources/Termex.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				ENABLE_APP_SANDBOX = YES;
@@ -646,7 +639,6 @@
 				INFOPLIST_KEY_NSBonjourServices = "[\"_ssh._tcp\"]";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Termex uses your local network to connect to nearby SSH hosts.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
-				INFOPLIST_KEY_NFCReaderUsageDescription = "Termex uses NFC to sign SSH challenges with your YubiKey.";
 				INFOPLIST_KEY_TERMEX_SUBSCRIPTION_PRODUCT_ID = 03;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -656,7 +648,6 @@
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedExternalAccessoryProtocols = "[\"com.yubico.ylp\"]";
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
@@ -664,7 +655,6 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
-				"INFOPLIST_KEY_com.apple.developer.nfc.readersession.iso7816.select-identifiers" = "[\"A0000006472F0001\"]";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
@@ -691,7 +681,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -713,7 +703,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -736,7 +726,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -765,7 +755,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -795,7 +785,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = TermexWidgets/Info.plist;
@@ -825,7 +815,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = NPSQV9WYS5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = TermexWidgets/Info.plist;
@@ -947,14 +937,6 @@
 				minimumVersion = 1.0.1;
 			};
 		};
-		9D4B5E6F7A8B9C0D1E2F300F /* XCRemoteSwiftPackageReference "yubikit-swift" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/Yubico/yubikit-swift.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.3.0;
-			};
-		};
 		FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/apple/swift-nio";
@@ -980,11 +962,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */;
 			productName = NIOCore;
-		};
-		9D4B5E6F7A8B9C0D1E2F3010 /* YubiKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9D4B5E6F7A8B9C0D1E2F300F /* XCRemoteSwiftPackageReference "yubikit-swift" */;
-			productName = YubiKit;
 		};
 		9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */ = {
 			isa = XCSwiftPackageProductDependency;

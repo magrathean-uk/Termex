@@ -943,7 +943,7 @@ private struct AdvancedCapabilitiesView: View {
                     .accessibilityElement(children: .combine)
                 }
             } footer: {
-                Text("Mosh uses the bundled GPL core. FIDO uses YubiKit when linked in this build.")
+                Text("Mosh uses the bundled GPL core. FIDO hardware signing is disabled in this App Store build.")
             }
         }
         .navigationTitle("Capabilities")

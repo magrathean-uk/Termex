@@ -29,6 +29,45 @@ Built by [Magrathean UK](https://magrathean.uk).
 - `TermexUITests/` - UI and marketing screenshot flows
 - `scripts/` - live SSH, release, and gate helpers
 
+## Development quick start
+
+Local build and test commands expect the shared machine env file:
+
+```bash
+source /Users/bolyki/dev/source/build-env.sh
+```
+
+It provides the derived-data and SwiftPM cache paths used by manual `xcodebuild` commands. If that file is absent, app builds and live-gate scripts are blocked until the local environment is restored.
+
+Build the local app scheme:
+
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
+```
+
+Run app tests:
+
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
+```
+
+Run focused package tests:
+
+```bash
+cd Packages/SSHCore && swift test
+cd Packages/TerminalKit && swift test
+cd Packages/ConfigKit && swift test
+cd Packages/AgentKit && swift test
+```
+
+Run the full feature gate when SSH, terminal, SFTP, tmux, port forwarding, or release-risk code changes:
+
+```bash
+./scripts/run_full_feature_gate.sh
+```
+
+No repo-level lint, format, or standalone typecheck command is currently configured. Treat build and tests as the compile/typecheck gate unless a future task adds a real tool.
+
 ## Runtime shape
 
 1. `TermexApp` initializes SwiftData, secure storage, sync mode, crypto, and the shared SSH client.
@@ -44,6 +83,8 @@ Built by [Magrathean UK](https://magrathean.uk).
 - Known-host validation is required before connect.
 - The checked-in StoreKit config lives at `Termex/Resources/Products.storekit`.
 - Local development usually runs the `Termex (Dev)` scheme.
+- Do not commit live fixture plists, credentials, derived data, generated archives, or generated screenshots.
+- Treat vendored `Packages/SwiftTerm` and `Packages/swift-nio-ssh` as local source of truth, but update them only with intent.
 
 ## Legal
 

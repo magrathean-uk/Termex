@@ -5,6 +5,12 @@ import SSHCore
 @testable import Termex
 
 final class AdvancedFeatureFoundationTests: XCTestCase {
+    private var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
     func testMoshReadinessRequiresUTF8AndBundledCore() {
         XCTAssertEqual(
             MoshReadiness.evaluate(textEncoding: .isoLatin1, clientCoreAvailable: true),
@@ -93,6 +99,24 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             SecurityKeySSHSupport.detectPublicKeyLine("sk-unknown@example.com AAAA comment"),
             .unsupportedAlgorithm("sk-unknown@example.com")
         )
+    }
+
+    func testAppReviewBuildDoesNotDeclareHardwareAccessorySupport() throws {
+        let plistURL = repoRoot.appendingPathComponent("Termex/Resources/Termex-Info.plist")
+        let data = try Data(contentsOf: plistURL)
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+
+        XCTAssertEqual(plist["UIRequiredDeviceCapabilities"] as? [String], ["arm64"])
+        XCTAssertNil(plist["UISupportedExternalAccessoryProtocols"])
+        XCTAssertNil(plist["NFCReaderUsageDescription"])
+        XCTAssertNil(plist["com.apple.developer.nfc.readersession.iso7816.select-identifiers"])
+    }
+
+    func testDefaultSecurityKeyProviderIsDisabledForAppStoreReview() {
+        XCTAssertFalse(SecurityKeySignProviderFactory.isCTAPAvailable)
+        XCTAssertNil(SecurityKeySignProviderFactory.makeProvider())
     }
 
     func testSecurityKeyImportPolicyFollowsCTAPAvailability() {
@@ -250,7 +274,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(statuses.first(where: { $0.capability == .securityKeySSH })?.availability, .partial)
         XCTAssertEqual(
             statuses.first(where: { $0.capability == .securityKeySSH })?.detail,
-            "YubiKit is selected, but this build has not linked CTAP signing yet."
+            "Hardware-backed FIDO SSH signing is not bundled in this App Store build."
         )
         XCTAssertEqual(statuses.first(where: { $0.capability == .secureEnclaveKeys })?.availability, .ready)
         XCTAssertEqual(statuses.first(where: { $0.capability == .eternalTerminal })?.availability, .blocked)
@@ -279,13 +303,13 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(ConnectionTransport.eternalTerminal.isSelectable(in: available))
     }
 
-    func testNativeAvailabilityDetectsBundledMoshAndYubiKit() {
+    func testNativeAvailabilityDetectsBundledMoshWithoutFIDOCTAP() {
         XCTAssertTrue(NativeCoreAvailability.current.moshClientCoreAvailable)
-        XCTAssertTrue(NativeCoreAvailability.current.fidoCTAPAvailable)
+        XCTAssertFalse(NativeCoreAvailability.current.fidoCTAPAvailable)
 
         let statuses = AdvancedCapabilityCatalog.statuses(availability: .current)
         XCTAssertEqual(statuses.first(where: { $0.capability == .mosh })?.availability, .ready)
-        XCTAssertEqual(statuses.first(where: { $0.capability == .securityKeySSH })?.availability, .ready)
+        XCTAssertEqual(statuses.first(where: { $0.capability == .securityKeySSH })?.availability, .partial)
     }
 
     func testTailnetHostParserAcceptsMagicDNSAndURLForms() throws {
@@ -458,7 +482,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let deleted = SessionLogRetentionPolicy.entriesToDelete(
             from: [old, bookmarked, newest],
             settings: SessionLogRetentionSettings(maxEntriesPerHost: 1, maxAgeDays: 1, keepBookmarked: true),
-            now: Date(timeIntervalSince1970: 200_000)
+            now: Date(timeIntervalSince1970: 80_000)
         )
 
         XCTAssertEqual(Set(deleted.map(\.id)), [old.id])
@@ -584,6 +608,221 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         XCTAssertEqual(viewModel.entries.map(\.filename), ["app.log"])
         XCTAssertTrue(viewModel.errorMessage?.contains("cached") == true)
+    }
+
+    @MainActor
+    func testRemoteBrowserDownloadableEntriesSkipDirectories() async throws {
+        let backend = StaticRemoteFileBrowserBackend(entries: [
+            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
+            .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
+        ])
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "77777777-7777-7777-7777-777777777777")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        await viewModel.load()
+        let selected = viewModel.downloadableEntries(matching: [
+            "/srv/app/logs",
+            "/srv/app/app.log"
+        ])
+
+        XCTAssertEqual(selected.map(\.path), ["/srv/app/app.log"])
+    }
+
+    @MainActor
+    func testRemoteBrowserDownloadSelectionPlanCountsSkippedDirectories() async throws {
+        let backend = StaticRemoteFileBrowserBackend(entries: [
+            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
+            .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
+        ])
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "88888888-8888-8888-8888-888888888888")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        await viewModel.load()
+        let plan = viewModel.downloadSelectionPlan(matching: [
+            "/srv/app/logs",
+            "/srv/app/db.log"
+        ])
+
+        XCTAssertEqual(plan.entries.map(\.path), ["/srv/app/db.log"])
+        XCTAssertEqual(plan.skippedDirectoryCount, 1)
+        XCTAssertEqual(plan.selectedEntryCount, 2)
+        XCTAssertEqual(plan.skippedPaths, ["/srv/app/logs"])
+        XCTAssertEqual(
+            plan.skippedDirectoriesMessage,
+            "Skipped 1 folder. Multi-select download currently transfers files only."
+        )
+    }
+
+    @MainActor
+    func testRemoteBrowserDownloadWithoutTransferEngineShowsError() async throws {
+        let backend = StaticRemoteFileBrowserBackend(entries: [
+            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
+        ])
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "99999999-9999-9999-9999-999999999999")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        await viewModel.load()
+        viewModel.enqueueDownload(backend.entries[0])
+
+        XCTAssertEqual(
+            viewModel.errorMessage,
+            "Download is available after SSH authentication is complete."
+        )
+    }
+
+    @MainActor
+    func testRemoteBrowserUploadImportFailureShowsError() async throws {
+        struct ImportFailure: LocalizedError {
+            var errorDescription: String? { "picker failed" }
+        }
+
+        let backend = StaticRemoteFileBrowserBackend(entries: [])
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        viewModel.handleUploadImportResult(.failure(ImportFailure()))
+
+        XCTAssertEqual(viewModel.errorMessage, "Upload selection failed: picker failed")
+    }
+
+    @MainActor
+    func testRemoteBrowserBatchDeleteRemovesFilesAndFolders() async throws {
+        let backend = RecordingRemoteFileBrowserBackend(entries: [
+            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
+        ])
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        await viewModel.load()
+        let result = await viewModel.deleteEntries(matching: [
+            "/srv/app/logs",
+            "/srv/app/app.log"
+        ])
+        let removedDirectories = await backend.removedDirectoryPathsSnapshot()
+        let removedFiles = await backend.removedFilePathsSnapshot()
+
+        XCTAssertEqual(result.deletedPaths, ["/srv/app/logs", "/srv/app/app.log"])
+        XCTAssertTrue(result.failedPaths.isEmpty)
+        XCTAssertEqual(result.deletedCount, 2)
+        XCTAssertEqual(result.failedCount, 0)
+        XCTAssertTrue(viewModel.entries.isEmpty)
+        XCTAssertEqual(removedDirectories, ["/srv/app/logs"])
+        XCTAssertEqual(removedFiles, ["/srv/app/app.log"])
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    @MainActor
+    func testRemoteBrowserBatchDeleteReportsPartialFailure() async throws {
+        let backend = RecordingRemoteFileBrowserBackend(
+            entries: [
+                .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+                .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
+            ],
+            failingPaths: ["/srv/app/logs"]
+        )
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "cccccccc-cccc-cccc-cccc-cccccccccccc")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        await viewModel.load()
+        let result = await viewModel.deleteEntries(matching: [
+            "/srv/app/logs",
+            "/srv/app/app.log"
+        ])
+        let removedFiles = await backend.removedFilePathsSnapshot()
+        let removedDirectories = await backend.removedDirectoryPathsSnapshot()
+
+        XCTAssertEqual(result.deletedPaths, ["/srv/app/app.log"])
+        XCTAssertEqual(result.failedPaths, ["/srv/app/logs"])
+        XCTAssertEqual(result.deletedCount, 1)
+        XCTAssertEqual(result.failedCount, 1)
+        XCTAssertEqual(viewModel.entries.map(\.path), ["/srv/app/logs"])
+        XCTAssertEqual(removedFiles, ["/srv/app/app.log"])
+        XCTAssertEqual(removedDirectories, [])
+        XCTAssertEqual(
+            viewModel.errorMessage,
+            "Deleted 1 item(s). Failed to delete 1 item(s). First failure: logs: boom"
+        )
+    }
+
+    @MainActor
+    func testRemoteBrowserBatchChmodUpdatesFilesAndFolders() async throws {
+        let backend = RecordingRemoteFileBrowserBackend(entries: [
+            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128, permissions: 0o100644), kind: .file),
+        ])
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "dddddddd-dddd-dddd-dddd-dddddddddddd")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        await viewModel.load()
+        let result = await viewModel.chmodEntries(
+            matching: ["/srv/app/logs", "/srv/app/app.log"],
+            permissionsText: "755"
+        )
+        let chmodPaths = await backend.chmodPathsSnapshot()
+
+        XCTAssertEqual(result.updatedPaths, ["/srv/app/logs", "/srv/app/app.log"])
+        XCTAssertTrue(result.failedPaths.isEmpty)
+        XCTAssertEqual(result.updatedCount, 2)
+        XCTAssertEqual(result.failedCount, 0)
+        XCTAssertEqual(chmodPaths, ["/srv/app/logs", "/srv/app/app.log"])
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    @MainActor
+    func testRemoteBrowserBatchChmodReportsPartialFailure() async throws {
+        let backend = RecordingRemoteFileBrowserBackend(
+            entries: [
+                .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+                .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128, permissions: 0o100644), kind: .file),
+            ],
+            failingPaths: ["/srv/app/logs"]
+        )
+        let viewModel = RemoteFileBrowserViewModel(
+            serverID: UUID(uuidString: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee")!,
+            initialPath: "/srv/app",
+            backend: backend
+        )
+
+        await viewModel.load()
+        let result = await viewModel.chmodEntries(
+            matching: ["/srv/app/logs", "/srv/app/app.log"],
+            permissionsText: "755"
+        )
+        let chmodPaths = await backend.chmodPathsSnapshot()
+
+        XCTAssertEqual(result.updatedPaths, ["/srv/app/app.log"])
+        XCTAssertEqual(result.failedPaths, ["/srv/app/logs"])
+        XCTAssertEqual(result.updatedCount, 1)
+        XCTAssertEqual(result.failedCount, 1)
+        XCTAssertEqual(chmodPaths, ["/srv/app/app.log"])
+        XCTAssertEqual(
+            viewModel.errorMessage,
+            "Updated mode for 1 item(s). Failed for 1 item(s). First failure: logs: boom"
+        )
     }
 
     func testAuthorizedKeysInstallPlanIsIdempotentAndEscapesKey() {
@@ -974,6 +1213,106 @@ private final class FailingRemoteFileBrowserBackend: RemoteFileBrowserBackend, @
     }
 
     func close() async {}
+}
+
+private final class StaticRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked Sendable {
+    let entries: [SFTPClient.DirectoryEntry]
+
+    init(entries: [SFTPClient.DirectoryEntry]) {
+        self.entries = entries
+    }
+
+    func homeDirectory() async throws -> String { "/srv/app" }
+    func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] { entries }
+    func createDirectory(path: String) async throws {}
+    func rename(oldPath: String, newPath: String) async throws {}
+    func removeFile(path: String) async throws {}
+    func removeDirectory(path: String) async throws {}
+    func chmod(path: String, permissions: UInt32) async throws {}
+    func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile { .init(contents: Data(), hash: "") }
+    func saveFile(path: String, contents: Data) async throws -> String { "" }
+    func close() async {}
+}
+
+private actor RecordingRemoteFileBrowserBackend: RemoteFileBrowserBackend {
+    private enum Error: LocalizedError {
+        case boom
+
+        var errorDescription: String? { "boom" }
+    }
+
+    private var entries: [SFTPClient.DirectoryEntry]
+    private let failingPaths: Set<String>
+    private(set) var removedFilePaths: [String] = []
+    private(set) var removedDirectoryPaths: [String] = []
+    private(set) var chmodPaths: [String] = []
+
+    init(entries: [SFTPClient.DirectoryEntry], failingPaths: Set<String> = []) {
+        self.entries = entries
+        self.failingPaths = failingPaths
+    }
+
+    func homeDirectory() async throws -> String { "/srv/app" }
+
+    func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] {
+        entries
+    }
+
+    func createDirectory(path: String) async throws {}
+    func rename(oldPath: String, newPath: String) async throws {}
+
+    func removeFile(path: String) async throws {
+        try remove(path: path, isDirectory: false)
+    }
+
+    func removeDirectory(path: String) async throws {
+        try remove(path: path, isDirectory: true)
+    }
+
+    func chmod(path: String, permissions: UInt32) async throws {
+        if failingPaths.contains(path) {
+            throw Error.boom
+        }
+        chmodPaths.append(path)
+        entries = entries.map { entry in
+            guard entry.path == path else { return entry }
+            let mode = entry.isDirectory ? (0o040000 | permissions) : (0o100000 | permissions)
+            return .init(
+                filename: entry.filename,
+                path: entry.path,
+                longname: entry.longname,
+                attrs: .init(size: entry.attrs.size, permissions: mode),
+                kind: entry.kind
+            )
+        }
+    }
+    func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile { .init(contents: Data(), hash: "") }
+    func saveFile(path: String, contents: Data) async throws -> String { "" }
+    func close() async {}
+
+    func removedFilePathsSnapshot() -> [String] {
+        removedFilePaths
+    }
+
+    func removedDirectoryPathsSnapshot() -> [String] {
+        removedDirectoryPaths
+    }
+
+    func chmodPathsSnapshot() -> [String] {
+        chmodPaths
+    }
+
+    private func remove(path: String, isDirectory: Bool) throws {
+        if failingPaths.contains(path) {
+            throw Error.boom
+        }
+        entries.removeAll { $0.path == path }
+        if isDirectory {
+            removedDirectoryPaths.append(path)
+        } else {
+            removedFilePaths.append(path)
+        }
+    }
 }
 
 private actor RecordingRemoteCommandExecutor: RemoteCommandExecuting {

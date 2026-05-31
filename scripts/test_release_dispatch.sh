@@ -57,6 +57,42 @@ team_id="$(build_setting_value DEVELOPMENT_TEAM)"
 code_sign_style="$(build_setting_value CODE_SIGN_STYLE)"
 identity="$(printf '%s\n' "$build_settings" | awk -F'= ' '/CODE_SIGN_IDENTITY = / {print $2; exit}')"
 
+for forbidden_setting in \
+  INFOPLIST_KEY_NFCReaderUsageDescription \
+  INFOPLIST_KEY_UISupportedExternalAccessoryProtocols \
+  INFOPLIST_KEY_com.apple.developer.nfc.readersession.iso7816.select-identifiers; do
+  if printf '%s\n' "$build_settings" | "$rg_bin" -q "^[[:space:]]*${forbidden_setting}[[:space:]]*="; then
+    echo "release declares forbidden App Review hardware metadata: $forbidden_setting" >&2
+    exit 1
+  fi
+done
+
+required_capability_count="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$repo_root/Termex/Resources/Termex-Info.plist" 2>/dev/null | "$rg_bin" -c '^[[:space:]]+[^[:space:]]+$' || true)"
+required_capability="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities:0' "$repo_root/Termex/Resources/Termex-Info.plist" 2>/dev/null || true)"
+if [[ "$required_capability_count" != "1" || "$required_capability" != "arm64" ]]; then
+  echo "release Info.plist must declare only UIRequiredDeviceCapabilities=arm64" >&2
+  exit 1
+fi
+
+for forbidden_plist_key in \
+  NFCReaderUsageDescription \
+  UISupportedExternalAccessoryProtocols \
+  com.apple.developer.nfc.readersession.iso7816.select-identifiers; do
+  if /usr/libexec/PlistBuddy -c "Print :${forbidden_plist_key}" "$repo_root/Termex/Resources/Termex-Info.plist" >/dev/null 2>&1; then
+    echo "release Info.plist declares forbidden App Review hardware metadata: $forbidden_plist_key" >&2
+    exit 1
+  fi
+done
+
+for forbidden_entitlement in \
+  com.apple.developer.nfc.readersession.formats \
+  com.apple.security.smartcard; do
+  if /usr/libexec/PlistBuddy -c "Print :${forbidden_entitlement}" "$repo_root/Termex/Resources/Termex.entitlements" >/dev/null 2>&1; then
+    echo "release entitlements declare forbidden hardware support: $forbidden_entitlement" >&2
+    exit 1
+  fi
+done
+
 [[ "$configuration" == "Release" ]] || {
   echo "release config is not Release: $configuration" >&2
   exit 1

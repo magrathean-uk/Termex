@@ -56,12 +56,31 @@ struct ForwardSession: Identifiable {
     let source: ForwardSource
     var status: Status = .active
     var lastError: String?
+    var shouldAttemptRecovery: Bool = true
 
-    init(handle: SSHForwardHandle, forward: SSHForward, source: ForwardSource) {
+    var requiresRemoteStop: Bool {
+        status == .active
+    }
+
+    var actionTitle: String {
+        requiresRemoteStop ? "Stop" : "Dismiss"
+    }
+
+    init(
+        handle: SSHForwardHandle,
+        forward: SSHForward,
+        source: ForwardSource,
+        status: Status = .active,
+        lastError: String? = nil,
+        shouldAttemptRecovery: Bool = true
+    ) {
         self.id = handle.id
         self.handle = handle
         self.forward = forward
         self.source = source
+        self.status = status
+        self.lastError = lastError
+        self.shouldAttemptRecovery = shouldAttemptRecovery
     }
 }
 

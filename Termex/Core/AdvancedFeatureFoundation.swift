@@ -741,8 +741,8 @@ enum AdvancedCapabilityCatalog {
                 title: "FIDO SSH Keys",
                 availability: availability.fidoCTAPAvailable ? .ready : .partial,
                 detail: availability.fidoCTAPAvailable
-                    ? "YubiKit CTAP signing is bundled for OpenSSH sk-* agent signatures."
-                    : "YubiKit is selected, but this build has not linked CTAP signing yet."
+                    ? "Hardware-backed FIDO SSH signing is bundled for OpenSSH sk-* agent signatures."
+                    : "Hardware-backed FIDO SSH signing is not bundled in this App Store build."
             ),
             AdvancedCapabilityStatus(
                 capability: .liveActivity,

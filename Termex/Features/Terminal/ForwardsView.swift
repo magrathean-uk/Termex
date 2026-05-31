@@ -17,9 +17,9 @@ struct ForwardsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Active Forwards") {
+                Section("Forwards") {
                     if viewModel.activeForwards.isEmpty {
-                        Text("No active forwards.")
+                        Text("No forwards.")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(viewModel.activeForwards) { session in
@@ -33,6 +33,11 @@ struct ForwardsView: View {
                                     Text("\(session.source.rawValue.capitalized) • \(session.status.rawValue.capitalized)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                    if let lastError = session.lastError, !lastError.isEmpty {
+                                        Text(lastError)
+                                            .font(.caption)
+                                            .foregroundStyle(.red)
+                                    }
                                 }
                                 Spacer()
                                 if let previewURL = ForwardWebPreviewPlanner.previewURL(for: session) {
@@ -40,9 +45,27 @@ struct ForwardsView: View {
                                         onPreview?(previewURL)
                                     }
                                 }
-                                Button("Stop") {
-                                    Task {
-                                        await viewModel.stopForward(session)
+                                if session.requiresRemoteStop {
+                                    Button(session.actionTitle) {
+                                        Task {
+                                            await viewModel.stopForward(session)
+                                        }
+                                    }
+                                } else {
+                                    Button("Retry") {
+                                        Task {
+                                            let restarted = await viewModel.retryForward(session)
+                                            if session.source == .preview,
+                                               let restarted,
+                                               let previewURL = ForwardWebPreviewPlanner.previewURL(for: restarted) {
+                                                onPreview?(previewURL)
+                                            }
+                                        }
+                                    }
+                                    Button(session.actionTitle) {
+                                        Task {
+                                            await viewModel.stopForward(session)
+                                        }
                                     }
                                 }
                             }

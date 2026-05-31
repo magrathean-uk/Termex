@@ -54,6 +54,11 @@ struct TransferConnectionContext {
     let keepAliveInterval: TimeInterval?
 }
 
+private struct TransferExecutionResult: Sendable {
+    let localHash: String
+    let verification: IntegrityVerifier.Outcome
+}
+
 final class TransferProgressEmissionGate: @unchecked Sendable {
     struct Decision: Equatable, Sendable {
         let emit: Bool
@@ -148,6 +153,7 @@ final class TransferEngine: ObservableObject {
     private let notifyBackgroundRetry: @MainActor (Int) -> Void
     private var backend: (any TransferBackend)?
     private var workerTask: Task<Void, Never>?
+    private var activeTransferTask: Task<TransferExecutionResult, Error>?
     private var backgroundRetryWorkItem: DispatchWorkItem?
 
     init(
@@ -257,20 +263,27 @@ final class TransferEngine: ObservableObject {
         }
     }
 
-    func enqueueDownload(remotePath: String, to localFinal: URL, batchID: UUID = UUID()) {
+    func enqueueDownloads(_ downloads: [(remotePath: String, localFinal: URL)], batchID: UUID = UUID()) {
         overwritePolicy.beginBatch(batchID)
-        let record = TransferRecord(
-            serverID: serverID,
-            kind: .download,
-            localPath: localFinal.path,
-            remotePath: remotePath,
-            bytesTotal: 0
-        )
-        enqueue(record, batchID: batchID, batchSize: 1)
+        let batchSize = downloads.count
+        for download in downloads {
+            let record = TransferRecord(
+                serverID: serverID,
+                kind: .download,
+                localPath: download.localFinal.path,
+                remotePath: download.remotePath,
+                bytesTotal: 0
+            )
+            enqueue(record, batchID: batchID, batchSize: batchSize)
+        }
         save()
         if autoStart {
             startQueuedTransfers()
         }
+    }
+
+    func enqueueDownload(remotePath: String, to localFinal: URL, batchID: UUID = UUID()) {
+        enqueueDownloads([(remotePath: remotePath, localFinal: localFinal)], batchID: batchID)
     }
 
     func startQueuedTransfers() {
@@ -286,13 +299,20 @@ final class TransferEngine: ObservableObject {
         finish(record, state: .cancelled, reason: "userCancelled")
         moveToRecentIfFinal(record)
         if wasRunning {
-            workerTask?.cancel()
+            activeTransferTask?.cancel()
         }
         save()
         updateLivenessCount()
     }
 
     func retry(_ record: TransferRecord) {
+        guard record.state != .queued,
+            record.state != .running,
+            record.state != .retrying,
+            record.state != .resumable,
+            record.state != .paused
+        else { return }
+        guard !active.contains(where: { $0.id == record.id }) else { return }
         recent.removeAll { $0.id == record.id }
         record.state = record.isResumable ? .resumable : .queued
         record.failureReason = nil
@@ -317,6 +337,7 @@ final class TransferEngine: ObservableObject {
             finish(record, state: .cancelled, reason: "userCancelled")
             moveToRecentIfFinal(record)
         }
+        activeTransferTask?.cancel()
         workerTask?.cancel()
         workerTask = nil
         save()
@@ -336,6 +357,7 @@ final class TransferEngine: ObservableObject {
                 record.resumeOffset = record.bytesTransferred
             }
         }
+        activeTransferTask?.cancel()
         workerTask?.cancel()
         workerTask = nil
         save()
@@ -370,7 +392,7 @@ final class TransferEngine: ObservableObject {
 
     private func scheduleBackgroundRetryIfPossible() {
         guard backgroundRetryDelay >= 0 else { return }
-        guard active.contains(where: { $0.state == .resumable }) else { return }
+        guard active.contains(where: { $0.state == .resumable || $0.state == .queued }) else { return }
         backgroundRetryWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             Task { @MainActor in
@@ -384,13 +406,18 @@ final class TransferEngine: ObservableObject {
     private func runScheduledBackgroundRetry() {
         backgroundRetryWorkItem = nil
         guard isNetworkAvailable() else { return }
-        let records = active.filter { $0.state == .resumable }
+        let resumableRecords = active.filter { $0.state == .resumable }
+        let queuedRecords = active.filter { $0.state == .queued }
+        let records = resumableRecords + queuedRecords
         guard !records.isEmpty else { return }
-        for record in records {
+        for record in resumableRecords {
             record.state = .retrying
             record.failureReason = nil
             record.finishedAt = nil
             record.retryCount += 1
+        }
+        for record in queuedRecords where record.failureReason == "backgroundExpired" {
+            record.failureReason = nil
         }
         save()
         if notificationsEnabled() {
@@ -439,9 +466,9 @@ final class TransferEngine: ObservableObject {
                     break
                 case .rename:
                     if record.kind == .upload {
-                        record.remotePath = renamedPath(record.remotePath)
+                        record.remotePath = try await renamedUploadPath(record.remotePath, backend: transferBackend)
                     } else {
-                        record.localPath = renamedPath(record.localPath)
+                        record.localPath = renamedDownloadPath(record.localPath)
                     }
                 case .cancel:
                     finish(record, state: .cancelled, reason: "userCancelled")
@@ -451,41 +478,20 @@ final class TransferEngine: ObservableObject {
                 }
             }
 
-            let localHash: String
-            let verification: IntegrityVerifier.Outcome
-            switch record.kind {
-            case .upload:
-                let temporaryRemote = record.temporaryPath ?? stableRemoteTemporaryPath(for: record.remotePath, id: record.id)
-                record.temporaryPath = temporaryRemote
-                let resumeOffset = try await uploadResumeOffset(for: record, temporaryRemote: temporaryRemote, backend: transferBackend)
-                let uploadResult = try await transferBackend.uploadFile(
-                    local: URL(fileURLWithPath: record.localPath),
-                    remoteFinal: record.remotePath,
-                    temporaryRemote: temporaryRemote,
-                    resumeOffset: resumeOffset,
-                    progress: progressUpdater(for: record)
-                )
-                localHash = uploadResult.localHash
-                verification = uploadResult.verification
-            case .download:
-                let temporaryLocal = URL(fileURLWithPath: record.temporaryPath ?? stableLocalTemporaryPath(for: record.localPath, id: record.id))
-                record.temporaryPath = temporaryLocal.path
-                let resumeOffset = downloadResumeOffset(for: record, temporaryLocal: temporaryLocal)
-                localHash = try await transferBackend.downloadFile(
-                    remote: record.remotePath,
-                    localFinal: URL(fileURLWithPath: record.localPath),
-                    temporaryLocal: temporaryLocal,
-                    resumeOffset: resumeOffset,
-                    progress: progressUpdater(for: record)
-                )
-                verification = isDirectoryDownload
-                    ? .toolUnavailable
-                    : try await transferBackend.verify(remotePath: record.remotePath, expectedLocalHex: localHash)
+            let transferTask = try await makeTransferTask(
+                for: record,
+                backend: transferBackend,
+                isDirectoryDownload: isDirectoryDownload
+            )
+            activeTransferTask = transferTask
+            defer {
+                activeTransferTask = nil
             }
+            let execution = try await transferTask.value
 
             await Task.yield()
-            record.sha256Local = localHash
-            switch verification {
+            record.sha256Local = execution.localHash
+            switch execution.verification {
             case .verified:
                 finish(record, state: .completedVerified)
             case .mismatch(let local, let remote):
@@ -606,11 +612,70 @@ final class TransferEngine: ObservableObject {
         active.removeAll { $0.id == record.id }
         recent.removeAll { $0.id == record.id }
         recent.insert(record, at: 0)
-        cleanupStagedUploadIfNeeded(record)
+        cleanupTemporaryArtifactsIfNeeded(record)
         if recent.count > 50 {
+            let evicted = Array(recent.dropFirst(50))
+            for evictedRecord in evicted {
+                cleanupEvictedRecentArtifacts(evictedRecord)
+                modelContext.delete(evictedRecord)
+            }
             recent = Array(recent.prefix(50))
+            save()
         }
         updateLivenessCount()
+    }
+
+    private func makeTransferTask(
+        for record: TransferRecord,
+        backend: any TransferBackend,
+        isDirectoryDownload: Bool
+    ) async throws -> Task<TransferExecutionResult, Error> {
+        switch record.kind {
+        case .upload:
+            let temporaryRemote = record.temporaryPath ?? stableRemoteTemporaryPath(for: record.remotePath, id: record.id)
+            record.temporaryPath = temporaryRemote
+            let resumeOffset = try await uploadResumeOffset(
+                for: record,
+                temporaryRemote: temporaryRemote,
+                backend: backend
+            )
+            let localURL = URL(fileURLWithPath: record.localPath)
+            let remotePath = record.remotePath
+            let progress = progressUpdater(for: record)
+            return Task {
+                let uploadResult = try await backend.uploadFile(
+                    local: localURL,
+                    remoteFinal: remotePath,
+                    temporaryRemote: temporaryRemote,
+                    resumeOffset: resumeOffset,
+                    progress: progress
+                )
+                return TransferExecutionResult(
+                    localHash: uploadResult.localHash,
+                    verification: uploadResult.verification
+                )
+            }
+        case .download:
+            let temporaryLocal = URL(fileURLWithPath: record.temporaryPath ?? stableLocalTemporaryPath(for: record.localPath, id: record.id))
+            record.temporaryPath = temporaryLocal.path
+            let resumeOffset = downloadResumeOffset(for: record, temporaryLocal: temporaryLocal)
+            let localFinal = URL(fileURLWithPath: record.localPath)
+            let remotePath = record.remotePath
+            let progress = progressUpdater(for: record)
+            return Task {
+                let localHash = try await backend.downloadFile(
+                    remote: remotePath,
+                    localFinal: localFinal,
+                    temporaryLocal: temporaryLocal,
+                    resumeOffset: resumeOffset,
+                    progress: progress
+                )
+                let verification = isDirectoryDownload
+                    ? IntegrityVerifier.Outcome.toolUnavailable
+                    : try await backend.verify(remotePath: remotePath, expectedLocalHex: localHash)
+                return TransferExecutionResult(localHash: localHash, verification: verification)
+            }
+        }
     }
 
     private func reloadPersistedRecords() {
@@ -624,10 +689,18 @@ final class TransferEngine: ObservableObject {
         for record in active where record.state == .running || record.state == .retrying {
             record.state = record.isResumable ? .resumable : .queued
         }
-        recent = Array(records
+        let finalizedRecords = records
             .filter { $0.state != .queued && $0.state != .running && $0.state != .retrying && $0.state != .paused && $0.state != .resumable }
             .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
-            .prefix(50))
+        if finalizedRecords.count > 50 {
+            let overflow = finalizedRecords.dropFirst(50)
+            for overflowRecord in overflow {
+                cleanupEvictedRecentArtifacts(overflowRecord)
+                modelContext.delete(overflowRecord)
+            }
+            save()
+        }
+        recent = Array(finalizedRecords.prefix(50))
         updateLivenessCount()
     }
 
@@ -637,6 +710,20 @@ final class TransferEngine: ObservableObject {
 
     private func save() {
         try? modelContext.save()
+    }
+
+    func testTearDown() {
+        backgroundRetryWorkItem?.cancel()
+        backgroundRetryWorkItem = nil
+        activeTransferTask?.cancel()
+        activeTransferTask = nil
+        workerTask?.cancel()
+        workerTask = nil
+        backend = nil
+        active = []
+        recent = []
+        livenessGuard.cancelAllActive = {}
+        livenessGuard.pauseAllActive = {}
     }
 
     private func fileSize(_ url: URL) -> Int64 {
@@ -689,15 +776,38 @@ final class TransferEngine: ObservableObject {
         return base.appendingPathComponent("UploadStaging", isDirectory: true)
     }
 
+    private func cleanupTemporaryArtifactsIfNeeded(_ record: TransferRecord) {
+        cleanupStagedUploadIfNeeded(record)
+        cleanupDownloadTempIfNeeded(record)
+    }
+
+    private func cleanupEvictedRecentArtifacts(_ record: TransferRecord) {
+        cleanupStagedUploadStorage(record)
+        cleanupDownloadTempIfNeeded(record)
+    }
+
     private func cleanupStagedUploadIfNeeded(_ record: TransferRecord) {
         guard record.kind == .upload else { return }
         guard record.state == .completedVerified
             || record.state == .completedUnverified
             || record.state == .cancelled
         else { return }
+        cleanupStagedUploadStorage(record)
+    }
+
+    private func cleanupStagedUploadStorage(_ record: TransferRecord) {
+        guard record.kind == .upload else { return }
         let url = URL(fileURLWithPath: record.localPath)
         guard url.path.hasPrefix(uploadStagingRoot().path) else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    private func cleanupDownloadTempIfNeeded(_ record: TransferRecord) {
+        guard record.kind == .download else { return }
+        guard record.state == .failed && !record.isResumable else { return }
+        guard let temporaryPath = record.temporaryPath else { return }
+        guard temporaryPath != record.localPath else { return }
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: temporaryPath))
     }
 
     private func join(_ directory: String, _ name: String) -> String {
@@ -707,7 +817,7 @@ final class TransferEngine: ObservableObject {
         return directory + "/" + name
     }
 
-    private func renamedPath(_ original: String) -> String {
+    private func renamedUploadPath(_ original: String, backend: any TransferBackend) async throws -> String {
         let url = URL(fileURLWithPath: original)
         let parent = url.deletingLastPathComponent().path
         let base = url.deletingPathExtension().lastPathComponent
@@ -715,11 +825,36 @@ final class TransferEngine: ObservableObject {
         for index in 1..<1_000 {
             let suffix = ext.isEmpty ? "" : ".\(ext)"
             let candidate = "\(parent)/\(base) (\(index))\(suffix)"
-            if active.contains(where: { $0.remotePath == candidate }) == false {
+            if try await remotePathIsAvailable(candidate, backend: backend) {
                 return candidate
             }
         }
         return original + ".\(UUID().uuidString.prefix(6))"
+    }
+
+    private func renamedDownloadPath(_ original: String) -> String {
+        let url = URL(fileURLWithPath: original)
+        let parent = url.deletingLastPathComponent().path
+        let base = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension
+        for index in 1..<1_000 {
+            let suffix = ext.isEmpty ? "" : ".\(ext)"
+            let candidate = "\(parent)/\(base) (\(index))\(suffix)"
+            if localPathIsAvailable(candidate) {
+                return candidate
+            }
+        }
+        return original + ".\(UUID().uuidString.prefix(6))"
+    }
+
+    private func remotePathIsAvailable(_ candidate: String, backend: any TransferBackend) async throws -> Bool {
+        guard !active.contains(where: { $0.remotePath == candidate }) else { return false }
+        return try await !backend.remoteExists(candidate)
+    }
+
+    private func localPathIsAvailable(_ candidate: String) -> Bool {
+        !FileManager.default.fileExists(atPath: candidate)
+            && !active.contains(where: { $0.localPath == candidate })
     }
 }
 

@@ -331,6 +331,42 @@ validate_ipa_metadata() {
   }
 }
 
+validate_ipa_app_review_hardware_metadata() {
+  local ipa_file="$1"
+  local payload_member=""
+  local tmpdir=""
+  local info_plist=""
+  local required_capability_count=""
+  local required_capability=""
+
+  payload_member="$(/usr/bin/unzip -Z1 "$ipa_file" 'Payload/*.app/Info.plist' | head -n 1)"
+  [[ -n "$payload_member" ]] || {
+    echo "ipa has no app Info.plist: $ipa_file" >&2
+    return 1
+  }
+
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-plist.XXXXXX")"
+  info_plist="$tmpdir/Info.plist"
+  /usr/bin/unzip -p "$ipa_file" "$payload_member" > "$info_plist"
+
+  required_capability_count="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$info_plist" 2>/dev/null | "$rg_bin" -c '^[[:space:]]+[^[:space:]]+$' || true)"
+  required_capability="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities:0' "$info_plist" 2>/dev/null || true)"
+  if [[ "$required_capability_count" != "1" || "$required_capability" != "arm64" ]]; then
+    echo "ipa must declare only UIRequiredDeviceCapabilities=arm64" >&2
+    return 1
+  fi
+
+  for forbidden_key in \
+    NFCReaderUsageDescription \
+    UISupportedExternalAccessoryProtocols \
+    com.apple.developer.nfc.readersession.iso7816.select-identifiers; do
+    if /usr/bin/plutil -extract "$forbidden_key" raw -o - "$info_plist" >/dev/null 2>&1; then
+      echo "ipa declares forbidden App Review hardware metadata: $forbidden_key" >&2
+      return 1
+    fi
+  done
+}
+
 validate_app_signing() {
   local app_path="$1"
   local expected_team_id="$2"
@@ -386,6 +422,15 @@ validate_ipa_signing() {
     return 1
   }
 
+  for forbidden_entitlement in \
+    com.apple.developer.nfc.readersession.formats \
+    com.apple.security.smartcard; do
+    if codesign -d --entitlements :- "$app_path" 2>/dev/null | /usr/bin/plutil -extract "$forbidden_entitlement" raw -o - - >/dev/null 2>&1; then
+      echo "signed app declares forbidden hardware entitlement: $forbidden_entitlement" >&2
+      return 1
+    fi
+  done
+
   validate_app_signing "$app_path" "$expected_team_id" "$expected_bundle_id"
   rm -rf "$unzip_root"
 }
@@ -409,6 +454,7 @@ else
 fi
 
 validate_ipa_metadata "$ipa_path" "$bundle_identifier" "$marketing_version" "$build_number"
+validate_ipa_app_review_hardware_metadata "$ipa_path"
 validate_ipa_signing "$ipa_path" "$team_identifier" "$bundle_identifier"
 
 echo "==> IPA ready: $ipa_path"

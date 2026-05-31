@@ -1,6 +1,7 @@
 import Foundation
 import AgentKit
 import SSHCore
+import TerminalKit
 
 struct ShellIntegrationInstaller {
     let client: SSHClient
@@ -12,19 +13,7 @@ struct ShellIntegrationInstaller {
     var keepAliveInterval: TimeInterval?
 
     func installIdempotent(rcPath: String, snippet: String) async throws -> String {
-        let command = """
-        set -e
-        TARGET=\(shellEscape(rcPath))
-        TARGET_EXPANDED=$(eval echo "$TARGET")
-        mkdir -p "$(dirname "$TARGET_EXPANDED")"
-        touch "$TARGET_EXPANDED"
-        if grep -q '# termex-osc7-v1' "$TARGET_EXPANDED" 2>/dev/null; then
-          echo "Already installed"
-          exit 0
-        fi
-        printf '\\n%s\\n' \(shellEscape(snippet)) >> "$TARGET_EXPANDED"
-        echo "Installed"
-        """
+        let command = Self.installCommand(rcPath: rcPath, snippet: snippet)
         let result = try await client.executeCommand(
             command,
             on: host,
@@ -43,23 +32,7 @@ struct ShellIntegrationInstaller {
     }
 
     func uninstall(rcPath: String) async throws -> String {
-        let command = """
-        set -e
-        TARGET=\(shellEscape(rcPath))
-        TARGET_EXPANDED=$(eval echo "$TARGET")
-        if [ ! -f "$TARGET_EXPANDED" ]; then
-          echo "Not installed"
-          exit 0
-        fi
-        TMP="$TARGET_EXPANDED.termex.$$"
-        awk '
-          /# termex-osc7-v1/ { skip=1; next }
-          skip && NF==0 { skip=0; next }
-          !skip { print }
-        ' "$TARGET_EXPANDED" > "$TMP"
-        mv "$TMP" "$TARGET_EXPANDED"
-        echo "Removed"
-        """
+        let command = Self.uninstallCommand(rcPath: rcPath)
         let result = try await client.executeCommand(
             command,
             on: host,
@@ -77,7 +50,46 @@ struct ShellIntegrationInstaller {
             ?? "Removed"
     }
 
-    private func shellEscape(_ value: String) -> String {
+    static func installCommand(rcPath: String, snippet: String) -> String {
+        """
+        set -e
+        TARGET=\(shellEscape(rcPath))
+        TARGET_EXPANDED=$(eval echo "$TARGET")
+        START_MARKER=\(shellEscape(ShellIntegrationSnippet.marker))
+        mkdir -p "$(dirname "$TARGET_EXPANDED")"
+        touch "$TARGET_EXPANDED"
+        if grep -Fq "$START_MARKER" "$TARGET_EXPANDED" 2>/dev/null; then
+          echo "Already installed"
+          exit 0
+        fi
+        printf '\\n%s\\n' \(shellEscape(snippet)) >> "$TARGET_EXPANDED"
+        echo "Installed"
+        """
+    }
+
+    static func uninstallCommand(rcPath: String) -> String {
+        """
+        set -e
+        TARGET=\(shellEscape(rcPath))
+        TARGET_EXPANDED=$(eval echo "$TARGET")
+        START_MARKER=\(shellEscape(ShellIntegrationSnippet.marker))
+        END_MARKER=\(shellEscape(ShellIntegrationSnippet.endMarker))
+        if [ ! -f "$TARGET_EXPANDED" ]; then
+          echo "Not installed"
+          exit 0
+        fi
+        TMP="$TARGET_EXPANDED.termex.$$"
+        awk -v start="$START_MARKER" -v end="$END_MARKER" '
+          $0 == start { skip=1; next }
+          skip && $0 == end { skip=0; next }
+          !skip { print }
+        ' "$TARGET_EXPANDED" > "$TMP"
+        mv "$TMP" "$TARGET_EXPANDED"
+        echo "Removed"
+        """
+    }
+
+    private static func shellEscape(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 }

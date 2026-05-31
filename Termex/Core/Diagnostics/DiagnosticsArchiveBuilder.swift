@@ -27,6 +27,8 @@ enum DiagnosticsArchiveBuilder {
     private static let bundleDirectoryName = "TermexDiagnostics"
     private static let bundleExtension = "termexdiag"
     private static let bundleRetention: TimeInterval = 7 * 24 * 60 * 60
+    private static let genericRedaction = "<redacted>"
+    private static let privateKeyRedaction = "<redacted-private-key>"
 
     static func buildArchive(for request: DiagnosticsArchiveRequest) throws -> URL {
         try cleanupGeneratedArchives(removeAll: false)
@@ -45,7 +47,11 @@ enum DiagnosticsArchiveBuilder {
             diagnosticsEntries = DiagnosticsLogStore.shared.entries
         }
         try? Log.flushMirroredLogs()
-        let mirroredLogData = filteredMirroredLogData(serverID: request.serverID)
+        let redactedSessionEvents = sessionEvents.map(redacted)
+        let redactedDiagnosticsEntries = diagnosticsEntries.map(redacted)
+        let redactedMirroredLogData = redacted(filteredMirroredLogData(serverID: request.serverID))
+        let redactedConnectionReport = request.connectionReport.map(redacted)
+        let redactedTranscript = redacted(request.transcript)
         let manifest = DiagnosticsArchiveManifest(
             generatedAt: Date(),
             scopeName: request.scopeName,
@@ -54,10 +60,10 @@ enum DiagnosticsArchiveBuilder {
             appBuild: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown",
             systemVersion: UIDevice.current.systemVersion,
             deviceModel: UIDevice.current.model,
-            transcriptBytes: request.transcript?.count ?? 0,
-            sessionEventCount: sessionEvents.count,
-            diagnosticsLogCount: diagnosticsEntries.count,
-            mirroredLogBytes: mirroredLogData?.count ?? 0
+            transcriptBytes: redactedTranscript?.count ?? 0,
+            sessionEventCount: redactedSessionEvents.count,
+            diagnosticsLogCount: redactedDiagnosticsEntries.count,
+            mirroredLogBytes: redactedMirroredLogData?.count ?? 0
         )
 
         let archiveURL = archiveBaseURL()
@@ -83,18 +89,18 @@ enum DiagnosticsArchiveBuilder {
             to: archiveURL.appendingPathComponent("README.txt")
         )
         try writeJSON(manifest, named: "manifest.json", encoder: encoder, to: archiveURL)
-        try writeJSON(sessionEvents, named: "session-events.json", encoder: encoder, to: archiveURL)
-        try writeJSON(diagnosticsEntries, named: "diagnostics-log.json", encoder: encoder, to: archiveURL)
-        if let mirroredLogData, !mirroredLogData.isEmpty {
-            try mirroredLogData.write(to: archiveURL.appendingPathComponent("app-log.txt"), options: .atomic)
+        try writeJSON(redactedSessionEvents, named: "session-events.json", encoder: encoder, to: archiveURL)
+        try writeJSON(redactedDiagnosticsEntries, named: "diagnostics-log.json", encoder: encoder, to: archiveURL)
+        if let redactedMirroredLogData, !redactedMirroredLogData.isEmpty {
+            try redactedMirroredLogData.write(to: archiveURL.appendingPathComponent("app-log.txt"), options: .atomic)
         }
 
-        if let connectionReport = request.connectionReport {
-            try writeJSON(connectionReport, named: "connection-report.json", encoder: encoder, to: archiveURL)
+        if let redactedConnectionReport {
+            try writeJSON(redactedConnectionReport, named: "connection-report.json", encoder: encoder, to: archiveURL)
         }
 
-        if let transcript = request.transcript, !transcript.isEmpty {
-            try transcript.write(to: archiveURL.appendingPathComponent("transcript.txt"), options: .atomic)
+        if let redactedTranscript, !redactedTranscript.isEmpty {
+            try redactedTranscript.write(to: archiveURL.appendingPathComponent("transcript.txt"), options: .atomic)
         }
 
         return archiveURL
@@ -137,6 +143,69 @@ enum DiagnosticsArchiveBuilder {
 
     private static func write(_ contents: String, to destination: URL) throws {
         try contents.write(to: destination, atomically: true, encoding: .utf8)
+    }
+
+    private static func redacted(_ event: SessionEvent) -> SessionEvent {
+        var copy = event
+        copy.message = redacted(copy.message)
+        return copy
+    }
+
+    private static func redacted(_ entry: DiagnosticsLogEntry) -> DiagnosticsLogEntry {
+        var copy = entry
+        copy.message = redacted(copy.message)
+        return copy
+    }
+
+    private static func redacted(_ report: ConnectionReport) -> ConnectionReport {
+        ConnectionReport(
+            serverName: redacted(report.serverName),
+            effectiveHost: redacted(report.effectiveHost),
+            authSummary: redacted(report.authSummary),
+            proxySummary: redacted(report.proxySummary),
+            configSummary: redacted(report.configSummary),
+            identitySummary: redacted(report.identitySummary),
+            keepAliveSummary: redacted(report.keepAliveSummary),
+            lastStatus: redacted(report.lastStatus),
+            lastError: report.lastError.map(redacted)
+        )
+    }
+
+    private static func redacted(_ data: Data?) -> Data? {
+        guard let data, !data.isEmpty else { return data }
+        let text = String(decoding: data, as: UTF8.self)
+        return Data(redacted(text).utf8)
+    }
+
+    private static func redacted(_ text: String) -> String {
+        var output = text
+        output = replacing(
+            pattern: #"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#,
+            template: privateKeyRedaction,
+            in: output
+        )
+        output = replacing(
+            pattern: #"(?i)(authorization:\s*(?:bearer|basic)\s+)\S+"#,
+            template: "$1\(genericRedaction)",
+            in: output
+        )
+        output = replacing(
+            pattern: #"(?im)\b(cookie|set-cookie|x-api-key)(\s*:\s*)([^\r\n]+)"#,
+            template: "$1$2\(genericRedaction)",
+            in: output
+        )
+        output = replacing(
+            pattern: #"(?i)\b(password|passphrase|token|secret|api[-_]?key)(\s*[:=]\s*)([^\s]+)"#,
+            template: "$1$2\(genericRedaction)",
+            in: output
+        )
+        return output
+    }
+
+    private static func replacing(pattern: String, template: String, in text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
     }
 
     private static func filteredMirroredLogData(serverID: UUID?) -> Data? {

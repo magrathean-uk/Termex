@@ -35,13 +35,18 @@ struct ForwardRestoreSummary: Equatable {
     var failedCount: Int
     var totalCount: Int
     var isRecovery: Bool
+    var primaryIssue: String?
 
     var userMessage: String? {
         guard failedCount > 0 || skippedCount > 0 else { return nil }
+        let summary: String
         if isRecovery {
-            return "Forward recovery restored \(successfulCount) of \(totalCount); skipped \(skippedCount), failed \(failedCount)."
+            summary = "Forward recovery restored \(successfulCount) of \(totalCount); skipped \(skippedCount), failed \(failedCount)."
+        } else {
+            summary = "Started \(successfulCount) of \(totalCount) port forward(s); skipped \(skippedCount), failed \(failedCount)."
         }
-        return "Started \(successfulCount) of \(totalCount) port forward(s); skipped \(skippedCount), failed \(failedCount)."
+        guard let primaryIssue, !primaryIssue.isEmpty else { return summary }
+        return "\(summary) First issue: \(primaryIssue)"
     }
 }
 

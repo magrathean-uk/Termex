@@ -24,8 +24,6 @@
     <string>public.app-category.utilities</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
-    <key>NFCReaderUsageDescription</key>
-    <string>Termex uses NFC to sign SSH challenges with your YubiKey.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
@@ -54,9 +52,9 @@
     <dict/>
     <key>UIStatusBarStyle</key>
     <string>UIStatusBarStyleDefault</string>
-    <key>UISupportedExternalAccessoryProtocols</key>
+    <key>UIRequiredDeviceCapabilities</key>
     <array>
-        <string>com.yubico.ylp</string>
+        <string>arm64</string>
     </array>
     <key>UISupportedInterfaceOrientations</key>
     <array>
@@ -68,10 +66,6 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
         <string>UIInterfaceOrientationPortrait</string>
         <string>UIInterfaceOrientationPortraitUpsideDown</string>
-    </array>
-    <key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>
-    <array>
-        <string>A0000006472F0001</string>
     </array>
 </dict>
 </plist>

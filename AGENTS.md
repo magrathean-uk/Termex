@@ -1,22 +1,89 @@
 # AGENTS.md
 
-Read in this order:
+Start here for every Termex task. Keep this file short and practical; move deep feature notes to README, RUNBOOK, or docs.
 
-- [Root AGENTS](/Users/bolyki/dev/source/AGENTS.md)
-- [Agent index](/Users/bolyki/dev/source/AGENT_INDEX.md)
+## Read First
+
 - [README](./README.md)
 - [Runbook](./RUNBOOK.md)
+- [File transfer guide](./docs/file-transfer.md) when touching SFTP or transfer UX.
 - `Termex.xcodeproj/xcshareddata/xcschemes/`
 
-Rules:
+The older shared guide paths `/Users/bolyki/dev/source/AGENTS.md` and `/Users/bolyki/dev/source/AGENT_INDEX.md` may not exist in this checkout. If absent, note it and continue with repo-local docs.
 
-- Source `/Users/bolyki/dev/source/build-env.sh` before build, test, or release work.
+## Repo Shape
+
+- Swift 6 / SwiftUI iOS app. Main local scheme: `Termex (Dev)`. Release scheme: `Termex (Release)`.
+- App code lives under `Termex/App`, `Termex/Core`, `Termex/Features`, `Termex/Shared`, and `Termex/UI`.
+- Tests live in `TermexTests` and `TermexUITests`.
+- Local SwiftPM packages live under `Packages/`: `SSHCore`, `TerminalKit`, `AgentKit`, `ConfigKit`, `MoshCore`, plus vendored `SwiftTerm` and `swift-nio-ssh`.
+- Scripts under `scripts/` are the source of truth for live SSH fixtures, feature gates, and release checks.
+
+## Commands
+
+Expected local setup:
+
+```bash
+source /Users/bolyki/dev/source/build-env.sh
+```
+
+That local file is expected to provide `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. If it is missing, list that as a blocker instead of inventing replacement repo files or committing local secrets.
+
+Build:
+
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
+```
+
+App tests:
+
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
+```
+
+Package tests:
+
+```bash
+cd Packages/SSHCore && swift test
+cd Packages/TerminalKit && swift test
+cd Packages/ConfigKit && swift test
+cd Packages/AgentKit && swift test
+```
+
+Full feature gate:
+
+```bash
+./scripts/run_full_feature_gate.sh
+```
+
+Release checks:
+
+```bash
+./scripts/test_release_dispatch.sh
+./scripts/test_release_dispatch.sh --full
+./scripts/release_to_asc.sh --skip-upload
+```
+
+No repo-level SwiftLint, SwiftFormat, or standalone typecheck command is present. Use build and tests as the compile/typecheck gate unless a task adds a real tool.
+
+## Rules
+
+- Before build, test, or release work, verify the shared build-env file exists and source it when present.
 - Keep secrets in Keychain or structured local `~/dev/creds/` material, never in repo docs or source.
 - Preserve strict-concurrency assumptions, known-host enforcement, and tmux resume behavior.
-- Treat local packages and vendored SSH code as source of truth; do not edit generated Xcode state unless the task needs it.
-- Run `Packages/SSHCore` and `Packages/TerminalKit` tests when touching transport or terminal code.
+- Treat local packages and vendored SSH code as source of truth; do not update vendored upstreams casually.
+- Do not edit generated/local state unless the task needs it: `.derived-data/`, `DerivedData/`, `.build/`, `.swiftpm/`, `artifacts/`, `diagnostics/`, `.xcuserdatad/`, `xcuserdata/`, local plists, and generated screenshots.
+- Run `Packages/SSHCore` and `Packages/TerminalKit` tests when touching transport, terminal, SFTP, known-host, tmux, or port-forwarding code.
 - Keep live SSH fixtures and `/tmp/termex-ui-test-config.plist` local only.
+- If the worktree is dirty, assume user changes are intentional and work on top of the newest state.
 
 ## Telemetry
 
 - Do not add Sentry or external crash telemetry. Keep diagnostics local unless a repo runbook says otherwise.
+
+## Done When
+
+- Relevant build, package, UI, live SSH, or release checks were run, or a blocker is listed with the exact missing prerequisite.
+- Docs and commands were updated if the task changed workflow, setup, release, or test behavior.
+- Secrets, fixture plists, derived data, and generated artifacts were not committed.
+- Final response names verification run, result, blockers, and the next useful follow-up.

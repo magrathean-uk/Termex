@@ -1,5 +1,20 @@
-Termex includes a Demo Mode that does not require access to a real SSH server. On first launch, choose Demo Mode, then add later, and open the Demo Server from the server list.
+Guideline 4.3(a) context:
 
-The v3.1 release keeps the v3 SFTP feature set and focuses on reconnect, transfer, and session hardening. Review can validate terminal, diagnostics, and demo flows in Demo Mode; live SSH and SFTP still require a reachable SSH/SFTP server.
+Termex is not a repackaged template, duplicate bundle, or minor variation of another developer's app. It is one app record and one product: an independently developed SSH/SFTP terminal client for developers, sysadmins, and server operators who need real server workflows on iPhone and iPad.
+
+The unique value is the combined workflow, not a generic terminal screen:
+
+- Terminal-first SSH with strict known-host validation before connection.
+- Native SFTP upload/download using the same server identity, credentials, and trust model as the terminal.
+- Current-folder uploads via optional OSC 7 shell integration, so uploaded files can land where the remote shell is currently working.
+- tmux-oriented continuity for attach, detach, reconnect, and app backgrounding.
+- SHA-256 transfer verification when the remote server provides sha256sum or shasum.
+- Local Keychain-backed secret storage and encrypted server archive import/export.
+- Built-in diagnostics and transcripts for support without external telemetry.
+
+Termex 3.1.0 is an update to the already approved Termex 3.x product, not a new duplicate app. This submission keeps the v3 SFTP feature set and focuses on reconnect, transfer, and session hardening.
+
+Review path:
+Termex includes Demo Mode and does not require a real SSH server to inspect the primary UI. On first launch, choose Demo Mode, then add later, and open the Demo Server from the server list. Live SSH and SFTP require a reachable SSH/SFTP server supplied by the reviewer.
 
 No server credentials or private keys are bundled with the app.

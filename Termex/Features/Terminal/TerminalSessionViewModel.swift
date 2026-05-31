@@ -135,6 +135,11 @@ final class TerminalSessionViewModel {
         await engine.startForward(forward, source: source)
     }
 
+    @discardableResult
+    func retryForward(_ session: ForwardSession) async -> ForwardSession? {
+        await engine.retryForward(session)
+    }
+
     func updateForwardStatus() async {
         await engine.updateForwardStatus()
     }

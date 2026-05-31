@@ -72,15 +72,6 @@
         "revision" : "395a77f0aa927f0ff73941d7ac35f2b46d47c9db",
         "version" : "1.6.3"
       }
-    },
-    {
-      "identity" : "yubikit-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Yubico/yubikit-swift.git",
-      "state" : {
-        "revision" : "f5a01653ec07530ffd300a02fc9818aa1298f13e",
-        "version" : "1.3.0"
-      }
     }
   ],
   "version" : 3

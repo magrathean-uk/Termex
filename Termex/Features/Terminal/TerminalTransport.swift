@@ -160,6 +160,21 @@ struct TerminalTransportRegistry: Sendable {
         eternalTerminalDriver = AnyTerminalTransportDriver(EternalTerminalTransportDriver())
     }
 
+    init(
+        sshDriver: AnyTerminalTransportDriver,
+        localDriver: AnyTerminalTransportDriver? = nil,
+        moshDriver: AnyTerminalTransportDriver? = nil,
+        eternalTerminalDriver: AnyTerminalTransportDriver? = nil,
+        localRootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    ) {
+        self.sshDriver = sshDriver
+        self.localDriver = localDriver ?? AnyTerminalTransportDriver(LocalTerminalTransportDriver(rootURL: localRootURL))
+        self.moshDriver = moshDriver ?? AnyTerminalTransportDriver(
+            MoshTerminalTransportDriver(clientCoreFactory: MoshClientCoreProviderFactory.makeFactory())
+        )
+        self.eternalTerminalDriver = eternalTerminalDriver ?? AnyTerminalTransportDriver(EternalTerminalTransportDriver())
+    }
+
     func transport(for server: ServerProfile) -> AnyTerminalTransportDriver {
         switch server.connectionTransport {
         case .ssh:

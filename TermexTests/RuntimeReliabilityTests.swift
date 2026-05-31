@@ -1,5 +1,7 @@
+import NIOCore
 import SSHCore
 import SwiftData
+import TerminalKit
 import XCTest
 @testable import Termex
 
@@ -123,6 +125,232 @@ final class RuntimeReliabilityTests: XCTestCase {
         }
         XCTAssertTrue(showedWaitingState)
         XCTAssertEqual(engine.connectionPhase, .connected)
+        XCTAssertEqual(
+            engine.connectionReport.lastStatus,
+            "Reconnect is still waiting for the previous session to close."
+        )
+
+        engine.disconnect()
+    }
+
+    func testManualReconnectRetriesAfterPreviousSessionFinallyCloses() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
+        server.connectionTransport = .local
+        let factory = ManualLocalSessionFactory()
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: .live,
+            localSessionFactory: factory.makeSession(username:)
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
+        XCTAssertTrue(reachedConnected)
+        let initialCreatedCount = factory.createdCount()
+        XCTAssertEqual(initialCreatedCount, 1)
+
+        engine.requestReconnect(using: context)
+
+        let showedWaitingState = await waitFor(timeout: 3.5) {
+            engine.showReconnectPrompt
+                && engine.statusText == "Reconnect is still waiting for the previous session to close."
+        }
+        XCTAssertTrue(showedWaitingState)
+
+        let maybeFirstSession = factory.session(at: 0)
+        let firstSession = try XCTUnwrap(maybeFirstSession)
+        await firstSession.finish()
+
+        let reconnected = await waitFor {
+            engine.connectionPhase == ConnectionPhase.connected
+                && !engine.showReconnectPrompt
+                && engine.connectionReport.lastStatus == "Connected locally"
+        }
+        XCTAssertTrue(reconnected)
+        let finalCreatedCount = factory.createdCount()
+        XCTAssertEqual(finalCreatedCount, 2)
+
+        engine.disconnect()
+    }
+
+    func testAutoResumeReconnectRetriesAfterPreviousSessionFinallyCloses() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
+        server.connectionTransport = .local
+        let factory = ManualLocalSessionFactory()
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: .live,
+            localSessionFactory: factory.makeSession(username:)
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
+        XCTAssertTrue(reachedConnected)
+        XCTAssertEqual(factory.createdCount(), 1)
+        let greetingArrived = await waitFor(timeout: 1.0) {
+            engine.terminalController.transcriptText().contains("Termex local terminal")
+        }
+        XCTAssertTrue(greetingArrived)
+
+        engine.applicationDidEnterBackground()
+        engine.applicationDidBecomeActive(using: context)
+
+        let firstSession = try XCTUnwrap(factory.session(at: 0))
+        await firstSession.finish()
+
+        let recovered = await waitFor(timeout: 3.5) {
+            engine.connectionPhase == ConnectionPhase.connected
+                && !engine.showReconnectPrompt
+                && engine.connectionReport.lastStatus == "Connected locally"
+                && factory.createdCount() == 2
+        }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(factory.createdCount(), 2)
+
+        engine.disconnect()
+    }
+
+    func testAutoResumeReconnectClearsWhenPreviousSessionResumesOutput() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
+        server.connectionTransport = .local
+        let factory = ManualLocalSessionFactory()
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: .live,
+            localSessionFactory: factory.makeSession(username:)
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
+        XCTAssertTrue(reachedConnected)
+        XCTAssertEqual(factory.createdCount(), 1)
+        let greetingArrived = await waitFor(timeout: 1.0) {
+            engine.terminalController.transcriptText().contains("Termex local terminal")
+        }
+        XCTAssertTrue(greetingArrived)
+
+        engine.applicationDidEnterBackground()
+        engine.applicationDidBecomeActive(using: context)
+
+        let firstSession = try XCTUnwrap(factory.session(at: 0))
+        await firstSession.emit("still here\r\n")
+
+        let stayedOnOriginalSession = await waitFor(timeout: 1.0) {
+            engine.connectionPhase == ConnectionPhase.connected
+                && !engine.showReconnectPrompt
+                && factory.createdCount() == 1
+                && engine.terminalController.transcriptText().contains("still here")
+        }
+        XCTAssertTrue(stayedOnOriginalSession)
+
+        await firstSession.finish()
+
+        let stayedDisconnectedWithoutReconnect = await waitFor(timeout: 2.0) {
+            !engine.isConnected
+                && !engine.showReconnectPrompt
+                && factory.createdCount() == 1
+        }
+        XCTAssertTrue(stayedDisconnectedWithoutReconnect)
+
+        engine.disconnect()
+    }
+
+    func testAutoResumeForwardRecoveryKeepsRestoredAndSkippedRows() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let passwordID = "forward-recovery-password"
+        let server = ServerProfile(
+            name: "Forward Recovery",
+            hostname: "example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID
+        )
+        server.portForwards = [
+            PortForwardConfig(
+                type: .local,
+                bindAddress: "127.0.0.1",
+                bindPort: 8080,
+                targetAddress: "127.0.0.1",
+                targetPort: 3000
+            )
+        ]
+        context.insert(server)
+        try context.save()
+
+        let secureStore = MemorySecureStore()
+        secureStore.seed(id: passwordID, data: Data("secret".utf8))
+        let factory = ManualLocalSessionFactory()
+        let transport = ForwardRecoverySSHTransport()
+        let registry = TerminalTransportRegistry(
+            sshDriver: AnyTerminalTransportDriver(
+                ManualSSHTransportDriver(factory: factory)
+            )
+        )
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: transport.adapter,
+            transportRegistry: registry,
+            secureStore: secureStore.adapter
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == .connected }
+        XCTAssertTrue(reachedConnected)
+
+        let initialForwardRestored = await waitFor(timeout: 1.0) {
+            engine.activeForwards.count == 1
+                && engine.activeForwards.first?.forward.bindPort == 8080
+                && engine.activeForwards.first?.status == .active
+        }
+        XCTAssertTrue(initialForwardRestored)
+
+        let previewForward = SSHForward(
+            kind: .local,
+            bindAddress: "127.0.0.1",
+            bindPort: 0,
+            targetHost: "127.0.0.1",
+            targetPort: 3000
+        )
+        let startedPreview = await engine.startForward(previewForward, source: .preview)
+        XCTAssertNotNil(startedPreview)
+        XCTAssertEqual(engine.activeForwards.count, 2)
+
+        engine.applicationDidEnterBackground()
+        engine.applicationDidBecomeActive(using: context)
+
+        let firstSession = try XCTUnwrap(factory.session(at: 0))
+        await firstSession.finish()
+
+        let recovered = await waitFor(timeout: 3.5) {
+            engine.connectionPhase == .connected
+                && engine.activeForwards.count == 2
+                && engine.activeForwards.contains(where: {
+                    $0.source == .config
+                        && $0.forward.bindPort == 8080
+                        && $0.status == .active
+                })
+                && engine.activeForwards.contains(where: {
+                    $0.source == .preview
+                        && $0.forward.bindPort == 0
+                        && $0.status == .inactive
+                        && $0.lastError == "Bind port 0 cannot be restored reliably after reconnect."
+                })
+                && engine.forwardError == "Forward recovery restored 1 of 2; skipped 1, failed 0. First issue: Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."
+        }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(factory.createdCount(), 2)
+        let startedPorts = await transport.startedBindPorts()
+        XCTAssertEqual(startedPorts, [8080, 0, 8080])
+
+        let previewRow = try XCTUnwrap(engine.activeForwards.first(where: { $0.source == .preview }))
+        XCTAssertNil(ForwardWebPreviewPlanner.previewURL(for: previewRow))
 
         engine.disconnect()
     }
@@ -166,12 +394,374 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         let reachedAwaitingTrust = await waitFor { engine.connectionPhase == .awaitingTrust }
         XCTAssertTrue(reachedAwaitingTrust)
+        XCTAssertEqual(engine.connectionReport.lastStatus, ConnectionPhase.awaitingTrust.statusText)
 
         trustProgress.publish(activePrompt: nil)
         let returnedToAuthenticating = await waitFor { engine.connectionPhase == .authenticating }
         XCTAssertTrue(returnedToAuthenticating)
+        XCTAssertEqual(engine.connectionReport.lastStatus, ConnectionPhase.authenticating.statusText)
 
         engine.disconnect()
+    }
+
+    func testInactiveForwardMessageUsesForwardShape() {
+        XCTAssertEqual(
+            inactiveForwardMessage(
+                for: SSHForward(
+                    kind: .local,
+                    bindAddress: "127.0.0.1",
+                    bindPort: 8080,
+                    targetHost: "127.0.0.1",
+                    targetPort: 3000
+                )
+            ),
+            "Forward became inactive: L 127.0.0.1:8080 -> 127.0.0.1:3000"
+        )
+        XCTAssertEqual(
+            inactiveForwardMessage(
+                for: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080)
+            ),
+            "Forward became inactive: D 127.0.0.1:1080"
+        )
+    }
+
+    func testForwardRecoveryClearsBannerOnlyWhenNoOtherInactiveForwardsRemain() {
+        var inactive = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
+            source: .manual
+        )
+        inactive.status = .inactive
+        inactive.lastError = "Forward is no longer active."
+        let active = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080),
+            source: .manual
+        )
+
+        XCTAssertTrue(
+            shouldClearForwardErrorAfterRecovery(
+                activeForwards: [active],
+                recoveredIndex: 0
+            )
+        )
+        XCTAssertFalse(
+            shouldClearForwardErrorAfterRecovery(
+                activeForwards: [active, inactive],
+                recoveredIndex: 0
+            )
+        )
+    }
+
+    func testInactiveAndErrorForwardsUseDismissInsteadOfRemoteStop() {
+        let inactive = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
+            source: .manual,
+            status: .inactive,
+            lastError: "Bind port 0 cannot be restored reliably after reconnect."
+        )
+        let failed = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080),
+            source: .config,
+            status: .error,
+            lastError: "Permission denied."
+        )
+
+        XCTAssertFalse(inactive.requiresRemoteStop)
+        XCTAssertFalse(failed.requiresRemoteStop)
+        XCTAssertEqual(inactive.actionTitle, "Dismiss")
+        XCTAssertEqual(failed.actionTitle, "Dismiss")
+    }
+
+    func testInactiveForwardDoesNotExposePreviewURL() {
+        let inactive = ForwardSession(
+            handle: SSHForwardHandle(id: UUID(), boundAddress: "127.0.0.1", boundPort: 8080),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
+            source: .preview,
+            status: .inactive,
+            lastError: "Bind port 0 cannot be restored reliably after reconnect."
+        )
+
+        XCTAssertNil(ForwardWebPreviewPlanner.previewURL(for: inactive))
+        XCTAssertEqual(inactive.lastError, "Bind port 0 cannot be restored reliably after reconnect.")
+    }
+
+    func testRetriedForwardFailureMessagePrefersCurrentBanner() {
+        let session = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080),
+            source: .manual,
+            status: .inactive,
+            lastError: "Old reason."
+        )
+
+        XCTAssertEqual(
+            retriedForwardFailureMessage(
+                session: session,
+                forwardError: "No active connection."
+            ),
+            "No active connection."
+        )
+        XCTAssertEqual(
+            retriedForwardFailureMessage(
+                session: session,
+                forwardError: "   "
+            ),
+            "Old reason."
+        )
+    }
+
+    func testRetryForwardKeepsRemainingInactiveBanner() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let passwordID = "retry-forward-banner-password"
+        let server = ServerProfile(
+            name: "Retry Forward Banner",
+            hostname: "example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID
+        )
+        context.insert(server)
+        try context.save()
+
+        let secureStore = MemorySecureStore()
+        secureStore.seed(id: passwordID, data: Data("secret".utf8))
+        let factory = ManualLocalSessionFactory()
+        let transport = ForwardRecoverySSHTransport()
+        let registry = TerminalTransportRegistry(
+            sshDriver: AnyTerminalTransportDriver(
+                ManualSSHTransportDriver(factory: factory)
+            )
+        )
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: transport.adapter,
+            transportRegistry: registry,
+            secureStore: secureStore.adapter
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == .connected }
+        XCTAssertTrue(reachedConnected)
+
+        let firstForward = SSHForward(
+            kind: .local,
+            bindAddress: "127.0.0.1",
+            bindPort: 8080,
+            targetHost: "127.0.0.1",
+            targetPort: 3000
+        )
+        let secondForward = SSHForward(
+            kind: .local,
+            bindAddress: "127.0.0.1",
+            bindPort: 9090,
+            targetHost: "127.0.0.1",
+            targetPort: 4000
+        )
+        _ = await engine.startForward(firstForward, source: .manual)
+        _ = await engine.startForward(secondForward, source: .manual)
+        XCTAssertEqual(engine.activeForwards.count, 2)
+
+        await transport.setActiveBindPorts([])
+        await engine.updateForwardStatus()
+
+        let inactiveBanner = inactiveForwardMessage(for: secondForward)
+        let remainingBanner = inactiveForwardMessage(for: firstForward)
+        XCTAssertEqual(engine.forwardError, inactiveBanner)
+
+        let retriedSession = try XCTUnwrap(
+            engine.activeForwards.first(where: { $0.forward.bindPort == 9090 })
+        )
+        let restarted = await engine.retryForward(retriedSession)
+
+        XCTAssertNotNil(restarted)
+        XCTAssertEqual(engine.activeForwards.count, 2)
+        XCTAssertTrue(
+            engine.activeForwards.contains(where: {
+                $0.forward.bindPort == 8080 && $0.status == .inactive
+            })
+        )
+        XCTAssertTrue(
+            engine.activeForwards.contains(where: {
+                $0.forward.bindPort == 9090 && $0.status == .active
+            })
+        )
+        XCTAssertEqual(engine.forwardError, remainingBanner)
+
+        engine.disconnect()
+    }
+
+    func testDismissInactiveForwardRefreshesBannerToRemainingIssueThenClears() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let passwordID = "dismiss-forward-banner-password"
+        let server = ServerProfile(
+            name: "Dismiss Forward Banner",
+            hostname: "example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID
+        )
+        context.insert(server)
+        try context.save()
+
+        let secureStore = MemorySecureStore()
+        secureStore.seed(id: passwordID, data: Data("secret".utf8))
+        let factory = ManualLocalSessionFactory()
+        let transport = ForwardRecoverySSHTransport()
+        let registry = TerminalTransportRegistry(
+            sshDriver: AnyTerminalTransportDriver(
+                ManualSSHTransportDriver(factory: factory)
+            )
+        )
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: transport.adapter,
+            transportRegistry: registry,
+            secureStore: secureStore.adapter
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == .connected }
+        XCTAssertTrue(reachedConnected)
+
+        let firstForward = SSHForward(
+            kind: .local,
+            bindAddress: "127.0.0.1",
+            bindPort: 8080,
+            targetHost: "127.0.0.1",
+            targetPort: 3000
+        )
+        let secondForward = SSHForward(
+            kind: .local,
+            bindAddress: "127.0.0.1",
+            bindPort: 9090,
+            targetHost: "127.0.0.1",
+            targetPort: 4000
+        )
+        _ = await engine.startForward(firstForward, source: .manual)
+        _ = await engine.startForward(secondForward, source: .manual)
+
+        await transport.setActiveBindPorts([])
+        await engine.updateForwardStatus()
+        XCTAssertEqual(engine.forwardError, inactiveForwardMessage(for: secondForward))
+
+        let secondSession = try XCTUnwrap(
+            engine.activeForwards.first(where: { $0.forward.bindPort == 9090 })
+        )
+        await engine.stopForward(secondSession)
+
+        XCTAssertEqual(engine.activeForwards.count, 1)
+        XCTAssertEqual(engine.forwardError, inactiveForwardMessage(for: firstForward))
+
+        let firstSession = try XCTUnwrap(engine.activeForwards.first)
+        await engine.stopForward(firstSession)
+
+        XCTAssertTrue(engine.activeForwards.isEmpty)
+        XCTAssertNil(engine.forwardError)
+
+        engine.disconnect()
+    }
+
+    func testFailedRetryOnInactiveForwardStopsFutureAutoRecovery() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let passwordID = "retry-failed-forward-password"
+        let server = ServerProfile(
+            name: "Retry Failed Forward",
+            hostname: "example.com",
+            username: "deploy",
+            passwordKeychainID: passwordID
+        )
+        context.insert(server)
+        try context.save()
+
+        let secureStore = MemorySecureStore()
+        secureStore.seed(id: passwordID, data: Data("secret".utf8))
+        let factory = ManualLocalSessionFactory()
+        let transport = ForwardRecoverySSHTransport()
+        let registry = TerminalTransportRegistry(
+            sshDriver: AnyTerminalTransportDriver(
+                ManualSSHTransportDriver(factory: factory)
+            )
+        )
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: transport.adapter,
+            transportRegistry: registry,
+            secureStore: secureStore.adapter
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == .connected }
+        XCTAssertTrue(reachedConnected)
+
+        let forward = SSHForward(
+            kind: .local,
+            bindAddress: "127.0.0.1",
+            bindPort: 8080,
+            targetHost: "127.0.0.1",
+            targetPort: 3000
+        )
+        _ = await engine.startForward(forward, source: .manual)
+        XCTAssertEqual(engine.activeForwards.count, 1)
+
+        await transport.setActiveBindPorts([])
+        await engine.updateForwardStatus()
+        XCTAssertEqual(engine.forwardError, inactiveForwardMessage(for: forward))
+
+        await transport.setFailStartBindPorts([8080])
+        let deadSession = try XCTUnwrap(engine.activeForwards.first)
+        let restarted = await engine.retryForward(deadSession)
+
+        XCTAssertNil(restarted)
+        let failedRetry = try XCTUnwrap(engine.activeForwards.first)
+        XCTAssertEqual(failedRetry.status, .error)
+        XCTAssertFalse(failedRetry.shouldAttemptRecovery)
+        XCTAssertEqual(
+            recoveredNonConfigForwards(from: engine.activeForwards).count,
+            0
+        )
+        XCTAssertNotNil(engine.forwardError)
+
+        engine.disconnect()
+    }
+
+    func testRecoveredNonConfigForwardsIncludePreviewAndManualOnlyWhenRecoverable() {
+        let manual = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
+            source: .manual
+        )
+        let preview = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 0, targetHost: "127.0.0.1", targetPort: 3000),
+            source: .preview
+        )
+        let config = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080),
+            source: .config
+        )
+        let failedPreview = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 0, targetHost: "127.0.0.1", targetPort: 3000),
+            source: .preview,
+            status: .inactive,
+            lastError: "Bind port 0 cannot be restored reliably after reconnect.",
+            shouldAttemptRecovery: false
+        )
+
+        let recovered = recoveredNonConfigForwards(from: [manual, preview, config, failedPreview])
+
+        XCTAssertEqual(recovered.count, 2)
+        XCTAssertEqual(recovered[0].1, .manual)
+        XCTAssertEqual(recovered[1].1, .preview)
+        XCTAssertEqual(recovered[1].0.bindPort, 0)
     }
 
     func testPersistentTmuxDoesNotAutoReconnectAfterAttachFailure() {
@@ -197,6 +787,38 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(ConnectionPhase.authenticating.statusText, "Authenticating...")
         XCTAssertEqual(ConnectionPhase.openingShell.statusText, "Opening shell...")
         XCTAssertEqual(ConnectionPhase.failed.statusText, nil)
+    }
+
+    func testForwardRestoreSummaryIncludesPrimaryIssueForRecovery() {
+        let summary = ForwardRestoreSummary(
+            successfulCount: 0,
+            skippedCount: 1,
+            failedCount: 0,
+            totalCount: 1,
+            isRecovery: true,
+            primaryIssue: "Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."
+        )
+
+        XCTAssertEqual(
+            summary.userMessage,
+            "Forward recovery restored 0 of 1; skipped 1, failed 0. First issue: Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."
+        )
+    }
+
+    func testForwardRestoreSummaryOmitsPrimaryIssueWhenNoneExists() {
+        let summary = ForwardRestoreSummary(
+            successfulCount: 1,
+            skippedCount: 0,
+            failedCount: 1,
+            totalCount: 2,
+            isRecovery: false,
+            primaryIssue: nil
+        )
+
+        XCTAssertEqual(
+            summary.userMessage,
+            "Started 1 of 2 port forward(s); skipped 0, failed 1."
+        )
     }
 
     func testSSHConnectionTimeoutDefaultsFavorInteractiveTrustFlow() {
@@ -631,6 +1253,137 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertFalse(contents.contains("drop me"))
     }
 
+    func testDiagnosticsArchiveRedactsSensitiveTranscriptAndMirroredLogs() throws {
+        let sensitive = """
+        Authorization: Bearer top-secret-token
+        Cookie: session=very-secret-cookie; HttpOnly
+        X-API-Key: api-key-secret
+        password=hunter2
+        -----BEGIN OPENSSH PRIVATE KEY-----
+        super-secret-key-material
+        -----END OPENSSH PRIVATE KEY-----
+        """
+        Log.sessionInfo(sensitive)
+        try Log.flushMirroredLogs()
+
+        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(
+                scopeName: "redacted",
+                serverID: nil,
+                connectionReport: nil,
+                transcript: Data(sensitive.utf8)
+            )
+        )
+
+        let transcript = try String(
+            contentsOf: archiveURL.appendingPathComponent("transcript.txt"),
+            encoding: .utf8
+        )
+        let mirroredLog = try String(
+            contentsOf: archiveURL.appendingPathComponent("app-log.txt"),
+            encoding: .utf8
+        )
+
+        XCTAssertFalse(transcript.contains("top-secret-token"))
+        XCTAssertFalse(transcript.contains("very-secret-cookie"))
+        XCTAssertFalse(transcript.contains("api-key-secret"))
+        XCTAssertFalse(transcript.contains("hunter2"))
+        XCTAssertFalse(transcript.contains("super-secret-key-material"))
+        XCTAssertTrue(transcript.contains("<redacted>"))
+        XCTAssertTrue(transcript.contains("<redacted-private-key>"))
+
+        XCTAssertFalse(mirroredLog.contains("top-secret-token"))
+        XCTAssertFalse(mirroredLog.contains("very-secret-cookie"))
+        XCTAssertFalse(mirroredLog.contains("api-key-secret"))
+        XCTAssertFalse(mirroredLog.contains("hunter2"))
+        XCTAssertFalse(mirroredLog.contains("super-secret-key-material"))
+        XCTAssertTrue(mirroredLog.contains("<redacted>"))
+        XCTAssertTrue(mirroredLog.contains("<redacted-private-key>"))
+    }
+
+    func testDiagnosticsArchiveRedactsStructuredMessages() throws {
+        let serverID = UUID()
+        SessionEventStore.shared.record(
+            serverID: serverID,
+            state: "failed",
+            message: "password=letmein"
+        )
+        DiagnosticsLogStore.shared.record(
+            category: "SSH",
+            level: "error",
+            message: "Authorization: Bearer abc123",
+            serverID: serverID
+        )
+        DiagnosticsLogStore.shared.record(
+            category: "HTTP",
+            level: "error",
+            message: "X-API-Key: key-123",
+            serverID: serverID
+        )
+        let report = ConnectionReport(
+            serverName: "Prod",
+            effectiveHost: "root@example.com",
+            authSummary: "Key",
+            proxySummary: "Direct",
+            configSummary: "Host prod",
+            identitySummary: "id_ed25519",
+            keepAliveSummary: "30s",
+            lastStatus: "Connected",
+            lastError: "Cookie: session=xyz987"
+        )
+
+        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(
+                scopeName: "structured",
+                serverID: serverID,
+                connectionReport: report,
+                transcript: nil
+            )
+        )
+
+        let sessionEvents = try String(
+            contentsOf: archiveURL.appendingPathComponent("session-events.json"),
+            encoding: .utf8
+        )
+        let diagnosticsLog = try String(
+            contentsOf: archiveURL.appendingPathComponent("diagnostics-log.json"),
+            encoding: .utf8
+        )
+        let connectionReport = try String(
+            contentsOf: archiveURL.appendingPathComponent("connection-report.json"),
+            encoding: .utf8
+        )
+
+        XCTAssertFalse(sessionEvents.contains("letmein"))
+        XCTAssertTrue(sessionEvents.contains("<redacted>"))
+
+        XCTAssertFalse(diagnosticsLog.contains("abc123"))
+        XCTAssertFalse(diagnosticsLog.contains("key-123"))
+        XCTAssertTrue(diagnosticsLog.contains("<redacted>"))
+
+        XCTAssertFalse(connectionReport.contains("xyz987"))
+        XCTAssertTrue(connectionReport.contains("<redacted>"))
+    }
+
+    func testShellIntegrationInstallCommandChecksExactManagedMarker() {
+        let command = ShellIntegrationInstaller.installCommand(
+            rcPath: "~/.zshrc",
+            snippet: ShellIntegrationSnippet.zsh
+        )
+
+        XCTAssertTrue(command.contains("grep -Fq"))
+        XCTAssertTrue(command.contains(ShellIntegrationSnippet.marker))
+        XCTAssertTrue(command.contains(ShellIntegrationSnippet.endMarker))
+    }
+
+    func testShellIntegrationUninstallCommandUsesExplicitEndMarker() {
+        let command = ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc")
+
+        XCTAssertTrue(command.contains(ShellIntegrationSnippet.marker))
+        XCTAssertTrue(command.contains(ShellIntegrationSnippet.endMarker))
+        XCTAssertFalse(command.contains("skip && NF==0"))
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema([
             ServerProfile.self,
@@ -864,5 +1617,145 @@ private actor TrustProgressSSHTransport {
             checkForward: { _, _ in false },
             setNetworkPolicy: { _ in }
         )
+    }
+}
+
+private actor ForwardRecoverySSHTransport {
+    private var startedForwards: [SSHForward] = []
+    private var activeBindPorts: Set<Int> = []
+    private var failStartBindPorts: Set<Int> = []
+
+    nonisolated var adapter: SSHTransportAdapter {
+        SSHTransportAdapter(
+            openShell: { _, _, _, _, _, _, _, _, _, _ in
+                throw RecordingSSHTransportError.unexpectedNetwork
+            },
+            disconnect: { _, _, _ in },
+            startForward: { [self] _, _, forward, _, _, _, _ in
+                await started(forward)
+                if await shouldFailStart(for: forward.bindPort) {
+                    throw ChannelError.eof
+                }
+                if forward.bindPort == 0 {
+                    return SSHForwardHandle(
+                        id: UUID(),
+                        boundAddress: forward.bindAddress,
+                        boundPort: 49152
+                    )
+                }
+                return SSHForwardHandle(
+                    id: UUID(),
+                    boundAddress: forward.bindAddress,
+                    boundPort: forward.bindPort
+                )
+            },
+            stopForward: { _, _ in },
+            checkForward: { [self] _, handle in
+                await isActive(handle)
+            },
+            setNetworkPolicy: { _ in }
+        )
+    }
+
+    func started(_ forward: SSHForward) {
+        startedForwards.append(forward)
+    }
+
+    func startedBindPorts() -> [Int] {
+        startedForwards.map(\.bindPort)
+    }
+
+    func setActiveBindPorts(_ ports: Set<Int>) {
+        activeBindPorts = ports
+    }
+
+    func setFailStartBindPorts(_ ports: Set<Int>) {
+        failStartBindPorts = ports
+    }
+
+    private func isActive(_ handle: SSHForwardHandle) -> Bool {
+        guard let port = handle.boundPort else { return false }
+        return activeBindPorts.contains(port)
+    }
+
+    private func shouldFailStart(for bindPort: Int) -> Bool {
+        failStartBindPorts.contains(bindPort)
+    }
+}
+
+
+private final class ManualLocalSessionFactory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sessions: [ManualTerminalTransportSession] = []
+
+    func makeSession(username: String) -> any TerminalTransportSession {
+        let session = ManualTerminalTransportSession(username: username)
+        lock.withLock {
+            sessions.append(session)
+        }
+        return session
+    }
+
+    func createdCount() -> Int {
+        lock.withLock { sessions.count }
+    }
+
+    func session(at index: Int) -> ManualTerminalTransportSession? {
+        lock.withLock {
+            guard sessions.indices.contains(index) else { return nil }
+            return sessions[index]
+        }
+    }
+}
+
+private struct ManualSSHTransportDriver: TerminalTransportDriver {
+    let kind: ConnectionTransport = .ssh
+    let factory: ManualLocalSessionFactory
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        progress?(.connectingTransport)
+        progress?(.authenticating)
+        progress?(.openingShell)
+        return factory.makeSession(username: context.server.username)
+    }
+}
+
+private final class ManualTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
+    let output: AsyncStream<[UInt8]>
+    var bannerMessage: String? { nil }
+
+    private let continuation: AsyncStream<[UInt8]>.Continuation
+
+    init(username: String) {
+        var streamContinuation: AsyncStream<[UInt8]>.Continuation?
+        output = AsyncStream { continuation in
+            streamContinuation = continuation
+            continuation.yield(Array("Termex local terminal\r\n~$ ".utf8))
+        }
+        self.continuation = streamContinuation!
+        _ = username
+    }
+
+    func send(_ data: Data) async throws {
+        _ = data
+    }
+
+    func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {
+        _ = (columns, rows, pixelWidth, pixelHeight)
+    }
+
+    func close() async {
+        continuation.finish()
+    }
+
+    func finish() async {
+        continuation.finish()
+    }
+
+    func emit(_ text: String) async {
+        continuation.yield(Array(text.utf8))
     }
 }

@@ -1,9 +1,24 @@
 # Runbook
 
+## Prerequisites
+
+Use the local build environment before app build, app test, UI test, full-gate, or release work:
+
+```bash
+source /Users/bolyki/dev/source/build-env.sh
+```
+
+The repo docs and scripts expect it to provide `XCODE_DERIVED_DATA_PATH`, `SWIFTPM_SHARED_CACHE`, and local machine paths. If the file is missing, do not create a replacement in this repo. Report the missing shared env file as a local setup blocker.
+
+Use the shared schemes in `Termex.xcodeproj/xcshareddata/xcschemes/`:
+
+- `Termex (Dev)` - Debug build, local app iteration, unit tests, UI tests, StoreKit config.
+- `Termex (Release)` - Release build/archive checks; no testables are enabled in the scheme.
+
 ## Local lanes
 
 ```bash
-source ../build-env.sh
+source /Users/bolyki/dev/source/build-env.sh
 xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
 cd Packages/SSHCore && swift test
 cd Packages/TerminalKit && swift test
@@ -13,6 +28,23 @@ cd Packages/TerminalKit && swift test
 Use `Termex (Dev)` for local iteration. The shared StoreKit config lives at `Termex/Resources/Products.storekit`.
 
 When running manual `xcodebuild`, always include `-derivedDataPath "$XCODE_DERIVED_DATA_PATH"` and `-clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE"` from `build-env.sh`.
+
+Run app-level tests with:
+
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
+```
+
+Run package tests directly when the change is local to a package:
+
+```bash
+cd Packages/AgentKit && swift test
+cd Packages/ConfigKit && swift test
+cd Packages/SSHCore && swift test
+cd Packages/TerminalKit && swift test
+```
+
+There is no repo-level SwiftLint, SwiftFormat, or standalone typecheck command in this checkout. Use the build and test lanes as the compile/typecheck gate.
 
 ## Live SSH UI
 
@@ -73,3 +105,18 @@ App Store text metadata for the current release lives in `docs/releases/v3.1.0-a
 - Keep known-host validation on by default.
 - Keep demo mode transport-free.
 - If you change archive transfer, diagnostics, port forwarding, or tmux attach behavior, treat it as a cross-cutting change and verify the related package and UI lanes.
+- Do not commit `/tmp/termex-ui-test-config.plist`, VM login material, App Store Connect keys, `.derived-data/`, `DerivedData/`, `.build/`, `.swiftpm/`, `artifacts/`, archives, or generated screenshots.
+- Treat vendored `Packages/SwiftTerm` and `Packages/swift-nio-ssh` as source in this repo. Update them only when the task explicitly needs vendored code changes.
+
+## Done when
+
+- The smallest relevant build/test/release lane has run, or the exact missing local prerequisite is listed.
+- Transport, terminal, SFTP, known-host, tmux, and port-forwarding changes include `Packages/SSHCore` and `Packages/TerminalKit` tests unless blocked.
+- Live SSH or VM-matrix work records fixture host requirements and keeps generated plist/login data local.
+- Release work records `scripts/test_release_dispatch.sh` result before upload.
+- Documentation is updated when commands, setup, generated artifacts, or release flow change.
+
+## Known local blockers
+
+- `/Users/bolyki/dev/source/build-env.sh` is required by docs and several scripts. If absent, app build/test/full-gate commands should be reported blocked until local setup is restored.
+- Root-level `/Users/bolyki/dev/source/AGENTS.md` and `/Users/bolyki/dev/source/AGENT_INDEX.md` are optional shared guides. If absent, continue with repo-local `AGENTS.md`, `README.md`, and this runbook.
