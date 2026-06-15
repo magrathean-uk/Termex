@@ -1,22 +1,23 @@
 import SwiftUI
 
 struct TermexPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var colorScheme
-
     func makeBody(configuration: Configuration) -> some View {
-        let background = colorScheme == .dark ? Color.white : Color.black
-        let foreground = colorScheme == .dark ? Color.black : Color.white
-
         configuration.label
             .font(.headline.weight(.semibold))
             .frame(maxWidth: .infinity)
             .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)
             .padding(.vertical, 10)
-            .foregroundStyle(foreground)
-            .termexGlassSurface(cornerRadius: TermexDesign.Radius.control, tint: background, interactive: true)
+            .foregroundStyle(.white)
+            // Accent-tinted glass: a confident, on-brand primary that matches
+            // the dashboard's Quick Connect rather than a flat black pill.
+            .background {
+                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
+                    .fill(TermexDesign.Brand.gradient)
+            }
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: TermexDesign.Radius.control))
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.9 : 1)
+            .opacity(configuration.isPressed ? 0.92 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(TermexDesign.Motion.quick, value: configuration.isPressed)
     }

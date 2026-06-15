@@ -1,41 +1,23 @@
 import SSHCore
 import SwiftData
 import SwiftUI
-#if os(macOS)
-import AppKit
-#endif
 @main
 struct TermexApp: App {
     @Environment(\.scenePhase) private var scenePhase
     private let container: ModelContainer?
     private let initError: String?
     private let syncMode: SyncMode
-    #if os(macOS)
-    @NSApplicationDelegateAdaptor(TermexAppDelegate.self) private var appDelegate
-    #endif
 
     init() {
         UITestBootstrap.prepareProcess()
         syncMode = SyncMode.current
         do {
-            let configuration = ModelConfiguration(
-                "SyncedData",
-                schema: TermexModelSchemas.synced,
-                cloudKitDatabase: syncMode.cloudKitDatabase
-            )
-            let localConfiguration = ModelConfiguration(
-                "LocalData",
-                schema: TermexModelSchemas.local,
-                cloudKitDatabase: .none
-            )
-            let modelContainer = try ModelContainer(
-                for: TermexModelSchemas.all,
-                configurations: [configuration, localConfiguration]
-            )
+            let modelContainer = try TermexModelContainerFactory.sharedContainer()
             UITestBootstrap.resetPersistentStateIfNeeded(using: modelContainer)
             container = modelContainer
             initError = nil
             RSAKeySupport.registerAlgorithms()
+            CrashDiagnosticsStore.shared.start()
             let demoModeEnabled = SubscriptionManager.isDemoModeEnabled()
             Task { [modelContainer, demoModeEnabled] in
                 await SSHClient.shared.setHostKeyValidator(
@@ -55,27 +37,14 @@ struct TermexApp: App {
                 ContentGate()
                     .environment(SubscriptionManager.shared)
                     .modelContainer(container)
-                    .task {
-                        await LocalNetworkPermissionTrigger.requestAtLaunchIfNeeded()
-                    }
-                    .onChange(of: scenePhase) { _, phase in
-                        if phase == .background {
-                            TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
-                        }
+                    .onOpenURL { url in
+                        IncomingURLRouter.shared.handle(url)
                     }
             } else {
                 FatalErrorView(message: initError ?? "Unknown initialization error")
             }
         }
     }}
-
-#if os(macOS)
-private final class TermexAppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        TransferEngineRegistry.shared.livenessGuard.confirmAndTerminate() ? .terminateNow : .terminateCancel
-    }
-}
-#endif
 
 /// Displayed when app fails to initialize
 private struct FatalErrorView: View {

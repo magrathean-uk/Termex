@@ -23,6 +23,7 @@ struct KeyGenerationView: View {
 
     @State private var name: String = ""
     @State private var keyStorageMode: KeyStorageMode = .ed25519
+    @State private var requireUserPresence = false
     @State private var generatedPublicKey: String?
     @State private var errorMessage: String?
     @State private var isSaved = false
@@ -37,6 +38,9 @@ struct KeyGenerationView: View {
                     ForEach(KeyStorageMode.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
+                }
+                if keyStorageMode == .secureEnclaveP256 {
+                    Toggle("Require Face ID or passcode", isOn: $requireUserPresence)
                 }
             }
 
@@ -89,7 +93,9 @@ struct KeyGenerationView: View {
         case .ed25519:
             return "A new Ed25519 keypair will be generated and the private key stored securely on this device."
         case .secureEnclaveP256:
-            return "A new P-256 keypair will be generated inside Secure Enclave; the private key is not exportable."
+            return requireUserPresence
+                ? "A new P-256 keypair will be generated inside Secure Enclave; the private key is not exportable and every signature requires Face ID, Touch ID, or your passcode."
+                : "A new P-256 keypair will be generated inside Secure Enclave; the private key is not exportable."
         }
     }
 
@@ -135,7 +141,10 @@ struct KeyGenerationView: View {
             let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
             return (privateKeyData, publicKeyLine, publicInfo.type, publicInfo.data, fingerprint)
         case .secureEnclaveP256:
-            let generated = try SecureEnclaveKeyStore.generate(comment: comment)
+            let generated = try SecureEnclaveKeyStore.generate(
+                comment: comment,
+                requireUserPresence: requireUserPresence
+            )
             return (
                 generated.keyData,
                 generated.publicKeyLine,

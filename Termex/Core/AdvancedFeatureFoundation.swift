@@ -1036,6 +1036,10 @@ struct TermexActivitySnapshot: Equatable, Sendable {
     var activeSessions: Int
     var runningTransfers: Int
     var latestRenderHealth: String?
+    var transferFileName: String? = nil
+    var transferBytesTransferred: Int64? = nil
+    var transferBytesTotal: Int64? = nil
+    var transferDirection: String? = nil
 
     var shouldSurface: Bool {
         activeSessions > 0 || runningTransfers > 0

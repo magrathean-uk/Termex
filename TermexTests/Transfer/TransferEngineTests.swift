@@ -669,6 +669,43 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(harness.backend.uploadResumeOffsets.last, 3)
         XCTAssertEqual(harness.backgroundRetryNotificationCount, 1)
     }
+
+    func testConnectionErrorMidQueueDoesNotCascadeToRemainingTransfers() async throws {
+        let harness = try makeHarness()
+        let first = try harness.makeLocalFile(named: "first.bin", contents: "alpha")
+        let second = try harness.makeLocalFile(named: "second.bin", contents: "bravo")
+
+        // The first upload fails once with a connection-class error: the engine
+        // should reset the backend and retry rather than failing the whole
+        // queue on a cached dead session.
+        harness.backend.transientUploadErrors = [SFTPError.channelClosed]
+
+        harness.engine.enqueueUpload(localFiles: [first, second], to: "/remote")
+        try await harness.waitForRecentCount(2)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.engine.recent.count, 2)
+        XCTAssertTrue(
+            harness.engine.recent.allSatisfy { $0.state == .completedVerified },
+            "Both transfers should complete; states were \(harness.engine.recent.map(\.state.rawValue))"
+        )
+        XCTAssertGreaterThanOrEqual(harness.backend.closeCount, 1, "Dead backend should be closed before retry")
+    }
+
+    func testVerifyTransportFailureFinishesUnverifiedNotFailed() async throws {
+        let harness = try makeHarness()
+        let destination = harness.directory.appendingPathComponent("verify-dl.bin")
+        // A completed download whose verifier errors (e.g. exec timeout) must
+        // finish unverified, not failed — the bytes are already on disk.
+        harness.backend.verifyError = SSHCoreError.timeout
+
+        harness.engine.enqueueDownload(remotePath: "/remote/verify-dl.bin", to: destination)
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        let completed = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(completed.state, .completedUnverified)
+    }
 }
 
 private enum TestTransferError: Error, CustomStringConvertible {
@@ -842,6 +879,12 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var uploadResumeOffsets: [UInt64] = []
     var downloadResumeOffsets: [UInt64] = []
     var verifyCalls = 0
+    /// Errors thrown on the first N upload calls (one per element), then the
+    /// upload succeeds. Lets a test simulate a connection drop mid-queue.
+    var transientUploadErrors: [Error] = []
+    var verifyError: Error?
+    var closeCount = 0
+    var removeRemoteTemporaryCount = 0
 
     func homeDirectory() async throws -> String {
         home
@@ -866,6 +909,9 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         resumeOffset: UInt64,
         progress: (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
+        if !transientUploadErrors.isEmpty {
+            throw transientUploadErrors.removeFirst()
+        }
         if let uploadError { throw uploadError }
         guard FileManager.default.fileExists(atPath: local.path) else {
             throw TestTransferError.boom
@@ -921,10 +967,17 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
 
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {
         verifyCalls += 1
+        if let verifyError { throw verifyError }
         return verifyOutcome
     }
 
-    func close() async {}
+    func removeRemoteTemporary(_ path: String) async {
+        removeRemoteTemporaryCount += 1
+    }
+
+    func close() async {
+        closeCount += 1
+    }
 }
 
 private final class FailingRemoteFileBrowserBackendForTransfers: RemoteFileBrowserBackend, @unchecked Sendable {

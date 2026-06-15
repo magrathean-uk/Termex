@@ -125,31 +125,65 @@ public struct SFTPClient: Sendable {
         temporaryRemotePath: String,
         resumeOffset: UInt64,
         chunkSize: Int = Self.defaultChunkSize,
+        inFlightWindow: Int = Self.defaultInFlightWindow,
+        renameToFinal: Bool = true,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
         let handle = try await session.openHandle(path: temporaryRemotePath, flags: flags)
         let file = try FileHandle(forReadingFrom: localURL)
         let total = try localByteCount(localURL)
-        var offset = resumeOffset
         var closedHandle = false
 
         do {
             if resumeOffset > 0 {
                 try file.seek(toOffset: resumeOffset)
             }
-            while true {
-                try Task.checkCancellation()
-                let chunk = try file.read(upToCount: chunkSize) ?? Data()
-                if chunk.isEmpty { break }
-                try await session.write(handle: handle, offset: offset, data: chunk)
-                offset += UInt64(chunk.count)
-                progress(.init(bytesTransferred: offset, bytesTotal: total))
+            let window = max(inFlightWindow, 1)
+            try await withThrowingTaskGroup(of: (offset: UInt64, count: Int).self) { group in
+                var readOffset = resumeOffset
+                var inFlight = 0
+                var ackedContiguous = resumeOffset
+                var ackedChunks: [UInt64: Int] = [:]
+
+                func drainOne() async throws {
+                    guard let ack = try await group.next() else { return }
+                    inFlight -= 1
+                    ackedChunks[ack.offset] = ack.count
+                    while let count = ackedChunks[ackedContiguous] {
+                        ackedChunks.removeValue(forKey: ackedContiguous)
+                        ackedContiguous += UInt64(count)
+                    }
+                    // Report only contiguous ACKed bytes so a resume offset
+                    // derived from progress never skips unacknowledged data.
+                    progress(.init(bytesTransferred: ackedContiguous, bytesTotal: total))
+                }
+
+                while true {
+                    try Task.checkCancellation()
+                    let chunk = try file.read(upToCount: chunkSize) ?? Data()
+                    if chunk.isEmpty { break }
+                    let chunkOffset = readOffset
+                    readOffset += UInt64(chunk.count)
+                    group.addTask { [session] in
+                        try await session.write(handle: handle, offset: chunkOffset, data: chunk)
+                        return (chunkOffset, chunk.count)
+                    }
+                    inFlight += 1
+                    if inFlight >= window {
+                        try await drainOne()
+                    }
+                }
+                while inFlight > 0 {
+                    try await drainOne()
+                }
             }
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            try await session.rename(oldPath: temporaryRemotePath, newPath: remotePath)
+            if renameToFinal {
+                try await session.rename(oldPath: temporaryRemotePath, newPath: remotePath)
+            }
             return try hashLocalFile(localURL)
         } catch {
             try? file.close()
@@ -184,6 +218,7 @@ public struct SFTPClient: Sendable {
         remotePath: String,
         localURL: URL,
         chunkSize: Int = Self.defaultChunkSize,
+        inFlightWindow: Int = Self.defaultInFlightWindow,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let attrs = try await session.stat(path: remotePath)
@@ -194,23 +229,21 @@ public struct SFTPClient: Sendable {
         FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
         let file = try FileHandle(forWritingTo: tmpURL)
         var hasher = SHA256()
-        var offset: UInt64 = 0
         var closedHandle = false
 
         do {
-            while true {
-                do {
-                    try Task.checkCancellation()
-                    let chunk = try await session.read(handle: handle, offset: offset, length: UInt32(chunkSize))
-                    if chunk.isEmpty { break }
+            try await readChunks(
+                handle: handle,
+                startOffset: 0,
+                statSize: attrs.size,
+                chunkSize: chunkSize,
+                window: inFlightWindow,
+                onChunk: { chunk in
                     try file.write(contentsOf: chunk)
                     hasher.update(data: chunk)
-                    offset += UInt64(chunk.count)
-                    progress(.init(bytesTransferred: offset, bytesTotal: total))
-                } catch SFTPError.endOfFile {
-                    break
-                }
-            }
+                },
+                progress: progress
+            )
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
@@ -231,6 +264,124 @@ public struct SFTPClient: Sendable {
         }
     }
 
+    /// Dispatches between the windowed pipeline (size known from stat) and a
+    /// serial until-EOF loop (size unknown — rare, e.g. some special files).
+    private func readChunks(
+        handle: SFTPHandle,
+        startOffset: UInt64,
+        statSize: UInt64?,
+        chunkSize: Int,
+        window: Int,
+        onChunk: (Data) throws -> Void,
+        progress: @Sendable (Progress) -> Void
+    ) async throws {
+        if let statSize {
+            try await pipelinedRead(
+                handle: handle,
+                startOffset: startOffset,
+                total: statSize,
+                chunkSize: chunkSize,
+                window: window,
+                onChunk: onChunk,
+                progress: progress
+            )
+            return
+        }
+        var offset = startOffset
+        while true {
+            do {
+                try Task.checkCancellation()
+                let chunk = try await session.read(handle: handle, offset: offset, length: UInt32(chunkSize))
+                if chunk.isEmpty { break }
+                try onChunk(chunk)
+                offset += UInt64(chunk.count)
+                progress(.init(bytesTransferred: offset, bytesTotal: 0))
+            } catch SFTPError.endOfFile {
+                break
+            }
+        }
+    }
+
+    /// Keeps up to `window` READ requests outstanding — request IDs already
+    /// multiplex, so out-of-order replies are safe. Chunks are delivered to
+    /// `onChunk` strictly in offset order (hashing and sequential writes need
+    /// it); short reads requeue their remainder so the range stays contiguous,
+    /// and a server EOF before `total` ends the loop cleanly. On a high-RTT
+    /// link this is the difference between chunkSize/RTT and full bandwidth.
+    private func pipelinedRead(
+        handle: SFTPHandle,
+        startOffset: UInt64,
+        total: UInt64,
+        chunkSize: Int,
+        window: Int,
+        onChunk: (Data) throws -> Void,
+        progress: @Sendable (Progress) -> Void
+    ) async throws {
+        guard total > startOffset else { return }
+        let window = max(window, 1)
+        let chunkLength = UInt64(max(chunkSize, 1))
+
+        try await withThrowingTaskGroup(of: (offset: UInt64, requested: UInt32, data: Data).self) { group in
+            var nextRequestOffset = startOffset
+            var nextDeliverOffset = startOffset
+            var inFlight = 0
+            var completed: [UInt64: Data] = [:]
+            var sawEOF = false
+
+            func addRequest(offset: UInt64, length: UInt32) {
+                group.addTask { [session] in
+                    do {
+                        let data = try await session.read(handle: handle, offset: offset, length: length)
+                        return (offset, length, data)
+                    } catch SFTPError.endOfFile {
+                        return (offset, length, Data())
+                    }
+                }
+                inFlight += 1
+            }
+
+            func fillWindow() {
+                while !sawEOF, nextRequestOffset < total, inFlight < window {
+                    let length = UInt32(min(chunkLength, total - nextRequestOffset))
+                    addRequest(offset: nextRequestOffset, length: length)
+                    nextRequestOffset += UInt64(length)
+                }
+            }
+
+            fillWindow()
+
+            drain: while inFlight > 0 {
+                try Task.checkCancellation()
+                guard let reply = try await group.next() else { break }
+                inFlight -= 1
+
+                if reply.data.isEmpty {
+                    sawEOF = true
+                    completed[reply.offset] = Data()
+                } else {
+                    completed[reply.offset] = reply.data
+                    let received = UInt64(reply.data.count)
+                    if received < UInt64(reply.requested), reply.offset + received < total {
+                        addRequest(offset: reply.offset + received, length: UInt32(UInt64(reply.requested) - received))
+                    }
+                }
+
+                fillWindow()
+
+                while let chunk = completed[nextDeliverOffset] {
+                    completed.removeValue(forKey: nextDeliverOffset)
+                    if chunk.isEmpty {
+                        group.cancelAll()
+                        break drain
+                    }
+                    try onChunk(chunk)
+                    nextDeliverOffset += UInt64(chunk.count)
+                    progress(.init(bytesTransferred: nextDeliverOffset, bytesTotal: total))
+                }
+            }
+        }
+    }
+
     @discardableResult
     public func downloadResumable(
         remotePath: String,
@@ -238,32 +389,30 @@ public struct SFTPClient: Sendable {
         temporaryLocalURL: URL,
         resumeOffset: UInt64,
         chunkSize: Int = Self.defaultChunkSize,
+        inFlightWindow: Int = Self.defaultInFlightWindow,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let attrs = try await session.stat(path: remotePath)
-        let total = attrs.size ?? 0
         let handle = try await session.openHandle(path: remotePath, flags: [.read])
         if !FileManager.default.fileExists(atPath: temporaryLocalURL.path) {
             FileManager.default.createFile(atPath: temporaryLocalURL.path, contents: nil)
         }
         let file = try FileHandle(forWritingTo: temporaryLocalURL)
-        var offset = resumeOffset
         var closedHandle = false
 
         do {
             try file.seekToEnd()
-            while true {
-                do {
-                    try Task.checkCancellation()
-                    let chunk = try await session.read(handle: handle, offset: offset, length: UInt32(chunkSize))
-                    if chunk.isEmpty { break }
+            try await readChunks(
+                handle: handle,
+                startOffset: resumeOffset,
+                statSize: attrs.size,
+                chunkSize: chunkSize,
+                window: inFlightWindow,
+                onChunk: { chunk in
                     try file.write(contentsOf: chunk)
-                    offset += UInt64(chunk.count)
-                    progress(.init(bytesTransferred: offset, bytesTotal: total))
-                } catch SFTPError.endOfFile {
-                    break
-                }
-            }
+                },
+                progress: progress
+            )
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true

@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Machine-independent lanes that need no VMs, secrets, or App Store creds.
+  # These gate merges; the live VM-matrix + UI suites stay a manual/nightly run
+  # (see scripts/run_full_feature_gate.sh) because they require local QEMU
+  # fixtures that cannot run on hosted runners.
+  package-tests:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [SSHCore, TerminalKit, ConfigKit, AgentKit]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.app
+      - name: swift test (${{ matrix.package }})
+        working-directory: Packages/${{ matrix.package }}
+        # Live SFTP/UI suites self-skip without fixture env vars, so the
+        # default filter set is fully offline.
+        run: swift test
+
+  app-build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.app
+      - name: Build Termex (Dev)
+        run: |
+          xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            build

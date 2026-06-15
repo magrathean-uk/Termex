@@ -87,6 +87,16 @@ public actor SSHClient {
         try await group.shutdownGracefully()
     }
 
+    /// Probes every cached connection with an immediate short-deadline
+    /// keepalive. Call after a network path change: probes that go unanswered
+    /// close their channels, which surfaces as a normal disconnect to session
+    /// owners and lets reconnect/tmux-resume run right away.
+    public func probeAllConnections() {
+        for connection in connections.values where connection.isActive {
+            connection.probeLiveness()
+        }
+    }
+
     public func openShell(
         on host: SSHHost,
         auth: SSHAuthentication,
@@ -454,10 +464,6 @@ public actor SSHClient {
                 guard let activeConnection = currentConnection else {
                     throw SSHCoreError.connectionLost
                 }
-                let tunnel = try await activeConnection.openDirectTCPIP(
-                    targetHost: hop.host.hostname,
-                    targetPort: hop.host.port
-                )
                 let nextConnection = SSHConnection(
                     host: hop.host,
                     group: group,
@@ -466,7 +472,9 @@ public actor SSHClient {
                     agentProvider: agentProvider
                 )
                 let (channel, banner) = try await self.openChannel(
-                    over: tunnel,
+                    over: activeConnection,
+                    targetHost: hop.host.hostname,
+                    targetPort: hop.host.port,
                     host: hop.host,
                     auth: hop.authentication,
                     connection: nextConnection,
@@ -569,7 +577,9 @@ public actor SSHClient {
     }
 
     private func openChannel(
-        over channel: Channel,
+        over parentConnection: SSHConnection,
+        targetHost: String,
+        targetPort: Int,
         host: SSHHost,
         auth: SSHAuthentication,
         connection: SSHConnection,
@@ -579,29 +589,39 @@ public actor SSHClient {
         let authBox = AuthPromiseBox()
         let validator = hostKeyValidator
 
+        let channel: Channel
         do {
-            try await channel.eventLoop.submit {
-                let channelID = ObjectIdentifier(channel)
+            channel = try await parentConnection.openDirectTCPIPChannel(
+                targetHost: targetHost,
+                targetPort: targetPort,
+                originatorAddress: parentConnection.channel?.localAddress
+            ) { childChannel, channelType in
+                guard case .directTCPIP = channelType else {
+                    return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                }
+
+                let channelID = ObjectIdentifier(childChannel)
                 let authDelegate = makeAuthDelegate(for: host, auth: auth) {
                     authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
                 let handler = NIOSSHHandler(
                     role: .client(.init(userAuthDelegate: authDelegate, serverAuthDelegate: serverAuth)),
-                    allocator: channel.allocator,
+                    allocator: childChannel.allocator,
                     inboundChildChannelInitializer: connection.inboundChildChannelInitializer
                 )
-                let authPromise = channel.eventLoop.makePromise(of: Void.self)
+                let authPromise = childChannel.eventLoop.makePromise(of: Void.self)
                 authBox.register(authPromise, for: channelID)
                 let authHandler = AuthCompletionHandler(channelID: channelID, authBox: authBox)
 
                 do {
-                    try channel.pipeline.syncOperations.addHandler(SSHWrapperHandler())
-                    try channel.pipeline.syncOperations.addHandler(handler)
-                    try channel.pipeline.syncOperations.addHandler(authHandler)
+                    try childChannel.pipeline.syncOperations.addHandler(SSHWrapperHandler())
+                    try childChannel.pipeline.syncOperations.addHandler(handler)
+                    try childChannel.pipeline.syncOperations.addHandler(authHandler)
+                    return childChannel.eventLoop.makeSucceededFuture(())
                 } catch {
                     authBox.failIfNeeded(channelID: channelID, error)
-                    throw error
+                    return childChannel.eventLoop.makeFailedFuture(error)
                 }
             }.get()
         } catch {
@@ -810,6 +830,15 @@ public actor SSHClient {
         }
 
         if Date().timeIntervalSince(existing.lastActivity) > staleThreshold {
+            if (connectionLeases[key] ?? 0) > 0 {
+                // Leased by an active shell/SFTP/forward. Channel traffic does
+                // not bump lastActivity, so age alone is a false staleness
+                // signal here — closing would kill the connection underneath
+                // its lease holders. Treat reuse as activity instead.
+                existing.lastActivity = Date()
+                existing.applyKeepAlive(interval: keepAliveInterval)
+                return existing
+            }
             connections.removeValue(forKey: key)
             await existing.close()
             return nil
@@ -896,25 +925,91 @@ public actor SSHClient {
     }
 
     private func withTimeout<T: Sendable>(seconds: TimeInterval, operation: @Sendable @escaping () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask {
-                try await operation()
+        try await withCheckedThrowingContinuation { continuation in
+            let state = TimeoutRaceState(continuation: continuation)
+            let operationTask = Task {
+                do {
+                    state.succeed(try await operation())
+                } catch {
+                    state.fail(error)
+                }
             }
-            group.addTask {
+            state.storeOperationTask(operationTask)
+
+            let timeoutTask = Task {
                 let delay = UInt64(max(seconds, 0) * 1_000_000_000)
-                try await Task.sleep(nanoseconds: delay)
-                throw SSHCoreError.timeout
+                do {
+                    try await Task.sleep(nanoseconds: delay)
+                    state.fail(SSHCoreError.timeout, cancelOperation: true)
+                } catch {}
             }
-            guard let result = try await group.next() else {
-                throw SSHCoreError.timeout
-            }
-            group.cancelAll()
-            return result
+            state.storeTimeoutTask(timeoutTask)
         }
     }
 }
 
 // MARK: - Private Types
+
+private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var operationTask: Task<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    init(continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    func storeOperationTask(_ task: Task<Void, Never>) {
+        lock.lock()
+        if continuation == nil {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        operationTask = task
+        lock.unlock()
+    }
+
+    func storeTimeoutTask(_ task: Task<Void, Never>) {
+        lock.lock()
+        if continuation == nil {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        timeoutTask = task
+        lock.unlock()
+    }
+
+    func succeed(_ value: T) {
+        resume(.success(value), cancelOperation: false)
+    }
+
+    func fail(_ error: Error, cancelOperation: Bool = false) {
+        resume(.failure(error), cancelOperation: cancelOperation)
+    }
+
+    private func resume(_ result: Result<T, Error>, cancelOperation: Bool) {
+        lock.lock()
+        guard let continuation else {
+            lock.unlock()
+            return
+        }
+        self.continuation = nil
+        let operationTask = self.operationTask
+        let timeoutTask = self.timeoutTask
+        self.operationTask = nil
+        self.timeoutTask = nil
+        lock.unlock()
+
+        if cancelOperation {
+            operationTask?.cancel()
+        }
+        timeoutTask?.cancel()
+        continuation.resume(with: result)
+    }
+}
 
 private struct RouteHop: Hashable {
     let hostname: String
@@ -957,6 +1052,8 @@ final class SSHConnection: @unchecked Sendable {
     private let forwardAgent: Bool
     private var keepAliveTask: RepeatedTask?
     private var keepAliveMissCount: Int = 0
+    private var keepAliveProbeID: UInt64 = 0
+    private var keepAlivePendingProbe: UInt64?
 
     init(
         host: SSHHost,
@@ -1011,23 +1108,86 @@ final class SSHConnection: @unchecked Sendable {
                 task.cancel()
                 return
             }
+
+            self.keepAliveProbeID &+= 1
+            let probeID = self.keepAliveProbeID
+            self.keepAlivePendingProbe = probeID
+
+            // A black-holed path (NAT timeout, dead Wi-Fi) never fails the
+            // keepalive promise — it just stays pending. The deadline is what
+            // turns silence into a counted miss, like OpenSSH ServerAlive.
+            let responseDeadline = TimeAmount.nanoseconds(Int64(min(clampedInterval, 10) * 1_000_000_000))
+            channel.eventLoop.scheduleTask(in: responseDeadline) { [weak self] in
+                guard let self, self.keepAlivePendingProbe == probeID else { return }
+                self.keepAlivePendingProbe = nil
+                self.registerKeepAliveMiss(
+                    detail: "no response within \(Int(min(clampedInterval, 10)))s",
+                    task: task,
+                    channel: channel
+                )
+            }
+
             channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
                 handler.sendKeepAlive().whenComplete { result in
+                    guard self.keepAlivePendingProbe == probeID else { return }
+                    self.keepAlivePendingProbe = nil
                     switch result {
                     case .success:
                         self.keepAliveMissCount = 0
                         self.lastActivity = Date()
                     case .failure(let error):
-                        self.keepAliveMissCount += 1
-                        log.warning("SSH: Keep-alive missed (\(self.keepAliveMissCount)/3) for \(self.host.hostname): \(error)")
-                        if self.keepAliveMissCount >= 3 {
-                            log.error("SSH: Connection to \(self.host.hostname) declared dead after 3 missed keep-alives.")
-                            task.cancel()
-                            channel.close(mode: .all, promise: nil)
-                        }
+                        self.registerKeepAliveMiss(detail: "\(error)", task: task, channel: channel)
                     }
                 }
             }
+        }
+    }
+
+    /// Fires one immediate keepalive probe with a short deadline. A connection
+    /// whose underlying path just changed (Wi-Fi → cellular) cannot migrate a
+    /// BSD socket, so a silent probe means the path is dead — close the channel
+    /// now so session-level reconnect/tmux-resume runs instead of waiting for
+    /// the OS TCP timeout.
+    func probeLiveness(deadline seconds: TimeInterval = 5) {
+        guard let channel, channel.isActive else { return }
+        channel.eventLoop.execute { [weak self] in
+            guard let self else { return }
+            self.keepAliveProbeID &+= 1
+            let probeID = self.keepAliveProbeID
+            self.keepAlivePendingProbe = probeID
+
+            channel.eventLoop.scheduleTask(in: .nanoseconds(Int64(seconds * 1_000_000_000))) { [weak self] in
+                guard let self, self.keepAlivePendingProbe == probeID else { return }
+                self.keepAlivePendingProbe = nil
+                log.error("SSH: Liveness probe to \(self.host.hostname) timed out after \(Int(seconds))s; closing connection.")
+                channel.close(mode: .all, promise: nil)
+            }
+
+            channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
+                handler.sendKeepAlive().whenComplete { result in
+                    guard self.keepAlivePendingProbe == probeID else { return }
+                    self.keepAlivePendingProbe = nil
+                    switch result {
+                    case .success:
+                        self.keepAliveMissCount = 0
+                        self.lastActivity = Date()
+                    case .failure(let error):
+                        log.error("SSH: Liveness probe to \(self.host.hostname) failed: \(error); closing connection.")
+                        channel.close(mode: .all, promise: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs on the connection's event loop (both call sites are loop-scheduled).
+    private func registerKeepAliveMiss(detail: String, task: RepeatedTask, channel: Channel) {
+        keepAliveMissCount += 1
+        log.warning("SSH: Keep-alive missed (\(self.keepAliveMissCount)/3) for \(self.host.hostname): \(detail)")
+        if keepAliveMissCount >= 3 {
+            log.error("SSH: Connection to \(self.host.hostname) declared dead after 3 missed keep-alives.")
+            task.cancel()
+            channel.close(mode: .all, promise: nil)
         }
     }
 
@@ -1048,7 +1208,8 @@ final class SSHConnection: @unchecked Sendable {
     func openDirectTCPIPChannel(
         targetHost: String,
         targetPort: Int,
-        originatorAddress: SocketAddress?
+        originatorAddress: SocketAddress?,
+        childChannelInitializer: (@Sendable (Channel, SSHChannelType) -> EventLoopFuture<Void>)? = nil
     ) -> EventLoopFuture<Channel> {
         guard let channel else {
             return group.next().makeFailedFuture(SSHCoreError.connectionLost)
@@ -1070,6 +1231,9 @@ final class SSHConnection: @unchecked Sendable {
             sshHandler.createChannel(promise, channelType: .directTCPIP(directTCPIP)) { childChannel, channelType in
                 guard case .directTCPIP = channelType else {
                     return channel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                }
+                if let childChannelInitializer {
+                    return childChannelInitializer(childChannel, channelType)
                 }
                 return childChannel.eventLoop.makeSucceededFuture(())
             }

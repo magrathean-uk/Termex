@@ -156,7 +156,12 @@ public enum TmuxSessionPlan {
         \(startupBlock)
         attach_hook="run-shell \\"printf %s $termex_tmux_marker_attached > #{client_tty}; tmux set-hook -u -t \(rawSessionName) client-attached >/dev/null 2>&1 || true\\""
         tmux set-hook -t \(session) client-attached "$attach_hook" >/dev/null 2>&1 || true
-        exec tmux attach-session -t \(session) || printf '\\n%s\\n' "$termex_tmux_marker_attach_failed"
+        tmux attach-session -t \(session)
+        tmux_status=$?
+        if [ "$tmux_status" -ne 0 ]; then
+            printf '\\n%s\\n' "$termex_tmux_marker_attach_failed"
+        fi
+        exit "$tmux_status"
         """
     }
 

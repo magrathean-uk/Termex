@@ -518,12 +518,15 @@ struct SSHKeyExchangeStateMachine {
 }
 
 extension SSHKeyExchangeStateMachine {
-    // For now this is a static list.
+    // Curve25519 first to match OpenSSH client preference: X25519 is faster in
+    // software than the NIST P-curves and is what server operators expect to
+    // see negotiated. The client's first mutually-supported algorithm wins
+    // (RFC 4253), so ordering here is the effective preference.
     static let bundledKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
-        EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
-        EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
-        EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
         EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
+        EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
+        EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
+        EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
     ]
 
     /// All known host key algorithms.

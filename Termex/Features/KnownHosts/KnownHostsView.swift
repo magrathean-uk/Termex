@@ -26,17 +26,12 @@ struct KnownHostsView: View {
                 )
             } else {
                 ForEach(knownHosts) { host in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(host.hostname):\(host.port)")
-                            .font(.headline)
-                        Text("\(host.keyType) • \(host.keyFingerprint)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Added \(host.createdAt.formatted(date: .numeric, time: .omitted))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
+                    TermexRowLabel(
+                        "\(host.hostname):\(host.port)",
+                        subtitle: "\(host.keyType) • \(host.keyFingerprint)",
+                        meta: "Added \(host.createdAt.formatted(date: .abbreviated, time: .omitted))"
+                    )
+                    .padding(.vertical, 2)
                 }
                 .onDelete(perform: delete)
             }

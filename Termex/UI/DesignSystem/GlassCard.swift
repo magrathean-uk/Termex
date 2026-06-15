@@ -58,11 +58,7 @@ struct TermexGlassGroup<Content: View>: View {
     }
 
     var body: some View {
-        if #available(iOS 26, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content
-            }
-        } else {
+        GlassEffectContainer(spacing: spacing) {
             content
         }
     }
@@ -85,19 +81,12 @@ private struct TermexGlassSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(iOS 26, *) {
-            content
-                .glassEffect(
-                    .regular.tint(tint).interactive(interactive),
-                    in: .rect(cornerRadius: cornerRadius)
-                )
-                .overlay(shape.stroke(Color(.separator).opacity(0.22), lineWidth: 1))
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .background((tint ?? Color(.secondarySystemBackground)).opacity(0.3), in: shape)
-                .overlay(shape.stroke(Color(.separator).opacity(0.22), lineWidth: 1))
-        }
+        content
+            .glassEffect(
+                .regular.tint(tint).interactive(interactive),
+                in: .rect(cornerRadius: cornerRadius)
+            )
+            .overlay(shape.stroke(Color(.separator).opacity(0.22), lineWidth: 1))
     }
 }
 
@@ -107,16 +96,9 @@ private struct TermexGlassCapsuleModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = Capsule(style: .continuous)
-        if #available(iOS 26, *) {
-            content
-                .glassEffect(.regular.tint(tint).interactive(interactive), in: .capsule)
-                .overlay(shape.stroke(Color(.separator).opacity(0.2), lineWidth: 1))
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .background((tint ?? Color(.secondarySystemBackground)).opacity(0.3), in: shape)
-                .overlay(shape.stroke(Color(.separator).opacity(0.2), lineWidth: 1))
-        }
+        content
+            .glassEffect(.regular.tint(tint).interactive(interactive), in: .capsule)
+            .overlay(shape.stroke(Color(.separator).opacity(0.2), lineWidth: 1))
     }
 }
 
@@ -125,13 +107,7 @@ private struct TermexGlassCircleModifier: ViewModifier {
     let interactive: Bool
 
     func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
-            content
-                .glassEffect(.regular.tint(tint).interactive(interactive), in: Circle())
-        } else {
-            content
-                .background(.ultraThinMaterial, in: Circle())
-                .background((tint ?? Color(.secondarySystemBackground)).opacity(0.3), in: Circle())
-        }
+        content
+            .glassEffect(.regular.tint(tint).interactive(interactive), in: Circle())
     }
 }

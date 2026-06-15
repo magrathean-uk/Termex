@@ -99,6 +99,7 @@ final class SessionEventStore {
     )
 
     private(set) var events: [DiagnosticsEvent]
+    private var pendingPersist: Task<Void, Never>?
 
     private init() {
         events = Self.loadEvents()
@@ -149,12 +150,20 @@ final class SessionEventStore {
         schedulePersist()
     }
 
+    /// Session events fire in bursts during connection churn; debouncing
+    /// avoids re-encoding the whole event log once per event.
     private func schedulePersist() {
-        let snapshot = events
-        Self.persistenceQueue.async {
-            let encoder = JSONEncoder()
-            guard let data = try? encoder.encode(snapshot) else { return }
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        guard pendingPersist == nil else { return }
+        pendingPersist = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, !Task.isCancelled else { return }
+            self.pendingPersist = nil
+            let snapshot = self.events
+            Self.persistenceQueue.async {
+                let encoder = JSONEncoder()
+                guard let data = try? encoder.encode(snapshot) else { return }
+                UserDefaults.standard.set(data, forKey: Self.storageKey)
+            }
         }
     }
 

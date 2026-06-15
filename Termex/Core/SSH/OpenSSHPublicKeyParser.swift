@@ -20,22 +20,19 @@ struct OpenSSHCertificateInfo {
 }
 
 enum OpenSSHPublicKeyParser {
+    private static let maxAuthorizedKeyLineCharacters = 256 * 1024
+    private static let maxBase64PayloadCharacters = 256 * 1024
+    private static let maxDecodedPayloadBytes = 192 * 1024
+
     static func parse(_ text: String) -> OpenSSHPublicKeyLine? {
-        let lines = text
-            .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
-            .map(String.init)
-        for line in lines {
+        var parsedLine: OpenSSHPublicKeyLine?
+        text.enumerateLines { line, stop in
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let parts = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
-            guard parts.count >= 2,
-                  let data = Data(base64Encoded: parts[1]) else {
-                return nil
-            }
-            let comment = parts.count > 2 ? parts[2...].joined(separator: " ") : nil
-            return OpenSSHPublicKeyLine(type: parts[0], data: data, comment: comment)
+            guard !trimmed.isEmpty else { return }
+            parsedLine = parseLine(trimmed)
+            stop = true
         }
-        return nil
+        return parsedLine
     }
 
     static func parseCertificate(_ text: String) -> OpenSSHCertificateInfo? {
@@ -82,5 +79,24 @@ enum OpenSSHPublicKeyParser {
             return nil
         }
         return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+
+    private static func parseLine(_ line: String) -> OpenSSHPublicKeyLine? {
+        guard line.count <= maxAuthorizedKeyLineCharacters else { return nil }
+
+        let parts = line.split(
+            maxSplits: 2,
+            omittingEmptySubsequences: true,
+            whereSeparator: { $0 == " " || $0 == "\t" }
+        )
+        guard parts.count >= 2,
+              parts[1].count <= maxBase64PayloadCharacters,
+              let data = Data(base64Encoded: String(parts[1])),
+              data.count <= maxDecodedPayloadBytes else {
+            return nil
+        }
+
+        let comment = parts.count > 2 ? String(parts[2]) : nil
+        return OpenSSHPublicKeyLine(type: String(parts[0]), data: data, comment: comment)
     }
 }

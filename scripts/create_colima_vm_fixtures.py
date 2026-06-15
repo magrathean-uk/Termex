@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import secrets
+import shlex
+import shutil
+import stat
+import string
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional
+
+
+DEFAULT_ROOT = Path("/Users/bolyki/dev/test/termex-vms")
+DEFAULT_VM_LIST = "debian fedora alma opensuse"
+
+
+@dataclass(frozen=True)
+class VMSpec:
+    name: str
+    image: str
+    port: int
+    install_command: str
+
+
+VM_SPECS = {
+    "debian": VMSpec(
+        name="debian",
+        image="debian:12",
+        port=2222,
+        install_command=(
+            "apt-get update && "
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y "
+            "bash openssh-server sudo tmux passwd ca-certificates && "
+            "rm -rf /var/lib/apt/lists/*"
+        ),
+    ),
+    "fedora": VMSpec(
+        name="fedora",
+        image="fedora:latest",
+        port=2223,
+        install_command=(
+            "dnf install -y bash openssh-server sudo tmux passwd shadow-utils "
+            "ca-certificates && dnf clean all"
+        ),
+    ),
+    "alma": VMSpec(
+        name="alma",
+        image="almalinux:9",
+        port=2224,
+        install_command=(
+            "dnf install -y bash openssh-server sudo tmux passwd shadow-utils "
+            "ca-certificates && dnf clean all"
+        ),
+    ),
+    "opensuse": VMSpec(
+        name="opensuse",
+        image="opensuse/leap:15.6",
+        port=2225,
+        install_command=(
+            "zypper --non-interactive refresh && "
+            "zypper --non-interactive install bash openssh sudo tmux shadow "
+            "ca-certificates && zypper clean --all"
+        ),
+    ),
+}
+
+
+ENTRYPOINT = """#!/usr/bin/env bash
+set -euo pipefail
+
+: "${TERMEX_VM_NAME:?}"
+: "${TERMEX_ROOT_PASSWORD:?}"
+: "${TERMEX_PASSWORD_USER_PASSWORD:?}"
+
+ensure_user() {
+  local user="$1"
+  if ! id -u "$user" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$user"
+  fi
+}
+
+install_authorized_key() {
+  local user="$1"
+  local key_path="$2"
+  local home
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
+  if [[ -f "$key_path" ]]; then
+    install -m 600 -o "$user" -g "$user" "$key_path" "$home/.ssh/authorized_keys"
+  else
+    touch "$home/.ssh/authorized_keys"
+    chown "$user:$user" "$home/.ssh/authorized_keys"
+    chmod 600 "$home/.ssh/authorized_keys"
+  fi
+}
+
+mkdir -p /run/sshd /var/run/sshd /etc/ssh
+install -d -m 1777 /run/tmux
+ssh-keygen -A >/dev/null
+
+ensure_user pwuser
+ensure_user certuser1
+ensure_user certuser2
+
+printf 'root:%s\\n' "$TERMEX_ROOT_PASSWORD" | chpasswd
+printf 'pwuser:%s\\n' "$TERMEX_PASSWORD_USER_PASSWORD" | chpasswd
+printf 'certuser1:%s\\n' "$TERMEX_PASSWORD_USER_PASSWORD" | chpasswd
+printf 'certuser2:%s\\n' "$TERMEX_PASSWORD_USER_PASSWORD" | chpasswd
+
+if [[ -f /termex-keys/termex_ca.pub ]]; then
+  install -m 644 /termex-keys/termex_ca.pub /etc/ssh/termex_ca.pub
+fi
+install_authorized_key certuser2 "/termex-keys/${TERMEX_VM_NAME}_certuser2.pub"
+
+cat > /etc/ssh/sshd_config <<'CONF'
+Port 22
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+ChallengeResponseAuthentication yes
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+TrustedUserCAKeys /etc/ssh/termex_ca.pub
+AllowTcpForwarding yes
+PermitOpen any
+Subsystem sftp internal-sftp
+CONF
+
+exec /usr/sbin/sshd -D -e
+"""
+
+
+START_VM = """#!/usr/bin/env bash
+set -euo pipefail
+VM="${1:-debian}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LOGIN_JSON="$ROOT/login.json"
+
+docker_cmd="${TERMEX_DOCKER_CMD:-docker}"
+colima_cmd="${TERMEX_COLIMA_CMD:-colima}"
+
+ensure_docker() {
+  if "$docker_cmd" info >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v "$colima_cmd" >/dev/null 2>&1; then
+    "$colima_cmd" start
+  fi
+  "$docker_cmd" info >/dev/null
+}
+
+eval "$(
+  python3 - "$LOGIN_JSON" "$VM" <<'PY'
+import json
+import shlex
+import sys
+
+login_json, vm = sys.argv[1], sys.argv[2]
+with open(login_json, encoding="utf-8") as f:
+    matrix = json.load(f)
+item = matrix[vm]
+values = {
+    "PORT": str(item["port"]),
+    "ROOT_PASSWORD": item["password_logins"][0]["password"],
+    "PASSWORD_USER_PASSWORD": item["password_logins"][1]["password"],
+}
+for key, value in values.items():
+    print(f"export {key}={shlex.quote(value)}")
+PY
+)"
+
+IMAGE="termex-vm-$VM:local"
+CONTAINER="termex-vm-$VM"
+
+ensure_docker
+
+if ! "$docker_cmd" image inspect "$IMAGE" >/dev/null 2>&1; then
+  "$docker_cmd" build -t "$IMAGE" "$ROOT/docker/$VM"
+fi
+
+if "$docker_cmd" ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+  echo "$VM already running (ssh 127.0.0.1:$PORT)"
+  exit 0
+fi
+
+if "$docker_cmd" ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+  "$docker_cmd" rm -f "$CONTAINER" >/dev/null
+fi
+
+"$docker_cmd" run -d \
+  --name "$CONTAINER" \
+  --hostname "termex-$VM" \
+  -p "127.0.0.1:$PORT:22" \
+  -e "TERMEX_VM_NAME=$VM" \
+  -e "TERMEX_ROOT_PASSWORD=$ROOT_PASSWORD" \
+  -e "TERMEX_PASSWORD_USER_PASSWORD=$PASSWORD_USER_PASSWORD" \
+  -v "$ROOT/keys:/termex-keys:ro" \
+  "$IMAGE" >/dev/null
+
+echo "started $VM (ssh 127.0.0.1:$PORT)"
+"""
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Create local Termex Colima/Docker SSH fixture matrix.")
+    parser.add_argument("--root", default=str(DEFAULT_ROOT), help="Fixture root directory.")
+    parser.add_argument("--vm-list", default=DEFAULT_VM_LIST, help="Space or comma separated VM names.")
+    parser.add_argument("--generate-only", action="store_true", help="Only create local files; do not build or start containers.")
+    parser.add_argument("--start", action="store_true", help="Start VMs after generating assets.")
+    return parser.parse_args()
+
+
+def selected_specs(raw: str) -> List[VMSpec]:
+    names = [name for name in raw.replace(",", " ").split() if name]
+    specs: List[VMSpec] = []
+    for name in names:
+        try:
+            specs.append(VM_SPECS[name])
+        except KeyError as exc:
+            raise SystemExit(f"unknown VM fixture '{name}'. Known: {', '.join(sorted(VM_SPECS))}") from exc
+    return specs
+
+
+def random_password() -> str:
+    alphabet = string.ascii_letters + string.digits + "-_"
+    return "Termex-" + "".join(secrets.choice(alphabet) for _ in range(24))
+
+
+def load_existing_login(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as f:
+        return json.load(f)
+
+
+def existing_password(existing: dict, vm: str, username: str) -> Optional[str]:
+    item = existing.get(vm)
+    if not isinstance(item, dict):
+        return None
+    for login in item.get("password_logins", []):
+        if login.get("username") == username and login.get("password"):
+            return login["password"]
+    return None
+
+
+def run(command: list[str]) -> None:
+    subprocess.run(command, check=True)
+
+
+def ensure_key(path: Path, comment: str) -> None:
+    if path.exists():
+        return
+    run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(path)])
+
+
+def ensure_cert(ca_path: Path, key_path: Path, principal: str, identity: str) -> None:
+    cert_path = key_path.with_name(key_path.name + "-cert.pub")
+    if cert_path.exists():
+        return
+    run([
+        "ssh-keygen",
+        "-q",
+        "-s",
+        str(ca_path),
+        "-I",
+        identity,
+        "-n",
+        principal,
+        "-V",
+        "+52w",
+        str(key_path.with_suffix(".pub")),
+    ])
+
+
+def write_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def dockerfile_for(spec: VMSpec) -> str:
+    return f"""FROM {spec.image}
+
+RUN set -eux; {spec.install_command}; mkdir -p /run/sshd /var/run/sshd
+
+COPY entrypoint.sh /usr/local/bin/termex-fixture-entrypoint
+RUN chmod 755 /usr/local/bin/termex-fixture-entrypoint
+
+EXPOSE 22
+CMD ["/usr/local/bin/termex-fixture-entrypoint"]
+"""
+
+
+def create_assets(root: Path, specs: list[VMSpec]) -> None:
+    for directory in ["bin", "keys", "docker", "disks", "images"]:
+        (root / directory).mkdir(parents=True, exist_ok=True)
+
+    existing = load_existing_login(root / "login.json")
+    ca_path = root / "keys" / "termex_ca"
+    ensure_key(ca_path, "termex-ca")
+
+    matrix = {}
+    for spec in specs:
+        root_password = existing_password(existing, spec.name, "root") or random_password()
+        user_password = existing_password(existing, spec.name, "pwuser") or random_password()
+
+        cert_logins = []
+        for username in ["certuser1", "certuser2"]:
+            key_path = root / "keys" / f"{spec.name}_{username}"
+            ensure_key(key_path, username)
+            ensure_cert(ca_path, key_path, username, f"{spec.name}-{username}")
+            cert_logins.append({
+                "username": username,
+                "key": str(key_path),
+                "cert": str(key_path) + "-cert.pub",
+            })
+
+        matrix[spec.name] = {
+            "name": spec.name,
+            "host": "127.0.0.1",
+            "port": spec.port,
+            "guest_ssh_port": 22,
+            "password_logins": [
+                {"username": "root", "password": root_password},
+                {"username": "pwuser", "password": user_password},
+            ],
+            "cert_logins": cert_logins,
+        }
+
+        context = root / "docker" / spec.name
+        context.mkdir(parents=True, exist_ok=True)
+        (context / "Dockerfile").write_text(dockerfile_for(spec), encoding="utf-8")
+        write_executable(context / "entrypoint.sh", ENTRYPOINT)
+
+    tmp_login = root / "login.json.tmp"
+    tmp_login.write_text(json.dumps(matrix, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_login.replace(root / "login.json")
+    os.chmod(root / "login.json", 0o600)
+    write_executable(root / "bin" / "start_vm.sh", START_VM)
+
+
+def start_vms(root: Path, specs: list[VMSpec]) -> None:
+    start_script = root / "bin" / "start_vm.sh"
+    for spec in specs:
+        run([str(start_script), spec.name])
+
+
+def main() -> None:
+    args = parse_args()
+    root = Path(args.root).expanduser()
+    specs = selected_specs(args.vm_list)
+
+    if shutil.which("ssh-keygen") is None:
+        raise SystemExit("ssh-keygen is required to create fixture keys")
+
+    create_assets(root, specs)
+
+    if args.start and not args.generate_only:
+        start_vms(root, specs)
+
+    print(f"created Termex VM fixture assets at {root}")
+
+
+if __name__ == "__main__":
+    main()

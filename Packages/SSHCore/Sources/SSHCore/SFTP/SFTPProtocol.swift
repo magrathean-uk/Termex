@@ -165,7 +165,11 @@ public extension SFTPPacket {
             let id = try readRequestID(from: &buffer)
             guard let count = buffer.readInteger(as: UInt32.self) else { throw SFTPError.invalidPacket }
             var items: [SFTPNameItem] = []
-            items.reserveCapacity(Int(count))
+            // `count` is attacker-controlled; never pre-allocate based on it.
+            // The smallest possible NAME item is a few bytes, so cap the reserve
+            // to the bytes actually available. The loop still throws cleanly if
+            // the payload doesn't contain `count` items.
+            items.reserveCapacity(min(Int(count), buffer.readableBytes))
             for _ in 0..<count {
                 let filename = try readString(from: &buffer)
                 let longname = try readString(from: &buffer)

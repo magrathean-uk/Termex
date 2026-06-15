@@ -1,11 +1,11 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
     name: "ConfigKit",
     platforms: [
-        .iOS(.v16),
-        .macOS(.v13)
+        .iOS(.v26),
+        .macOS(.v26)
     ],
     products: [
         .library(name: "ConfigKit", targets: ["ConfigKit"])

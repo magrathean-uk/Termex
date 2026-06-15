@@ -9,14 +9,14 @@ import Foundation
 ///
 /// Brief defaults (loop task A8): baseDelay = 1 s, cap = 30 s,
 /// multiplier = 1.6, jitterFraction = ±20%.
-internal struct ExponentialBackoff: Sendable {
+public struct ExponentialBackoff: Sendable {
     let baseDelay: TimeInterval
     let cap: TimeInterval
     let multiplier: Double
     let jitterFraction: Double
 
     /// Brief defaults: 1 s base, 30 s cap, factor 1.6, ±20% jitter.
-    static let `default` = ExponentialBackoff(
+    public static let `default` = ExponentialBackoff(
         baseDelay: 1.0,
         cap: 30.0,
         multiplier: 1.6,
@@ -30,7 +30,7 @@ internal struct ExponentialBackoff: Sendable {
     ///     to `cap`, then ±`jitterFraction` jitter applied to the clamped
     ///     value, then clamped to non-negative.
     /// `randomFraction` is the deterministic jitter input in [-1, 1].
-    func delay(forAttempt attempt: Int, randomFraction: Double) -> TimeInterval {
+    public func delay(forAttempt attempt: Int, randomFraction: Double) -> TimeInterval {
         guard attempt > 0 else { return 0 }
         let raw = baseDelay * pow(multiplier, Double(attempt - 1))
         let capped = min(raw, cap)

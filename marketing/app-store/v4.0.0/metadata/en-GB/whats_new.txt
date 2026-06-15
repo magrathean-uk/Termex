@@ -1,0 +1,8 @@
+Termex 4.0 is a major SSH, SFTP, and terminal workflow update.
+
+- More reliable SFTP transfers, with clearer progress, retry, verification, cancellation, and diagnostics.
+- Stronger SSH sessions, tmux resume behaviour, known-host checks, and reconnect paths.
+- Better key support, including hardened OpenSSH public key parsing.
+- Shared servers, snippets, settings, and diagnostics are easier to manage across iPhone and iPad.
+- Local-only command and error assistance is available on supported devices with Apple Foundation Models.
+- UI polish, localization readiness, and broader automated test coverage across the core SSH workflow.

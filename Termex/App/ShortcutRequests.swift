@@ -16,6 +16,7 @@ struct TermexShortcutRequestStore {
     private static let pendingServerIDKey = "shortcut.pendingServerID"
     private static let pendingRequestKey = "shortcut.pendingRequest"
     private static let pendingSnippetPrefix = "shortcut.pendingSnippet."
+    private static let pendingSnippetExpiry: TimeInterval = 60
 
     private let defaults: UserDefaults
 
@@ -57,19 +58,28 @@ struct TermexShortcutRequestStore {
         }
 
         if case .runSnippet(_, let snippetID) = request {
-            defaults.set(snippetID.uuidString, forKey: Self.pendingSnippetPrefix + request.serverID.uuidString)
+            defaults.set(
+                "\(snippetID.uuidString)|\(Date().timeIntervalSince1970)",
+                forKey: Self.pendingSnippetPrefix + request.serverID.uuidString
+            )
         }
         return request.serverID
     }
 
     func consumePendingSnippetID(for serverID: UUID) -> UUID? {
         let key = Self.pendingSnippetPrefix + serverID.uuidString
-        guard let rawValue = defaults.string(forKey: key),
-              let id = UUID(uuidString: rawValue)
+        guard let rawValue = defaults.string(forKey: key) else { return nil }
+        defaults.removeObject(forKey: key)
+        // Without an expiry, a snippet queued by a failed shortcut launch would
+        // fire on the next manual connect — possibly days later.
+        let parts = rawValue.split(separator: "|", maxSplits: 1)
+        guard let id = UUID(uuidString: String(parts[0])) else { return nil }
+        guard parts.count == 2,
+              let storedAt = TimeInterval(parts[1]),
+              Date().timeIntervalSince1970 - storedAt <= Self.pendingSnippetExpiry
         else {
             return nil
         }
-        defaults.removeObject(forKey: key)
         return id
     }
 

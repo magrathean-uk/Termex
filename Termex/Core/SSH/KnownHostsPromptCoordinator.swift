@@ -161,14 +161,13 @@ final class KnownHostsPromptCoordinator {
 
     func respond(to request: KnownHostPromptRequest, approved: Bool) {
         Log.sshDebug("respond called approved=\(approved) request=\(request.id)")
-        // Use the captured request directly - SwiftUI may have already cleared pendingRequest
-        Log.sshDebug("respond resuming continuation approved=\(approved)")
-        request.resumeAll(returning: approved)
-        publish(.resolved(request.trustRequest, approved: approved, queuedCount: queue.count))
-        // Clear pendingRequest if it's still the same request (may already be nil due to SwiftUI)
         if pendingRequest?.id == request.id {
             pendingRequest = nil
         }
+        publish(.resolved(request.trustRequest, approved: approved, queuedCount: queue.count))
+        // Use the captured request directly - SwiftUI may have already cleared pendingRequest
+        Log.sshDebug("respond resuming continuation approved=\(approved)")
+        request.resumeAll(returning: approved)
         showNextIfNeeded()
     }
 

@@ -1,0 +1,55 @@
+import SwiftData
+
+/// Versioned baseline for the Termex stores. CloudKit only supports additive
+/// (lightweight) migration, so future stages must keep synced models additive;
+/// custom migration stages are only safe for local-store models.
+enum TermexSchemaV1: VersionedSchema {
+    static let versionIdentifier = Schema.Version(1, 0, 0)
+
+    static var models: [any PersistentModel.Type] {
+        TermexModelSchemas.syncedModelTypes + TermexModelSchemas.localModelTypes
+    }
+}
+
+enum TermexMigrationPlan: SchemaMigrationPlan {
+    static var schemas: [any VersionedSchema.Type] {
+        [TermexSchemaV1.self]
+    }
+
+    static var stages: [MigrationStage] {
+        []
+    }
+}
+
+enum TermexModelContainerFactory {
+    /// One container per process. The app scene and App Intents entity queries
+    /// must share this instance so intents read the same named SyncedData /
+    /// LocalData stores the app writes — a default-configuration container
+    /// would open an empty parallel default.store, and a rebuilt synced
+    /// configuration would spin up a second CloudKit-syncing container.
+    static func sharedContainer() throws -> ModelContainer {
+        try sharedResult.get()
+    }
+
+    static func makeContainer(syncMode: SyncMode) throws -> ModelContainer {
+        let configuration = ModelConfiguration(
+            "SyncedData",
+            schema: TermexModelSchemas.synced,
+            cloudKitDatabase: syncMode.cloudKitDatabase
+        )
+        let localConfiguration = ModelConfiguration(
+            "LocalData",
+            schema: TermexModelSchemas.local,
+            cloudKitDatabase: .none
+        )
+        return try ModelContainer(
+            for: TermexModelSchemas.all,
+            migrationPlan: TermexMigrationPlan.self,
+            configurations: [configuration, localConfiguration]
+        )
+    }
+
+    private static let sharedResult: Result<ModelContainer, Error> = Result {
+        try makeContainer(syncMode: SyncMode.current)
+    }
+}

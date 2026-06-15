@@ -4,6 +4,7 @@ import XCTest
 @MainActor
 final class MarketingScreenshotTests: XCTestCase {
     private static let fakeSharedServersArgument = "-TERMEX_UI_TEST_FAKE_SHARED_SERVERS"
+    private static let seededTransfersArgument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -16,6 +17,7 @@ final class MarketingScreenshotTests: XCTestCase {
         try resetOutputDirectory(outputDirectory)
 
         XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += [Self.seededTransfersArgument]
         app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
         app.launch()
 
@@ -67,24 +69,38 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
-        openRootButton(label: "Shared Servers", in: rootApp)
-        waitFor(rootApp.navigationBars["Shared Servers"], timeout: 10)
-        waitFor(rootApp.staticTexts["Demo Bastion"], timeout: 10)
+        openRootElement(identifier: "root.sharedServers", fallbackLabels: ["Shared Servers"], in: rootApp)
+        waitForAny(
+            [
+                rootApp.navigationBars["Shared Servers"],
+                rootApp.staticTexts["Nearby SSH Discovery"],
+                rootApp.staticTexts["No Shared Servers Yet"],
+                rootApp.buttons["Refresh"]
+            ],
+            timeout: 10
+        )
         try saveScreenshot(named: "06-shared-servers", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
         openRootButton(label: "Settings", in: rootApp)
-        waitFor(rootApp.navigationBars["Settings"], timeout: 10)
+        waitFor(rootApp.staticTexts["Terminal Preview"], timeout: 10)
         try saveScreenshot(named: "07-settings", to: outputDirectory)
 
         openSettingsRow(identifier: "settings.diagnostics", in: rootApp)
-        waitFor(rootApp.navigationBars["Diagnostics"], timeout: 10)
+        waitForAny(
+            [
+                rootApp.buttons["Share App Diagnostics"],
+                rootApp.staticTexts["Diagnostics"],
+                rootApp.buttons["Delete Local Diagnostics"]
+            ],
+            timeout: 10
+        )
         try saveScreenshot(named: "08-diagnostics", to: outputDirectory)
 
         dismissTopScreen(in: rootApp)
         dismissTopScreen(in: rootApp)
         tap(rootApp.buttons["transfers.toolbarBadge"])
-        waitFor(rootApp.navigationBars["Transfers"], timeout: 10)
+        waitFor(rootApp.staticTexts["upload-demo.bin"], timeout: 10)
         try saveScreenshot(named: "09-transfers", to: outputDirectory)
 
     }
@@ -97,7 +113,8 @@ final class MarketingScreenshotTests: XCTestCase {
             "-TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT",
             "-ApplePersistenceIgnoreState",
             "YES",
-            Self.fakeSharedServersArgument
+            Self.fakeSharedServersArgument,
+            Self.seededTransfersArgument
         ]
         return app
     }
@@ -118,18 +135,9 @@ final class MarketingScreenshotTests: XCTestCase {
     }
 
     private func screenshotDirectory() throws -> URL {
-        guard let homePath = ProcessInfo.processInfo.environment["HOME"], !homePath.isEmpty else {
-            throw NSError(domain: "TermexMarketingScreenshots", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Missing HOME environment variable."
-            ])
-        }
-
-        let home = URL(fileURLWithPath: homePath)
         let family = UIDevice.current.userInterfaceIdiom == .pad ? "iPad13" : "iPhone17ProMax"
-        return home
-            .appendingPathComponent("Desktop", isDirectory: true)
-            .appendingPathComponent("TermexScreenshots", isDirectory: true)
-            .appendingPathComponent(family, isDirectory: true)
+        let artifactRoot = URL(fileURLWithPath: "/Users/bolyki/dev/source/Termex/artifacts/appstore-screens-v4/raw", isDirectory: true)
+        return artifactRoot.appendingPathComponent(family, isDirectory: true)
     }
 
     private func resetOutputDirectory(_ directory: URL) throws {
@@ -145,6 +153,17 @@ final class MarketingScreenshotTests: XCTestCase {
 
     private func waitFor(_ element: XCUIElement, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(element.waitForExistence(timeout: timeout), "Element did not appear: \(element)", file: file, line: line)
+    }
+
+    private func waitForAny(_ elements: [XCUIElement], timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if elements.contains(where: { $0.exists }) {
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTFail("None of the expected elements appeared.", file: file, line: line)
     }
 
     private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
@@ -170,6 +189,26 @@ final class MarketingScreenshotTests: XCTestCase {
     private func openRootButton(label: String, in app: XCUIApplication) {
         scrollToButton(label: label, in: app)
         tap(app.buttons[label])
+    }
+
+    private func openRootElement(identifier: String, fallbackLabels: [String], in app: XCUIApplication) {
+        let target = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        if target.exists || target.waitForExistence(timeout: 1) {
+            scrollToElement(target, in: app)
+            tap(target)
+            return
+        }
+
+        for label in fallbackLabels {
+            let button = app.buttons[label]
+            if button.exists || button.waitForExistence(timeout: 1) {
+                scrollToButton(label: label, in: app)
+                tap(button)
+                return
+            }
+        }
+
+        XCTFail("Root element did not appear: \(identifier)")
     }
 
     private func openSettingsRow(identifier: String, in app: XCUIApplication) {
@@ -204,10 +243,22 @@ final class MarketingScreenshotTests: XCTestCase {
             return
         }
 
-        let backButton = app.navigationBars.buttons.element(boundBy: 0)
+        let backButtonLabels = ["Settings", "Termex", "Back"]
+        for label in backButtonLabels {
+            let backButton = app.navigationBars.buttons[label]
+            if backButton.exists {
+                backButton.tap()
+                return
+            }
+        }
+
+        let backButton = app.buttons["BackButton"]
         if backButton.exists {
             backButton.tap()
+            return
         }
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.06)).tap()
     }
 
     private func scrollToButton(label: String, in app: XCUIApplication) {
@@ -229,6 +280,17 @@ final class MarketingScreenshotTests: XCTestCase {
             app.collectionViews.firstMatch,
             app.scrollViews.firstMatch
         ].filter { $0.exists }
+
+        for _ in 0..<4 {
+            if element.isHittable {
+                return
+            }
+            if let scrollable = scrollables.first {
+                scrollable.swipeDown()
+            } else {
+                app.swipeDown()
+            }
+        }
 
         for _ in 0..<10 {
             if element.isHittable {

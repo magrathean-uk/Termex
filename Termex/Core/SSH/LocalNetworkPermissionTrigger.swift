@@ -8,15 +8,6 @@ enum LocalNetworkPermissionTrigger {
     @MainActor private static var hasRequestedPermission = false
 
     @MainActor
-    static func requestAtLaunchIfNeeded() async {
-        guard !UITestBootstrap.shouldSkipLocalNetworkPrompt else { return }
-        guard !hasRequestedPermission else { return }
-
-        hasRequestedPermission = true
-        await startPrompt()
-    }
-
-    @MainActor
     static func requestIfNeeded(for hosts: [String]) async {
         guard !UITestBootstrap.shouldSkipLocalNetworkPrompt else { return }
         guard !hasRequestedPermission else { return }

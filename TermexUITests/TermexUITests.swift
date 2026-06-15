@@ -3,6 +3,7 @@ import XCTest
 final class TermexUITests: XCTestCase {
     private let runtimeConfigPath = "/tmp/termex-ui-test-config.plist"
     private let fixtureKeyName = "test_id_ed25519"
+    private let seededTransfersArgument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
     private let fixtureKeyText = """
     -----BEGIN OPENSSH PRIVATE KEY-----
     b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
@@ -668,15 +669,12 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(addLaterButton.exists)
         addLaterButton.tap()
 
-        XCTAssertTrue(app.staticTexts["Demo Mode Enabled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Demo Mode"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Sample data, live SSH disabled."].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Demo Server"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Demo Workspace"].waitForExistence(timeout: 5))
 
-        let demoServerRow = app.buttons["root.server.Demo Server"]
-        XCTAssertTrue(demoServerRow.waitForExistence(timeout: 5))
-        demoServerRow.tap()
-
-        XCTAssertTrue(app.buttons["terminal.more"].waitForExistence(timeout: 5))
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
         XCTAssertFalse(app.buttons["knownHostsPrompt.trust"].waitForExistence(timeout: 2))
     }
 
@@ -720,10 +718,11 @@ final class TermexUITests: XCTestCase {
     @MainActor
     func testTransferBadgeOpensTransfersSheetWhenSeeded() throws {
         let app = configuredApp(directImport: false)
-        app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
+        enableSeededTransfers(in: app)
+        app.launchArguments += ["-TERMEX_UI_TEST_DEMO_ROOT"]
         app.launch()
 
-        skipOnboarding(in: app)
+        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
 
         let badge = app.buttons["transfers.toolbarBadge"]
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
@@ -732,34 +731,41 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["verified"].waitForExistence(timeout: 5))
-    }
 
-    @MainActor
-    func testTransferProgressAccessibilityOpensDetailsWhenSeeded() throws {
-        let app = configuredApp(directImport: false)
-        app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
-        app.launch()
-
-        let demoButton = app.buttons["onboarding.demoMode"]
-        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
-        demoButton.tap()
-
-        let addLaterButton = app.buttons["onboarding.addLater"]
-        XCTAssertTrue(addLaterButton.waitForExistence(timeout: 10))
-        addLaterButton.tap()
-
-        let demoServerRow = app.buttons["root.server.Demo Server"]
-        XCTAssertTrue(demoServerRow.waitForExistence(timeout: 5))
-        demoServerRow.tap()
+        app.navigationBars["Transfers"].buttons["Done"].tap()
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
 
         let progress = app.descendants(matching: .any)
             .matching(identifier: "terminal.transfer.progress")
             .firstMatch
         XCTAssertTrue(progress.waitForExistence(timeout: 8))
         XCTAssertTrue(progress.label.contains("Transfer progress"))
-        progress.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        openTransferProgress(progress, in: app)
 
         XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testTransferProgressAccessibilityOpensDetailsWhenSeeded() throws {
+        let app = configuredApp(directImport: false)
+        enableSeededTransfers(in: app)
+        app.launchArguments += ["-TERMEX_UI_TEST_DEMO_ROOT"]
+        app.launch()
+
+        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
+
+        let progress = app.descendants(matching: .any)
+            .matching(identifier: "terminal.transfer.progress")
+            .firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 8))
+        XCTAssertTrue(progress.label.contains("Transfer progress"))
+
+        openTransferProgress(progress, in: app)
+
+        XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -979,6 +985,12 @@ final class TermexUITests: XCTestCase {
         return app
     }
 
+    @MainActor
+    private func enableSeededTransfers(in app: XCUIApplication) {
+        app.launchArguments += [seededTransfersArgument]
+        app.launchEnvironment["TERMEX_UI_TEST_SEED_TRANSFERS"] = "1"
+    }
+
     private func configuredKeyName() -> String {
         runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_NAME") ?? fixtureKeyName
     }
@@ -1020,6 +1032,40 @@ final class TermexUITests: XCTestCase {
         }
 
         XCTAssertTrue(app.navigationBars["Demo Terminal"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func openDemoServerTerminalFromRoot(in app: XCUIApplication) -> Bool {
+        let demoServerRow = app.buttons["root.server.Demo Server"]
+        guard demoServerRow.waitForExistence(timeout: 5) else {
+            return false
+        }
+        for _ in 0..<3 where demoServerRow.frame.maxY > app.frame.maxY - 140 {
+            app.collectionViews.firstMatch.swipeUp()
+        }
+        guard tapWhenHittable(demoServerRow, in: app, timeout: 5) else {
+            return false
+        }
+
+        let terminalSurface = app.descendants(matching: .any)
+            .matching(identifier: "terminal.screen")
+            .firstMatch
+        return terminalSurface.waitForExistence(timeout: 10)
+    }
+
+    @MainActor
+    private func openTransferProgress(_ progress: XCUIElement, in app: XCUIApplication) {
+        let transfersNavBar = app.navigationBars["Transfers"]
+        for _ in 0..<3 where !transfersNavBar.exists {
+            if progress.isHittable {
+                progress.tap()
+            } else {
+                progress.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            if transfersNavBar.waitForExistence(timeout: 3) {
+                break
+            }
+        }
     }
 
     @MainActor

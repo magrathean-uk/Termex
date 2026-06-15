@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TerminalTransferChrome: View {
-    @ObservedObject var engine: TransferEngine
+    var engine: TransferEngine
     let transfersAvailable: Bool
     let remoteCWD: String?
     let onPlus: () -> Void

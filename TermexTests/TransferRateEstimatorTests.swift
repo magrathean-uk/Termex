@@ -1,0 +1,47 @@
+import XCTest
+@testable import Termex
+
+final class TransferRateEstimatorTests: XCTestCase {
+    func testFirstSampleHasNoRate() {
+        var est = TransferRateEstimator()
+        XCTAssertEqual(est.update(bytes: 0, at: 0), 0)
+    }
+
+    func testSteadyRate() {
+        var est = TransferRateEstimator(alpha: 0.5)
+        est.update(bytes: 0, at: 0)
+        est.update(bytes: 1_000_000, at: 1)   // 1 MB/s
+        let rate = est.update(bytes: 2_000_000, at: 2)
+        XCTAssertEqual(rate, 1_000_000, accuracy: 1)
+    }
+
+    func testEtaComputed() {
+        var est = TransferRateEstimator(alpha: 1)
+        est.update(bytes: 0, at: 0)
+        est.update(bytes: 1_000_000, at: 1)   // 1 MB/s
+        let eta = est.eta(bytesTransferred: 1_000_000, bytesTotal: 6_000_000)
+        XCTAssertEqual(eta ?? -1, 5, accuracy: 0.01)   // 5 MB left at 1 MB/s
+    }
+
+    func testEtaNilWhenComplete() {
+        var est = TransferRateEstimator(alpha: 1)
+        est.update(bytes: 0, at: 0)
+        est.update(bytes: 1_000_000, at: 1)
+        XCTAssertNil(est.eta(bytesTransferred: 6_000_000, bytesTotal: 6_000_000))
+    }
+
+    func testNonMonotonicSampleIgnored() {
+        var est = TransferRateEstimator(alpha: 0.5)
+        est.update(bytes: 0, at: 0)
+        let r1 = est.update(bytes: 1_000_000, at: 1)
+        let r2 = est.update(bytes: 500_000, at: 2)   // went backwards — ignored
+        XCTAssertEqual(r1, r2, accuracy: 1)
+    }
+
+    func testSummaryFormatsRateAndEta() {
+        let s = TransferRateEstimator.summary(bytesPerSecond: 1_000_000, eta: 120)
+        XCTAssertTrue(s.contains("/s"))
+        XCTAssertTrue(s.contains("left"))
+        XCTAssertEqual(TransferRateEstimator.summary(bytesPerSecond: 0, eta: nil), "")
+    }
+}

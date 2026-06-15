@@ -1,15 +1,26 @@
 import Foundation
 
 enum TransferUITestFixtures {
+    private static let argument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
+    private static let environmentKey = "TERMEX_UI_TEST_SEED_TRANSFERS"
+    private static let demoServerID = "ui-test-demo"
+
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_SEED_TRANSFERS"] == "1"
+        ProcessInfo.processInfo.arguments.contains(argument)
+            || ProcessInfo.processInfo.environment[environmentKey] == "1"
+    }
+
+    @MainActor
+    static func includes(_ record: TransferRecord, serverFilter: String?) -> Bool {
+        guard let serverFilter else { return true }
+        return record.serverID == serverFilter || (isEnabled && record.serverID == demoServerID)
     }
 
     @MainActor
     static var active: [TransferRecord] {
         guard isEnabled else { return [] }
         let record = TransferRecord(
-            serverID: "ui-test-demo",
+            serverID: demoServerID,
             kind: .upload,
             localPath: "/tmp/upload-demo.bin",
             remotePath: "~/upload-demo.bin",
@@ -25,7 +36,7 @@ enum TransferUITestFixtures {
     static var recent: [TransferRecord] {
         guard isEnabled else { return [] }
         let verified = TransferRecord(
-            serverID: "ui-test-demo",
+            serverID: demoServerID,
             kind: .download,
             localPath: "/tmp/verified.log",
             remotePath: "~/verified.log",
@@ -37,7 +48,7 @@ enum TransferUITestFixtures {
         verified.finishedAt = Date().addingTimeInterval(-50)
 
         let failed = TransferRecord(
-            serverID: "ui-test-demo",
+            serverID: demoServerID,
             kind: .upload,
             localPath: "/tmp/failed.tar",
             remotePath: "~/failed.tar",

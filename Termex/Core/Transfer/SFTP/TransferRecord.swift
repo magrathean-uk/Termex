@@ -21,6 +21,9 @@ final class TransferRecord {
     }
 
     @Attribute(.unique) var id: UUID = UUID()
+    /// Live throughput readout; not persisted (recomputed each run).
+    @Transient var bytesPerSecond: Double = 0
+    @Transient var etaSeconds: TimeInterval?
     var serverID: String = ""
     var kind: Kind = Kind.upload
     var localPath: String = ""

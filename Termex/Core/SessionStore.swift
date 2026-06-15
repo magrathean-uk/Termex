@@ -18,6 +18,7 @@ final class SessionStore {
     private var viewModels: [UUID: TerminalSessionViewModel] = [:]
     private var serverOrder: [UUID] = []
     private var resumableServerIDs: [UUID]
+    private var deferredResume: (() -> Void)?
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "SessionStore")
 
     private init() {
@@ -43,6 +44,18 @@ final class SessionStore {
                 self?.applicationWillTerminate()
             }
         }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let resume = self.deferredResume else { return }
+                self.deferredResume = nil
+                resume()
+            }
+        }
     }
 
     var sessionCount: Int { viewModels.count }
@@ -51,6 +64,7 @@ final class SessionStore {
     func updateConnectionStatus(for serverID: UUID, connected: Bool) {
         if connected {
             connectedServerIDs.insert(serverID)
+            LastConnectedStore.shared.record(serverID: serverID)
         } else {
             connectedServerIDs.remove(serverID)
         }
@@ -111,15 +125,35 @@ final class SessionStore {
     }
 
     func applicationDidBecomeActive(using modelContext: ModelContext) {
+        guard protectedDataAvailable else {
+            // Keychain reads fail while the device is locked; resuming now
+            // would surface a bogus auth failure instead of reattaching tmux.
+            deferredResume = { [weak self] in
+                self?.applicationDidBecomeActive(using: modelContext)
+            }
+            logger.notice("Deferring session resume until protected data is available")
+            return
+        }
         for viewModel in viewModels.values {
             viewModel.applicationDidBecomeActive(using: modelContext)
         }
     }
 
     func networkDidRestore(using modelContext: ModelContext) {
+        guard protectedDataAvailable else {
+            deferredResume = { [weak self] in
+                self?.networkDidRestore(using: modelContext)
+            }
+            logger.notice("Deferring network-restore resume until protected data is available")
+            return
+        }
         for viewModel in viewModels.values {
             viewModel.networkDidRestore(using: modelContext)
         }
+    }
+
+    private var protectedDataAvailable: Bool {
+        UIApplication.shared.isProtectedDataAvailable
     }
 
     func networkPathDidChange() {
@@ -133,6 +167,9 @@ final class SessionStore {
             viewModel.disconnect()
         }
 
+        Task {
+            await TermexLiveActivityController.shared.end()
+        }
         Task.detached(priority: .utility) {
             try? await SSHClient.shared.shutdown()
         }

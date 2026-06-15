@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 var packageDependencies: [Package.Dependency] = []
@@ -16,8 +16,8 @@ terminalKitTargetDependencies.append(
 let package = Package(
     name: "TerminalKit",
     platforms: [
-        .iOS(.v17),
-        .macOS(.v14)
+        .iOS(.v26),
+        .macOS(.v26)
     ],
     products: [
         .library(name: "TerminalKit", targets: ["TerminalKit"])

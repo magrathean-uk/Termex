@@ -1,3 +1,4 @@
+import CommonCrypto
 import Crypto
 import Foundation
 import SwiftData
@@ -543,7 +544,7 @@ private struct TermexArchivePayloadBuilder {
 enum TermexArchiveTransfer {
     private static let archiveExtension = "termexarchive"
     private static let archiveDirectoryName = "TermexServerArchives"
-    private static let archiveRetention: TimeInterval = 7 * 24 * 60 * 60
+    private static let archiveRetention: TimeInterval = 24 * 60 * 60
     private static let manifestPolicy = TermexArchiveManifestPolicy()
     private static let restorePolicy = TermexArchiveRestorePolicy()
     private static let pbkdf2Iterations = 200_000
@@ -592,7 +593,7 @@ enum TermexArchiveTransfer {
             withIntermediateDirectories: true
         )
         let archiveData = try encoder.encode(document)
-        try archiveData.write(to: archiveURL, options: .atomic)
+        try archiveData.write(to: archiveURL, options: [.atomic, .completeFileProtection])
         return archiveURL
     }
 
@@ -903,36 +904,26 @@ enum TermexArchiveTransfer {
     }
 
     private static func pbkdf2SHA256(password: Data, salt: Data, iterations: Int, keyLength: Int) -> Data {
-        let key = SymmetricKey(data: password)
-        let blocks = Int(ceil(Double(keyLength) / Double(SHA256.byteCount)))
-        var derived = Data()
-
-        for blockIndex in 1...blocks {
-            var saltBlock = salt
-            var block = UInt32(blockIndex).bigEndian
-            withUnsafeBytes(of: &block) { saltBlock.append(contentsOf: $0) }
-
-            var accumulator = Data(HMAC<SHA256>.authenticationCode(for: saltBlock, using: key))
-            var previous = accumulator
-
-            if iterations > 1 {
-                for _ in 1..<iterations {
-                    previous = Data(HMAC<SHA256>.authenticationCode(for: previous, using: key))
-                    xorInPlace(&accumulator, with: previous)
+        var derived = Data(count: keyLength)
+        let status = derived.withUnsafeMutableBytes { derivedBytes in
+            password.withUnsafeBytes { passwordBytes in
+                salt.withUnsafeBytes { saltBytes in
+                    CCKeyDerivationPBKDF(
+                        CCPBKDFAlgorithm(kCCPBKDF2),
+                        passwordBytes.bindMemory(to: Int8.self).baseAddress,
+                        password.count,
+                        saltBytes.bindMemory(to: UInt8.self).baseAddress,
+                        salt.count,
+                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                        UInt32(iterations),
+                        derivedBytes.bindMemory(to: UInt8.self).baseAddress,
+                        keyLength
+                    )
                 }
             }
-
-            derived.append(accumulator)
         }
-
-        return derived.prefix(keyLength)
-    }
-
-    private static func xorInPlace(_ lhs: inout Data, with rhs: Data) {
-        let lhsBytes = [UInt8](lhs)
-        let rhsBytes = [UInt8](rhs)
-        let mixed = zip(lhsBytes, rhsBytes).map(^)
-        lhs = Data(mixed)
+        precondition(status == kCCSuccess, "PBKDF2 derivation failed: \(status)")
+        return derived
     }
 
     private static func randomData(count: Int) -> Data {
@@ -955,6 +946,14 @@ enum TermexArchiveTransfer {
     }
 
     private static func archiveBaseURL() -> URL {
+        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
+    }
+
+    /// Archives were written to Caches (purgeable, unprotected) before v3.2;
+    /// sweep any that remain there.
+    private static func legacyArchiveBaseURL() -> URL {
         let baseURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
@@ -968,6 +967,7 @@ enum TermexArchiveTransfer {
 
     private static func cleanupGeneratedArchives(removeAll: Bool) throws {
         let fileManager = FileManager.default
+        try? fileManager.removeItem(at: legacyArchiveBaseURL())
         let baseURL = archiveBaseURL()
 
         guard fileManager.fileExists(atPath: baseURL.path) else { return }

@@ -1,8 +1,9 @@
-import Combine
 import Foundation
+import Observation
 
 @MainActor
-final class UploadPickerCoordinator: ObservableObject {
+@Observable
+final class UploadPickerCoordinator {
     struct WarningPrompt: Identifiable {
         let id = UUID()
         let fileName: String
@@ -18,7 +19,7 @@ final class UploadPickerCoordinator: ObservableObject {
 
     let engine: TransferEngine
     let resolveCWD: () -> String
-    @Published var warningPrompt: WarningPrompt?
+    var warningPrompt: WarningPrompt?
 
     init(engine: TransferEngine, resolveCWD: @escaping () -> String) {
         self.engine = engine

@@ -29,7 +29,7 @@ struct TermexServerQuery: EntityQuery {
     }
 
     private func loadServers() throws -> [TermexServerEntity] {
-        let container = try ModelContainer(for: TermexModelSchemas.all)
+        let container = try TermexModelContainerFactory.sharedContainer()
         let context = ModelContext(container)
         let descriptor = FetchDescriptor<ServerProfile>(
             sortBy: [SortDescriptor(\.name)]
@@ -72,7 +72,7 @@ struct TermexSnippetQuery: EntityQuery {
     }
 
     private func loadSnippets() throws -> [TermexSnippetEntity] {
-        let container = try ModelContainer(for: TermexModelSchemas.all)
+        let container = try TermexModelContainerFactory.sharedContainer()
         let context = ModelContext(container)
         let descriptor = FetchDescriptor<Snippet>(
             sortBy: [SortDescriptor(\.sortOrderValue), SortDescriptor(\.createdAt, order: .reverse)]

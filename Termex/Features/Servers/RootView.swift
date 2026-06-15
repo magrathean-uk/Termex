@@ -1,3 +1,4 @@
+import AppIntents
 import os
 import SwiftData
 import SwiftUI
@@ -34,7 +35,13 @@ struct RootView: View {
     @State private var showingTailnetImport = false
     @State private var quickConnectInput = ""
     @State private var quickConnectError: String?
-    @StateObject private var transferRegistry = TransferEngineRegistry.shared
+    @State private var serverSearch = ""
+    #if DEBUG
+    @State private var showingSettingsForTest = false
+    #endif
+    @AppStorage("termex.serverSort") private var serverSortRaw = ServerListSortKey.name.rawValue
+    private let transferRegistry = TransferEngineRegistry.shared
+    private let incomingURLRouter = IncomingURLRouter.shared
     private let onAutoOpenConsumed: (() -> Void)?
 
     init(
@@ -51,39 +58,49 @@ struct RootView: View {
                 List {
                     if subscriptionManager.isDemoMode {
                         Section {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label("Demo Mode Enabled", systemImage: "sparkles")
-                                    .font(.headline)
-                                Text("Explore Termex with sample data. Live SSH sessions are disabled.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                Image(systemName: "sparkles")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(TermexDesign.Brand.accent)
+                                    .frame(width: 38, height: 38)
+                                    .background {
+                                        Circle().fill(TermexDesign.Brand.accent.opacity(0.14))
+                                    }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Demo Mode")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("Sample data, live SSH disabled.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
                             }
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 10)
+                            .padding(.horizontal, 12)
+                            .background {
+                                RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                            }
+                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                         }
                     }
 
-                    Section("Dashboard") {
-                        HStack(spacing: 14) {
-                            dashboardMetric("Active", value: "\(activeSessionCount)", systemImage: "bolt.horizontal")
-                            dashboardMetric("Servers", value: "\(servers.count)", systemImage: "server.rack")
-                            dashboardMetric("Transfers", value: "\(runningTransferCount)", systemImage: "arrow.up.arrow.down")
-                            dashboardMetric("Issues", value: "\(credentialIssueCount)", systemImage: "exclamationmark.triangle")
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Button {
-                            showingQuickConnect = true
-                        } label: {
-                            Label("Quick Connect", systemImage: "terminal")
-                        }
-                        .accessibilityIdentifier("root.quickConnect")
-
-                        Button {
-                            showingTailnetImport = true
-                        } label: {
-                            Label("Import Tailnet", systemImage: "point.3.connected.trianglepath.dotted")
-                        }
-                        .accessibilityIdentifier("root.importTailnet")
+                    Section {
+                        DashboardHeroView(
+                            metrics: [
+                                .init(title: "Active", value: activeSessionCount, systemImage: "bolt.horizontal.fill", tint: .green, emphasizeWhenNonZero: true),
+                                .init(title: "Servers", value: servers.count, systemImage: "server.rack", tint: TermexDesign.Brand.accent, emphasizeWhenNonZero: false),
+                                .init(title: "Transfers", value: runningTransferCount, systemImage: "arrow.up.arrow.down", tint: TermexDesign.Brand.accent, emphasizeWhenNonZero: true),
+                                .init(title: "Issues", value: credentialIssueCount, systemImage: "exclamationmark.triangle.fill", tint: .orange, emphasizeWhenNonZero: true),
+                            ],
+                            onQuickConnect: { showingQuickConnect = true },
+                            onImportTailnet: { showingTailnetImport = true }
+                        )
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
 
                     let activeSessions = servers.filter { sessionStore.isConnected(serverID: $0.id) }
@@ -116,8 +133,10 @@ struct RootView: View {
                         }
                     }
                     Section("Workspace") {
-                        NavigationLink("Multi-Terminal") {
+                        NavigationLink {
                             TerminalWorkspaceView()
+                        } label: {
+                            Label("Multi-Terminal", systemImage: "rectangle.split.2x2")
                         }
                     }
 
@@ -161,7 +180,7 @@ struct RootView: View {
                                     .foregroundStyle(.secondary)
                                 HStack(spacing: 12) {
                                     Button {
-                                        showingAddServer = true
+                                        requestAddServer()
                                     } label: {
                                         Label("Add Server", systemImage: "server.rack")
                                             .font(.subheadline.weight(.semibold))
@@ -188,8 +207,10 @@ struct RootView: View {
                                 .accessibilityIdentifier("root.empty.importConfig")
                             }
                             .padding(.vertical, 4)
+                        } else if filteredServers.isEmpty {
+                            ContentUnavailableView.search(text: serverSearch)
                         } else {
-                            ForEach(servers) { server in
+                            ForEach(filteredServers) { server in
                                 HStack(spacing: 10) {
                                     Button {
                                         openServer(server)
@@ -205,6 +226,12 @@ struct RootView: View {
                                                 warning: credentialIssueSummary(for: server)
                                             )
                                             .frame(maxWidth: .infinity, alignment: .leading)
+                                            if server.isFavorite {
+                                                Image(systemName: "star.fill")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.yellow)
+                                                    .accessibilityLabel("Pinned")
+                                            }
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .contentShape(Rectangle())
@@ -224,6 +251,12 @@ struct RootView: View {
                                 }
                                 .contextMenu {
                                     Button {
+                                        toggleFavorite(server)
+                                    } label: {
+                                        Label(server.isFavorite ? "Unpin" : "Pin",
+                                              systemImage: server.isFavorite ? "star.slash" : "star")
+                                    }
+                                    Button {
                                         serverIDToEdit = server.id
                                     } label: {
                                         Label("Edit Server", systemImage: "pencil")
@@ -240,6 +273,13 @@ struct RootView: View {
                                     }
                                 }
                                 .swipeActions(edge: .leading) {
+                                    Button {
+                                        toggleFavorite(server)
+                                    } label: {
+                                        Label(server.isFavorite ? "Unpin" : "Pin",
+                                              systemImage: server.isFavorite ? "star.slash" : "star")
+                                    }
+                                    .tint(.yellow)
                                     Button {
                                         serverIDToEdit = server.id
                                     } label: {
@@ -265,12 +305,17 @@ struct RootView: View {
                     }
 
                     Section("Tools") {
-                        NavigationLink("SSH Config") {
+                        NavigationLink {
                             SSHConfigHostsView()
+                        } label: {
+                            Label("SSH Config", systemImage: "doc.text.magnifyingglass")
                         }
-                        NavigationLink("Shared Servers") {
+                        NavigationLink {
                             SharedServersView()
+                        } label: {
+                            Label("Shared Servers", systemImage: "person.2")
                         }
+                        .accessibilityIdentifier("root.sharedServers")
                         #if DEBUG
                             if UITestBootstrap.isEnabled {
                                 Button("Demo Terminal") {
@@ -279,17 +324,25 @@ struct RootView: View {
                                 .accessibilityIdentifier("root.demoTerminal")
                             }
                         #endif
-                        NavigationLink("Snippets") {
+                        NavigationLink {
                             SnippetsView()
+                        } label: {
+                            Label("Snippets", systemImage: "chevron.left.forwardslash.chevron.right")
                         }
-                        NavigationLink("Keys") {
+                        NavigationLink {
                             KeysView()
+                        } label: {
+                            Label("Keys", systemImage: "key")
                         }
-                        NavigationLink("Certificates") {
+                        NavigationLink {
                             CertificatesView()
+                        } label: {
+                            Label("Certificates", systemImage: "checkmark.seal")
                         }
-                        NavigationLink("Known Hosts") {
+                        NavigationLink {
                             KnownHostsView()
+                        } label: {
+                            Label("Known Hosts", systemImage: "lock.shield")
                         }
                     }
 
@@ -303,14 +356,32 @@ struct RootView: View {
                     }
 
                     Section {
-                        NavigationLink("Settings") {
+                        NavigationLink {
                             SettingsView()
+                        } label: {
+                            Label("Settings", systemImage: "gearshape")
                         }
                         .accessibilityIdentifier("root.settings")
                     }
                 }
                 .navigationTitle("Termex")
+                .searchable(text: $serverSearch, prompt: "Search servers")
                 .toolbar {
+                    if servers.count > 4 {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Menu {
+                                Picker("Sort", selection: $serverSortRaw) {
+                                    ForEach(ServerListSortKey.allCases, id: \.rawValue) { sort in
+                                        Label(sort.label, systemImage: sort.systemImage).tag(sort.rawValue)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "line.3.horizontal.decrease.circle")
+                            }
+                            .accessibilityLabel("Sort servers")
+                            .accessibilityIdentifier("root.sortServers")
+                        }
+                    }
                     if !(transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active).filter({ $0.state == .running }).isEmpty {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button {
@@ -326,7 +397,7 @@ struct RootView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button {
-                                showingAddServer = true
+                                requestAddServer()
                             } label: {
                                 Label("Add Server", systemImage: "server.rack")
                             }
@@ -415,6 +486,11 @@ struct RootView: View {
                     DemoTerminalView()
                 }
             }
+            #if DEBUG
+            .sheet(isPresented: $showingSettingsForTest) {
+                NavigationStack { SettingsView() }
+            }
+            #endif
             .sheet(isPresented: $showingTransfersSheet) {
                 TransfersSheet(registry: transferRegistry)
             }
@@ -450,7 +526,25 @@ struct RootView: View {
         .animation(TermexDesign.Motion.standard, value: appLock.isLocked)
         .animation(TermexDesign.Motion.standard, value: scenePhase)
         .onAppear {
+            #if DEBUG
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-TERMEX_UI_TEST_OPEN_DEMO_TERMINAL") {
+                showingDemoTerminal = true
+            }
+            if args.contains("-TERMEX_UI_TEST_OPEN_ADD_SERVER") {
+                showingAddServer = true
+            }
+            if args.contains("-TERMEX_UI_TEST_OPEN_TRANSFERS") {
+                showingTransfersSheet = true
+            }
+            if args.contains("-TERMEX_UI_TEST_OPEN_SETTINGS") {
+                showingSettingsForTest = true
+            }
+            #endif
             consumeShortcutRequestIfNeeded()
+            Task {
+                await TermexLiveActivityController.shared.adoptOrEndOrphans()
+            }
             scheduleLiveActivityUpdate()
             guard !didAutoOpenOnboardingServer, !didRestoreLastRoute else { return }
 
@@ -467,9 +561,13 @@ struct RootView: View {
             didRestoreLastRoute = true
         }
         .onChange(of: servers.map(\.id)) { _, _ in
-            guard !didRestoreLastRoute, !servers.isEmpty, pendingAutoOpenServerID == nil else { return }
-            restoreLastRoute()
-            didRestoreLastRoute = true
+            if !didRestoreLastRoute, !servers.isEmpty, pendingAutoOpenServerID == nil {
+                restoreLastRoute()
+                didRestoreLastRoute = true
+            }
+            schedulePendingAutoOpen()
+            // Keep Siri's recognized server names current after adds/removes.
+            TermexShortcuts.updateAppShortcutParameters()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -479,6 +577,7 @@ struct RootView: View {
                 TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
             case .active:
                 appLock.applicationDidBecomeActive()
+                TransferEngineRegistry.shared.livenessGuard.handleAppWillEnterForeground()
                 if !appLock.isLocked {
                     sessionStore.applicationDidBecomeActive(using: modelContext)
                 }
@@ -493,12 +592,10 @@ struct RootView: View {
             guard wasLocked, !isLocked, scenePhase == .active else { return }
             sessionStore.applicationDidBecomeActive(using: modelContext)
         }
-        .onChange(of: servers.map(\.id)) { _, _ in
-            schedulePendingAutoOpen()
-        }
         .onChange(of: NetworkMonitor.shared.isConnected) { previousConnection, isConnected in
             guard isConnected, !previousConnection, scenePhase == .active, !appLock.isLocked else { return }
             sessionStore.networkDidRestore(using: modelContext)
+            transferRegistry.retryAllResumableIfNetworkAvailable()
         }
         .onChange(of: NetworkMonitor.shared.connectedPathChangeID) { _, _ in
             guard scenePhase == .active, !appLock.isLocked else { return }
@@ -510,12 +607,36 @@ struct RootView: View {
         .onChange(of: runningTransferCount) { _, _ in
             scheduleLiveActivityUpdate()
         }
+        .onChange(of: transferProgressFingerprint) { _, _ in
+            scheduleLiveActivityUpdate()
+        }
+        .onChange(of: incomingURLRouter.pendingSSHInput) { _, value in
+            guard let value else { return }
+            incomingURLRouter.pendingSSHInput = nil
+            quickConnectInput = value
+            quickConnectError = nil
+            showingQuickConnect = true
+        }
     }
 
     private func openServer(_ server: ServerProfile) {
         routeServerCache[server.id] = server
         RootRoutePersistence.save(.server(server.id))
         path.append(Route.server(server.id))
+    }
+
+    private var filteredServers: [ServerProfile] {
+        ServerListOrdering.ordered(
+            servers,
+            sort: ServerListSortKey(rawValue: serverSortRaw) ?? .name,
+            search: serverSearch,
+            lastConnected: { LastConnectedStore.shared.date(for: $0.id) }
+        )
+    }
+
+    private func toggleFavorite(_ server: ServerProfile) {
+        server.isFavorite.toggle()
+        try? modelContext.save()
     }
 
     private var activeSessionCount: Int {
@@ -529,14 +650,28 @@ struct RootView: View {
     }
 
     private func scheduleLiveActivityUpdate() {
+        let running = (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
+            .first { $0.state == .running }
         let snapshot = TermexActivitySnapshot(
             activeSessions: activeSessionCount,
             runningTransfers: runningTransferCount,
-            latestRenderHealth: nil
+            latestRenderHealth: nil,
+            transferFileName: running.map { URL(fileURLWithPath: $0.remotePath).lastPathComponent },
+            transferBytesTransferred: running?.bytesTransferred,
+            transferBytesTotal: running?.bytesTotal,
+            transferDirection: running.map { $0.kind == .upload ? "up" : "down" }
         )
         Task {
             await TermexLiveActivityController.shared.update(snapshot: snapshot)
         }
+    }
+
+    /// Coarse 5 MB buckets: enough granularity for the Live Activity progress
+    /// bar without burning its update budget on every progress emission.
+    private var transferProgressFingerprint: Int64 {
+        let running = transferRegistry.activeAcrossAllServers.first { $0.state == .running }
+        guard let running else { return -1 }
+        return running.bytesTransferred / (5 * 1024 * 1024)
     }
 
     private var credentialIssueCount: Int {
@@ -555,6 +690,17 @@ struct RootView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title): \(value)")
+    }
+
+    /// Free-tier gate for adding a saved server.
+    private func requestAddServer() {
+        if subscriptionManager.canAddServer(currentServerCount: servers.count) {
+            showingAddServer = true
+        } else {
+            PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
+        }
     }
 
     private func handleQuickConnect() {
@@ -567,10 +713,27 @@ struct RootView: View {
             return
         }
 
+        let port = request.port ?? 22
+        if let existing = servers.first(where: {
+            $0.hostname == request.hostname && $0.username == username && $0.port == port
+        }) {
+            quickConnectInput = ""
+            openServer(existing)
+            return
+        }
+
+        // Quick Connect creates a saved server, so it counts against the limit.
+        guard subscriptionManager.canAddServer(currentServerCount: servers.count) else {
+            quickConnectInput = ""
+            showingQuickConnect = false
+            PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
+            return
+        }
+
         let server = ServerProfile(
             name: request.hostname,
             hostname: request.hostname,
-            port: request.port ?? 22,
+            port: port,
             username: username,
             authModeRaw: AuthMode.auto.rawValue
         )

@@ -54,6 +54,53 @@
       "referenceName" : "Yearly",
       "subscriptionGroupID" : "21936906",
       "type" : "RecurringSubscription"
+    },
+    {
+      "displayPrice" : "1.99",
+      "familyShareable" : true,
+      "internalID" : "6759267003",
+      "localizations" : [
+        {
+          "description" : "Unlimited access to all Termex Pro features, billed monthly.",
+          "displayName" : "Termex Monthly",
+          "locale" : "en_US"
+        },
+        {
+          "description" : "Unlimited access to all Termex Pro features, billed monthly.",
+          "displayName" : "Termex Monthly",
+          "locale" : "en_GB"
+        },
+        {
+          "description" : "Accès illimité à toutes les fonctionnalités Termex Pro, facturé mensuellement.",
+          "displayName" : "Termex Mensuel",
+          "locale" : "fr_FR"
+        },
+        {
+          "description" : "Unbegrenzter Zugriff auf alle Termex Pro-Funktionen, monatliche Abrechnung.",
+          "displayName" : "Termex Monatlich",
+          "locale" : "de_DE"
+        },
+        {
+          "description" : "Acceso ilimitado a todas las funciones de Termex Pro, facturado mensualmente.",
+          "displayName" : "Termex Mensual",
+          "locale" : "es_ES"
+        },
+        {
+          "description" : "Termex Proのすべての機能を無制限に使用できます。毎月請求されます。",
+          "displayName" : "Termex 月額",
+          "locale" : "ja_JP"
+        },
+        {
+          "description" : "无限使用 Termex Pro 的所有功能，按月计费。",
+          "displayName" : "Termex 月度订阅",
+          "locale" : "zh_CN"
+        }
+      ],
+      "productID" : "04",
+      "recurringSubscriptionPeriod" : "P1M",
+      "referenceName" : "Monthly",
+      "subscriptionGroupID" : "21936906",
+      "type" : "RecurringSubscription"
     }
   ],
   "subscriptionGroups" : [
@@ -98,7 +145,8 @@
       ],
       "name" : "Yearly",
       "subscriptions" : [
-        "03"
+        "03",
+        "04"
       ]
     }
   ],

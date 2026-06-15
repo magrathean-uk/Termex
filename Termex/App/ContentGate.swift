@@ -2,7 +2,8 @@ import SwiftUI
 import SwiftData
 import os
 
-/// Root-level view that gates app access behind subscription
+/// Root-level shell. Termex is freemium: the app is usable on the free tier;
+/// premium features present a dismissible upgrade sheet via `PaywallPresenter`.
 struct ContentGate: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Environment(\.modelContext) private var modelContext
@@ -11,6 +12,7 @@ struct ContentGate: View {
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage("missingLocalSecretsSummary") private var missingLocalSecretsSummary = ""
     @State private var showPaywall = false
+    private var paywallPresenter = PaywallPresenter.shared
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
     @State private var lastStartupMaintenanceSignature = ""
@@ -21,30 +23,14 @@ struct ContentGate: View {
             if !hasCompletedOnboarding {
                 OnboardingView(
                     onComplete: { draft in
+                        // Freemium: free users enter the app; no forced paywall.
                         pendingOnboardingServer = draft
-                        if subscriptionManager.hasAccess {
-                            finishOnboarding()
-                        } else {
-                            showPaywall = true
-                        }
+                        finishOnboarding()
                     },
                     onDemoMode: {
                         enableDemoModeForOnboarding()
                     }
                 )
-                .sheet(isPresented: $showPaywall) {
-                    PaywallView(
-                        onSubscribed: {
-                            finishOnboarding()
-                            showPaywall = false
-                        },
-                        onDemoMode: {
-                            enterDemoMode()
-                        }
-                    )
-                    .environment(subscriptionManager)
-                    .interactiveDismissDisabled(true)
-                }
             } else {
                 RootView(
                     autoOpenServerID: onboardingTerminalServerID,
@@ -58,18 +44,17 @@ struct ContentGate: View {
                         removal: .opacity
                     )
                 )
-                .fullScreenCover(isPresented: $showPaywall) {
-                    PaywallView(
-                        onSubscribed: { showPaywall = false },
-                        onDemoMode: { enterDemoMode() }
-                    )
-                    .environment(subscriptionManager)
-                    .interactiveDismissDisabled(true)
-                }
             }
         }
+        .sheet(isPresented: $showPaywall, onDismiss: { paywallPresenter.clear() }) {
+            PaywallView(
+                feature: paywallPresenter.requestedFeature,
+                onSubscribed: { showPaywall = false },
+                onDemoMode: { enterDemoMode() }
+            )
+            .environment(subscriptionManager)
+        }
         .animation(TermexDesign.Motion.emphasis, value: hasCompletedOnboarding)
-        .animation(TermexDesign.Motion.standard, value: subscriptionManager.hasAccess)
         .overlay(KnownHostsPromptPresenter(coordinator: .shared))
         .alert(item: $startupMaintenanceAlert) { alert in
             Alert(
@@ -78,12 +63,8 @@ struct ContentGate: View {
                 dismissButton: .default(Text("OK"))
             )
         }
-        .onChange(of: subscriptionManager.hasAccess) { _, hasAccess in
-            if !hasAccess {
-                showPaywall = true
-            } else {
-                showPaywall = false
-            }
+        .onChange(of: paywallPresenter.requestedFeature) { _, feature in
+            showPaywall = feature != nil
         }
         .onChange(of: subscriptionManager.isDemoMode) { _, isDemoMode in
             if isDemoMode {
@@ -96,6 +77,11 @@ struct ContentGate: View {
             }
         }
         .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_OPEN_PAYWALL") {
+                paywallPresenter.requestUpgrade(for: .sftp)
+            }
+            #endif
             runStartupMaintenance()
             if subscriptionManager.isDemoMode {
                 seedDemoData()
@@ -141,7 +127,8 @@ struct ContentGate: View {
             name: "Demo Server",
             hostname: "demo.termex.app",
             port: 22,
-            username: "demo_user"
+            username: "demo_user",
+            isFavorite: true
         )
         demoServer.portForwards = [
             PortForwardConfig(

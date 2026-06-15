@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Stack
 
-Swift 6 / SwiftUI iOS app, strict concurrency on. Local SwiftPM packages, no XcodeGen. Two app schemes: `Termex (Dev)` for local iteration and `Termex (Release)`. Targets iOS 17+ (TerminalKit) / iOS 16+ (SSHCore).
+Swift 6 / SwiftUI iOS app, strict concurrency on. Local SwiftPM packages, no XcodeGen. Two app schemes: `Termex (Dev)` for local iteration and `Termex (Release)`. App and all local packages target iOS 26+ (swift-tools 6.2); vendored SwiftTerm/swift-nio-ssh keep their lower floors.
 
 ## Build & test
 
-Always source `build-env.sh` first — it exports `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`, which manual `xcodebuild` invocations must pass through. Per RUNBOOK, local iteration uses `Termex (Dev)` on iPhone 17 Pro:
+Always source `/Users/bolyki/dev/source/build-env.sh` first — it exports `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`, which manual `xcodebuild` invocations must pass through. If that file is missing, report it as a local setup blocker; do not create a replacement in this repo. Per RUNBOOK, local iteration uses `Termex (Dev)` on iPhone 17 Pro:
 
 ```bash
-source ../build-env.sh
+source /Users/bolyki/dev/source/build-env.sh
 
 # App build
 xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
@@ -20,8 +20,7 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
   -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
 
 # Package tests (faster than xcodebuild for SPM-only changes)
-cd Packages/SSHCore && swift test
-cd Packages/TerminalKit && swift test
+cd Packages/SSHCore && swift test       # also: TerminalKit, ConfigKit, AgentKit
 
 # App-level test bundle
 xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
@@ -33,15 +32,20 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
 
 Single-test filter: append `-only-testing:SSHCoreTests/SFTPProtocolTests/testFoo` (xcodebuild) or `--filter SFTPProtocolTests.testFoo` (swift test).
 
+There is no SwiftLint, SwiftFormat, or standalone typecheck command — build and tests are the compile/typecheck gate.
+
 ## Live SSH / UI fixtures
 
 Live UI suites need real VMs. `scripts/prepare_live_ssh_ui_fixture.sh` writes `/tmp/termex-ui-test-config.plist`; `scripts/run_live_ui_tests.sh` runs `smoke` (key/password auth, theme picker) or `full` (adds tmux, relaunch restore, certs, jump host, port forwarding). Local QEMU matrix uses `scripts/bootstrap_vm_fixtures.sh` / `preflight_vm_fixtures.sh`. None of these fixtures or the plist may be committed.
+
+Beware: running `LiveSFTPIntegrationTests` directly via `swift test --filter` silently skips when the live fixture env vars are not exported — the full feature gate exports them for you.
 
 ## Repository layout
 
 - `Termex/App/` — app entry, gating, scene wiring
 - `Termex/Core/{SSH,Security,Storage,Sync,Models,Diagnostics,Transfer,Tailnet,Activity,Settings}/` — SSH stack, secret storage, SwiftData models, sync, diagnostics, SFTP transfer, etc.
 - `Termex/Features/{Onboarding,Terminal,Servers,Keys,KnownHosts,Settings,Paywall,Snippets,Transfers}/` — SwiftUI feature surfaces
+- `Termex/Shared/`, `Termex/UI/DesignSystem/` — shared utilities and design system
 - `Termex/Resources/Products.storekit` — checked-in StoreKit config
 - `Packages/SSHCore` — SSH transport (depends on swift-nio-ssh + swift-crypto + AgentKit)
 - `Packages/TerminalKit` — terminal emulation (wraps SwiftTerm on Apple platforms)
@@ -62,7 +66,8 @@ Live UI suites need real VMs. `scripts/prepare_live_ssh_ui_fixture.sh` writes `/
 - No Sentry or external crash telemetry. Diagnostics stay local unless RUNBOOK says otherwise.
 - Demo mode must remain transport-free.
 - Cross-cutting changes (archive transfer, diagnostics, port forwarding, tmux attach) require running both package tests and the relevant UI lanes.
-- Run `Packages/SSHCore` and `Packages/TerminalKit` tests when touching transport or terminal code.
+- Run `Packages/SSHCore` and `Packages/TerminalKit` tests when touching transport, terminal, SFTP, known-host, tmux, or port-forwarding code.
+- If the worktree is dirty, assume user changes are intentional and work on top of the newest state.
 
 ## Release
 

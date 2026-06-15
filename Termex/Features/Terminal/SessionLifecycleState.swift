@@ -60,6 +60,17 @@ struct TmuxAttachMonitor {
         var startupCommandFailed: Bool
     }
 
+    /// All tmux markers share this prefix. `resolve` round-trips the whole
+    /// chunk through String — far too expensive to run on every output chunk
+    /// of a busy session, so callers prefilter with this cheap byte scan.
+    /// (Markers split across chunk boundaries were never detectable by the
+    /// per-chunk scan, so the prefilter loses nothing.)
+    private static let markerSentinel = Array("__TERMEX_TMUX_".utf8)
+
+    static func mayContainMarker(_ buffer: [UInt8]) -> Bool {
+        buffer.count >= markerSentinel.count && buffer.firstRange(of: markerSentinel) != nil
+    }
+
     static func resolve(buffer: [UInt8]) -> Resolution {
         var cleaned = String(decoding: buffer, as: UTF8.self)
         var startupCommandFailed = false

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TransferRowView: View {
-    @ObservedObject var registry: TransferEngineRegistry
+    var registry: TransferEngineRegistry
     let record: TransferRecord
     let onCancel: () -> Void
     let onRetry: () -> Void
@@ -20,8 +20,8 @@ struct TransferRowView: View {
                 trailing
             }
 
-            Text("\(record.serverID) -> \(record.remotePath)")
-                .font(TermexDesign.Typography.chromeMeta)
+            Text(record.remotePath)
+                .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -30,10 +30,17 @@ struct TransferRowView: View {
                 ProgressView(value: Double(record.bytesTransferred), total: max(1, Double(record.bytesTotal)))
                     .animation(TermexDesign.Motion.standard, value: record.bytesTransferred)
                 HStack {
-                    Text(byteSummary)
-                        .font(TermexDesign.Typography.chromeMeta)
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(byteSummary)
+                            .font(TermexDesign.Typography.chromeMeta)
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                        if !rateSummary.isEmpty {
+                            Text(rateSummary)
+                                .font(TermexDesign.Typography.chromeMeta)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
                     Button("Cancel", action: onCancel)
                         .buttonStyle(.borderless)
@@ -118,5 +125,9 @@ struct TransferRowView: View {
         let done = ByteCountFormatter.string(fromByteCount: record.bytesTransferred, countStyle: .file)
         let total = ByteCountFormatter.string(fromByteCount: record.bytesTotal, countStyle: .file)
         return "\(done) of \(total)"
+    }
+
+    private var rateSummary: String {
+        TransferRateEstimator.summary(bytesPerSecond: record.bytesPerSecond, eta: record.etaSeconds)
     }
 }

@@ -16,9 +16,29 @@ enum SecureEnclaveKeyStore {
         String(data: data.prefix(marker.utf8.count), encoding: .utf8) == marker
     }
 
-    static func generate(comment: String) throws -> GeneratedKey {
+    /// - Parameter requireUserPresence: When true, every signature with the key
+    ///   requires Face ID / Touch ID or the device passcode. Existing keys keep
+    ///   the access control they were created with.
+    static func generate(comment: String, requireUserPresence: Bool = false) throws -> GeneratedKey {
         #if canImport(Darwin)
-            let key = try SecureEnclave.P256.Signing.PrivateKey()
+            var flags: SecAccessControlCreateFlags = [.privateKeyUsage]
+            if requireUserPresence {
+                flags.insert(.userPresence)
+            }
+            var accessError: Unmanaged<CFError>?
+            guard let accessControl = SecAccessControlCreateWithFlags(
+                kCFAllocatorDefault,
+                kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                flags,
+                &accessError
+            ) else {
+                throw accessError?.takeRetainedValue() ?? NSError(
+                    domain: "Termex.SecureEnclaveKeyStore",
+                    code: 4,
+                    userInfo: [NSLocalizedDescriptionKey: "Could not create Secure Enclave access control."]
+                )
+            }
+            let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: accessControl)
             let privateKey = NIOSSHPrivateKey(secureEnclaveP256Key: key)
             let lineWithoutComment = String(openSSHPublicKey: privateKey.publicKey)
             let publicKeyLine = comment.isEmpty ? lineWithoutComment : "\(lineWithoutComment) \(comment)"

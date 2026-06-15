@@ -67,12 +67,13 @@ struct SSHDiagnostic {
                 The client and server could not agree on a common key exchange, cipher, or MAC algorithm.
 
                 Termex supports:
-                • Ciphers: aes128-gcm@openssh.com, aes256-gcm@openssh.com
+                • Ciphers: aes256-gcm@openssh.com, aes128-gcm@openssh.com, aes256-ctr, aes128-ctr
+                • MACs (for CTR): hmac-sha2-256-etm@openssh.com, hmac-sha2-512-etm@openssh.com
                 • Key exchange: curve25519-sha256, ecdh-sha2-nistp256/384/521
 
-                Your server may require chacha20-poly1305, aes128-ctr, or other algorithms not yet supported.
+                Your server may require chacha20-poly1305 or another algorithm not yet supported.
                 """,
-                suggestion: "If you control the server, add 'Ciphers aes128-gcm@openssh.com,aes256-gcm@openssh.com' to sshd_config and restart sshd.",
+                suggestion: "Modern OpenSSH defaults are already compatible. If you control a hardened server, ensure sshd offers one of the ciphers above (e.g. add 'Ciphers aes256-gcm@openssh.com,aes256-ctr') and restart sshd.",
                 rawMessage: raw
             )
         case .invalidExchangeHashSignature:
@@ -485,6 +486,7 @@ struct SSHErrorView: View {
 
     @State private var copied = false
     @State private var enteredPassword = ""
+    @State private var showingExplanation = false
 
     init(
         diagnostic: SSHDiagnostic,
@@ -541,6 +543,18 @@ struct SSHErrorView: View {
                         autoFixButton(fix: fix, action: autoFix)
                     }
 
+                    // On-device "explain this" — only when the model is ready.
+                    if OnDeviceAssistant.isAvailable {
+                        Button {
+                            showingExplanation = true
+                        } label: {
+                            Label("Explain with on-device AI", systemImage: "sparkles")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("sshError.explain")
+                    }
+
                     // Raw / technical detail
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Technical detail", systemImage: "terminal")
@@ -585,6 +599,15 @@ struct SSHErrorView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showingExplanation) {
+            AssistantResultSheet(title: "Error Explained") {
+                try await OnDeviceAssistant.explainError(
+                    summary: diagnostic.summary,
+                    detail: diagnostic.detail,
+                    raw: diagnostic.rawMessage
+                )
+            }
+        }
     }
 
     private var iconName: String {

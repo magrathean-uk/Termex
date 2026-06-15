@@ -313,7 +313,14 @@ struct OnboardingView: View {
                     .frame(width: 82, height: 82)
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 6)
+                    .background {
+                        Circle()
+                            .fill(TermexDesign.Brand.accent.opacity(0.28))
+                            .frame(width: 150, height: 150)
+                            .blur(radius: 44)
+                    }
                     .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
 
                 TermexGlassCard(padding: 0) {
                     VStack(spacing: 0) {

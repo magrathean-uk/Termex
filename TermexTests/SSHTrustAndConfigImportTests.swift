@@ -90,6 +90,51 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertNil(coordinator.pendingRequest)
     }
 
+    func testKnownHostsPromptCoordinatorPublishesClearedSnapshotBeforeResumingDecision() async {
+        let coordinator = KnownHostsPromptCoordinator.shared
+        var snapshots: [KnownHostTrustSnapshot] = []
+        let observer = Task { @MainActor in
+            for await snapshot in coordinator.observeTrustSnapshots() {
+                snapshots.append(snapshot)
+                if snapshot.activePrompt == nil,
+                   case .resolved = snapshot.latestEvent {
+                    break
+                }
+            }
+        }
+        await Task.yield()
+
+        let decision = Task {
+            await coordinator.requestDecision(
+                hostname: "jump.local",
+                port: 2222,
+                fingerprint: "SHA256:jump",
+                keyType: "ssh-ed25519"
+            )
+        }
+
+        let didShowPrompt = await waitForPrompt()
+        XCTAssertTrue(didShowPrompt)
+        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+
+        coordinator.respond(to: visibleRequest, approved: true)
+
+        let decisionValue = await decision.value
+        XCTAssertTrue(decisionValue)
+        let didPublishClearedSnapshot = await waitFor {
+            snapshots.contains { snapshot in
+                guard snapshot.activePrompt == nil,
+                      case .resolved = snapshot.latestEvent
+                else {
+                    return false
+                }
+                return true
+            }
+        }
+        XCTAssertTrue(didPublishClearedSnapshot)
+        observer.cancel()
+    }
+
     func testKnownHostsPromptCoordinatorRaceUnder10ConcurrentCallers() async {
         // A6 lock-in: 10 concurrent connect-equivalent calls for the SAME
         // host must coalesce onto exactly one visible prompt; one user
@@ -557,6 +602,17 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return false
+    }
+
+    private func waitFor(timeout: TimeInterval = 1.0, condition: @MainActor @escaping () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return condition()
     }
 }
 

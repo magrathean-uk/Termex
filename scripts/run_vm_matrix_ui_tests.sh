@@ -8,11 +8,17 @@ umask 077
 LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-/Users/bolyki/dev/test/termex-vms/login.json}"
 TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-/Users/bolyki/dev/test/termex-vms}"
 DESTINATION="${TERMEX_UI_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
+if [[ "$DESTINATION" =~ ^id= ]]; then
+  DESTINATION="platform=iOS Simulator,$DESTINATION"
+fi
 VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 TEST_SET="${TERMEX_UI_TEST_SET:-full}"
 PREPARE_PLAIN_KEYS="${TERMEX_VM_PREPARE_PLAIN_KEYS:-1}"
 PREPARE_TMUX="${TERMEX_VM_PREPARE_TMUX:-1}"
 XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$BOLYKI_DEV_LIBS/derived-data-termex}"
+TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"
+TERMEX_UI_TEST_RETRY_ON_FAILURE="${TERMEX_UI_TEST_RETRY_ON_FAILURE:-1}"
+ARTIFACTS_DIR="${TERMEX_VM_UI_ARTIFACTS_DIR:-$ROOT/artifacts/vm-ui-matrix/$(date +%Y%m%d-%H%M%S)}"
 XCODEBUILD_FLAGS=()
 if [[ "${TERMEX_XCODEBUILD_QUIET:-0}" == "1" ]]; then
   XCODEBUILD_FLAGS+=("-quiet")
@@ -54,7 +60,7 @@ else
 fi
 
 cd "$ROOT"
-mkdir -p "$XCODE_DERIVED_DATA_PATH"
+mkdir -p "$XCODE_DERIVED_DATA_PATH" "$ARTIFACTS_DIR"
 
 TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
 TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
@@ -63,31 +69,112 @@ TERMEX_VM_PREFLIGHT_REQUIRE_START_SCRIPT=0 \
 TERMEX_VM_PREFLIGHT_REQUIRE_PORTS=1 \
 scripts/preflight_vm_fixtures.sh
 
-run_ui_xcodebuild() {
-  local log_file
-  log_file="$(mktemp -t termex-ui-xcodebuild.XXXXXX.log)"
-  local status
-  set +e
-  xcodebuild "$@" 2>&1 | tee "$log_file"
-  status=${PIPESTATUS[0]}
-  set -e
-
-  if [[ "$status" -eq 0 ]]; then
-    rm -f "$log_file"
+find_timeout_bin() {
+  if [[ -n "${TERMEX_XCODEBUILD_TIMEOUT_BIN:-}" ]]; then
+    printf '%s\n' "$TERMEX_XCODEBUILD_TIMEOUT_BIN"
     return 0
   fi
+  if command -v timeout >/dev/null 2>&1; then
+    command -v timeout
+    return 0
+  fi
+  if command -v gtimeout >/dev/null 2>&1; then
+    command -v gtimeout
+    return 0
+  fi
+  return 1
+}
 
-  if grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil' "$log_file"; then
-    echo "UI test runner launch failed in simulator; retrying once after simulator shutdown." >&2
-    rm -f "$log_file"
+slugify() {
+  printf '%s' "$1" | tr '/[] ' '____' | tr -cd 'A-Za-z0-9_.-'
+}
+
+simulator_udid() {
+  if [[ "$DESTINATION" =~ id=([^,]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  return 1
+}
+
+prepare_simulator_after_shutdown() {
+  local udid=""
+  if udid="$(simulator_udid)"; then
+    xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+    sleep 2
+    xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+    xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || true
+    sleep "${TERMEX_UI_TEST_POST_BOOT_SLEEP:-2}"
+  else
     xcrun simctl shutdown all >/dev/null 2>&1 || true
     sleep 5
-    xcodebuild "$@"
-    return
+  fi
+}
+
+run_ui_xcodebuild_once() {
+  local log_file="$1"
+  shift
+  local status
+  local timeout_bin=""
+  if [[ "$TERMEX_UI_TEST_TIMEOUT_SECONDS" != "0" ]]; then
+    timeout_bin="$(find_timeout_bin || true)"
   fi
 
-  rm -f "$log_file"
+  set +e
+  if [[ -n "$timeout_bin" ]]; then
+    "$timeout_bin" "$TERMEX_UI_TEST_TIMEOUT_SECONDS" xcodebuild "$@" 2>&1 | tee "$log_file"
+  else
+    xcodebuild "$@" 2>&1 | tee "$log_file"
+  fi
+  status=${PIPESTATUS[0]}
   return "$status"
+}
+
+runner_failure_log() {
+  grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil|NSMachErrorDomain|Mach error -308|server died|Simulator device failed to launch|test runner hung before establishing connection' "$1"
+}
+
+run_ui_xcodebuild() {
+  local vm="$1"
+  local test_name="$2"
+  shift 2
+  local vm_slug
+  local test_slug
+  vm_slug="$(slugify "$vm")"
+  test_slug="$(slugify "$test_name")"
+  local attempt=1
+  local status=0
+  local log_file=""
+
+  while true; do
+    log_file="$(mktemp "$ARTIFACTS_DIR/${vm_slug}-${test_slug}.attempt-${attempt}.log.XXXXXX")"
+    set +e
+    run_ui_xcodebuild_once "$log_file" "$@"
+    status=$?
+    set -e
+
+    if [[ "$status" -eq 0 ]]; then
+      return 0
+    fi
+
+    local max_attempts=1
+    local reason="UI test failed"
+    if runner_failure_log "$log_file"; then
+      max_attempts="${TERMEX_VM_UI_RUNNER_ATTEMPTS:-3}"
+      reason="UI test runner launch failed in simulator"
+    elif [[ "$TERMEX_UI_TEST_RETRY_ON_FAILURE" == "1" ]]; then
+      max_attempts="${TERMEX_VM_UI_TEST_ATTEMPTS:-2}"
+    fi
+
+    if (( attempt >= max_attempts )); then
+      echo "$reason after $attempt attempt(s). Last log: $log_file" >&2
+      return "$status"
+    fi
+
+    echo "$reason on attempt $attempt/$max_attempts; retrying after simulator restart. Log: $log_file" >&2
+    prepare_simulator_after_shutdown
+    attempt=$((attempt + 1))
+  done
 }
 
 reset_simulator_app_if_possible() {
@@ -216,13 +303,14 @@ TERMEX_SFTP
             ;;
         esac
       fi
+      install -d -m 1777 /run/tmux
       valid_tmux'
   fi
 
   for test_name in "${ONLY_TESTING[@]}"; do
     echo "--- $vm: $test_name"
     reset_simulator_app_if_possible
-    run_ui_xcodebuild \
+    run_ui_xcodebuild "$vm" "$test_name" \
       "${XCODEBUILD_FLAGS[@]}" \
       -project Termex.xcodeproj \
       -scheme "Termex (Dev)" \

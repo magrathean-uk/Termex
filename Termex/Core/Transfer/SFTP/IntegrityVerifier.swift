@@ -12,6 +12,13 @@ protocol RemoteCommandExecuting: Sendable {
     func execute(_ command: String) async throws -> RemoteCommandResult
 }
 
+extension RemoteCommandExecuting {
+    /// Executors that cannot honor a timeout fall back to the plain call.
+    func execute(_ command: String, timeout: TimeInterval) async throws -> RemoteCommandResult {
+        try await execute(command)
+    }
+}
+
 struct UnavailableRemoteCommandExecutor: RemoteCommandExecuting {
     func execute(_ command: String) async throws -> RemoteCommandResult {
         RemoteCommandResult(stdout: Data(), stderr: Data(), exitStatus: 127)
@@ -28,6 +35,10 @@ struct SSHRemoteCommandExecutor: RemoteCommandExecuting {
     var keepAliveInterval: TimeInterval?
 
     func execute(_ command: String) async throws -> RemoteCommandResult {
+        try await execute(command, timeout: 15)
+    }
+
+    func execute(_ command: String, timeout: TimeInterval) async throws -> RemoteCommandResult {
         let result = try await client.executeCommand(
             command,
             on: host,
@@ -35,7 +46,8 @@ struct SSHRemoteCommandExecutor: RemoteCommandExecuting {
             proxyHops: proxyHops,
             forwardAgent: forwardAgent,
             agentProvider: agentProvider,
-            keepAliveInterval: keepAliveInterval
+            keepAliveInterval: keepAliveInterval,
+            timeout: timeout
         )
         return RemoteCommandResult(
             stdout: result.stdout,
@@ -58,10 +70,24 @@ struct IntegrityVerifier: Sendable {
         self.commandExecutor = commandExecutor
     }
 
-    func verify(remotePath: String, expectedLocalHex: String) async throws -> Outcome {
+    /// Remote hashing time scales with file size; a fixed 15 s deadline fails
+    /// fully-transferred multi-GB uploads at the verification step.
+    static func timeout(forSizeBytes bytes: UInt64?) -> TimeInterval {
+        guard let bytes else { return 15 }
+        return 15 + TimeInterval(bytes / (50 * 1024 * 1024))
+    }
+
+    func verify(
+        remotePath: String,
+        expectedLocalHex: String,
+        expectedSizeBytes: UInt64? = nil
+    ) async throws -> Outcome {
         let escapedPath = shellEscape(remotePath)
         let command = "sha256sum -- \(escapedPath) 2>/dev/null || shasum -a 256 -- \(escapedPath) 2>/dev/null"
-        let result = try await commandExecutor.execute(command)
+        let result = try await commandExecutor.execute(
+            command,
+            timeout: Self.timeout(forSizeBytes: expectedSizeBytes)
+        )
         guard result.stdout.isEmpty == false,
               let output = String(data: result.stdout, encoding: .utf8)
         else {

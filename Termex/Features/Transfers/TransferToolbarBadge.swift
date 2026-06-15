@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TransferToolbarBadge: View {
-    @ObservedObject var registry: TransferEngineRegistry
+    var registry: TransferEngineRegistry
 
     var body: some View {
         let active = (registry.activeAcrossAllServers + TransferUITestFixtures.active).filter { $0.state == .running }

@@ -1,16 +1,17 @@
+import ActivityKit
 import Foundation
 
-#if canImport(ActivityKit)
-    import ActivityKit
-
-    struct TermexLiveActivityAttributes: ActivityAttributes {
-        struct ContentState: Codable, Hashable {
-            var summary: String
-            var activeSessions: Int
-            var runningTransfers: Int
-            var latestRenderHealth: String?
-        }
-
-        var title: String
+struct TermexLiveActivityAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        var summary: String
+        var activeSessions: Int
+        var runningTransfers: Int
+        var latestRenderHealth: String?
+        var transferFileName: String?
+        var transferBytesTransferred: Int64?
+        var transferBytesTotal: Int64?
+        var transferDirection: String?
     }
-#endif
+
+    var title: String
+}

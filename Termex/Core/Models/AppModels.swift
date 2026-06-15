@@ -145,6 +145,8 @@ final class ServerProfile {
     var keepAliveIntervalOverride: Int?
     var sshfpCheckOverride: Bool?
     var agentForwardingOverride: Bool?
+    /// Pinned to the top of the server list. Defaulted for CloudKit-additive safety.
+    var isFavorite: Bool = false
 
     init(
         id: UUID = UUID(),
@@ -176,7 +178,8 @@ final class ServerProfile {
         closeOnDisconnectOverride: Bool? = nil,
         keepAliveIntervalOverride: Int? = nil,
         sshfpCheckOverride: Bool? = nil,
-        agentForwardingOverride: Bool? = nil
+        agentForwardingOverride: Bool? = nil,
+        isFavorite: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -208,6 +211,7 @@ final class ServerProfile {
         self.keepAliveIntervalOverride = keepAliveIntervalOverride
         self.sshfpCheckOverride = sshfpCheckOverride
         self.agentForwardingOverride = agentForwardingOverride
+        self.isFavorite = isFavorite
     }
 
     var displayName: String {

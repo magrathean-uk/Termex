@@ -146,8 +146,26 @@ struct KeysView: View {
     var body: some View {
         List {
             if keys.isEmpty {
-                Text("No keys imported.")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("No Keys", systemImage: "key")
+                } description: {
+                    Text("Generate a new SSH key or import an existing one to authenticate with your servers.")
+                } actions: {
+                    NavigationLink {
+                        KeyGenerationView()
+                    } label: {
+                        Label("Generate Key", systemImage: "wand.and.sparkles")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("keys.generateFromEmpty")
+                    NavigationLink {
+                        KeyImportView()
+                    } label: {
+                        Label("Import Key", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("keys.importFromEmpty")
+                }
             } else {
                 ForEach(keys) { key in
                     VStack(alignment: .leading, spacing: 4) {

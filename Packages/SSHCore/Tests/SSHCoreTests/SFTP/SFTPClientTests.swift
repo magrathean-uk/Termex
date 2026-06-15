@@ -137,11 +137,12 @@ final class SFTPClientTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent("download.bin")
 
+        // Single-chunk window so exactly one READ is outstanding when we cancel.
         let task = Task {
             try await sftp.download(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
-                chunkSize: 32 * 1024
+                chunkSize: 64 * 1024
             )
         }
 
@@ -165,6 +166,8 @@ final class SFTPClientTests: XCTestCase {
 
         task.cancel()
 
+        // The in-flight READ is abandoned on cancellation; cleanup still
+        // issues a best-effort CLOSE of the handle.
         let close = try await writer.nextPacket()
         guard case .close(let closeID, let handle) = close else {
             return XCTFail("Expected cleanup CLOSE")
@@ -207,12 +210,21 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertFalse(flags.contains(.truncate))
         await session.receive(.handle(requestID: openID, handle: Data([1])))
 
-        guard case .write(let writeID, _, let offset, let data) = try await writer.nextPacket() else {
-            return XCTFail("Expected WRITE")
+        var writes: [(id: UInt32, offset: UInt64, data: Data)] = []
+        for _ in 0..<2 {
+            guard case .write(let id, _, let offset, let data) = try await writer.nextPacket() else {
+                return XCTFail("Expected WRITE")
+            }
+            writes.append((id, offset, data))
         }
-        XCTAssertEqual(offset, 5)
-        XCTAssertEqual(data, Data([5, 6, 7, 8]))
-        await session.receive(.status(requestID: writeID, code: .ok, message: "", language: ""))
+
+        XCTAssertEqual(Set(writes.map(\.offset)), [5, 9])
+        XCTAssertEqual(writes.first { $0.offset == 5 }?.data, Data([5, 6, 7, 8]))
+        XCTAssertEqual(writes.first { $0.offset == 9 }?.data, Data([9, 10, 11]))
+
+        for write in writes {
+            await session.receive(.status(requestID: write.id, code: .ok, message: "", language: ""))
+        }
 
         while true {
             let packet = try await writer.nextPacket()
@@ -267,18 +279,15 @@ final class SFTPClientTests: XCTestCase {
         }
         await session.receive(.handle(requestID: openID, handle: Data([2])))
 
+        // size=7, resumeOffset=3 → the windowed reader requests exactly the
+        // remaining 4 bytes in one READ and trusts the stat size (no trailing
+        // EOF probe, unlike the old serial loop).
         guard case .read(let readID, _, let offset, let length) = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
         }
         XCTAssertEqual(offset, 3)
         XCTAssertEqual(length, 4)
         await session.receive(.data(requestID: readID, data: Data([3, 4, 5, 6])))
-
-        guard case .read(let eofID, _, let eofOffset, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected EOF READ")
-        }
-        XCTAssertEqual(eofOffset, 7)
-        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
 
         guard case .close(let closeID, _) = try await writer.nextPacket() else {
             return XCTFail("Expected CLOSE")

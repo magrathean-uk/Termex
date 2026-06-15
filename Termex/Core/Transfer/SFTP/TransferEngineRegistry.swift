@@ -1,6 +1,5 @@
 import Foundation
 import AgentKit
-import Combine
 import SSHCore
 import SwiftData
 import SwiftUI
@@ -14,11 +13,12 @@ struct OverwritePrompt: Identifiable {
 }
 
 @MainActor
-final class TransferEngineRegistry: ObservableObject {
+@Observable
+final class TransferEngineRegistry {
     static let shared = TransferEngineRegistry()
 
-    let livenessGuard = LivenessGuard()
-    @Published var overwritePrompt: OverwritePrompt?
+    @ObservationIgnored let livenessGuard = LivenessGuard()
+    var overwritePrompt: OverwritePrompt?
     private var engines: [String: TransferEngine] = [:]
 
     init() {
@@ -61,7 +61,10 @@ final class TransferEngineRegistry: ObservableObject {
             keepAliveInterval: keepAliveInterval,
             modelContext: modelContext,
             overwritePolicy: overwritePolicy,
-            livenessGuard: livenessGuard
+            livenessGuard: livenessGuard,
+            isNetworkAvailable: { NetworkMonitor.shared.isConnected },
+            notificationsEnabled: { true },
+            notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) }
         )
         engines[id] = engine
         configureLivenessCallbacks()
@@ -73,11 +76,14 @@ final class TransferEngineRegistry: ObservableObject {
     }
 
     var activeAcrossAllServers: [TransferRecord] {
-        engines.values.flatMap(\.active)
+        // Dictionary iteration order shuffles between renders; sort so the
+        // transfers sheet doesn't reorder rows mid-transfer.
+        engines.values.flatMap(\.active).sorted { $0.createdAt < $1.createdAt }
     }
 
     var recentAcrossAllServers: [TransferRecord] {
         engines.values.flatMap(\.recent)
+            .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
     }
 
     func cancelAllActive() {
@@ -86,6 +92,10 @@ final class TransferEngineRegistry: ObservableObject {
 
     func pauseAllActiveForBackgroundExpiration() {
         engines.values.forEach { $0.pauseForBackgroundExpiration() }
+    }
+
+    func retryAllResumableIfNetworkAvailable() {
+        engines.values.forEach { $0.retryResumableTransfersIfNetworkAvailable() }
     }
 
     private func configureLivenessCallbacks() {

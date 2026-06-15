@@ -48,22 +48,49 @@ final class SubscriptionManager {
     private let legacyCachedStatusKey = "com.magrathean.Termex.subscriptionStatus"
     @ObservationIgnored private var transactionListener: Task<Void, Never>?
 
+    /// Monthly companion to the yearly subscription, same subscription group.
+    nonisolated static let monthlyProductID = "04"
+
     private var productID: String {
         let configuredID = Bundle.main.object(forInfoDictionaryKey: "TERMEX_SUBSCRIPTION_PRODUCT_ID") as? String
         let trimmed = configuredID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? "03" : trimmed
     }
 
+    /// Every product ID that grants Pro (yearly + monthly).
+    private var entitlingProductIDs: Set<String> {
+        [productID, Self.monthlyProductID]
+    }
+
     // MARK: - Computed Properties
 
-    /// Returns true for active/trial subscribers and demo mode.
-    var hasAccess: Bool {
+    /// Whether the user has the Termex Pro entitlement (active/trial subscriber
+    /// or demo mode). The free tier remains usable without this.
+    var isPro: Bool {
         #if DEBUG
+        // Test/screenshot hook: let a launch arg exercise the free-tier paywall
+        // in debug builds, which otherwise always report Pro.
+        if ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FORCE_FREE") {
+            return isDemoMode || isSubscribed
+        }
         return true
         #else
         if isDemoMode { return true }
         return isSubscribed
         #endif
+    }
+
+    /// Back-compat alias retained for existing call sites.
+    var hasAccess: Bool { isPro }
+
+    /// Whether a premium feature is unlocked.
+    func isEntitled(to feature: PremiumFeature) -> Bool {
+        FreemiumPolicy.isEntitled(to: feature, isPro: isPro)
+    }
+
+    /// Whether another server may be saved under the free-tier limit.
+    func canAddServer(currentServerCount: Int) -> Bool {
+        FreemiumPolicy.canAddServer(isPro: isPro, currentServerCount: currentServerCount)
     }
 
     // MARK: - Initialization
@@ -105,7 +132,12 @@ final class SubscriptionManager {
         defer { isLoading = false }
 
         do {
-            products = try await Product.products(for: [productID])
+            let loaded = try await Product.products(for: Array(entitlingProductIDs))
+            // Yearly first, then monthly — stable order for the paywall.
+            products = loaded.sorted { lhs, rhs in
+                (lhs.subscription?.subscriptionPeriod.unit == .year ? 0 : 1)
+                    < (rhs.subscription?.subscriptionPeriod.unit == .year ? 0 : 1)
+            }
             if products.isEmpty {
                 errorMessage = "No subscriptions are currently available."
             }
@@ -114,13 +146,17 @@ final class SubscriptionManager {
         }
     }
 
-    /// Initiates a purchase of the yearly subscription
+    /// Purchases the default (yearly) product.
     func purchase() async -> Bool {
         guard let product = products.first else {
             errorMessage = "Product not available"
             return false
         }
+        return await purchase(product)
+    }
 
+    /// Initiates a purchase of a specific product (yearly or monthly).
+    func purchase(_ product: Product) async -> Bool {
         isLoading = true
         defer { isLoading = false }
 
@@ -188,7 +224,7 @@ final class SubscriptionManager {
         for await result in Transaction.currentEntitlements {
             do {
                 let transaction = try checkVerified(result)
-                guard transaction.productID == productID else { continue }
+                guard entitlingProductIDs.contains(transaction.productID) else { continue }
                 guard transaction.revocationDate == nil else { continue }
 
                 // Auto-renewable subscriptions should have an expiration date.

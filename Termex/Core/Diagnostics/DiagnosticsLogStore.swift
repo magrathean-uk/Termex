@@ -21,6 +21,7 @@ final class DiagnosticsLogStore {
     )
 
     private(set) var entries: [DiagnosticsLogEntry]
+    private var pendingPersist: Task<Void, Never>?
 
     private init() {
         entries = Self.loadEntries()
@@ -44,18 +45,28 @@ final class DiagnosticsLogStore {
     }
 
     func clearAll() {
+        pendingPersist?.cancel()
+        pendingPersist = nil
         entries.removeAll()
         Self.persistenceQueue.sync {
             UserDefaults.standard.removeObject(forKey: Self.storageKey)
         }
     }
 
+    /// Diagnostics fire in bursts exactly when connections flap; debouncing
+    /// avoids re-encoding the whole 500-entry log once per event.
     private func schedulePersist() {
-        let snapshot = entries
-        Self.persistenceQueue.async {
-            let encoder = JSONEncoder()
-            guard let data = try? encoder.encode(snapshot) else { return }
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        guard pendingPersist == nil else { return }
+        pendingPersist = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, !Task.isCancelled else { return }
+            self.pendingPersist = nil
+            let snapshot = self.entries
+            Self.persistenceQueue.async {
+                let encoder = JSONEncoder()
+                guard let data = try? encoder.encode(snapshot) else { return }
+                UserDefaults.standard.set(data, forKey: Self.storageKey)
+            }
         }
     }
 

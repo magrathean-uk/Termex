@@ -16,23 +16,26 @@ enum UITestBootstrap {
     }
 
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.arguments.contains(enabledArgument)
+        isExplicitUITestProcess || isHostedXCTest || isLaunchedByTestManager
     }
 
     static var shouldResetPersistentState: Bool {
-        ProcessInfo.processInfo.arguments.contains(resetArgument)
+        hasArgument(resetArgument)
+            || hasEnvironmentFlag("TERMEX_UI_TEST_RESET")
+            || isHostedXCTest
+            || (isLaunchedByTestManager && !isExplicitUITestProcess)
     }
 
     static var shouldUseDirectIdentityImport: Bool {
-        ProcessInfo.processInfo.arguments.contains(directImportArgument)
+        hasArgument(directImportArgument) || hasEnvironmentFlag("TERMEX_UI_TEST_DIRECT_IMPORT")
     }
 
     static var shouldSkipLocalNetworkPrompt: Bool {
-        ProcessInfo.processInfo.arguments.contains(skipLocalNetworkPromptArgument)
+        hasArgument(skipLocalNetworkPromptArgument) || hasEnvironmentFlag("TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT")
     }
 
     static var shouldStartDemoRoot: Bool {
-        ProcessInfo.processInfo.arguments.contains(demoRootArgument)
+        hasArgument(demoRootArgument) || hasEnvironmentFlag("TERMEX_UI_TEST_DEMO_ROOT")
     }
 
     static var autoOpenJumpHostSetup: Bool {
@@ -121,5 +124,25 @@ enum UITestBootstrap {
         for item in items {
             context.delete(item)
         }
+    }
+
+    private static func hasArgument(_ argument: String) -> Bool {
+        ProcessInfo.processInfo.arguments.contains(argument)
+    }
+
+    private static func hasEnvironmentFlag(_ key: String) -> Bool {
+        ProcessInfo.processInfo.environment[key] == "1"
+    }
+
+    private static var isHostedXCTest: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    private static var isLaunchedByTestManager: Bool {
+        ProcessInfo.processInfo.environment["TESTMANAGERD_SIM_SOCK"] != nil
+    }
+
+    private static var isExplicitUITestProcess: Bool {
+        hasArgument(enabledArgument) || hasEnvironmentFlag("TERMEX_UI_TESTING")
     }
 }

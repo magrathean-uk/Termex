@@ -702,7 +702,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.appLock")
             }
 
-            Section("Data") {
+            Section {
                 Toggle("Sync with iCloud", isOn: syncToICloudBinding)
 
                 NavigationLink {
@@ -713,6 +713,10 @@ struct SettingsView: View {
                         subtitle: "Export or import your setup"
                     )
                 }
+            } header: {
+                Text("Data")
+            } footer: {
+                Text("Changing iCloud sync takes effect the next time Termex launches.")
             }
 
             Section("Subscription") {
@@ -728,7 +732,16 @@ struct SettingsView: View {
                     }
 
                 case .inactive:
-                    LabeledContent("Status") { Text("Inactive") }
+                    LabeledContent("Status") { Text(subscriptionManager.isDemoMode ? "Demo Mode" : "Free") }
+                }
+
+                if !subscriptionManager.isPro {
+                    Button {
+                        PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
+                    } label: {
+                        Label("Upgrade to Termex Pro", systemImage: "sparkles")
+                    }
+                    .accessibilityIdentifier("settings.upgrade")
                 }
 
                 if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
@@ -804,7 +817,7 @@ struct SettingsView: View {
             Section {
                 Button("Reset to Defaults") {
                     settings.resetToDefaults()
-                    fontSize = 14.0
+                    fontSize = settings.terminalFontSize
                 }
                 .foregroundStyle(.red)
 

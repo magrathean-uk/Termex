@@ -34,9 +34,44 @@ enum TermexDesign {
     }
 
     enum Radius {
-        static let card: CGFloat = 8
-        static let control: CGFloat = 10
-        static let field: CGFloat = 8
+        static let card: CGFloat = 18
+        static let control: CGFloat = 14
+        static let field: CGFloat = 12
+        static let tile: CGFloat = 22
+    }
+
+    /// Brand palette + gradients. The accent matches the app icon's azure and
+    /// has a brighter dark-mode variant (see AccentColor asset). Use `gradient`
+    /// for hero/primary surfaces to give the app a confident identity instead
+    /// of flat system fills.
+    enum Brand {
+        static let accent = Color.accentColor
+        static let cyan = Color(red: 0.18, green: 0.78, blue: 0.92)
+        static let violet = Color(red: 0.46, green: 0.40, blue: 0.96)
+
+        static var gradient: LinearGradient {
+            LinearGradient(
+                colors: [accent, violet],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+
+        static var heroGradient: LinearGradient {
+            LinearGradient(
+                colors: [accent.opacity(0.16), cyan.opacity(0.10)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+
+    /// Soft elevation for cards/tiles. Keep shadows subtle so glass reads as
+    /// floating, not heavy.
+    enum Elevation {
+        static let cardColor = Color.black.opacity(0.06)
+        static let cardRadius: CGFloat = 14
+        static let cardY: CGFloat = 6
     }
 
     /// Shared motion language. Use these instead of inline curves so the whole
@@ -66,6 +101,8 @@ struct TermexStatusDot: View {
     let color: Color
     var isPending: Bool = false
     var size: CGFloat = 8
+    /// Color-only state is invisible to VoiceOver; pass e.g. "Connected".
+    var accessibilityLabel: String? = nil
 
     @State private var pulseScale: CGFloat = 1
     @State private var pulseOpacity: Double = 0.55
@@ -83,6 +120,9 @@ struct TermexStatusDot: View {
                 .frame(width: size, height: size)
         }
         .frame(width: size * 2.2, height: size * 2.2)
+        .accessibilityHidden(accessibilityLabel == nil)
+        .accessibilityLabel(accessibilityLabel ?? "")
+        .accessibilityValue(isPending ? "In progress" : "")
         .onAppear { restart() }
         .onChange(of: isPending) { _, _ in restart() }
     }

@@ -1,0 +1,1 @@
+Termex 4.0 upgrades SSH, SFTP, tmux resume, keys, shared servers, snippets, settings, diagnostics, and local command assistance.

@@ -10,6 +10,7 @@ struct TerminalScreen: View {
     private var viewModel: TerminalSessionViewModel
     @State private var showingForwards = false
     @State private var showingSnippets = false
+    @State private var snippetToFill: Snippet?
     @State private var showingConnectionReport = false
     @State private var showingSearch = false
     @State private var showingActions = false
@@ -71,7 +72,28 @@ struct TerminalScreen: View {
         return transferEngine(for: context)
     }
 
+    /// Single entry point for running a snippet. Snippets with `{{placeholders}}`
+    /// present a fill sheet first; everything else sends immediately.
+    private func runSnippet(_ snippet: Snippet) {
+        if SnippetPlaceholders.hasPlaceholders(snippet.command) {
+            snippetToFill = snippet
+        } else {
+            viewModel.sendSnippetPayload(
+                snippetPayload(
+                    command: snippet.command,
+                    insertMode: snippet.insertMode,
+                    sendMode: snippet.sendMode
+                )
+            )
+        }
+    }
+
     private func requireTransferEngine(action: String) -> TransferEngine? {
+        // SFTP file transfer is a Termex Pro feature.
+        guard SubscriptionManager.shared.isEntitled(to: .sftp) else {
+            PaywallPresenter.shared.requestUpgrade(for: .sftp)
+            return nil
+        }
         guard let engine = currentTransferEngine() else {
             viewModel.errorMessage = "\(action) is available after SSH authentication is complete."
             return nil
@@ -147,9 +169,14 @@ struct TerminalScreen: View {
         }
         .sheet(isPresented: $showingSnippets) {
             SnippetsView { snippet in
+                runSnippet(snippet)
+            }
+        }
+        .sheet(item: $snippetToFill) { snippet in
+            SnippetFillSheet(command: snippet.command) { filled in
                 viewModel.sendSnippetPayload(
                     snippetPayload(
-                        command: snippet.command,
+                        command: filled,
                         insertMode: snippet.insertMode,
                         sendMode: snippet.sendMode
                     )
@@ -320,13 +347,7 @@ struct TerminalScreen: View {
                 transferEngine: transferChromeEngine,
                 server: viewModel.server,
                 onSnippet: { snippet in
-                    viewModel.sendSnippetPayload(
-                        snippetPayload(
-                            command: snippet.command,
-                            insertMode: snippet.insertMode,
-                            sendMode: snippet.sendMode
-                        )
-                    )
+                    runSnippet(snippet)
                 },
                 onFiles: { showingRemoteFiles = true },
                 onForwards: { showingForwards = true },
@@ -428,13 +449,7 @@ struct TerminalScreen: View {
         guard let snippet = try? modelContext.fetch(descriptor).first else {
             return
         }
-        viewModel.sendSnippetPayload(
-            snippetPayload(
-                command: snippet.command,
-                insertMode: snippet.insertMode,
-                sendMode: snippet.sendMode
-            )
-        )
+        runSnippet(snippet)
     }
 
     private func enqueueUpload(_ urls: [URL]) {
@@ -622,7 +637,7 @@ private struct CommandPaletteSheet: View {
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @Query(sort: [SortDescriptor(\Snippet.sortOrderValue), SortDescriptor(\Snippet.createdAt, order: .reverse)])
     private var snippets: [Snippet]
-    @ObservedObject var transferEngine: TransferEngine
+    var transferEngine: TransferEngine
     let server: ServerProfile
     let onSnippet: (Snippet) -> Void
     let onFiles: () -> Void

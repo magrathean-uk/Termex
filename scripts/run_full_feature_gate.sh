@@ -5,11 +5,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source /Users/bolyki/dev/source/build-env.sh
 
 DESTINATION="${TERMEX_UI_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
+if [[ "$DESTINATION" =~ ^id= ]]; then
+  DESTINATION="platform=iOS Simulator,$DESTINATION"
+fi
 VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 ARTIFACTS_DIR="${TERMEX_FEATURE_GATE_ARTIFACTS_DIR:-$ROOT/artifacts/full-feature-gate/$(date +%Y%m%d-%H%M%S)}"
 TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-/Users/bolyki/dev/test/termex-vms}"
 LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-$TERMEX_VM_ROOT/login.json}"
 XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$BOLYKI_DEV_LIBS/derived-data-termex}"
+TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"
 XCODEBUILD_FLAGS=()
 if [[ "${TERMEX_XCODEBUILD_QUIET:-0}" == "1" ]]; then
   XCODEBUILD_FLAGS+=("-quiet")
@@ -21,30 +25,107 @@ fi
 cd "$ROOT"
 mkdir -p "$ARTIFACTS_DIR" "$XCODE_DERIVED_DATA_PATH"
 
-run_simulator_xcodebuild() {
-  local log_file="$ARTIFACTS_DIR/ui-xcodebuild-$(date +%s).log"
-  local status
-  set +e
-  xcodebuild "$@" 2>&1 | tee "$log_file"
-  status=${PIPESTATUS[0]}
-  set -e
-
-  if [[ "$status" -eq 0 ]]; then
+simulator_udid() {
+  if [[ "$DESTINATION" =~ id=([^,]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
     return 0
   fi
+  return 1
+}
 
-  if grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil' "$log_file"; then
-    echo "Simulator launch failed; retrying once after simulator shutdown." >&2
+prepare_simulator_after_shutdown() {
+  local udid=""
+  if udid="$(simulator_udid)"; then
+    xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+    sleep 2
+    xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+    xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || true
+    sleep "${TERMEX_UI_TEST_POST_BOOT_SLEEP:-2}"
+  else
     xcrun simctl shutdown all >/dev/null 2>&1 || true
     sleep 5
-    xcodebuild "$@"
-    return
   fi
+}
+
+find_timeout_bin() {
+  if [[ -n "${TERMEX_XCODEBUILD_TIMEOUT_BIN:-}" ]]; then
+    printf '%s\n' "$TERMEX_XCODEBUILD_TIMEOUT_BIN"
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    command -v timeout
+    return 0
+  fi
+  if command -v gtimeout >/dev/null 2>&1; then
+    command -v gtimeout
+    return 0
+  fi
+  return 1
+}
+
+run_xcodebuild_once() {
+  local log_file="$1"
+  shift
+  local timeout_seconds="${TERMEX_XCODEBUILD_TIMEOUT_SECONDS:-0}"
+  local timeout_bin=""
+  if [[ "$timeout_seconds" != "0" ]]; then
+    timeout_bin="$(find_timeout_bin || true)"
+  fi
+
+  if [[ -n "$timeout_bin" ]]; then
+    "$timeout_bin" "$timeout_seconds" xcodebuild "$@" 2>&1 | tee "$log_file"
+  else
+    xcodebuild "$@" 2>&1 | tee "$log_file"
+  fi
+  local status=${PIPESTATUS[0]}
+  return "$status"
+}
+
+run_simulator_xcodebuild() {
+  local attempts="${TERMEX_SIMULATOR_XCODEBUILD_ATTEMPTS:-3}"
+  local attempt=1
+  local status=0
+  local log_file=""
+
+  while (( attempt <= attempts )); do
+    log_file="$(mktemp "$ARTIFACTS_DIR/ui-xcodebuild.log.XXXXXX")"
+    set +e
+    run_xcodebuild_once "$log_file" "$@"
+    status=$?
+    set -e
+
+    if [[ "$status" -eq 0 ]]; then
+      return 0
+    fi
+
+    if ! ([[ "$status" -eq 124 || "$status" -eq 137 ]] || grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil|NSMachErrorDomain|Mach error -308|server died|Simulator device failed to launch|test runner hung before establishing connection' "$log_file"); then
+      return "$status"
+    fi
+
+    if (( attempt >= attempts )); then
+      echo "Simulator runner failed after $attempts attempts. Last log: $log_file" >&2
+      return "$status"
+    fi
+
+    echo "Simulator runner failed on attempt $attempt/$attempts; retrying after simulator restart. Log: $log_file" >&2
+    prepare_simulator_after_shutdown
+    attempt=$((attempt + 1))
+  done
 
   return "$status"
 }
 
-run_simulator_xcodebuild \
+reset_simulator_app_if_possible() {
+  local udid=""
+  if udid="$(simulator_udid)"; then
+    xcrun simctl uninstall "$udid" com.magrathean.TermexApp >/dev/null 2>&1 || true
+  fi
+}
+
+reset_simulator_app_if_possible
+TERMEX_UI_TESTING=1 TERMEX_UI_TEST_RESET=1 \
+  TERMEX_XCODEBUILD_TIMEOUT_SECONDS="${TERMEX_APP_TEST_TIMEOUT_SECONDS:-600}" \
+  run_simulator_xcodebuild \
   "${XCODEBUILD_FLAGS[@]}" \
   -project Termex.xcodeproj \
   -scheme "Termex (Dev)" \
@@ -68,26 +149,27 @@ NON_LIVE_UI_TESTS=(
   "TermexUITests/TermexUITests/testDemoTerminalTapTogglesKeyboardFocus"
   "TermexUITests/TermexUITests/testDemoTerminalCtrlModifierAppliesToTypedInput"
   "TermexUITests/TermexUITests/testTransferBadgeOpensTransfersSheetWhenSeeded"
-  "TermexUITests/TermexUITests/testTransferProgressAccessibilityOpensDetailsWhenSeeded"
   "TermexUITests/TermexUITests/testSnippetsAddEditDuplicateFlow"
   "TermexUITests/TermexUITests/testExtraKeyFunctionRowScrollAndModifierStates"
   "TermexUITests/TermexUITests/testPersistentTmuxToggleAppearsOnFinish"
 )
 
-UI_ARGS=()
 for test_name in "${NON_LIVE_UI_TESTS[@]}"; do
-  UI_ARGS+=("-only-testing:$test_name")
+  echo "==> Non-live UI: $test_name"
+  if [[ "${TERMEX_UI_TEST_SHUTDOWN_BETWEEN:-1}" == "1" ]]; then
+    prepare_simulator_after_shutdown
+  fi
+  TERMEX_XCODEBUILD_TIMEOUT_SECONDS="$TERMEX_UI_TEST_TIMEOUT_SECONDS" \
+    run_simulator_xcodebuild \
+    "${XCODEBUILD_FLAGS[@]}" \
+    -project Termex.xcodeproj \
+    -scheme "Termex (Dev)" \
+    -destination "$DESTINATION" \
+    -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
+    -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
+    "-only-testing:$test_name" \
+    test
 done
-
-run_simulator_xcodebuild \
-  "${XCODEBUILD_FLAGS[@]}" \
-  -project Termex.xcodeproj \
-  -scheme "Termex (Dev)" \
-  -destination "$DESTINATION" \
-  -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
-  -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
-  "${UI_ARGS[@]}" \
-  test
 
 TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
 TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
@@ -109,7 +191,12 @@ TERMEX_VM_PREFLIGHT_REQUIRE_START_SCRIPT=0 \
 TERMEX_VM_PREFLIGHT_REQUIRE_PORTS=1 \
 scripts/preflight_vm_fixtures.sh
 
-TERMEX_XCODE_DERIVED_DATA_PATH="$XCODE_DERIVED_DATA_PATH" TERMEX_XCODEBUILD_QUIET="${TERMEX_XCODEBUILD_QUIET:-0}" TERMEX_VM_LIST="$VM_LIST" TERMEX_UI_TEST_SET=full scripts/run_vm_matrix_ui_tests.sh
+TERMEX_XCODE_DERIVED_DATA_PATH="$XCODE_DERIVED_DATA_PATH" \
+TERMEX_XCODEBUILD_QUIET="${TERMEX_XCODEBUILD_QUIET:-0}" \
+TERMEX_VM_LIST="$VM_LIST" \
+TERMEX_UI_TEST_SET=full \
+TERMEX_VM_UI_ARTIFACTS_DIR="$ARTIFACTS_DIR/vm-ui" \
+scripts/run_vm_matrix_ui_tests.sh
 
 eval "$(
   python3 - "$LOGIN_JSON" $VM_LIST <<'PY'

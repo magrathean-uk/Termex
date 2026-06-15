@@ -10,11 +10,25 @@ VERIFY_PORTS="${TERMEX_BOOTSTRAP_VERIFY_PORTS:-1}"
 cd "$ROOT"
 
 echo "==> Fixture preflight (assets)"
-TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
-TERMEX_VM_LIST="$VM_LIST" \
-TERMEX_VM_PREFLIGHT_REQUIRE_START_SCRIPT="$START_VMS" \
-TERMEX_VM_PREFLIGHT_REQUIRE_PORTS=0 \
-scripts/preflight_vm_fixtures.sh
+if ! TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
+  TERMEX_VM_LIST="$VM_LIST" \
+  TERMEX_VM_PREFLIGHT_REQUIRE_START_SCRIPT="$START_VMS" \
+  TERMEX_VM_PREFLIGHT_REQUIRE_PORTS=0 \
+  scripts/preflight_vm_fixtures.sh; then
+  if [[ "${TERMEX_VM_CREATE_MISSING:-1}" != "1" ]]; then
+    exit 1
+  fi
+  echo "==> Creating missing Colima/Docker fixture assets"
+  scripts/create_colima_vm_fixtures.py \
+    --root "$TERMEX_VM_ROOT" \
+    --vm-list "$VM_LIST" \
+    --generate-only
+  TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
+  TERMEX_VM_LIST="$VM_LIST" \
+  TERMEX_VM_PREFLIGHT_REQUIRE_START_SCRIPT="$START_VMS" \
+  TERMEX_VM_PREFLIGHT_REQUIRE_PORTS=0 \
+  scripts/preflight_vm_fixtures.sh
+fi
 
 if [[ "$START_VMS" == "1" ]]; then
   echo "==> Starting requested VMs"

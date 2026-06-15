@@ -66,6 +66,7 @@ struct SnippetsView: View {
 
     @State private var showingAddSheet = false
     @State private var editingSnippet: Snippet?
+    @State private var fillingSnippet: Snippet?
     @State private var searchText = ""
 
     private var filteredSnippets: [Snippet] {
@@ -79,31 +80,7 @@ struct SnippetsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if filteredSnippets.isEmpty {
-                    Text("No snippets yet. Tap + to add one.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    if let onSelect {
-                        ForEach(filteredSnippets) { snippet in
-                            Button {
-                                onSelect(snippet)
-                                dismiss()
-                            } label: {
-                                snippetRow(for: snippet)
-                            }
-                        }
-                        .onDelete(perform: deleteSnippets)
-                        .onMove(perform: moveSnippets)
-                    } else {
-                        ForEach(filteredSnippets) { snippet in
-                            snippetRow(for: snippet)
-                        }
-                        .onDelete(perform: deleteSnippets)
-                        .onMove(perform: moveSnippets)
-                    }
-                }
-            }
+            content
             .searchable(text: $searchText, prompt: "Search snippets")
             .navigationTitle("Snippets")
             .navigationBarTitleDisplayMode(.inline)
@@ -129,6 +106,69 @@ struct SnippetsView: View {
             }
             .sheet(item: $editingSnippet) { snippet in
                 SnippetEditorView(snippet: snippet)
+            }
+            .sheet(item: $fillingSnippet) { snippet in
+                SnippetFillSheet(command: snippet.command) { filled in
+                    let transient = Snippet(
+                        name: snippet.name,
+                        command: filled,
+                        sortOrder: snippet.sortOrder,
+                        insertModeRaw: snippet.insertMode.rawValue,
+                        sendModeRaw: snippet.sendMode.rawValue
+                    )
+                    onSelect?(transient)
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if snippets.isEmpty {
+            ContentUnavailableView {
+                Label("No Snippets Yet", systemImage: "chevron.left.forwardslash.chevron.right")
+            } description: {
+                Text("Save commands you run often and fire them into any session with a single tap.")
+            } actions: {
+                Button {
+                    showingAddSheet = true
+                } label: {
+                    Label("Add Snippet", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("snippets.addFromEmpty")
+            }
+        } else if filteredSnippets.isEmpty {
+            ContentUnavailableView.search(text: searchText)
+        } else {
+            snippetList
+        }
+    }
+
+    private var snippetList: some View {
+        List {
+            if let onSelect {
+                ForEach(filteredSnippets) { snippet in
+                    Button {
+                        if SnippetPlaceholders.hasPlaceholders(snippet.command) {
+                            fillingSnippet = snippet
+                        } else {
+                            onSelect(snippet)
+                            dismiss()
+                        }
+                    } label: {
+                        snippetRow(for: snippet)
+                    }
+                }
+                .onDelete(perform: deleteSnippets)
+                .onMove(perform: moveSnippets)
+            } else {
+                ForEach(filteredSnippets) { snippet in
+                    snippetRow(for: snippet)
+                }
+                .onDelete(perform: deleteSnippets)
+                .onMove(perform: moveSnippets)
             }
         }
     }
@@ -210,6 +250,9 @@ struct SnippetEditorView: View {
     @State private var command = ""
     @State private var insertMode: SnippetInsertMode = .send
     @State private var sendMode: SnippetSendMode = .enter
+    @State private var nlPrompt = ""
+    @State private var generating = false
+    @State private var generationError: String?
 
     init(snippet: Snippet? = nil) {
         self.snippet = snippet
@@ -241,6 +284,35 @@ struct SnippetEditorView: View {
                         }
                     }
                 }
+
+                if OnDeviceAssistant.isAvailable {
+                    Section {
+                        TextField("Describe what you want to do", text: $nlPrompt, axis: .vertical)
+                            .lineLimit(1...3)
+                            .accessibilityIdentifier("snippetEditor.nlPrompt")
+                        Button {
+                            generateCommand()
+                        } label: {
+                            HStack {
+                                Label("Generate command", systemImage: "sparkles")
+                                if generating {
+                                    Spacer()
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(nlPrompt.trimmingCharacters(in: .whitespaces).isEmpty || generating)
+                        if let generationError {
+                            Text(generationError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    } header: {
+                        Text("On-device AI")
+                    } footer: {
+                        Text("Generated locally on your device. Review before saving.")
+                    }
+                }
             }
             .navigationTitle(snippet == nil ? "Add Snippet" : "Edit Snippet")
             .navigationBarTitleDisplayMode(.inline)
@@ -257,6 +329,25 @@ struct SnippetEditorView: View {
                     .disabled(command.isEmpty)
                     .accessibilityIdentifier("snippetEditor.save")
                 }
+            }
+        }
+    }
+
+    private func generateCommand() {
+        guard SubscriptionManager.shared.isEntitled(to: .snippets) else {
+            PaywallPresenter.shared.requestUpgrade(for: .snippets)
+            return
+        }
+        let request = nlPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !request.isEmpty else { return }
+        generating = true
+        generationError = nil
+        Task {
+            defer { generating = false }
+            do {
+                command = try await OnDeviceAssistant.generateCommand(from: request)
+            } catch {
+                generationError = "Couldn't generate a command. \(error.localizedDescription)"
             }
         }
     }

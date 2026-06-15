@@ -164,6 +164,8 @@ final class TerminalSessionEngine {
     private var backgroundDisconnectMessagePending = false
 
     private var session: (any TerminalTransportSession)?
+    private var inputContinuation: AsyncStream<PendingInputWrite>.Continuation?
+    private var inputWriterTask: Task<Void, Never>?
     private var activeConnectionTransport: ConnectionTransport?
     @ObservationIgnored private var outputTask: Task<Void, Never>?
     @ObservationIgnored private var disconnectTask: Task<Void, Never>?
@@ -418,6 +420,7 @@ final class TerminalSessionEngine {
                     self.tmuxResumeCoordinator = nil
                     self.outputTask = nil
                     self.session = nil
+                    self.tearDownInputWriter()
                     self.activeConnectionTransport = nil
                     self.isConnected = false
                     self.stopStallWatchdog()
@@ -843,10 +846,42 @@ final class TerminalSessionEngine {
             return
         }
         guard let session else { return }
-        let payload = Data(data)
-        Task.detached(priority: .userInitiated) {
-            try? await session.send(payload)
+        // One FIFO writer keeps keystroke order — independent detached tasks
+        // carry no ordering guarantee, so rapid input (or a split paste) could
+        // reach the channel out of order, and `try?` swallowed failed writes.
+        ensureInputWriter()
+        inputContinuation?.yield(PendingInputWrite(session: session, payload: Data(data)))
+    }
+
+    private struct PendingInputWrite: Sendable {
+        let session: any TerminalTransportSession
+        let payload: Data
+    }
+
+    private func ensureInputWriter() {
+        guard inputWriterTask == nil else { return }
+        let (stream, continuation) = AsyncStream.makeStream(of: PendingInputWrite.self)
+        inputContinuation = continuation
+        inputWriterTask = Task(priority: .userInitiated) { [weak self] in
+            for await write in stream {
+                do {
+                    try await write.session.send(write.payload)
+                } catch {
+                    await self?.noteInputWriteFailure(error)
+                }
+            }
         }
+    }
+
+    private func noteInputWriteFailure(_ error: Error) {
+        Log.sessionDebug("terminal input write failed: \(error)")
+    }
+
+    private func tearDownInputWriter() {
+        inputContinuation?.finish()
+        inputContinuation = nil
+        inputWriterTask?.cancel()
+        inputWriterTask = nil
     }
 
     func shouldForwardTerminalInput(_ data: ArraySlice<UInt8>) -> Bool {
@@ -1020,6 +1055,13 @@ final class TerminalSessionEngine {
         connectionReport.lastStatus = "Network path changed"
         recordEvent(kind: "network.path.changed", message: message)
         Log.sshInfo(message, serverID: server.id)
+        guard !isDemoModeEnabled, !userInitiatedDisconnect else { return }
+        // A BSD socket can't migrate interfaces. Probe immediately: a dead
+        // path closes the channel within seconds, and the existing
+        // disconnect → auto-resume → tmux-reattach machinery takes over.
+        Task {
+            await SSHClient.shared.probeAllConnections()
+        }
     }
 
     // MARK: - Port Forwarding
@@ -1322,7 +1364,12 @@ final class TerminalSessionEngine {
         reconnectTask?.cancel()
         reconnectAttempt += 1
         let attempt = reconnectAttempt
-        let delaySeconds = min(pow(2.0, Double(max(0, attempt - 1))), 60.0)
+        // SSHCore's tested backoff policy; jitter de-synchronizes multi-session
+        // reconnect storms after a shared network-restore event.
+        let delaySeconds = ExponentialBackoff.default.delay(
+            forAttempt: attempt,
+            randomFraction: Double.random(in: -1...1)
+        )
         lifecycleState = .reconnecting
         setConnectionPhase(.reconnecting, status: attempt > 1 ? "Reconnecting (attempt \(attempt))..." : status)
         recordEvent(
@@ -1724,6 +1771,7 @@ final class TerminalSessionEngine {
 
     private func consumeRuntimeTmuxMarkersIfNeeded(from chunk: [UInt8]) -> [UInt8] {
         guard !chunk.isEmpty else { return chunk }
+        guard TmuxAttachMonitor.mayContainMarker(chunk) else { return chunk }
         let resolution = TmuxAttachMonitor.resolve(buffer: chunk)
         if resolution.startupCommandFailed {
             pendingTmuxStartupCommandFailure = true

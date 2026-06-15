@@ -1,6 +1,5 @@
 import Foundation
 import AgentKit
-import Combine
 import Crypto
 import SSHCore
 import SwiftData
@@ -26,7 +25,12 @@ protocol TransferBackend: Sendable {
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> String
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome
+    func removeRemoteTemporary(_ path: String) async
     func close() async
+}
+
+extension TransferBackend {
+    func removeRemoteTemporary(_ path: String) async {}
 }
 
 struct UploadTransferResult: Sendable {
@@ -127,7 +131,8 @@ final class TransferProgressEmissionGate: @unchecked Sendable {
 }
 
 @MainActor
-final class TransferEngine: ObservableObject {
+@Observable
+final class TransferEngine {
     var id: String { serverID }
     var serverName: String { host.hostname }
 
@@ -139,8 +144,8 @@ final class TransferEngine: ObservableObject {
     private(set) var agentProvider: AgentIdentityProvider?
     private(set) var keepAliveInterval: TimeInterval?
 
-    @Published private(set) var active: [TransferRecord] = []
-    @Published private(set) var recent: [TransferRecord] = []
+    private(set) var active: [TransferRecord] = []
+    private(set) var recent: [TransferRecord] = []
 
     private let modelContext: ModelContext
     private let backendFactory: TransferBackendFactory
@@ -519,12 +524,54 @@ final class TransferEngine: ObservableObject {
             record.sha256Remote = mismatch.remote
             finish(record, state: .failed, reason: "integrityMismatch")
         } catch {
+            if Self.isConnectionError(error), record.retryCount < Self.maxConnectionRetries {
+                // The cached backend rides a dead SSH session; without a reset
+                // every remaining queued record fails instantly on it.
+                let deadBackend = backend
+                backend = nil
+                Task { await deadBackend?.close() }
+                record.retryCount += 1
+                record.lastErrorAt = .now
+                if record.bytesTransferred > 0 && record.bytesTransferred < record.bytesTotal {
+                    record.isResumable = true
+                    record.resumeOffset = record.bytesTransferred
+                }
+                record.state = .retrying
+                record.failureReason = nil
+                save()
+                updateLivenessCount()
+                let delay = min(pow(2.0, Double(record.retryCount - 1)), 8)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                return
+            }
             finish(record, state: .failed, reason: String(describing: error))
         }
 
         save()
         moveToRecentIfFinal(record)
         updateLivenessCount()
+    }
+
+    private static let maxConnectionRetries = 3
+
+    nonisolated private static func isConnectionError(_ error: Error) -> Bool {
+        if let sftpError = error as? SFTPError {
+            switch sftpError {
+            case .channelClosed, .noConnection, .connectionLost:
+                return true
+            default:
+                return false
+            }
+        }
+        if let coreError = error as? SSHCoreError {
+            switch coreError {
+            case .connectionLost, .timeout, .invalidChannel:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
     }
 
     private func resolvedRemotePath(_ path: String, backend: any TransferBackend) async throws -> String {
@@ -572,9 +619,12 @@ final class TransferEngine: ObservableObject {
     private func progressUpdater(for record: TransferRecord) -> @Sendable (UInt64, UInt64) -> Void {
         let gate = TransferProgressEmissionGate()
         let recordID = record.id
-        return { [weak self, gate] transferred, total in
+        let rate = TransferRateEstimator.RateBox()
+        return { [weak self, gate, rate] transferred, total in
             let decision = gate.decision(transferred: transferred, total: total)
             guard decision.emit || decision.checkpoint else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let bps = rate.update(bytes: transferred, at: now)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 guard let record = self.active.first(where: { $0.id == recordID })
@@ -585,6 +635,8 @@ final class TransferEngine: ObservableObject {
                 record.resumeOffset = Int64(transferred)
                 record.bytesTotal = Int64(total)
                 record.isResumable = transferred > 0 && transferred < total
+                record.bytesPerSecond = bps
+                record.etaSeconds = rate.eta(bytesTransferred: transferred, bytesTotal: total)
                 if decision.checkpoint {
                     self.save()
                 }
@@ -670,9 +722,17 @@ final class TransferEngine: ObservableObject {
                     resumeOffset: resumeOffset,
                     progress: progress
                 )
-                let verification = isDirectoryDownload
-                    ? IntegrityVerifier.Outcome.toolUnavailable
-                    : try await backend.verify(remotePath: remotePath, expectedLocalHex: localHash)
+                // The download is already complete and renamed; a verifier
+                // transport failure must not fail the record.
+                let verification: IntegrityVerifier.Outcome
+                if isDirectoryDownload {
+                    verification = .toolUnavailable
+                } else {
+                    verification = (try? await backend.verify(
+                        remotePath: remotePath,
+                        expectedLocalHex: localHash
+                    )) ?? .toolUnavailable
+                }
                 return TransferExecutionResult(localHash: localHash, verification: verification)
             }
         }
@@ -779,6 +839,21 @@ final class TransferEngine: ObservableObject {
     private func cleanupTemporaryArtifactsIfNeeded(_ record: TransferRecord) {
         cleanupStagedUploadIfNeeded(record)
         cleanupDownloadTempIfNeeded(record)
+        cleanupRemoteTemporaryIfNeeded(record)
+    }
+
+    /// Cancelled or terminally-failed uploads leave a `.termex-tmp-…` file on
+    /// the server; best-effort removal while a live backend is still around.
+    private func cleanupRemoteTemporaryIfNeeded(_ record: TransferRecord) {
+        guard record.kind == .upload,
+              !record.isResumable,
+              record.state == .cancelled || record.state == .failed,
+              let temporaryPath = record.temporaryPath,
+              let backend
+        else { return }
+        Task {
+            await backend.removeRemoteTemporary(temporaryPath)
+        }
     }
 
     private func cleanupEvictedRecentArtifacts(_ record: TransferRecord) {
@@ -936,68 +1011,56 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         }
 
         let session = try await sftpSession()
-        let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
-        let handle = try await session.openHandle(path: temporaryRemote, flags: flags)
-        let file = try FileHandle(forReadingFrom: local)
+        let sftpClient = SFTPClient(session: session)
         let total = UInt64((try? FileManager.default.attributesOfItem(atPath: local.path)[.size] as? NSNumber)?.uint64Value ?? 0)
-        var hasher = SHA256()
-        if resumeOffset > 0 {
-            try file.seek(toOffset: resumeOffset)
-            try hashFilePrefix(local, byteCount: resumeOffset, into: &hasher)
+
+        // SSHCore's windowed pipeline (cancellation-safe cleanup included);
+        // rename is deferred until after integrity verification.
+        let hash = try await sftpClient.uploadResumable(
+            localURL: local,
+            remotePath: remoteFinal,
+            temporaryRemotePath: temporaryRemote,
+            resumeOffset: resumeOffset,
+            renameToFinal: false
+        ) { update in
+            progress(update.bytesTransferred, update.bytesTotal)
         }
-        var offset = resumeOffset
-        var closedHandle = false
 
-        do {
-            while true {
-                try Task.checkCancellation()
-                let chunk = try file.read(upToCount: SFTPClient.defaultChunkSize) ?? Data()
-                if chunk.isEmpty { break }
-                hasher.update(data: chunk)
-                try await session.write(handle: handle, offset: offset, data: chunk)
-                offset += UInt64(chunk.count)
-                progress(offset, total)
-            }
-            let hash = hasher.finalize().hexString
-            try? file.close()
-            try await session.close(handle: handle)
-            closedHandle = true
-
-            let verifier = IntegrityVerifier(
-                commandExecutor: SSHRemoteCommandExecutor(
-                    client: client,
-                    host: host,
-                    auth: auth,
-                    proxyHops: proxyHops,
-                    forwardAgent: forwardAgent,
-                    agentProvider: agentProvider,
-                    keepAliveInterval: keepAliveInterval
-                )
+        let verifier = IntegrityVerifier(
+            commandExecutor: SSHRemoteCommandExecutor(
+                client: client,
+                host: host,
+                auth: auth,
+                proxyHops: proxyHops,
+                forwardAgent: forwardAgent,
+                agentProvider: agentProvider,
+                keepAliveInterval: keepAliveInterval
             )
-            let verification = try await verifier.verify(remotePath: temporaryRemote, expectedLocalHex: hash)
-            switch verification {
-            case .verified:
-                try await session.rename(oldPath: temporaryRemote, newPath: remoteFinal)
-            case .toolUnavailable:
-                try await session.rename(oldPath: temporaryRemote, newPath: remoteFinal)
-            case .mismatch(let local, let remote):
-                throw TransferIntegrityMismatch(local: local, remote: remote)
-            }
-            progress(total, total)
-            return UploadTransferResult(localHash: hash, verification: verification)
-        } catch let mismatch as TransferIntegrityMismatch {
-            try? file.close()
-            if !closedHandle {
-                try? await session.close(handle: handle)
-            }
-            throw mismatch
+        )
+        // "Could not verify" (timeout, dropped exec channel) is not
+        // "verified mismatch": all bytes are on the server and the
+        // temp-then-rename pattern guarantees no torn destination, so
+        // finish as unverified instead of failing a completed upload.
+        let verification: IntegrityVerifier.Outcome
+        do {
+            verification = try await verifier.verify(
+                remotePath: temporaryRemote,
+                expectedLocalHex: hash,
+                expectedSizeBytes: total
+            )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            try? file.close()
-            if !closedHandle {
-                try? await session.close(handle: handle)
-            }
-            throw error
+            verification = .toolUnavailable
         }
+        switch verification {
+        case .verified, .toolUnavailable:
+            try await session.rename(oldPath: temporaryRemote, newPath: remoteFinal)
+        case .mismatch(let local, let remote):
+            throw TransferIntegrityMismatch(local: local, remote: remote)
+        }
+        progress(total, total)
+        return UploadTransferResult(localHash: hash, verification: verification)
     }
 
     func downloadFile(
@@ -1014,45 +1077,14 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         }
 
         let session = try await sftpSession()
-        let attrs = try await session.stat(path: remote)
-        let total = attrs.size ?? 0
-        let handle = try await session.openHandle(path: remote, flags: [.read])
-        if !FileManager.default.fileExists(atPath: temporaryLocal.path) {
-            FileManager.default.createFile(atPath: temporaryLocal.path, contents: nil)
-        }
-        let file = try FileHandle(forWritingTo: temporaryLocal)
-        try file.seekToEnd()
-        var offset = resumeOffset
-        var closedHandle = false
-
-        do {
-            while true {
-                do {
-                    try Task.checkCancellation()
-                    let chunk = try await session.read(handle: handle, offset: offset, length: UInt32(SFTPClient.defaultChunkSize))
-                    if chunk.isEmpty { break }
-                    try file.write(contentsOf: chunk)
-                    offset += UInt64(chunk.count)
-                    progress(offset, total)
-                } catch SFTPError.endOfFile {
-                    break
-                }
-            }
-            try? file.close()
-            try await session.close(handle: handle)
-            closedHandle = true
-            if FileManager.default.fileExists(atPath: localFinal.path) {
-                try FileManager.default.removeItem(at: localFinal)
-            }
-            try FileManager.default.moveItem(at: temporaryLocal, to: localFinal)
-            progress(total, total)
-            return try hashLocalFile(localFinal)
-        } catch {
-            try? file.close()
-            if !closedHandle {
-                try? await session.close(handle: handle)
-            }
-            throw error
+        let sftpClient = SFTPClient(session: session)
+        return try await sftpClient.downloadResumable(
+            remotePath: remote,
+            localURL: localFinal,
+            temporaryLocalURL: temporaryLocal,
+            resumeOffset: resumeOffset
+        ) { update in
+            progress(update.bytesTransferred, update.bytesTotal)
         }
     }
 
@@ -1068,7 +1100,17 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
                 keepAliveInterval: keepAliveInterval
             )
         )
-        return try await verifier.verify(remotePath: remotePath, expectedLocalHex: expectedLocalHex)
+        let sizeBytes = try? await sftp().stat(path: remotePath).size
+        return try await verifier.verify(
+            remotePath: remotePath,
+            expectedLocalHex: expectedLocalHex,
+            expectedSizeBytes: sizeBytes ?? nil
+        )
+    }
+
+    func removeRemoteTemporary(_ path: String) async {
+        guard let session = try? await sftpSession() else { return }
+        try? await session.remove(path: path)
     }
 
     func close() async {
@@ -1092,39 +1134,9 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         })
     }
 
-    private func hashLocalFile(_ url: URL) throws -> String {
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try file.read(upToCount: SFTPClient.defaultChunkSize) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().hexString
-    }
-
-    private func hashFilePrefix(_ url: URL, byteCount: UInt64, into hasher: inout SHA256) throws {
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        var remaining = byteCount
-        while remaining > 0 {
-            let size = min(Int(remaining), SFTPClient.defaultChunkSize)
-            let chunk = try file.read(upToCount: size) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-            remaining -= UInt64(chunk.count)
-        }
-    }
 }
 
 struct TransferIntegrityMismatch: Error {
     let local: String
     let remote: String
-}
-
-private extension Digest {
-    var hexString: String {
-        map { String(format: "%02x", $0) }.joined()
-    }
 }

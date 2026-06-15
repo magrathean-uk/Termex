@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TransfersSheet: View {
-    @ObservedObject var registry: TransferEngineRegistry
+    var registry: TransferEngineRegistry
     let serverFilter: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -87,8 +87,7 @@ struct TransfersSheet: View {
     }
 
     private func filtered(_ records: [TransferRecord]) -> [TransferRecord] {
-        guard let serverFilter else { return records }
-        return records.filter { $0.serverID == serverFilter }
+        records.filter { TransferUITestFixtures.includes($0, serverFilter: serverFilter) }
     }
 
     private func engine(for record: TransferRecord) -> TransferEngine? {

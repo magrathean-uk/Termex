@@ -127,8 +127,19 @@ struct CertificatesView: View {
     var body: some View {
         List {
             if certificates.isEmpty {
-                Text("No certificates imported.")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("No Certificates", systemImage: "checkmark.seal")
+                } description: {
+                    Text("Import an OpenSSH certificate to authenticate with CA-signed hosts.")
+                } actions: {
+                    NavigationLink {
+                        CertificateImportView()
+                    } label: {
+                        Label("Import Certificate", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("certificates.importFromEmpty")
+                }
             } else {
                 ForEach(certificates) { cert in
                     VStack(alignment: .leading, spacing: 4) {

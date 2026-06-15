@@ -5,13 +5,21 @@ import SwiftUI
 /// Subscription paywall screen
 struct PaywallView: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(\.dismiss) private var dismiss
 
+    /// When presented for a specific gated feature, shows a contextual reason.
+    var feature: PremiumFeature? = nil
     let onSubscribed: () -> Void
     var onDemoMode: (() -> Void)? = nil
     @State private var didRunInitialEntitlementCheck = false
+    @State private var selectedProductID: String?
 
     private var product: Product? {
-        subscriptionManager.products.first
+        if let selectedProductID,
+           let match = subscriptionManager.products.first(where: { $0.id == selectedProductID }) {
+            return match
+        }
+        return subscriptionManager.products.first
     }
 
     private var introductoryOffer: Product.SubscriptionOffer? {
@@ -23,9 +31,8 @@ struct PaywallView: View {
     }
 
     var body: some View {
+        ScrollView {
         VStack(spacing: 24) {
-            Spacer()
-
             // Header
             VStack(spacing: 12) {
                 Image("AppIconOnboarding")
@@ -43,8 +50,16 @@ struct PaywallView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            .padding(.top, 24)
 
-            Spacer()
+            if let feature {
+                Text(feature.upgradeReason)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                    .accessibilityIdentifier("paywall.featureReason")
+            }
 
             // Features included
             VStack(alignment: .leading, spacing: 12) {
@@ -57,7 +72,19 @@ struct PaywallView: View {
             }
             .padding(.horizontal, 32)
 
-            Spacer()
+            // Plan picker (yearly / monthly) when more than one is available.
+            if subscriptionManager.products.count > 1 {
+                Picker("Plan", selection: Binding(
+                    get: { product?.id ?? subscriptionManager.products.first?.id ?? "" },
+                    set: { selectedProductID = $0 }
+                )) {
+                    ForEach(subscriptionManager.products, id: \.id) { plan in
+                        Text(planLabel(for: plan)).tag(plan.id)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 24)
+            }
 
             // Trial + Pricing Card
             if let product {
@@ -93,8 +120,15 @@ struct PaywallView: View {
                 }
                 .padding()
                 .frame(maxWidth: .infinity)
-                .background(Color(.secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card))
+                .background {
+                    RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
+                        .fill(TermexDesign.Brand.heroGradient)
+                }
+                .glassEffect(.regular, in: .rect(cornerRadius: TermexDesign.Radius.card))
+                .overlay {
+                    RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
+                        .stroke(TermexDesign.Brand.accent.opacity(0.25), lineWidth: 1)
+                }
                 .padding(.horizontal, 24)
             } else {
                 HStack(spacing: 8) {
@@ -109,7 +143,12 @@ struct PaywallView: View {
             // Subscribe Button
             Button {
                 Task {
-                    let success = await subscriptionManager.purchase()
+                    let success: Bool
+                    if let product {
+                        success = await subscriptionManager.purchase(product)
+                    } else {
+                        success = await subscriptionManager.purchase()
+                    }
                     if success {
                         onSubscribed()
                     }
@@ -124,19 +163,11 @@ struct PaywallView: View {
                     }
                 }
                 .font(.headline)
-                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
-                .padding(.horizontal, TermexDesign.Spacing.m)
-                .background(
-                    LinearGradient(
-                        colors: [.blue, .purple],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.control))
             }
+            .buttonStyle(.glassProminent)
+            .tint(.blue)
             .disabled(subscriptionManager.isLoading || subscriptionManager.products.isEmpty)
             .padding(.horizontal, 24)
 
@@ -169,6 +200,14 @@ struct PaywallView: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
 
+            // Free-tier escape hatch — the app is usable without subscribing.
+            Button("Not Now") {
+                dismiss()
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("paywall.notNow")
+
             // Legal Links
             HStack(spacing: 16) {
                 if let termsURL = URL(string: "https://termexapp.eu/terms/") {
@@ -183,6 +222,7 @@ struct PaywallView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .padding(.bottom, 16)
+        }
         }
         .background(Color(.systemBackground))
         .alert(
@@ -209,6 +249,16 @@ struct PaywallView: View {
             if subscriptionManager.products.isEmpty {
                 await subscriptionManager.loadProducts()
             }
+        }
+    }
+
+    private func planLabel(for product: Product) -> String {
+        switch product.subscription?.subscriptionPeriod.unit {
+        case .year: return "Yearly"
+        case .month: return "Monthly"
+        case .week: return "Weekly"
+        case .day: return "Daily"
+        default: return product.displayName
         }
     }
 
