@@ -26,15 +26,18 @@ final class KeyImportViewModel {
 
     func loadFile(url: URL) {
         Log.keyImport.debug(" loadFile called for \(url.lastPathComponent)")
-        // Need security-scoped access for sandboxed apps
         let hasAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
         Log.keyImport.debug(" security scoped access = \(hasAccess)")
 
         let text: String
         do {
             let data = try Data(contentsOf: url)
             Log.keyImport.debug(" read \(data.count) bytes")
-            if hasAccess { url.stopAccessingSecurityScopedResource() }
 
             guard let decoded = String(data: data, encoding: .utf8) else {
                 errorMessage = "Key file must be UTF-8 text."
@@ -43,7 +46,6 @@ final class KeyImportViewModel {
             }
             text = decoded
         } catch {
-            if hasAccess { url.stopAccessingSecurityScopedResource() }
             Log.keyImport.debug(" ERROR - \(error.localizedDescription)")
             errorMessage = UserFacingMessage.keyImport(error)
             return

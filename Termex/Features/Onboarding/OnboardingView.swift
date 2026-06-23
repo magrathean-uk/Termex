@@ -614,15 +614,21 @@ struct OnboardingView: View {
         }
 
         HStack(spacing: 10) {
-            Button("Refresh") {
+            Button {
                 loadConfigHosts()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(TermexSecondaryButtonStyle())
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
 
-            Button("Import") {
+            Button {
                 showingConfigImport = true
+            } label: {
+                Label("Import", systemImage: "square.and.arrow.down")
             }
-            .buttonStyle(TermexSecondaryButtonStyle())
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
         }
     }
 
@@ -1003,21 +1009,27 @@ struct OnboardingView: View {
                             Button(isDemoModeEnabled ? "Demo Enabled" : "Try Demo") {
                                 onDemoMode()
                             }
-                            .buttonStyle(TermexSecondaryButtonStyle(isEmphasized: isDemoModeEnabled))
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                            .tint(isDemoModeEnabled ? .green : TermexDesign.Brand.accent)
                             .accessibilityIdentifier("onboarding.demoMode")
                         }
                     } else {
                         Button("Back") {
                             retreat()
                         }
-                        .buttonStyle(TermexSecondaryButtonStyle())
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
                     }
 
                     Button("Add Later") {
                         onComplete(nil)
                     }
-                    .buttonStyle(TermexSecondaryButtonStyle())
+                    .buttonStyle(.borderless)
+                    .controlSize(.regular)
                     .accessibilityIdentifier("onboarding.addLater")
+
+                    Spacer(minLength: 0)
                 }
             }
         }
@@ -1402,7 +1414,7 @@ struct OnboardingView: View {
                 target: target
             )
         } catch {
-            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+            errorMessage = UserFacingMessage.certificateImport(error)
         }
     }
 
@@ -1440,7 +1452,7 @@ struct OnboardingView: View {
             }
             errorMessage = nil
         } catch {
-            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+            errorMessage = UserFacingMessage.certificateImport(error)
         }
     }
 
@@ -1737,9 +1749,9 @@ private struct OnboardingField: View {
                 .textContentType(.none)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.field))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: TermexDesign.Radius.field)
                         .stroke(Color(.separator), lineWidth: 1)
                 )
                 .accessibilityIdentifier(accessibilityID ?? placeholder)
@@ -1758,9 +1770,9 @@ private struct OnboardingField: View {
                 .textContentType(.none)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.field))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: TermexDesign.Radius.field)
                         .stroke(Color(.separator), lineWidth: 1)
                 )
                 .accessibilityIdentifier(accessibilityID ?? placeholder)
@@ -1790,14 +1802,18 @@ private struct OnboardingSection<Content: View>: View {
     }
 
     var body: some View {
-        TermexGlassCard(padding: style.padding) {
-            VStack(alignment: .leading, spacing: style.spacing) {
-                Text(title)
-                    .font(style.titleFont)
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: style.spacing) {
+            Text(title)
+                .font(style.titleFont)
+            content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(style.padding)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
+                .stroke(Color(.separator).opacity(0.22), lineWidth: 1)
+        )
         .opacity(isVisible ? 1 : 0.001)
         .offset(y: isVisible ? 0 : 10)
         .onAppear {
@@ -1871,50 +1887,53 @@ private struct OnboardingDisclosureSection<Content: View>: View {
     }
 
     var body: some View {
-        TermexGlassCard(padding: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Image(systemName: systemImage)
-                        .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(TermexDesign.Typography.chromeTitle)
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(.secondary)
-                        .frame(width: TermexDesign.Control.compactPillMinHeight, height: TermexDesign.Control.compactPillMinHeight)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(TermexDesign.Typography.chromeTitle)
-                            .foregroundStyle(.primary)
-                        Text(subtitle)
-                            .font(TermexDesign.Typography.chromeMeta)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    toggleExpansion()
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier(accessibilityID ?? title)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction {
-                    toggleExpansion()
                 }
 
-                if isExpanded {
-                    VStack(alignment: .leading, spacing: 12) {
-                        content()
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
             }
-            .padding(14)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                toggleExpansion()
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(accessibilityID ?? title)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                toggleExpansion()
+            }
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    content()
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
+        .padding(12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
+                .stroke(Color(.separator).opacity(0.22), lineWidth: 1)
+        )
     }
 
     private func toggleExpansion() {

@@ -13,42 +13,14 @@ struct DashboardHeroView: View {
     }
 
     let metrics: [Metric]
-    let onQuickConnect: () -> Void
-    let onImportTailnet: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                ForEach(metrics) { metric in
-                    metricTile(metric)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Button(action: onQuickConnect) {
-                    Label("Quick Connect", systemImage: "bolt.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: TermexDesign.Control.minTapSize)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(TermexDesign.Brand.accent)
-                .accessibilityIdentifier("root.quickConnect")
-
-                Button(action: onImportTailnet) {
-                    Label("Tailnet", systemImage: "point.3.connected.trianglepath.dotted")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: TermexDesign.Control.minTapSize)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("root.importTailnet")
+        HStack(spacing: 10) {
+            ForEach(metrics) { metric in
+                metricTile(metric)
             }
         }
+        .padding(.vertical, 4)
     }
 
     private func metricTile(_ metric: Metric) -> some View {
@@ -71,15 +43,6 @@ struct DashboardHeroView: View {
                 .minimumScaleFactor(0.6)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background {
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
-                .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(metric.title): \(metric.value)")
     }

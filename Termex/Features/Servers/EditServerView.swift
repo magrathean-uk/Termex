@@ -825,7 +825,7 @@ struct EditServerView: View {
                 text: try readUTF8TextFile(from: url, logger: Log.certImport)
             )
         } catch {
-            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+            errorMessage = UserFacingMessage.certificateImport(error)
         }
     }
 
@@ -853,7 +853,7 @@ struct EditServerView: View {
             selectedCertificateIDs.insert(imported.id)
             errorMessage = nil
         } catch {
-            errorMessage = "Couldn't import the certificate. \(error.localizedDescription)"
+            errorMessage = UserFacingMessage.certificateImport(error)
         }
     }
 

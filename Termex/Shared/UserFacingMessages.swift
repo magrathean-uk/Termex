@@ -44,4 +44,17 @@ enum UserFacingMessage {
 
         return "Couldn't import the key. \(error.localizedDescription)"
     }
+
+    static func certificateImport(_ error: Error) -> String {
+        if let importError = error as? CertificateImportError {
+            switch importError {
+            case .empty:
+                return "Certificate text is required."
+            case .invalidFormat:
+                return "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in `-cert-v01@openssh.com`."
+            }
+        }
+
+        return "Couldn't import the certificate. \(error.localizedDescription)"
+    }
 }

@@ -11,15 +11,18 @@ final class CertificateImportViewModel {
 
     func loadFile(url: URL) {
         Log.certImport.debug(" loadFile called for \(url.lastPathComponent)")
-        // Need security-scoped access for sandboxed apps
         let hasAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
         Log.certImport.debug(" security scoped access = \(hasAccess)")
 
         let text: String
         do {
             let data = try Data(contentsOf: url)
             Log.certImport.debug(" read \(data.count) bytes")
-            if hasAccess { url.stopAccessingSecurityScopedResource() }
 
             guard let decoded = String(data: data, encoding: .utf8) else {
                 errorMessage = "Certificate file must be UTF-8 text."
@@ -28,9 +31,8 @@ final class CertificateImportViewModel {
             }
             text = decoded
         } catch {
-            if hasAccess { url.stopAccessingSecurityScopedResource() }
             Log.certImport.debug(" ERROR - \(error.localizedDescription)")
-            errorMessage = error.localizedDescription
+            errorMessage = UserFacingMessage.certificateImport(error)
             return
         }
 
@@ -50,6 +52,20 @@ final class CertificateImportViewModel {
     }
 }
 
+enum CertificateImportError: Error, LocalizedError {
+    case empty
+    case invalidFormat
+
+    var errorDescription: String? {
+        switch self {
+        case .empty:
+            return "Certificate text is required."
+        case .invalidFormat:
+            return "This file is not a valid OpenSSH certificate."
+        }
+    }
+}
+
 enum CertificateImportService {
     static func importCertificate(
         name: String,
@@ -58,59 +74,47 @@ enum CertificateImportService {
     ) throws -> CertificateRecord {
         let trimmed = certText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw NSError(domain: "Termex.CertificateImport", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Certificate text is required.",
-            ])
+            throw CertificateImportError.empty
         }
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsed = OpenSSHPublicKeyParser.parseCertificate(trimmed)
+        guard let parsed = OpenSSHPublicKeyParser.parseCertificate(trimmed) else {
+            throw CertificateImportError.invalidFormat
+        }
 
-        let record: CertificateRecord
-        if let parsed {
-            let resolvedName =
-                trimmedName.isEmpty
-                    ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
-            let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
-            record = CertificateRecord(
-                name: resolvedName,
-                certType: parsed.type,
-                publicKeyData: parsed.data,
-                fingerprint: fingerprint,
-                comment: parsed.comment,
-                principalsData: try? JSONEncoder().encode(parsed.principals),
-                validAfter: parsed.validAfter,
-                validBefore: parsed.validBefore,
-                signerKeyID: parsed.signerFingerprint
-            )
+        let resolvedName =
+            trimmedName.isEmpty
+                ? (parsed.comment ?? parsed.principals.first ?? parsed.type) : trimmedName
+        let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: parsed.data)
+        let record = CertificateRecord(
+            name: resolvedName,
+            certType: parsed.type,
+            publicKeyData: parsed.data,
+            fingerprint: fingerprint,
+            comment: parsed.comment,
+            principalsData: try? JSONEncoder().encode(parsed.principals),
+            validAfter: parsed.validAfter,
+            validBefore: parsed.validBefore,
+            signerKeyID: parsed.signerFingerprint
+        )
 
-            if let subjectFingerprint = parsed.subjectFingerprint {
-                let descriptor = FetchDescriptor<KeyRecord>()
-                if let keys = try? modelContext.fetch(descriptor) {
-                    for key in keys {
-                        let keyFingerprint =
-                            key.fingerprint
-                                ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
-                        if keyFingerprint == subjectFingerprint {
-                            var ids = key.certificateIDs
-                            if !ids.contains(record.id) {
-                                ids.append(record.id)
-                                key.certificateIDs = ids
-                            }
-                            break
+        if let subjectFingerprint = parsed.subjectFingerprint {
+            let descriptor = FetchDescriptor<KeyRecord>()
+            if let keys = try? modelContext.fetch(descriptor) {
+                for key in keys {
+                    let keyFingerprint =
+                        key.fingerprint
+                            ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
+                    if keyFingerprint == subjectFingerprint {
+                        var ids = key.certificateIDs
+                        if !ids.contains(record.id) {
+                            ids.append(record.id)
+                            key.certificateIDs = ids
                         }
+                        break
                     }
                 }
             }
-        } else {
-            let components = trimmed.split(separator: " ", maxSplits: 2)
-            let certType = components.first.map(String.init) ?? "unknown"
-            let resolvedName = trimmedName.isEmpty ? certType : trimmedName
-            record = CertificateRecord(
-                name: resolvedName,
-                certType: certType,
-                publicKeyData: Data(trimmed.utf8)
-            )
         }
 
         modelContext.insert(record)
@@ -276,7 +280,7 @@ struct CertificateImportView: View {
             onImported?(record)
             dismiss()
         } catch {
-            viewModel.errorMessage = "Failed to save certificate: \(error.localizedDescription)"
+            viewModel.errorMessage = UserFacingMessage.certificateImport(error)
             Log.certImport.debug(" ERROR - save failed: \(error.localizedDescription)")
             return
         }

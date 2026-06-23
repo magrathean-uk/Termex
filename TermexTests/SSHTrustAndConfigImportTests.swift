@@ -1,4 +1,5 @@
 import ConfigKit
+import Foundation
 import SwiftData
 import XCTest
 @testable import Termex
@@ -540,6 +541,57 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertEqual(host.port, 2201)
     }
 
+    func testCertificateImportRejectsInvalidOpenSSHCertificate() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+
+        XCTAssertThrowsError(
+            try CertificateImportService.importCertificate(
+                name: "bad",
+                certText: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBadPublicKeyOnly user@example",
+                modelContext: context
+            )
+        ) { error in
+            XCTAssertEqual(
+                UserFacingMessage.certificateImport(error),
+                "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in `-cert-v01@openssh.com`."
+            )
+        }
+
+        let certificates = try context.fetch(FetchDescriptor<CertificateRecord>())
+        XCTAssertTrue(certificates.isEmpty)
+    }
+
+    func testCertificateImportAcceptsRealOpenSSHCertificateAndAttachesMatchingKey() throws {
+        let fixture = makeOpenSSHCertificateFixture()
+        let container = try makeContainer()
+        let context = ModelContext(container)
+
+        let keyLine = try XCTUnwrap(OpenSSHPublicKeyParser.parse(fixture.userPublicKey))
+        let key = KeyRecord(
+            name: "user",
+            keyType: keyLine.type,
+            keychainID: "user-key",
+            publicKeyData: keyLine.data,
+            fingerprint: OpenSSHPublicKeyParser.fingerprint(for: keyLine.data)
+        )
+        context.insert(key)
+        try context.save()
+
+        let certificate = try CertificateImportService.importCertificate(
+            name: "",
+            certText: fixture.certificateText,
+            modelContext: context
+        )
+
+        XCTAssertEqual(certificate.certType, "ssh-ed25519-cert-v01@openssh.com")
+        XCTAssertEqual(certificate.comment, "termex-user")
+        XCTAssertEqual(certificate.principals, ["deploy", "root"])
+        XCTAssertNotNil(certificate.fingerprint)
+        XCTAssertNotNil(certificate.signerKeyID)
+        XCTAssertEqual(key.certificateIDs, [certificate.id])
+    }
+
     func testResolveJumpHostIDMatchesProxyJumpTokenWithUserAndPort() {
         let targetID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
         let servers = [
@@ -622,6 +674,16 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             for: schema,
             configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
         )
+    }
+
+    private func makeOpenSSHCertificateFixture() -> (userPublicKey: String, certificateText: String) {
+        let userPublicKey = """
+        ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID601iXLwG17idO07JY97IculkPogOTke9+IHMA1ooe/ termex-user
+        """
+        let certificateText = """
+        ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIJGGSkOzsXqyP86iSKAz6GD3b7Le6dfMF8/rbGgRJlU7AAAAID601iXLwG17idO07JY97IculkPogOTke9+IHMA1ooe/AAAAAAAAAAAAAAABAAAAC3Rlcm1leC10ZXN0AAAAEgAAAAZkZXBsb3kAAAAEcm9vdAAAAABqOrccAAAAAGo8CN0AAAAAAAAAggAAABVwZXJtaXQtWDExLWZvcndhcmRpbmcAAAAAAAAAF3Blcm1pdC1hZ2VudC1mb3J3YXJkaW5nAAAAAAAAABZwZXJtaXQtcG9ydC1mb3J3YXJkaW5nAAAAAAAAAApwZXJtaXQtcHR5AAAAAAAAAA5wZXJtaXQtdXNlci1yYwAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACAwtrhaR6VTIPkhgLyLRwKUoUiu1t+FWfntBo6hc1FwPQAAAFMAAAALc3NoLWVkMjU1MTkAAABAlDXXxDaAW+2NNxi36t9wIcGUNEglDeGHBZmU7NO8fyZg2p2RFMVonLAnmliDMe0dhEt3WIkH/M1SdHwvgjIYCA== termex-user
+        """
+        return (userPublicKey, certificateText)
     }
 
     private func waitForPrompt(timeout: TimeInterval = 1.0) async -> Bool {

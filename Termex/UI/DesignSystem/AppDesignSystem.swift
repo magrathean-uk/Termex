@@ -34,10 +34,10 @@ enum TermexDesign {
     }
 
     enum Radius {
-        static let card: CGFloat = 12
-        static let control: CGFloat = 10
+        static let card: CGFloat = 10
+        static let control: CGFloat = 8
         static let field: CGFloat = 8
-        static let tile: CGFloat = 12
+        static let tile: CGFloat = 10
     }
 
     /// Brand palette + gradients. The accent matches the app icon's azure and
@@ -69,9 +69,9 @@ enum TermexDesign {
     /// Soft elevation for cards/tiles. Keep shadows subtle so glass reads as
     /// floating, not heavy.
     enum Elevation {
-        static let cardColor = Color.black.opacity(0.06)
-        static let cardRadius: CGFloat = 14
-        static let cardY: CGFloat = 6
+        static let cardColor = Color.black.opacity(0.04)
+        static let cardRadius: CGFloat = 8
+        static let cardY: CGFloat = 3
     }
 
     /// Shared motion language. Use these instead of inline curves so the whole

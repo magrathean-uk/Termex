@@ -94,13 +94,25 @@ struct RootView: View {
                                 .init(title: "Servers", value: servers.count, systemImage: "server.rack", tint: TermexDesign.Brand.accent, emphasizeWhenNonZero: false),
                                 .init(title: "Transfers", value: runningTransferCount, systemImage: "arrow.up.arrow.down", tint: TermexDesign.Brand.accent, emphasizeWhenNonZero: true),
                                 .init(title: "Issues", value: credentialIssueCount, systemImage: "exclamationmark.triangle.fill", tint: .orange, emphasizeWhenNonZero: true),
-                            ],
-                            onQuickConnect: { showingQuickConnect = true },
-                            onImportTailnet: { showingTailnetImport = true }
+                            ]
                         )
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                    }
+
+                    Section("Actions") {
+                        Button {
+                            showingQuickConnect = true
+                        } label: {
+                            Label("Quick Connect", systemImage: "bolt.fill")
+                        }
+                        .accessibilityIdentifier("root.quickConnect")
+
+                        Button {
+                            showingTailnetImport = true
+                        } label: {
+                            Label("Import Tailnet", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
+                        .accessibilityIdentifier("root.importTailnet")
                     }
 
                     let activeSessions = servers.filter { sessionStore.isConnected(serverID: $0.id) }
