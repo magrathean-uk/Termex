@@ -509,6 +509,37 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
     }
 
+    func testSSHConfigImportSurvivesOriginalFolderRemoval() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let included = directory.appendingPathComponent("hosts.conf")
+        try """
+        Host prod
+          HostName prod.internal
+          User deploy
+          Port 2201
+        """.write(to: included, atomically: true, encoding: .utf8)
+
+        let config = directory.appendingPathComponent("config")
+        try """
+        Include hosts.conf
+        """.write(to: config, atomically: true, encoding: .utf8)
+
+        try ConfigStore.saveBookmark(for: directory)
+        try? FileManager.default.removeItem(at: directory)
+
+        let host = try XCTUnwrap(ConfigStore.resolveHost("prod"))
+        XCTAssertEqual(host.hostName, "prod.internal")
+        XCTAssertEqual(host.user, "deploy")
+        XCTAssertEqual(host.port, 2201)
+    }
+
     func testResolveJumpHostIDMatchesProxyJumpTokenWithUserAndPort() {
         let targetID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
         let servers = [

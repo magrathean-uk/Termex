@@ -21,7 +21,7 @@ enum TermexDesign {
     enum Control {
         static let minTapSize: CGFloat = 44
         static let chromeCircle: CGFloat = 36
-        static let fullButtonMinHeight: CGFloat = 50
+        static let fullButtonMinHeight: CGFloat = 44
         static let compactPillMinHeight: CGFloat = 44
     }
 
@@ -34,10 +34,10 @@ enum TermexDesign {
     }
 
     enum Radius {
-        static let card: CGFloat = 18
-        static let control: CGFloat = 14
-        static let field: CGFloat = 12
-        static let tile: CGFloat = 22
+        static let card: CGFloat = 12
+        static let control: CGFloat = 10
+        static let field: CGFloat = 8
+        static let tile: CGFloat = 12
     }
 
     /// Brand palette + gradients. The accent matches the app icon's azure and

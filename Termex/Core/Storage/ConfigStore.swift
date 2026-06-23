@@ -20,22 +20,27 @@ enum ConfigStoreError: Error, LocalizedError {
 
 struct ConfigStore {
     private static let bookmarkKey = "settings.sshConfigBookmark"
+    private static let importedDescriptionKey = "settings.sshConfigImportedDescription"
+    private static let importedDirectoryName = "SSHConfig"
+    private static let importedFileName = "config"
 
     static func saveBookmark(for url: URL) throws {
-        #if os(iOS)
-        let options: URL.BookmarkCreationOptions = .minimalBookmark
-        #else
-        let options: URL.BookmarkCreationOptions = .withSecurityScope
-        #endif
-        let data = try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
-        UserDefaults.standard.set(data, forKey: bookmarkKey)
+        try importConfig(from: url)
     }
 
     static func clearBookmark() {
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        UserDefaults.standard.removeObject(forKey: importedDescriptionKey)
+        if let directory = try? importedConfigDirectory() {
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     static func locationDescription() -> String? {
+        if let description = UserDefaults.standard.string(forKey: importedDescriptionKey),
+           FileManager.default.fileExists(atPath: importedConfigURL().path) {
+            return description
+        }
         guard let url = resolveBookmarkURL() else { return nil }
         return url.path
     }
@@ -50,6 +55,29 @@ struct ConfigStore {
         return resolver.resolve(host: host)
     }
 
+    @discardableResult
+    static func importConfig(from url: URL) throws -> [ResolvedHostConfig] {
+        let expanded = try withSourceConfigURL(for: url) { sourceURL in
+            try SSHConfigLoader().expandedContents(from: sourceURL)
+        }
+        let destinationURL = importedConfigURL()
+        let directoryURL = destinationURL.deletingLastPathComponent()
+        let temporaryURL = directoryURL.appendingPathComponent("\(importedFileName).tmp")
+
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: temporaryURL)
+        try expanded.write(to: temporaryURL, atomically: true, encoding: .utf8)
+
+        let resolver = try SSHConfigLoader().load(from: temporaryURL)
+        let hosts = resolver.resolveAllHosts()
+
+        try? FileManager.default.removeItem(at: destinationURL)
+        try FileManager.default.moveItem(at: temporaryURL, to: destinationURL)
+        UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        UserDefaults.standard.set(url.path, forKey: importedDescriptionKey)
+        return hosts
+    }
+
     private static func loadResolver() throws -> SSHConfigResolver {
         try withConfigURL { fileURL in
             let loader = SSHConfigLoader()
@@ -58,6 +86,11 @@ struct ConfigStore {
     }
 
     private static func withConfigURL<T>(_ body: (URL) throws -> T) throws -> T {
+        let importedURL = importedConfigURL()
+        if FileManager.default.fileExists(atPath: importedURL.path) {
+            return try body(importedURL)
+        }
+
         guard let configURL = resolveBookmarkURL() else {
             throw ConfigStoreError.missingBookmark
         }
@@ -100,5 +133,35 @@ struct ConfigStore {
             try? saveBookmark(for: url)
         }
         return url
+    }
+
+    private static func withSourceConfigURL<T>(for url: URL, _ body: (URL) throws -> T) throws -> T {
+        let needsAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if needsAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let resourceValues = try? url.resourceValues(forKeys: [.isDirectoryKey])
+        let isDirectory = resourceValues?.isDirectory ?? url.hasDirectoryPath
+        let configURL = isDirectory ? url.appendingPathComponent(importedFileName) : url
+        guard FileManager.default.fileExists(atPath: configURL.path) else {
+            throw ConfigStoreError.configFileMissing
+        }
+        return try body(configURL)
+    }
+
+    private static func importedConfigURL() -> URL {
+        (try? importedConfigDirectory().appendingPathComponent(importedFileName)) ??
+            FileManager.default.temporaryDirectory
+                .appendingPathComponent(importedDirectoryName, isDirectory: true)
+                .appendingPathComponent(importedFileName)
+    }
+
+    private static func importedConfigDirectory() throws -> URL {
+        let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return applicationSupport.appendingPathComponent(importedDirectoryName, isDirectory: true)
     }
 }

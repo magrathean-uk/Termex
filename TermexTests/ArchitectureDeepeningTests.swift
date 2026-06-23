@@ -60,6 +60,11 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
     func testDesignBaselineKeepsCompactControlsAccessible() {
         XCTAssertGreaterThanOrEqual(TermexDesign.Control.compactPillMinHeight, TermexDesign.Control.minTapSize)
+        XCTAssertEqual(TermexDesign.Control.fullButtonMinHeight, TermexDesign.Control.minTapSize)
+        XCTAssertLessThanOrEqual(TermexDesign.Radius.card, 12)
+        XCTAssertLessThanOrEqual(TermexDesign.Radius.control, 10)
+        XCTAssertLessThanOrEqual(TermexDesign.Radius.field, 10)
+        XCTAssertLessThanOrEqual(TermexDesign.Radius.tile, 12)
         XCTAssertEqual(TermexDesign.Typography.chromeMeta, .caption)
     }
 

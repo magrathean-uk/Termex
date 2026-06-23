@@ -126,10 +126,14 @@ public struct SSHConfigLoader {
     public init() {}
 
     public func load(from url: URL) throws -> SSHConfigResolver {
-        let contents = try String(contentsOf: url, encoding: .utf8)
-        let expanded = try expandIncludes(in: contents, baseURL: url.deletingLastPathComponent())
+        let expanded = try expandedContents(from: url)
         let config = try ssh.Config.parse(expanded)
         return SSHConfigResolver(config: config)
+    }
+
+    public func expandedContents(from url: URL) throws -> String {
+        let contents = try String(contentsOf: url, encoding: .utf8)
+        return try expandIncludes(in: contents, baseURL: url.deletingLastPathComponent())
     }
 }
 

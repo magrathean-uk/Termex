@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// The dashboard hero shown at the top of the server list. A confident, glassy
-/// summary of the current state with at-a-glance metrics and primary actions —
-/// replaces the flat 4-number row with something that gives the app identity.
+/// Compact dashboard summary shown at the top of the server list.
 struct DashboardHeroView: View {
     struct Metric: Identifiable {
         let id = UUID()
@@ -19,7 +17,7 @@ struct DashboardHeroView: View {
     let onImportTailnet: () -> Void
 
     var body: some View {
-        VStack(spacing: TermexDesign.Spacing.m) {
+        VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ForEach(metrics) { metric in
                     metricTile(metric)
@@ -28,14 +26,14 @@ struct DashboardHeroView: View {
 
             HStack(spacing: 10) {
                 Button(action: onQuickConnect) {
-                    Text("Quick Connect")
+                    Label("Quick Connect", systemImage: "bolt.fill")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 42)
+                        .frame(minHeight: TermexDesign.Control.minTapSize)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .tint(TermexDesign.Brand.accent)
                 .accessibilityIdentifier("root.quickConnect")
 
@@ -45,23 +43,12 @@ struct DashboardHeroView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 42)
+                        .frame(minHeight: TermexDesign.Control.minTapSize)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .accessibilityIdentifier("root.importTailnet")
             }
         }
-        .padding(TermexDesign.Spacing.m)
-        .background {
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.tile, style: .continuous)
-                .fill(TermexDesign.Brand.heroGradient)
-        }
-        .glassEffect(.regular, in: .rect(cornerRadius: TermexDesign.Radius.tile))
-        .overlay {
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.tile, style: .continuous)
-                .stroke(Color.white.opacity(0.10), lineWidth: 1)
-        }
-        .shadow(color: TermexDesign.Elevation.cardColor, radius: TermexDesign.Elevation.cardRadius, y: TermexDesign.Elevation.cardY)
     }
 
     private func metricTile(_ metric: Metric) -> some View {
@@ -71,7 +58,7 @@ struct DashboardHeroView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(isLive ? metric.tint : Color.secondary)
             Text("\(metric.value)")
-                .font(.system(.title2, design: .rounded).weight(.bold))
+                .font(.headline.weight(.semibold))
                 .foregroundStyle(isLive ? metric.tint : Color.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
@@ -84,10 +71,14 @@ struct DashboardHeroView: View {
                 .minimumScaleFactor(0.6)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .background {
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                .fill(.ultraThinMaterial)
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
+                .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(metric.title): \(metric.value)")
