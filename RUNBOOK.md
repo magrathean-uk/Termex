@@ -1,5 +1,7 @@
 # Runbook
 
+Current release: `4.1` (`19`). Confirm both from Release build settings before archive or upload.
+
 ## Prerequisites
 
 Use the local build environment before app build, app test, UI test, full-gate, or release work:
@@ -67,7 +69,7 @@ TERMEX_UI_TEST_SET=full bash scripts/run_live_ui_tests.sh
 
 - `smoke` covers key auth, password auth, bad password, and theme picker.
 - `full` adds slow trust, tmux, relaunch restore, certificate auth, jump host, and port forwarding.
-- `TermexUITests/MarketingScreenshotTests.swift` writes 9 App Store candidate screenshots to the UI test runner's `Desktop/TermexScreenshots/<device-family>/`. For v3.1, copy the final images into `marketing/app-store/v3.1.0/screenshots/`.
+- `TermexUITests/MarketingScreenshotTests.swift` writes current candidates under `artifacts/appstore-screens-v4/raw/<device-family>/`. Treat those files as generated review artifacts; curate only approved release assets intentionally.
 
 For local QEMU VM coverage, run preflight before live matrix or full gate:
 
@@ -97,7 +99,7 @@ Use local credentials only. The shared App Store Connect key stays under `~/dev/
 
 The release script validates bundle id, marketing version, and build number before upload, then packages the IPA from the re-signed export payload on this Mac.
 
-App Store text metadata for the current release lives in `docs/releases/v3.1.0-app-store.md`. `scripts/release_to_asc.sh` now syncs the matching `marketing/app-store/v<version>/metadata/` payload through `asc-cli` before upload.
+App Store text metadata for the current release lives in `marketing/app-store/v4.1/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through `asc-cli` before upload.
 
 ## Guardrails
 
@@ -116,7 +118,6 @@ App Store text metadata for the current release lives in `docs/releases/v3.1.0-a
 - Release work records `scripts/test_release_dispatch.sh` result before upload.
 - Documentation is updated when commands, setup, generated artifacts, or release flow change.
 
-## Known local blockers
+## Known local blocker
 
-- `/Users/bolyki/dev/source/build-env.sh` is required by docs and several scripts. If absent, app build/test/full-gate commands should be reported blocked until local setup is restored.
-- Root-level `/Users/bolyki/dev/source/AGENTS.md` and `/Users/bolyki/dev/source/AGENT_INDEX.md` are optional shared guides. If absent, continue with repo-local `AGENTS.md`, `README.md`, and this runbook.
+`/Users/bolyki/dev/source/build-env.sh` is required by docs and several scripts. If absent, app build/test/full-gate commands should be reported blocked until local setup is restored.

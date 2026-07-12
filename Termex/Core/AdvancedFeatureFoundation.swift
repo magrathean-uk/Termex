@@ -183,7 +183,7 @@ enum MoshBootstrapParser {
     private static func truncated(_ value: String, limit: Int = 200) -> String {
         guard value.count > limit else { return value }
         let end = value.index(value.startIndex, offsetBy: limit)
-        return String(value[..<end]) + "..."
+        return String(value[..<end])
     }
 }
 
@@ -1036,6 +1036,7 @@ struct TermexActivitySnapshot: Equatable, Sendable {
     var activeSessions: Int
     var runningTransfers: Int
     var latestRenderHealth: String?
+    var activeServerName: String? = nil
     var transferFileName: String? = nil
     var transferBytesTransferred: Int64? = nil
     var transferBytesTotal: Int64? = nil
@@ -1047,7 +1048,7 @@ struct TermexActivitySnapshot: Equatable, Sendable {
 
     var summary: String {
         var parts = [
-            "\(activeSessions) \(activeSessions == 1 ? "session" : "sessions")",
+            activeServerName ?? "\(activeSessions) \(activeSessions == 1 ? "session" : "sessions")",
             "\(runningTransfers) \(runningTransfers == 1 ? "transfer" : "transfers")",
         ]
         if let latestRenderHealth, !latestRenderHealth.isEmpty {

@@ -45,7 +45,7 @@ struct ExtraKeysSettingsView: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 20)
                         Text(key.label)
-                            .font(.system(.body, design: .monospaced))
+                            .font(TermexDesign.Typography.body.monospaced())
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { enabledIDs.contains(key.rawValue) },

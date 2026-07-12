@@ -304,7 +304,7 @@ struct SnippetEditorView: View {
                         .disabled(nlPrompt.trimmingCharacters(in: .whitespaces).isEmpty || generating)
                         if let generationError {
                             Text(generationError)
-                                .font(.caption)
+                                .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.red)
                         }
                     } header: {

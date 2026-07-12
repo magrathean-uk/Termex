@@ -32,23 +32,23 @@ enum ConnectionPhase: String, Codable, Hashable, Sendable {
         case .idle, .connected, .failed:
             return nil
         case .resolvingConfig:
-            return "Resolving connection..."
+            return "Resolving connection"
         case .connectingTransport:
-            return "Connecting..."
+            return "Connecting"
         case .awaitingTrust:
-            return "Waiting for host trust..."
+            return "Waiting for host trust"
         case .authenticating:
-            return "Authenticating..."
+            return "Authenticating"
         case .openingShell:
-            return "Opening shell..."
+            return "Opening shell"
         case .checkingTmux:
-            return "Checking tmux..."
+            return "Checking tmux"
         case .attachingTmux:
-            return "Attaching tmux session..."
+            return "Attaching tmux session"
         case .reconnecting:
-            return "Reconnecting..."
+            return "Reconnecting"
         case .suspended:
-            return "Session paused in background. Reconnecting when the app becomes active..."
+            return "Session paused in background. Reconnecting when the app becomes active"
         }
     }
 }

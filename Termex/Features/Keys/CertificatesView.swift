@@ -132,7 +132,7 @@ struct CertificatesView: View {
         List {
             if certificates.isEmpty {
                 ContentUnavailableView {
-                    Label("No Certificates", systemImage: "checkmark.seal")
+                    Label("No Certificates", systemImage: "doc.text")
                 } description: {
                     Text("Import an OpenSSH certificate to authenticate with CA-signed hosts.")
                 } actions: {
@@ -235,7 +235,7 @@ struct CertificateImportView: View {
                     .autocorrectionDisabled()
                 TextEditor(text: $viewModel.certText)
                     .frame(minHeight: 140)
-                    .font(.system(.footnote, design: .monospaced))
+                    .font(TermexDesign.Typography.caption.monospaced())
                     .autocorrectionDisabled()
                 Button("Import From File") {
                     showingFileImporter = true

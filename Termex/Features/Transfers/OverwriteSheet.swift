@@ -10,9 +10,9 @@ struct OverwriteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("File already exists")
-                .font(.title3.weight(.semibold))
+                .font(TermexDesign.Typography.display)
             Text(path)
-                .font(.system(.body, design: .monospaced))
+                .font(TermexDesign.Typography.body.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
                 .truncationMode(.middle)

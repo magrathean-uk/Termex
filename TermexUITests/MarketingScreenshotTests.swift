@@ -57,15 +57,19 @@ final class MarketingScreenshotTests: XCTestCase {
         )
 
         openRootButton(label: "Demo Terminal", in: rootApp)
-        XCTAssertTrue(
-            rootApp.navigationBars["Demo Terminal"].waitForExistence(timeout: 10)
-                || rootApp.otherElements["demoTerminal.screen"].waitForExistence(timeout: 10)
+        waitForAny(
+            [
+                rootApp.staticTexts["demoTerminal.title"],
+                rootApp.otherElements["demoTerminal.screen"],
+                rootApp.buttons["BackButton"]
+            ],
+            timeout: 10
         )
         try saveScreenshot(named: "04-demo-terminal", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
         openRootButton(label: "Multi-Terminal", in: rootApp)
-        waitFor(rootApp.navigationBars["Workspace"], timeout: 10)
+        waitFor(rootApp.staticTexts["workspace.title"], timeout: 10)
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 

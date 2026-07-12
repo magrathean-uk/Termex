@@ -48,14 +48,14 @@ struct KeyGenerationView: View {
                 Text("Type: \(keyStorageMode.label)")
                     .foregroundStyle(.secondary)
                 Text(helpText)
-                    .font(.footnote)
+                    .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
             }
 
             if let pubKey = generatedPublicKey {
                 Section("Public Key") {
                     Text(pubKey)
-                        .font(.system(.caption2, design: .monospaced))
+                        .font(TermexDesign.Typography.caption.monospaced())
                         .textSelection(.enabled)
                     Button {
                         UIPasteboard.general.string = pubKey

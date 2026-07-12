@@ -13,14 +13,14 @@ struct TermexLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TermexLiveActivityAttributes.self) { context in
             TermexLiveActivityLockScreenView(state: context.state)
-                .activityBackgroundTint(Color(.systemBackground))
+                .activityBackgroundTint(Color(.secondarySystemBackground))
                 .activitySystemActionForegroundColor(.accentColor)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     TermexLiveActivityMetric(
-                        title: "Sessions",
-                        value: "\(context.state.activeSessions)"
+                        title: context.state.activeServerName == nil ? "Sessions" : "Server",
+                        value: context.state.activeServerName ?? "\(context.state.activeSessions)"
                     )
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -33,22 +33,31 @@ struct TermexLiveActivityWidget: Widget {
                     if let progress = TermexTransferProgress(state: context.state) {
                         TermexTransferProgressView(progress: progress)
                     } else {
-                        Text(context.state.summary)
-                            .font(.caption)
+                        Text(termexActivitySubtitle(context.state))
+                            .font(TermexLiveActivityStyle.captionFont)
                             .lineLimit(2)
                     }
                 }
             } compactLeading: {
-                Label("\(context.state.activeSessions)", systemImage: "terminal")
-                    .labelStyle(.iconOnly)
+                Text(termexCompactActivityTitle(context.state))
+                    .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
             } compactTrailing: {
                 Text("\(context.state.runningTransfers)")
-                    .font(.caption2.weight(.semibold))
+                    .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
             } minimal: {
                 Image(systemName: "terminal")
             }
         }
     }
+}
+
+private enum TermexLiveActivityStyle {
+    static let radius: CGFloat = 10
+    static let captionFont = Font.system(size: 12)
+    static let bodyFont = Font.system(size: 14)
+    static let metricFont = Font.system(size: 18, weight: .semibold, design: .monospaced)
 }
 
 private struct TermexTransferProgress {
@@ -74,12 +83,15 @@ private struct TermexTransferProgressView: View {
         VStack(alignment: .leading, spacing: 4) {
             Label(
                 progress.fileName,
-                systemImage: progress.direction == "up" ? "arrow.up.circle" : "arrow.down.circle"
+                systemImage: progress.direction == "up" ? "arrow.up" : "arrow.down"
             )
-            .font(.caption)
+            .font(TermexLiveActivityStyle.captionFont)
             .lineLimit(1)
             ProgressView(value: progress.fraction)
         }
+        .padding(10)
+        .background(.primary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: TermexLiveActivityStyle.radius, style: .continuous))
     }
 }
 
@@ -88,45 +100,100 @@ private struct TermexLiveActivityLockScreenView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Termex", systemImage: "terminal")
-                    .font(.headline)
-                Spacer()
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "terminal")
+                    .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
+                    .frame(width: 24, height: 24)
+                    .background(.primary.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: TermexLiveActivityStyle.radius, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(termexActivityTitle(state))
+                        .font(TermexLiveActivityStyle.bodyFont.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+
+                    Text(termexActivitySubtitle(state))
+                        .font(TermexLiveActivityStyle.captionFont)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
                 if let latestRenderHealth = state.latestRenderHealth {
                     Text(latestRenderHealth)
-                        .font(.caption.weight(.semibold))
+                        .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(.primary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: TermexLiveActivityStyle.radius, style: .continuous))
                 }
             }
-
-            Text(state.summary)
-                .font(.subheadline)
-                .lineLimit(2)
 
             if let progress = TermexTransferProgress(state: state) {
                 TermexTransferProgressView(progress: progress)
             }
 
-            HStack(spacing: 16) {
-                TermexLiveActivityMetric(title: "Sessions", value: "\(state.activeSessions)")
-                TermexLiveActivityMetric(title: "Transfers", value: "\(state.runningTransfers)")
+            HStack(spacing: 8) {
+                TermexLiveActivityMetric(title: "Sessions", value: "\(state.activeSessions)", boxed: true)
+                TermexLiveActivityMetric(title: "Transfers", value: "\(state.runningTransfers)", boxed: true)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 }
 
 private struct TermexLiveActivityMetric: View {
     let title: String
     let value: String
+    var boxed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value)
-                .font(.title3.monospacedDigit().weight(.semibold))
+                .font(TermexLiveActivityStyle.metricFont)
             Text(title)
-                .font(.caption2)
+                .font(TermexLiveActivityStyle.captionFont)
                 .foregroundStyle(.secondary)
         }
+        .modifier(TermexMetricContainer(boxed: boxed))
     }
+}
+
+private struct TermexMetricContainer: ViewModifier {
+    let boxed: Bool
+
+    func body(content: Content) -> some View {
+        if boxed {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(.primary.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: TermexLiveActivityStyle.radius, style: .continuous))
+        } else {
+            content
+        }
+    }
+}
+
+private func termexActivityTitle(_ state: TermexLiveActivityAttributes.ContentState) -> String {
+    state.activeServerName ?? "Termex"
+}
+
+private func termexActivitySubtitle(_ state: TermexLiveActivityAttributes.ContentState) -> String {
+    let sessions = "\(state.activeSessions) \(state.activeSessions == 1 ? "session" : "sessions")"
+    let transfers = "\(state.runningTransfers) \(state.runningTransfers == 1 ? "transfer" : "transfers")"
+    return "\(sessions), \(transfers)"
+}
+
+private func termexCompactActivityTitle(_ state: TermexLiveActivityAttributes.ContentState) -> String {
+    if let activeServerName = state.activeServerName, !activeServerName.isEmpty {
+        return activeServerName
+    }
+    return "Termex"
 }

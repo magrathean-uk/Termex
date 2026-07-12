@@ -1,6 +1,7 @@
 import Foundation
 import os
 import SwiftUI
+import UIKit
 
 struct KnownHostTrustRequest: Equatable, Hashable, Sendable {
     let hostname: String
@@ -318,6 +319,7 @@ final class KnownHostPromptRequest: Identifiable {
 
 struct KnownHostsPromptPresenter: View {
     @Bindable var coordinator: KnownHostsPromptCoordinator
+    @State private var keyboardHeight: CGFloat = 0
 
     var body: some View {
         Group {
@@ -334,22 +336,22 @@ struct KnownHostsPromptPresenter: View {
                     VStack {
                         Spacer()
 
-                        TermexGlassCard(padding: TermexDesign.Spacing.l) {
+                        TermexGlassCard(padding: TermexDesign.Spacing.m) {
                             Capsule()
                                 .fill(Color.secondary.opacity(0.24))
                                 .frame(width: 34, height: 5)
                                 .frame(maxWidth: .infinity)
 
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 5) {
                                 Text("Verify Host Key")
-                                    .font(.title3.weight(.bold))
+                                    .font(TermexDesign.Typography.sheetTitle)
                                 Text("Trust only if this fingerprint matches the server you intended to reach.")
-                                    .font(.footnote)
+                                    .font(TermexDesign.Typography.helper)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
 
-                            VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 8) {
                                 promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
                                 promptDetailRow(
                                     label: "Fingerprint",
@@ -357,14 +359,14 @@ struct KnownHostsPromptPresenter: View {
                                     monospaced: true
                                 )
                             }
-                            .padding(14)
+                            .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
                                 Color(.secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
                             )
 
-                            HStack(spacing: 12) {
+                            HStack(spacing: 8) {
                                 Button("Cancel", role: .cancel) {
                                     coordinator.respond(to: request, approved: false)
                                 }
@@ -381,7 +383,7 @@ struct KnownHostsPromptPresenter: View {
                         .frame(maxWidth: 420, alignment: .leading)
                         .shadow(color: .black.opacity(0.12), radius: 18, x: 0, y: 10)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
+                        .padding(.bottom, keyboardAvoidanceBottomPadding)
                     }
                 }
                 .allowsHitTesting(true)
@@ -391,6 +393,30 @@ struct KnownHostsPromptPresenter: View {
         }
         .animation(.snappy(duration: 0.2), value: coordinator.pendingRequest?.id)
         .allowsHitTesting(coordinator.pendingRequest != nil)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+            withAnimation(.easeOut(duration: 0.2)) {
+                keyboardHeight = Self.keyboardHeight(from: notification)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.2)) {
+                keyboardHeight = 0
+            }
+        }
+    }
+
+    private var keyboardAvoidanceBottomPadding: CGFloat {
+        max(16, keyboardHeight + 12)
+    }
+
+    private static func keyboardHeight(from notification: Notification) -> CGFloat {
+        guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+            return 0
+        }
+        let screenHeight = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.screen.bounds.height }
+            .first ?? frame.maxY
+        return max(0, screenHeight - frame.minY)
     }
 
     private func groupedFingerprint(_ fingerprint: String) -> String {
@@ -413,11 +439,11 @@ struct KnownHostsPromptPresenter: View {
     private func promptDetailRow(label: String, value: String, monospaced: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .font(.caption.weight(.semibold))
+                .font(TermexDesign.Typography.badge)
                 .foregroundStyle(.secondary)
 
             Text(value)
-                .font(monospaced ? .system(.footnote, design: .monospaced) : .body)
+                .font(monospaced ? TermexDesign.Typography.body.monospaced() : TermexDesign.Typography.body)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
         }
@@ -436,7 +462,7 @@ private struct KnownHostPromptPillButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(TermexDesign.Typography.action)
             .frame(maxWidth: .infinity)
             .frame(minHeight: TermexDesign.Control.compactPillMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)

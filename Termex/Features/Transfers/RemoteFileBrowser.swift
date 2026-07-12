@@ -544,7 +544,7 @@ struct RemoteFileBrowserSheet: View {
                                     Text(entry.filename)
                                         .lineLimit(1)
                                     Text(detail(for: entry))
-                                        .font(.caption)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -802,7 +802,7 @@ private struct RemoteFileEditorSheet: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     TextEditor(text: $viewModel.text)
-                        .font(.system(.body, design: .monospaced))
+                        .font(TermexDesign.Typography.body.monospaced())
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .padding(.horizontal, 10)

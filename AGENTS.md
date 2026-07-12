@@ -2,6 +2,8 @@
 
 Start here for every Termex task. Keep this file short and practical; move deep feature notes to README, RUNBOOK, or docs.
 
+Current release: `4.1` (`19`). The Xcode project is the version source of truth; App Store text lives under `marketing/app-store/v4.1/metadata/`.
+
 ## Read First
 
 - [README](./README.md)
@@ -9,15 +11,14 @@ Start here for every Termex task. Keep this file short and practical; move deep 
 - [File transfer guide](./docs/file-transfer.md) when touching SFTP or transfer UX.
 - `Termex.xcodeproj/xcshareddata/xcschemes/`
 
-The older shared guide paths `/Users/bolyki/dev/source/AGENTS.md` and `/Users/bolyki/dev/source/AGENT_INDEX.md` may not exist in this checkout. If absent, note it and continue with repo-local docs.
-
 ## Repo Shape
 
 - Swift 6 / SwiftUI iOS app. Main local scheme: `Termex (Dev)`. Release scheme: `Termex (Release)`.
 - App code lives under `Termex/App`, `Termex/Core`, `Termex/Features`, `Termex/Shared`, and `Termex/UI`.
 - Tests live in `TermexTests` and `TermexUITests`.
 - Local SwiftPM packages live under `Packages/`: `SSHCore`, `TerminalKit`, `AgentKit`, `ConfigKit`, `MoshCore`, plus vendored `SwiftTerm` and `swift-nio-ssh`.
-- Scripts under `scripts/` are the source of truth for live SSH fixtures, feature gates, and release checks.
+- `TermexWidgets/` owns the Live Activity/widget extension.
+- Scripts under `scripts/` are the source of truth for live SSH fixtures, feature gates, metadata sync, and release checks.
 
 ## Commands
 

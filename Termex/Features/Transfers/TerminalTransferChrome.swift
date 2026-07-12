@@ -19,18 +19,18 @@ struct TerminalTransferChrome: View {
                         .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
 
                     Text(displayCWD)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(TermexDesign.Typography.caption.monospaced())
                         .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(width: cwdWidth, alignment: .leading)
+                        .clipped()
                         .accessibilityIdentifier("terminal.transfer.cwd")
 
                     if remoteCWD == nil {
-                        TermexIconButton(
-                            systemName: "info.circle",
-                            variant: .inline,
+                        TerminalTransferIconButton(
+                            systemName: "questionmark",
                             foreground: Color(uiColor: theme.chromeSecondaryColor),
-                            background: chromeButtonTint,
                             action: onCWDInfoTap
                         )
                             .accessibilityLabel("Enable shell integration")
@@ -39,11 +39,10 @@ struct TerminalTransferChrome: View {
 
                     Spacer(minLength: 8)
 
-                    TermexIconButton(
+                    TerminalTransferIconButton(
                         systemName: "arrow.up.doc",
-                        variant: .chrome,
                         foreground: Color(uiColor: theme.chromeForegroundColor),
-                        background: chromeButtonTint,
+                        isEnabled: transfersAvailable,
                         action: onPlus
                     )
                         .accessibilityLabel("Upload")
@@ -53,14 +52,11 @@ struct TerminalTransferChrome: View {
                                 : "Available after SSH authentication"
                         )
                         .accessibilityIdentifier("terminal.transfer.upload")
-                        .disabled(!transfersAvailable)
-                        .opacity(transfersAvailable ? 1 : 0.45)
 
-                    TermexIconButton(
+                    TerminalTransferIconButton(
                         systemName: "arrow.down.doc",
-                        variant: .chrome,
                         foreground: Color(uiColor: theme.chromeForegroundColor),
-                        background: chromeButtonTint,
+                        isEnabled: transfersAvailable,
                         action: onDownload
                     )
                         .accessibilityLabel("Download")
@@ -70,8 +66,6 @@ struct TerminalTransferChrome: View {
                                 : "Available after SSH authentication"
                         )
                         .accessibilityIdentifier("terminal.transfer.download")
-                        .disabled(!transfersAvailable)
-                        .opacity(transfersAvailable ? 1 : 0.45)
                 }
             }
             .padding(.horizontal, 10)
@@ -108,6 +102,10 @@ struct TerminalTransferChrome: View {
         remoteCWD?.isEmpty == false ? remoteCWD! : "~/"
     }
 
+    private var cwdWidth: CGFloat {
+        min(max(CGFloat(displayCWD.count) * 7.5, 20), 140)
+    }
+
     private var hasRunningTransfers: Bool {
         !runningTransfers.isEmpty
     }
@@ -130,7 +128,25 @@ struct TerminalTransferChrome: View {
         Color(uiColor: theme.chromeBackgroundColor).opacity(theme.group == .dark ? 0.94 : 0.9)
     }
 
-    private var chromeButtonTint: Color {
-        theme.group == .dark ? Color.white.opacity(0.1) : Color.black.opacity(0.1)
+}
+
+private struct TerminalTransferIconButton: View {
+    let systemName: String
+    let foreground: Color
+    var isEnabled = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
+                .foregroundStyle(foreground)
+                .frame(width: 30, height: 34)
+        }
+        .buttonStyle(.plain)
+        .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+        .contentShape(Rectangle())
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.35)
     }
 }

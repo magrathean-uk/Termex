@@ -20,7 +20,7 @@ func buildConnectionReport(
     return ConnectionReport(
         serverName: server.displayName,
         effectiveHost: effectiveHost,
-        authSummary: "Resolving…",
+        authSummary: "Resolving",
         proxySummary: proxySummary,
         configSummary: configSummary,
         identitySummary: identitySummary,

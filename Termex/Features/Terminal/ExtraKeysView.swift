@@ -107,17 +107,16 @@ struct ExtraKeysView: View {
 
         return VStack(spacing: 2) {
             Text(key.label)
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                .font(TermexDesign.Typography.body.monospaced())
             if modifierMode(for: key) == .locked {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(TermexDesign.Typography.caption)
             }
         }
         .frame(minWidth: 44, minHeight: 36)
         .foregroundStyle(foregroundColor(for: key))
         .background(buttonBackground(for: key))
-        .termexGlassSurface(cornerRadius: 10, tint: keyTintColor(for: key), interactive: true)
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(Rectangle())
         .gesture(doubleTap.exclusively(before: singleTap))
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(key.accessibilityName)
@@ -127,10 +126,10 @@ struct ExtraKeysView: View {
     }
 
     private func buttonBackground(isActive: Bool, isLocked: Bool = false) -> some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: 4, style: .continuous)
             .fill(keyTintColor(isActive: isActive))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .stroke(keyBorderColor(isActive: isActive), lineWidth: isLocked ? 2 : 1)
             )
     }
@@ -171,13 +170,13 @@ struct ExtraKeysView: View {
                 onHideKeyboard()
             } label: {
                 Image(systemName: "keyboard.chevron.compact.down")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
                     .frame(width: 44, height: extraKeyHeight)
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
             .frame(width: 44, height: extraKeyHeight)
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
             .accessibilityLabel("Hide Keyboard")
             .accessibilityHint("Hides the keyboard")
             .accessibilityIdentifier("terminal.extraKey.hideKeyboard")

@@ -12,7 +12,7 @@ struct PreTransferWarningSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Large transfer")
-                .font(.title3.weight(.semibold))
+                .font(TermexDesign.Typography.display)
             Text("Uploading \(fileName) (\(byteCountFormatted(bytesTotal))) to \(serverID).")
             Text("Keep Termex open for best speed. If the network drops or the app pauses, Termex will keep resumable progress and retry when it can.")
                 .foregroundStyle(.secondary)

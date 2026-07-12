@@ -8,6 +8,7 @@ struct RootView: View {
         case server(UUID)
         case workplace(UUID)
         case workspace([UUID])
+        case settings
     }
 
     @Environment(\.modelContext) private var modelContext
@@ -58,30 +59,22 @@ struct RootView: View {
                 List {
                     if subscriptionManager.isDemoMode {
                         Section {
-                            HStack(spacing: 12) {
+                            HStack(spacing: 10) {
                                 Image(systemName: "sparkles")
-                                    .font(.title3.weight(.semibold))
+                                    .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
                                     .foregroundStyle(TermexDesign.Brand.accent)
-                                    .frame(width: 38, height: 38)
-                                    .background {
-                                        Circle().fill(TermexDesign.Brand.accent.opacity(0.14))
-                                    }
+                                    .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("Demo Mode")
-                                        .font(.subheadline.weight(.semibold))
+                                        .font(TermexDesign.Typography.rowTitle)
                                     Text("Sample data, live SSH disabled.")
-                                        .font(.caption)
+                                        .font(TermexDesign.Typography.helper)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.vertical, 10)
-                            .padding(.horizontal, 12)
-                            .background {
-                                RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                                    .fill(.ultraThinMaterial)
-                            }
-                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            .padding(.vertical, 6)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         }
@@ -96,16 +89,37 @@ struct RootView: View {
                                 .init(title: "Issues", value: credentialIssueCount, systemImage: "exclamationmark.triangle.fill", tint: .orange, emphasizeWhenNonZero: true),
                             ]
                         )
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
                     }
 
-                    Section("Actions") {
+                    Section("Connect") {
                         Button {
                             showingQuickConnect = true
                         } label: {
                             Label("Quick Connect", systemImage: "bolt.fill")
                         }
                         .accessibilityIdentifier("root.quickConnect")
+
+                        Button {
+                            requestAddServer()
+                        } label: {
+                            Label("Add Server", systemImage: "server.rack")
+                        }
+                        .accessibilityIdentifier("root.addServer.inline")
+
+                        NavigationLink {
+                            SSHConfigHostsView()
+                        } label: {
+                            Label("SSH Config", systemImage: "doc.text.magnifyingglass")
+                        }
+                        .accessibilityIdentifier("root.sshConfig.inline")
+
+                        NavigationLink {
+                            SharedServersView()
+                        } label: {
+                            Label("Shared Servers", systemImage: "person.2")
+                        }
+                        .accessibilityIdentifier("root.sharedServers")
 
                         Button {
                             showingTailnetImport = true
@@ -138,25 +152,20 @@ struct RootView: View {
                                     Button(role: .destructive) {
                                         SessionStore.shared.remove(serverID: server.id)
                                     } label: {
-                                        Label("Disconnect", systemImage: "xmark.circle")
+                                        Label("Disconnect", systemImage: "xmark")
                                     }
                                 }
                             }
                         }
                     }
-                    Section("Workspace") {
+                    Section("Sessions") {
                         NavigationLink {
                             TerminalWorkspaceView()
                         } label: {
                             Label("Multi-Terminal", systemImage: "rectangle.split.2x2")
                         }
-                    }
 
-                    Section("Workplaces") {
-                        if workplaces.isEmpty {
-                            Text("Create a workplace to group servers.")
-                                .foregroundStyle(.secondary)
-                        } else {
+                        if !workplaces.isEmpty {
                             ForEach(workplaces) { workplace in
                                 NavigationLink {
                                     TerminalWorkspaceView(
@@ -186,6 +195,10 @@ struct RootView: View {
                     }
 
                     Section("Servers") {
+                        if !servers.isEmpty {
+                            RootServerSearchRow(text: $serverSearch)
+                        }
+
                         if servers.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Add a server to start a session.")
@@ -195,7 +208,7 @@ struct RootView: View {
                                         requestAddServer()
                                     } label: {
                                         Label("Add Server", systemImage: "server.rack")
-                                            .font(.subheadline.weight(.semibold))
+                                            .font(TermexDesign.Typography.action)
                                     }
                                     .buttonStyle(.borderless)
                                     .accessibilityIdentifier("root.empty.addServer")
@@ -204,7 +217,7 @@ struct RootView: View {
                                         showingQuickConnect = true
                                     } label: {
                                         Label("Quick Connect", systemImage: "terminal")
-                                            .font(.subheadline.weight(.semibold))
+                                            .font(TermexDesign.Typography.action)
                                     }
                                     .buttonStyle(.borderless)
                                     .accessibilityIdentifier("root.empty.quickConnect")
@@ -214,7 +227,7 @@ struct RootView: View {
                                     SSHConfigHostsView()
                                 } label: {
                                     Label("Import from ~/.ssh/config", systemImage: "doc.text.magnifyingglass")
-                                        .font(.footnote)
+                                        .font(TermexDesign.Typography.helper)
                                 }
                                 .accessibilityIdentifier("root.empty.importConfig")
                             }
@@ -240,7 +253,7 @@ struct RootView: View {
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             if server.isFavorite {
                                                 Image(systemName: "star.fill")
-                                                    .font(.caption2)
+                                                    .font(TermexDesign.Typography.chromeMeta)
                                                     .foregroundStyle(.yellow)
                                                     .accessibilityLabel("Pinned")
                                             }
@@ -251,13 +264,16 @@ struct RootView: View {
                                     .buttonStyle(.plain)
                                     .accessibilityIdentifier("root.server.\(server.displayName)")
 
-                                    TermexIconButton(
-                                        systemName: "pencil.circle",
-                                        variant: .inline,
-                                        action: {
-                                            serverIDToEdit = server.id
-                                        }
-                                    )
+                                    Button {
+                                        serverIDToEdit = server.id
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
                                     .accessibilityLabel("Edit \(server.displayName)")
                                     .accessibilityIdentifier("root.server.\(server.displayName).edit")
                                 }
@@ -276,7 +292,7 @@ struct RootView: View {
                                     Button {
                                         SessionStore.shared.remove(serverID: server.id)
                                     } label: {
-                                        Label("Disconnect Server", systemImage: "xmark.circle")
+                                        Label("Disconnect Server", systemImage: "xmark")
                                     }
                                     Button(role: .destructive) {
                                         deleteServer(server)
@@ -301,7 +317,7 @@ struct RootView: View {
                                     Button {
                                         SessionStore.shared.remove(serverID: server.id)
                                     } label: {
-                                        Label("Disconnect", systemImage: "xmark.circle")
+                                        Label("Disconnect", systemImage: "xmark")
                                     }
                                     .tint(.orange)
                                 }
@@ -317,17 +333,6 @@ struct RootView: View {
                     }
 
                     Section("Tools") {
-                        NavigationLink {
-                            SSHConfigHostsView()
-                        } label: {
-                            Label("SSH Config", systemImage: "doc.text.magnifyingglass")
-                        }
-                        NavigationLink {
-                            SharedServersView()
-                        } label: {
-                            Label("Shared Servers", systemImage: "person.2")
-                        }
-                        .accessibilityIdentifier("root.sharedServers")
                         #if DEBUG
                             if UITestBootstrap.isEnabled {
                                 Button("Demo Terminal") {
@@ -349,7 +354,7 @@ struct RootView: View {
                         NavigationLink {
                             CertificatesView()
                         } label: {
-                            Label("Certificates", systemImage: "checkmark.seal")
+                            Label("Certificates", systemImage: "doc.text")
                         }
                         NavigationLink {
                             KnownHostsView()
@@ -368,16 +373,23 @@ struct RootView: View {
                     }
 
                     Section {
-                        NavigationLink {
-                            SettingsView()
+                        Button {
+                            path.append(Route.settings)
                         } label: {
-                            Label("Settings", systemImage: "gearshape")
+                            HStack {
+                                Label("Settings", systemImage: "gearshape")
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("root.settings")
                     }
                 }
                 .navigationTitle("Termex")
-                .searchable(text: $serverSearch, prompt: "Search servers")
+                .navigationBarTitleDisplayMode(.inline)
+                .listSectionSpacing(.compact)
+                .listStyle(.plain)
                 .toolbar {
                     if servers.count > 4 {
                         ToolbarItem(placement: .topBarLeading) {
@@ -388,7 +400,7 @@ struct RootView: View {
                                     }
                                 }
                             } label: {
-                                Image(systemName: "line.3.horizontal.decrease.circle")
+                                Image(systemName: "arrow.up.arrow.down")
                             }
                             .accessibilityLabel("Sort servers")
                             .accessibilityIdentifier("root.sortServers")
@@ -459,6 +471,8 @@ struct RootView: View {
                         } else {
                             TerminalWorkspaceView(initialServers: workspaceServers)
                         }
+                    case .settings:
+                        SettingsView()
                     }
                 }
             }
@@ -493,7 +507,7 @@ struct RootView: View {
             .sheet(item: $workplaceToEdit) { workplace in
                 EditWorkplaceView(workplace: workplace)
             }
-            .sheet(isPresented: $showingDemoTerminal) {
+            .fullScreenCover(isPresented: $showingDemoTerminal) {
                 NavigationStack {
                     DemoTerminalView()
                 }
@@ -503,7 +517,7 @@ struct RootView: View {
                 NavigationStack { SettingsView() }
             }
             #endif
-            .sheet(isPresented: $showingTransfersSheet) {
+            .fullScreenCover(isPresented: $showingTransfersSheet) {
                 TransfersSheet(registry: transferRegistry)
             }
             .sheet(isPresented: $showingTailnetImport) {
@@ -661,6 +675,14 @@ struct RootView: View {
             .count
     }
 
+    private var liveActivityServerName: String? {
+        let names = servers
+            .filter { sessionStore.isConnected(serverID: $0.id) }
+            .map(\.displayName)
+        guard let first = names.first else { return nil }
+        return names.count == 1 ? first : "\(first) + \(names.count - 1)"
+    }
+
     private func scheduleLiveActivityUpdate() {
         let running = (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
             .first { $0.state == .running }
@@ -668,6 +690,7 @@ struct RootView: View {
             activeSessions: activeSessionCount,
             runningTransfers: runningTransferCount,
             latestRenderHealth: nil,
+            activeServerName: liveActivityServerName,
             transferFileName: running.map { URL(fileURLWithPath: $0.remotePath).lastPathComponent },
             transferBytesTransferred: running?.bytesTransferred,
             transferBytesTotal: running?.bytesTotal,
@@ -693,12 +716,12 @@ struct RootView: View {
     private func dashboardMetric(_ title: String, value: String, systemImage: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Image(systemName: systemImage)
-                .font(.caption.weight(.semibold))
+                .font(TermexDesign.Typography.badge)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.headline.monospacedDigit())
+                .font(TermexDesign.Typography.rowTitle.monospacedDigit())
             Text(title)
-                .font(.caption2)
+                .font(TermexDesign.Typography.chromeMeta)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -969,6 +992,25 @@ struct RootView: View {
     }
 }
 
+private struct RootServerSearchRow: View {
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            TextField("Search servers", text: $text)
+                .font(TermexDesign.Typography.body)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+        }
+        .accessibilityIdentifier("root.serverSearch")
+    }
+}
+
 private struct ServerRouteView: View {
     @Environment(\.modelContext) private var modelContext
 
@@ -997,7 +1039,7 @@ private struct ServerRouteView: View {
                     Log.sessionDebug("server route not found server id=\(serverID.uuidString)")
                 }
             } else {
-                ProgressView("Opening Server…")
+                ProgressView("Opening Server")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier("serverRoute.loading")
                     .onAppear {
@@ -1048,7 +1090,7 @@ private struct PrivacyShieldOverlay: View {
                 .ignoresSafeArea()
 
             Image(systemName: "lock.fill")
-                .font(.system(size: 28, weight: .semibold))
+                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
                 .foregroundStyle(.secondary)
         }
     }
@@ -1064,22 +1106,22 @@ private struct AppLockOverlay: View {
 
             VStack(spacing: 18) {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 42, weight: .semibold))
+                    .font(.system(size: TermexDesign.Icon.emptyState, weight: .semibold))
                 Text("Termex Locked")
-                    .font(.title2.weight(.semibold))
+                    .font(TermexDesign.Typography.display)
                 Text("Unlock with \(appLock.biometryName) or your device passcode to return to your sessions.")
-                    .font(.body)
+                    .font(TermexDesign.Typography.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
 
                 if let error = appLock.lastErrorMessage {
                     Text(error)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.helper)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
 
-                Button(appLock.isAuthenticating ? "Unlocking…" : "Unlock") {
+                Button(appLock.isAuthenticating ? "Unlocking" : "Unlock") {
                     Task {
                         await appLock.authenticateIfNeeded()
                     }

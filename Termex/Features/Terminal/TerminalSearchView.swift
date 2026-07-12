@@ -74,11 +74,11 @@ struct TerminalSearchView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text("Line \(match.lineIndex + 1)")
-                                        .font(.caption.weight(.semibold))
+                                        .font(TermexDesign.Typography.badge)
                                         .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
                                     if controller.lastVisibleRange.contains(match.lineIndex) {
                                         Text("Visible")
-                                            .font(.caption2.weight(.semibold))
+                                            .font(TermexDesign.Typography.badge)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(Color.blue.opacity(0.15))
@@ -87,7 +87,7 @@ struct TerminalSearchView: View {
                                     }
                                     if index == controller.currentSearchIndex {
                                         Text("Current")
-                                            .font(.caption2.weight(.semibold))
+                                            .font(TermexDesign.Typography.badge)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(Color.accentColor.opacity(0.15))
@@ -96,7 +96,7 @@ struct TerminalSearchView: View {
                                     }
                                 }
                                 Text(match.preview.isEmpty ? " " : match.preview)
-                                    .font(.system(.body, design: .monospaced))
+                                    .font(TermexDesign.Typography.body.monospaced())
                                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                                     .multilineTextAlignment(.leading)
                                     .frame(maxWidth: .infinity, alignment: .leading)

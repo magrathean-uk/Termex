@@ -3,7 +3,7 @@ import SwiftUI
 struct TermexPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.headline.weight(.semibold))
+            .font(TermexDesign.Typography.action)
             .frame(maxWidth: .infinity)
             .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)
@@ -25,7 +25,7 @@ struct TermexSecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(TermexDesign.Typography.action)
             .frame(maxWidth: .infinity)
             .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
             .padding(.horizontal, TermexDesign.Spacing.m)

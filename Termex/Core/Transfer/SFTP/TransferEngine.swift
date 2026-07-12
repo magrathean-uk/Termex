@@ -842,7 +842,7 @@ final class TransferEngine {
         cleanupRemoteTemporaryIfNeeded(record)
     }
 
-    /// Cancelled or terminally-failed uploads leave a `.termex-tmp-…` file on
+    /// Cancelled or terminally-failed uploads leave a `.termex-tmp-*` file on
     /// the server; best-effort removal while a live backend is still around.
     private func cleanupRemoteTemporaryIfNeeded(_ record: TransferRecord) {
         guard record.kind == .upload,

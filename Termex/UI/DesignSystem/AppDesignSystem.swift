@@ -2,12 +2,17 @@ import SwiftUI
 
 enum TermexDesign {
     enum Typography {
-        static let rowTitle: Font = .headline
-        static let rowSubtitle: Font = .subheadline
-        static let helper: Font = .footnote
-        static let badge: Font = .caption.weight(.semibold)
-        static let chromeTitle: Font = .subheadline.weight(.semibold)
-        static let chromeMeta: Font = .caption
+        static let display: Font = .system(size: 20, weight: .semibold)
+        static let body: Font = .system(size: 15)
+        static let caption: Font = .system(size: 12)
+        static let rowTitle: Font = body.weight(.semibold)
+        static let rowSubtitle: Font = caption
+        static let helper: Font = caption
+        static let badge: Font = caption.weight(.semibold)
+        static let chromeTitle: Font = caption.weight(.semibold)
+        static let chromeMeta: Font = caption
+        static let sheetTitle: Font = body.weight(.semibold)
+        static let action: Font = body.weight(.semibold)
     }
 
     enum Icon {
@@ -20,7 +25,7 @@ enum TermexDesign {
 
     enum Control {
         static let minTapSize: CGFloat = 44
-        static let chromeCircle: CGFloat = 36
+        static let chromeCircle: CGFloat = 34
         static let fullButtonMinHeight: CGFloat = 44
         static let compactPillMinHeight: CGFloat = 44
     }
@@ -202,15 +207,13 @@ struct TermexRowLabel: View {
                 Text(subtitle)
                     .font(TermexDesign.Typography.rowSubtitle)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
             }
             if let meta {
                 Text(meta)
                     .font(TermexDesign.Typography.chromeMeta)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
             }
             if let warning {
                 Text(warning)
@@ -246,7 +249,7 @@ struct TermexIconButton: View {
                 .modifier(TermexIconGlassModifier(tint: resolvedBackground))
                 .overlay {
                     if resolvedBackground != nil {
-                        Circle()
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
                     }
                 }
@@ -305,7 +308,7 @@ private struct TermexIconGlassModifier: ViewModifier {
     func body(content: Content) -> some View {
         if let tint {
             content
-                .termexGlassCircle(tint: tint, interactive: true)
+                .termexGlassSurface(cornerRadius: 7, tint: tint, interactive: true)
         } else {
             content
         }

@@ -16,43 +16,31 @@ struct DemoTerminalView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                TerminalEmulatorView(
-                    controller: terminalController,
-                    fontName: settings.terminalFontName,
-                    fontSize: CGFloat(settings.terminalFontSize),
-                    foregroundColor: settings.terminalColorScheme.foregroundColor,
-                    backgroundColor: settings.terminalColorScheme.backgroundColor,
-                    rendererBackend: settings.terminalRenderingBackend,
-                    onInput: handleTerminalInput,
-                    onResize: { _, _ in }
-                )
-                .background(Color(settings.terminalColorScheme.backgroundColor))
-                .highPriorityGesture(
-                    TapGesture(count: 2)
-                        .exclusively(before: TapGesture())
-                        .onEnded { value in
-                            switch value {
-                            case .first:
-                                settings.terminalFontSize = 14
-                            case .second:
-                                focusTerminalKeyboard()
-                            }
-                        }
-                )
+            demoHeader
 
-                VStack {
-                    Text("Demo Mode - no live connection")
-                        .font(.footnote)
-                        .padding(8)
-                        .background(Color(uiColor: theme.chromeOverlayColor))
-                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    Spacer()
-                }
-                .padding()
-                .allowsHitTesting(false)
-            }
+            TerminalEmulatorView(
+                controller: terminalController,
+                fontName: settings.terminalFontName,
+                fontSize: CGFloat(settings.terminalFontSize),
+                foregroundColor: settings.terminalColorScheme.foregroundColor,
+                backgroundColor: settings.terminalColorScheme.backgroundColor,
+                rendererBackend: settings.terminalRenderingBackend,
+                onInput: handleTerminalInput,
+                onResize: { _, _ in }
+            )
+            .background(Color(settings.terminalColorScheme.backgroundColor))
+            .highPriorityGesture(
+                TapGesture(count: 2)
+                    .exclusively(before: TapGesture())
+                    .onEnded { value in
+                        switch value {
+                        case .first:
+                            settings.terminalFontSize = 14
+                        case .second:
+                            focusTerminalKeyboard()
+                        }
+                    }
+            )
             .contentShape(Rectangle())
             .accessibilityIdentifier("demoTerminal.screen")
             .accessibilityValue(terminalController.isKeyboardFocused ? "focused" : "unfocused")
@@ -65,20 +53,53 @@ struct DemoTerminalView: View {
                 handleExtraKey(key, lock: lock)
             }
         }
-        .navigationTitle("Demo Terminal")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Done") {
-                    dismiss()
-                }
-            }
-        }
+        .background(Color(settings.terminalColorScheme.backgroundColor).ignoresSafeArea())
+        .statusBarHidden(true)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             seedDemoOutputIfNeeded()
         }
         .onDisappear {
             terminalController.reset()
+        }
+    }
+
+    private var demoHeader: some View {
+        HStack(spacing: 10) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
+                    .foregroundStyle(.red)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Done")
+            .accessibilityIdentifier("BackButton")
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Demo Terminal")
+                    .font(TermexDesign.Typography.chromeTitle)
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .lineLimit(1)
+                    .accessibilityIdentifier("demoTerminal.title")
+                Text("Demo mode, no live connection")
+                    .font(TermexDesign.Typography.chromeMeta)
+                    .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: theme.chromeBackgroundColor))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(uiColor: theme.chromeBorderColor))
+                .frame(height: 1)
         }
     }
 

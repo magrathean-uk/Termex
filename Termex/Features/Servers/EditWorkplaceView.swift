@@ -35,9 +35,9 @@ struct EditWorkplaceView: View {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(server.displayName)
-                                        .font(.headline)
+                                        .font(TermexDesign.Typography.rowTitle)
                                     Text("\(server.username)@\(server.hostname)")
-                                        .font(.caption)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()

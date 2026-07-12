@@ -53,18 +53,18 @@ private struct FatalErrorView: View {
     var body: some View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 64))
+                .font(.system(size: TermexDesign.Icon.emptyState, weight: .semibold))
                 .foregroundStyle(.red)
             Text("Termex Failed to Start")
-                .font(.title2)
+                .font(TermexDesign.Typography.display)
                 .fontWeight(.bold)
             Text(message)
-                .font(.body)
+                .font(TermexDesign.Typography.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
             Text("Try reinstalling the app or contact support.")
-                .font(.caption)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         }
         .padding()

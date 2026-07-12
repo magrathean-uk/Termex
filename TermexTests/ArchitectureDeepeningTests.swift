@@ -67,7 +67,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertLessThanOrEqual(TermexDesign.Radius.tile, 12)
         XCTAssertLessThanOrEqual(TermexDesign.Elevation.cardRadius, 8)
         XCTAssertLessThanOrEqual(TermexDesign.Elevation.cardY, 3)
-        XCTAssertEqual(TermexDesign.Typography.chromeMeta, .caption)
+        XCTAssertEqual(TermexDesign.Typography.chromeMeta, TermexDesign.Typography.caption)
     }
 
 

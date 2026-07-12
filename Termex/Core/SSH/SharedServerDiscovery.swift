@@ -12,7 +12,7 @@ struct DiscoveredSSHService: Identifiable, Hashable {
         if let hostName, let port {
             return "\(hostName):\(port)"
         }
-        return "Resolving…"
+        return "Resolving"
     }
 
     var canSave: Bool {

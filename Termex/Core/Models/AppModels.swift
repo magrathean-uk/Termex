@@ -603,7 +603,7 @@ final class Snippet {
     }
 
     var displayName: String {
-        name.isEmpty ? command.prefix(30) + (command.count > 30 ? "..." : "") : name
+        name.isEmpty ? String(command.prefix(30)) : name
     }
 
     var insertMode: SnippetInsertMode {

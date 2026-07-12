@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct TerminalWorkspaceView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
@@ -41,56 +42,37 @@ struct TerminalWorkspaceView: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let layout = WorkspaceLayout(
-                size: proxy.size,
-                maxPanes: maxPanes,
-                topInset: shouldShowDemoBanner ? 40 : 0
-            )
+        VStack(spacing: 0) {
+            workspaceHeader
 
-            ZStack {
-                if servers.isEmpty {
-                    emptyState
-                } else {
-                    VStack(spacing: 8) {
-                        if shouldShowDemoBanner {
-                            demoModeBanner
-                        }
-                        grid(layout: layout)
-                    }
-                    .padding(layout.padding)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(uiColor: theme.backgroundColor))
-        }
-        .navigationTitle(workspaceTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarBackground(Color(uiColor: theme.chromeBackgroundColor), for: .navigationBar)
-        .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showingSnippets = true
-                } label: {
-                    Image(systemName: "text.badge.plus")
-                }
-                .disabled(activeServers.isEmpty)
-                .accessibilityIdentifier("workspace.snippets")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    if activeServers.count < maxPanes {
-                        showingPicker = true
+            GeometryReader { proxy in
+                let layout = WorkspaceLayout(
+                    size: proxy.size,
+                    maxPanes: max(1, activeServers.count),
+                    topInset: shouldShowDemoBanner ? 40 : 0
+                )
+
+                ZStack {
+                    if servers.isEmpty {
+                        noServersState
+                    } else if activeServers.isEmpty {
+                        emptyWorkspaceState
                     } else {
-                        selectionError = "Workspace limit reached."
+                        VStack(spacing: 8) {
+                            if shouldShowDemoBanner {
+                                demoModeBanner
+                            }
+                            grid(layout: layout)
+                        }
+                        .padding(layout.padding)
                     }
-                } label: {
-                    Image(systemName: "plus")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .background(Color(uiColor: theme.backgroundColor).ignoresSafeArea())
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showingPicker) {
             WorkspaceServerPicker(
                 servers: servers,
@@ -164,6 +146,59 @@ struct TerminalWorkspaceView: View {
         }
     }
 
+    private var workspaceHeader: some View {
+        HStack(spacing: 10) {
+            headerIcon("chevron.left", label: "Back") {
+                dismiss()
+            }
+            .accessibilityIdentifier("BackButton")
+
+            Text(workspaceTitle)
+                .font(TermexDesign.Typography.display)
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("workspace.title")
+
+            if !activeServers.isEmpty {
+                headerIcon("text.badge.plus", label: "Snippets") {
+                    showingSnippets = true
+                }
+                .accessibilityIdentifier("workspace.snippets")
+            }
+
+            headerIcon("plus", label: "Add Session") {
+                if activeServers.count < maxPanes {
+                    showingPicker = true
+                } else {
+                    selectionError = "Workspace limit reached."
+                }
+            }
+            .accessibilityIdentifier("workspace.addSessionToolbar")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: theme.chromeBackgroundColor))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(uiColor: theme.chromeBorderColor))
+                .frame(height: 1)
+        }
+    }
+
+    private func headerIcon(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
+                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     private var shouldShowDemoBanner: Bool {
         subscriptionManager.isDemoMode && !activeServers.isEmpty
     }
@@ -217,7 +252,7 @@ struct TerminalWorkspaceView: View {
 
     private func workspaceSlots(maxPanes: Int) -> [WorkspaceSlot] {
         var slots: [WorkspaceSlot] = []
-        for i in 0 ..< maxPanes {
+        for i in 0 ..< min(maxPanes, activeServers.count) {
             let server = i < activeServers.count ? activeServers[i] : nil
             slots.append(WorkspaceSlot(id: i, server: server))
         }
@@ -243,24 +278,84 @@ struct TerminalWorkspaceView: View {
         }
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 12) {
+    private var noServersState: some View {
+        VStack(alignment: .leading, spacing: 12) {
             Image(systemName: "rectangle.split.2x2")
-                .font(.system(size: TermexDesign.Icon.emptyState, weight: .semibold))
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.8))
+                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
+                .foregroundStyle(TermexDesign.Brand.accent)
             Text("No servers yet")
-                .font(.headline)
+                .font(TermexDesign.Typography.rowTitle)
                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
             Text("Add a server to start a workspace.")
-                .font(.subheadline)
+                .font(TermexDesign.Typography.rowSubtitle)
                 .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
-            Button("Add Server") {
+            workspaceActionButton("Add Server", systemName: "server.rack", filled: true) {
                 showingAddServer = true
             }
-            .buttonStyle(.borderedProminent)
+            Spacer(minLength: 0)
         }
-        .padding()
-        .frame(maxWidth: 320)
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var emptyWorkspaceState: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "rectangle.split.2x2")
+                    .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
+                    .foregroundStyle(TermexDesign.Brand.accent)
+                    .frame(width: 24, height: 24)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("No sessions open")
+                        .font(TermexDesign.Typography.rowTitle)
+                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    Text("Choose a saved server to start a workspace.")
+                        .font(TermexDesign.Typography.rowSubtitle)
+                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                }
+            }
+
+            HStack(spacing: 8) {
+                workspaceActionButton("Add Session", systemName: "plus", filled: true) {
+                    showingPicker = true
+                }
+                .accessibilityIdentifier("workspace.addSession")
+
+                workspaceActionButton("Add Server", systemName: "server.rack", filled: false) {
+                    showingAddServer = true
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func workspaceActionButton(
+        _ title: String,
+        systemName: String,
+        filled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label {
+                Text(title)
+                    .font(TermexDesign.Typography.action)
+            } icon: {
+                Image(systemName: systemName)
+                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: TermexDesign.Control.fullButtonMinHeight)
+            .foregroundStyle(filled ? Color(uiColor: theme.backgroundColor) : Color(uiColor: theme.chromeForegroundColor))
+            .background(filled ? TermexDesign.Brand.accent : Color(uiColor: theme.chromeElevatedColor))
+            .overlay {
+                Rectangle()
+                    .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: filled ? 0 : 1)
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -302,7 +397,7 @@ private struct AddPaneTile: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 8) {
-                Image(systemName: "plus.circle.fill")
+                Image(systemName: "plus")
                     .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
                 Text("Add Session")
                     .font(TermexDesign.Typography.badge)

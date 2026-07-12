@@ -503,28 +503,28 @@ struct SSHErrorView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 14) {
                     // Icon + summary
-                    HStack(alignment: .top, spacing: 14) {
+                    HStack(alignment: .top, spacing: 12) {
                         Image(systemName: iconName)
-                            .font(.system(size: 32))
+                            .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
                             .foregroundStyle(iconColor)
-                            .frame(width: 44)
+                            .frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(diagnostic.summary)
-                                .font(.headline)
+                                .font(TermexDesign.Typography.sheetTitle)
                             Text(diagnostic.title)
-                                .font(.subheadline)
+                                .font(TermexDesign.Typography.helper)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
 
                     Divider()
 
                     // What happened
                     infoBlock(
-                        icon: "info.circle",
+                        icon: "info",
                         heading: "What happened",
                         body: diagnostic.detail
                     )
@@ -549,6 +549,7 @@ struct SSHErrorView: View {
                             showingExplanation = true
                         } label: {
                             Label("Explain with on-device AI", systemImage: "sparkles")
+                                .font(TermexDesign.Typography.action)
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -558,10 +559,10 @@ struct SSHErrorView: View {
                     // Raw / technical detail
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Technical detail", systemImage: "terminal")
-                            .font(.caption.weight(.semibold))
+                            .font(TermexDesign.Typography.badge)
                             .foregroundStyle(.secondary)
                         Text(diagnostic.rawMessage)
-                            .font(.system(.caption, design: .monospaced))
+                            .font(TermexDesign.Typography.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
@@ -573,12 +574,13 @@ struct SSHErrorView: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
                     } label: {
                         Label(copied ? "Copied!" : "Copy Details", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(TermexDesign.Typography.action)
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .animation(.default, value: copied)
                 }
-                .padding()
+                .padding(16)
             }
             .navigationTitle("Connection Error")
             .navigationBarTitleDisplayMode(.inline)
@@ -597,8 +599,9 @@ struct SSHErrorView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.fraction(0.44), .large])
         .presentationDragIndicator(.visible)
+        .presentationContentInteraction(.scrolls)
         .sheet(isPresented: $showingExplanation) {
             AssistantResultSheet(title: "Error Explained") {
                 try await OnDeviceAssistant.explainError(
@@ -623,7 +626,7 @@ struct SSHErrorView: View {
         case _ where diagnostic.title.contains("Closed"), _ where diagnostic.title.contains("Lost"):
             return "wifi.slash"
         default:
-            return "exclamationmark.circle.fill"
+            return "exclamationmark.triangle.fill"
         }
     }
 
@@ -635,7 +638,8 @@ struct SSHErrorView: View {
                 onDismiss()
                 action(fix)
             } label: {
-                Label("Update Key & Reconnect", systemImage: "arrow.triangle.2.circlepath")
+                Label("Update Key & Reconnect", systemImage: "arrow.clockwise")
+                    .font(TermexDesign.Typography.action)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -653,6 +657,7 @@ struct SSHErrorView: View {
                     action(.retryWithPassword(password: pw))
                 } label: {
                     Label("Connect with Password", systemImage: "key.fill")
+                        .font(TermexDesign.Typography.action)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -675,9 +680,9 @@ struct SSHErrorView: View {
     private func infoBlock(icon: String, heading: String, body: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(heading, systemImage: icon)
-                .font(.subheadline.weight(.semibold))
+                .font(TermexDesign.Typography.action)
             Text(body)
-                .font(.subheadline)
+                .font(TermexDesign.Typography.body)
                 .foregroundStyle(.primary.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)
         }

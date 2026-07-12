@@ -8,9 +8,9 @@ struct TransferToolbarBadge: View {
         if active.isEmpty {
             EmptyView()
         } else if active.count == 1 {
-            pill(records: active, width: 108, label: "\(Int(percent(for: active) * 100))%")
+            pill(records: active, width: 84, label: "\(Int(percent(for: active) * 100))%")
         } else {
-            pill(records: active, width: 84, label: "\(active.count)")
+            pill(records: active, width: 56, label: "\(active.count)")
         }
     }
 
@@ -28,12 +28,14 @@ struct TransferToolbarBadge: View {
                 Text(label)
                     .font(TermexDesign.Typography.badge)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 8)
             .foregroundStyle(.primary)
         }
-        .frame(width: width, height: TermexDesign.Control.compactPillMinHeight)
-        .termexGlassSurface(cornerRadius: TermexDesign.Radius.field, tint: Color(.secondarySystemBackground), interactive: true)
+        .frame(width: width, height: 32)
+        .termexGlassSurface(cornerRadius: 6, tint: Color(.secondarySystemBackground), interactive: true)
         .accessibilityLabel("Transfers")
         .accessibilityIdentifier("transfers.toolbarBadge")
     }

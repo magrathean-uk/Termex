@@ -43,18 +43,18 @@ struct PaywallView: View {
                     .shadow(color: .black.opacity(0.15), radius: 12, x: 0, y: 6)
 
                 Text("Unlock Termex")
-                    .font(.title)
+                    .font(TermexDesign.Typography.display)
                     .fontWeight(.bold)
 
                 Text("Your full-featured SSH client for iOS")
-                    .font(.subheadline)
+                    .font(TermexDesign.Typography.body)
                     .foregroundStyle(.secondary)
             }
             .padding(.top, 24)
 
             if let feature {
                 Text(feature.upgradeReason)
-                    .font(.subheadline)
+                    .font(TermexDesign.Typography.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
@@ -90,18 +90,18 @@ struct PaywallView: View {
             if let product {
                 VStack(spacing: 12) {
                     Text(product.displayName)
-                        .font(.headline)
+                        .font(TermexDesign.Typography.rowTitle)
                         .fontWeight(.semibold)
                         .foregroundStyle(.secondary)
 
                     VStack(spacing: 4) {
                         Text(product.displayPrice)
-                            .font(.system(size: 36, weight: .bold, design: .rounded))
+                            .font(TermexDesign.Typography.display)
                             .foregroundStyle(.primary)
 
                         if let recurringLine = recurringLine(for: product) {
                             Text(recurringLine)
-                                .font(.headline)
+                                .font(TermexDesign.Typography.rowTitle)
                                 .foregroundStyle(.primary)
                         }
                     }
@@ -134,8 +134,8 @@ struct PaywallView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .scaleEffect(0.85)
-                    Text("Loading subscription...")
-                        .font(.caption)
+                    Text("Loading subscription")
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -162,7 +162,7 @@ struct PaywallView: View {
                         Text("Subscribe Now")
                     }
                 }
-                .font(.headline)
+                .font(TermexDesign.Typography.rowTitle)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
             }
@@ -184,7 +184,7 @@ struct PaywallView: View {
                     subscriptionManager.isDemoMode = true
                     onDemoMode()
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(TermexDesign.Typography.action)
                 .foregroundStyle(.secondary)
             }
 
@@ -197,14 +197,14 @@ struct PaywallView: View {
                     }
                 }
             }
-            .font(.subheadline)
+            .font(TermexDesign.Typography.body)
             .foregroundStyle(.secondary)
 
             // Free-tier escape hatch — the app is usable without subscribing.
             Button("Not Now") {
                 dismiss()
             }
-            .font(.subheadline)
+            .font(TermexDesign.Typography.body)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("paywall.notNow")
 
@@ -219,7 +219,7 @@ struct PaywallView: View {
                     Link("Privacy Policy", destination: privacyURL)
                 }
             }
-            .font(.caption)
+            .font(TermexDesign.Typography.caption)
             .foregroundStyle(.secondary)
             .padding(.bottom, 16)
         }
@@ -292,7 +292,7 @@ private struct PaywallFeature: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "checkmark.circle.fill")
+            Image(systemName: "checkmark")
                 .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
                 .foregroundStyle(.green)
             Text(text)

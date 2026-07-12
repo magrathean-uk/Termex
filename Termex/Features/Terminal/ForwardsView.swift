@@ -29,13 +29,13 @@ struct ForwardsView: View {
                                     .frame(width: 8, height: 8)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(format(session.forward))
-                                        .font(.headline)
+                                        .font(TermexDesign.Typography.rowTitle)
                                     Text("\(session.source.rawValue.capitalized) • \(session.status.rawValue.capitalized)")
-                                        .font(.caption)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                     if let lastError = session.lastError, !lastError.isEmpty {
                                         Text(lastError)
-                                            .font(.caption)
+                                            .font(TermexDesign.Typography.caption)
                                             .foregroundStyle(.red)
                                     }
                                 }

@@ -145,7 +145,7 @@ struct TerminalSurfaceView: View {
                                 onReconnect?()
                             } label: {
                                 Label("Reconnect", systemImage: "arrow.clockwise")
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(TermexDesign.Typography.action)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 10)
                                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
@@ -163,7 +163,7 @@ struct TerminalSurfaceView: View {
                                     onReconnectWithoutTmux?()
                                 } label: {
                                     Label("Connect Without tmux", systemImage: "terminal")
-                                        .font(.subheadline.weight(.semibold))
+                                        .font(TermexDesign.Typography.action)
                                         .padding(.horizontal, 16)
                                         .padding(.vertical, 10)
                                         .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
@@ -238,113 +238,61 @@ struct TerminalSurfaceView: View {
     private var terminalOverlayChrome: some View {
         TermexGlassGroup(spacing: 10) {
             HStack(spacing: 10) {
-                ZStack {
-                    ZStack {
-                        Image(systemName: "xmark")
-                            .font(.system(size: TermexDesign.Icon.inline, weight: .bold))
-                            .foregroundStyle(.red)
-                            .frame(width: TermexDesign.Control.chromeCircle, height: TermexDesign.Control.chromeCircle)
-                            .termexGlassCircle(tint: Color(uiColor: theme.chromeOverlayColor), interactive: true)
-                    }
-                    TerminalCloseTapControl(
-                        isConnected: viewModel.isConnected,
-                        onClose: {
-                            onClose?()
-                        }
-                    )
-                    .frame(width: 64, height: 60)
+                TerminalChromeIconButton(systemName: "xmark", foreground: .red) {
+                    onClose?()
                 }
-                .frame(width: 64, height: 60, alignment: .center)
+                .accessibilityLabel(viewModel.isConnected ? "Disconnect" : "Close")
+                .accessibilityIdentifier("terminal.disconnect")
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(viewModel.title)
                         .font(TermexDesign.Typography.chromeTitle)
                         .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
                     if viewModel.isDemoSession {
                         Text("Simulated session")
                             .font(TermexDesign.Typography.chromeMeta)
                             .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .clipped()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                TermexIconButton(
+                TerminalChromeIconButton(
                     systemName: "arrow.triangle.branch",
-                    variant: .chrome,
-                    foreground: Color(uiColor: theme.chromeForegroundColor),
-                    background: Color(uiColor: theme.chromeOverlayColor),
-                    action: {
+                    foreground: Color(uiColor: theme.chromeForegroundColor)
+                ) {
                         if let onShowForwards {
                             onShowForwards()
                         } else {
                             showingForwards = true
                         }
-                    }
-                )
+                }
                 .accessibilityLabel("Port Forwards")
                 .accessibilityIdentifier("terminal.portForwards")
 
-                if let onUpload {
-                    TermexIconButton(
-                        systemName: "square.and.arrow.up",
-                        variant: .chrome,
-                        foreground: Color(uiColor: theme.chromeForegroundColor),
-                        background: Color(uiColor: theme.chromeOverlayColor),
-                        action: onUpload
-                    )
-                    .accessibilityLabel("Upload")
-                    .accessibilityHint(
-                        transfersAvailable
-                            ? "Choose local files to upload to the current remote folder"
-                            : "Available after SSH authentication"
-                    )
-                    .accessibilityIdentifier("terminal.transfer.upload")
-                    .disabled(!transfersAvailable)
-                    .opacity(transfersAvailable ? 1 : 0.45)
-                }
-
-                if let onDownload {
-                    TermexIconButton(
-                        systemName: "square.and.arrow.down",
-                        variant: .chrome,
-                        foreground: Color(uiColor: theme.chromeForegroundColor),
-                        background: Color(uiColor: theme.chromeOverlayColor),
-                        action: onDownload
-                    )
-                    .accessibilityLabel("Download")
-                    .accessibilityHint(
-                        transfersAvailable
-                            ? "Download a remote file from this session"
-                            : "Available after SSH authentication"
-                    )
-                    .accessibilityIdentifier("terminal.transfer.download")
-                    .disabled(!transfersAvailable)
-                    .opacity(transfersAvailable ? 1 : 0.45)
-                }
-
-                TermexIconButton(
+                TerminalChromeIconButton(
                     systemName: "magnifyingglass",
-                    variant: .chrome,
-                    foreground: Color(uiColor: theme.chromeForegroundColor),
-                    background: Color(uiColor: theme.chromeOverlayColor),
-                    action: {
-                        onShowSearch?()
-                    }
-                )
+                    foreground: Color(uiColor: theme.chromeForegroundColor)
+                ) {
+                    onShowSearch?()
+                }
                 .accessibilityLabel("Search")
                 .accessibilityIdentifier("terminal.search")
 
-                TermexIconButton(
-                    systemName: "ellipsis",
-                    variant: .chrome,
-                    foreground: Color(uiColor: theme.chromeForegroundColor),
-                    background: Color(uiColor: theme.chromeOverlayColor),
-                    action: {
-                        onShowActions?()
-                    }
-                )
-                .accessibilityLabel("More")
+                TerminalChromeIconButton(
+                    systemName: "slider.horizontal.3",
+                    foreground: Color(uiColor: theme.chromeForegroundColor)
+                ) {
+                    onShowActions?()
+                }
+                .accessibilityLabel("Actions")
                 .accessibilityIdentifier("terminal.more")
             }
         }
@@ -514,38 +462,21 @@ struct TerminalAlertsModifier: ViewModifier {
     }
 }
 
-private struct TerminalCloseTapControl: UIViewRepresentable {
-    let isConnected: Bool
-    let onClose: () -> Void
+private struct TerminalChromeIconButton: View {
+    let systemName: String
+    let foreground: Color
+    let action: () -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onClose: onClose)
-    }
-
-    func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .custom)
-        button.backgroundColor = .clear
-        button.isOpaque = false
-        button.accessibilityIdentifier = "terminal.disconnect"
-        button.addTarget(context.coordinator, action: #selector(Coordinator.close), for: .touchUpInside)
-        return button
-    }
-
-    func updateUIView(_ button: UIButton, context: Context) {
-        context.coordinator.onClose = onClose
-        button.accessibilityLabel = isConnected ? "Disconnect" : "Close"
-    }
-
-    final class Coordinator: NSObject {
-        var onClose: () -> Void
-
-        init(onClose: @escaping () -> Void) {
-            self.onClose = onClose
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
+                .foregroundStyle(foreground)
+                .frame(width: 30, height: 34)
         }
-
-        @objc func close() {
-            onClose()
-        }
+        .buttonStyle(.plain)
+        .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+        .contentShape(Rectangle())
     }
 }
 
@@ -562,7 +493,7 @@ struct TerminalStatusBar: View {
                     .fill(healthColor)
                     .frame(width: 6, height: 6)
                 Text("\(viewModel.terminalController.terminalSize?.columns ?? 80)x\(viewModel.terminalController.terminalSize?.rows ?? 24)")
-                    .font(.system(.caption2, design: .monospaced))
+                    .font(TermexDesign.Typography.caption.monospaced())
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
@@ -574,9 +505,9 @@ struct TerminalStatusBar: View {
             if !viewModel.activeForwards.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 8))
+                        .font(TermexDesign.Typography.caption)
                     Text("\(viewModel.activeForwards.count)")
-                        .font(.system(.caption2, design: .monospaced))
+                        .font(TermexDesign.Typography.caption.monospaced())
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)

@@ -33,17 +33,19 @@ struct TerminalPaneView: View {
                         .font(TermexDesign.Typography.chromeMeta)
                         .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.85))
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
                     Spacer(minLength: 4)
-                    TermexIconButton(
-                        systemName: "xmark",
-                        variant: .inline,
-                        foreground: Color(uiColor: theme.chromeForegroundColor).opacity(0.6),
-                        background: Color(uiColor: theme.chromeElevatedColor),
-                        action: {
-                            onClose()
-                        }
-                    )
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.6))
+                            .frame(width: 30, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+                    .contentShape(Rectangle())
                     .accessibilityIdentifier("terminal.pane.close")
                 }
             }

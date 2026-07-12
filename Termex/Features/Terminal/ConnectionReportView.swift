@@ -48,11 +48,11 @@ struct ConnectionReportView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(alignment: .firstTextBaseline) {
                                     Text(event.kind)
-                                        .font(.caption)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                     Spacer()
                                     Text(event.date, format: .dateTime.hour().minute().second())
-                                        .font(.caption2)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 Text(event.message)
@@ -75,7 +75,7 @@ struct ConnectionReportView: View {
     private func row(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.caption)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
             Text(value)
                 .textSelection(.enabled)

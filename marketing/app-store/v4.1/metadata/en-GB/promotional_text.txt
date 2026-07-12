@@ -1,0 +1,1 @@
+Termex 4.1 tightens SSH config import, refreshes compact iOS controls, and keeps the v4 SSH, SFTP, tmux, keys, snippets, and diagnostics upgrade.

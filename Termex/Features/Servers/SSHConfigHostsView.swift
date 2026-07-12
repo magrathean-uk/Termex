@@ -59,7 +59,7 @@ struct SSHConfigHostsView: View {
             Section("Config") {
                 if let location = viewModel.locationDescription {
                     Text(location)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 } else {
                     Text("No ssh_config selected")
@@ -93,9 +93,9 @@ struct SSHConfigHostsView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(host.hostAlias)
-                                    .font(.headline)
+                                    .font(TermexDesign.Typography.rowTitle)
                                 Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
-                                    .font(.subheadline)
+                                    .font(TermexDesign.Typography.body)
                                     .foregroundStyle(.secondary)
                             }
                         }

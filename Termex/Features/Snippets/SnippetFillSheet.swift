@@ -36,7 +36,7 @@ struct SnippetFillSheet: View {
                     Text("Fill in values")
                 } footer: {
                     Text(preview)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(TermexDesign.Typography.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
             }

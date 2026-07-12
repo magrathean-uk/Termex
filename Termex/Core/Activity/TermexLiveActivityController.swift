@@ -40,6 +40,7 @@ final class TermexLiveActivityController {
             activeSessions: snapshot.activeSessions,
             runningTransfers: snapshot.runningTransfers,
             latestRenderHealth: snapshot.latestRenderHealth,
+            activeServerName: snapshot.activeServerName,
             transferFileName: snapshot.transferFileName,
             transferBytesTransferred: snapshot.transferBytesTransferred,
             transferBytesTotal: snapshot.transferBytesTotal,

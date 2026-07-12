@@ -93,7 +93,7 @@ struct TailnetImportView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(candidate?.name ?? device.displayName)
                     Text(rowDetail(for: device, candidate: candidate))
-                        .font(.caption)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
@@ -194,9 +194,9 @@ struct TailnetImportView: View {
         candidate: TailnetServerImportCandidate?
     ) -> String {
         guard let candidate, !candidate.isDuplicate else {
-            return "minus.circle"
+            return "minus.square"
         }
-        return selectedIDs.contains(candidate.id) ? "checkmark.circle.fill" : "circle"
+        return selectedIDs.contains(candidate.id) ? "checkmark.square.fill" : "square"
     }
 
     private func rowDetail(

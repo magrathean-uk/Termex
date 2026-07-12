@@ -388,7 +388,7 @@ final class TerminalSessionEngine {
         )
         setConnectionPhase(
             reconnectAttempt > 0 ? .reconnecting : .resolvingConfig,
-            status: reconnectAttempt > 0 ? "Reconnecting (attempt \(reconnectAttempt))..." : ConnectionPhase.resolvingConfig.statusText
+            status: reconnectAttempt > 0 ? "Reconnecting (attempt \(reconnectAttempt))" : ConnectionPhase.resolvingConfig.statusText
         )
         recordEvent(
             kind: "connect.start",
@@ -549,7 +549,7 @@ final class TerminalSessionEngine {
                         self.lifecycleState = .checkingTmux
                         self.setConnectionPhase(
                             .checkingTmux,
-                            status: resumedConnection ? "Checking tmux session..." : "Checking tmux..."
+                            status: resumedConnection ? "Checking tmux session" : "Checking tmux"
                         )
                         self.beginPendingTmuxAttach(resumedConnection: resumedConnection)
                         self.sendSnippet(TmuxSessionPlan.attachCommand(for: tmuxConfig))
@@ -643,8 +643,8 @@ final class TerminalSessionEngine {
                             if shouldAttemptPersistentTmuxReconnect {
                                 self.outputTask = nil
                                 self.lifecycleState = .reconnecting
-                                self.setConnectionPhase(.reconnecting, status: "Connection ended. Reconnecting to persistent tmux session...")
-                                self.scheduleReconnect(using: modelContext, status: "Reconnecting...", allowActiveOutputTask: true)
+                                self.setConnectionPhase(.reconnecting, status: "Connection ended. Reconnecting to persistent tmux session")
+                                self.scheduleReconnect(using: modelContext, status: "Reconnecting", allowActiveOutputTask: true)
                             }
                         }
                     }
@@ -772,7 +772,7 @@ final class TerminalSessionEngine {
         case .connectingTransport:
             lifecycleState = reconnectAttempt > 0 ? .reconnecting : .connecting
             if reconnectAttempt > 0 {
-                setConnectionPhase(.reconnecting, status: "Reconnecting (attempt \(reconnectAttempt))...")
+                setConnectionPhase(.reconnecting, status: "Reconnecting (attempt \(reconnectAttempt))")
             } else {
                 setConnectionPhase(.connectingTransport)
             }
@@ -1016,7 +1016,7 @@ final class TerminalSessionEngine {
         }
         lifecycleState = .reconnecting
         connectionPhase = .reconnecting
-        scheduleReconnect(using: modelContext, status: "Reconnecting...")
+        scheduleReconnect(using: modelContext, status: "Reconnecting")
     }
 
     func networkDidRestore(using modelContext: ModelContext) {
@@ -1040,12 +1040,12 @@ final class TerminalSessionEngine {
         // Auto connect only if we were previously connected.
         // It relies on app backgrounding to set the backgroundDisconnectMessagePending or similar context,
         // but we can just attempt to connect if the view is in the foreground and not connected.
-        let msg = "\u{1b}[36m[Network restored. Attempting to reconnect...]\u{1b}[0m\r\n"
+        let msg = "\u{1b}[36m[Network restored. Attempting to reconnect]\u{1b}[0m\r\n"
         let bytes = Array(msg.utf8)
         terminalController.feed(bytes: bytes[bytes.startIndex...])
         lifecycleState = .reconnecting
         connectionPhase = .reconnecting
-        scheduleReconnect(using: modelContext, status: "Network restored...")
+        scheduleReconnect(using: modelContext, status: "Network restored")
     }
 
     func networkPathDidChange() {
@@ -1371,7 +1371,7 @@ final class TerminalSessionEngine {
             randomFraction: Double.random(in: -1...1)
         )
         lifecycleState = .reconnecting
-        setConnectionPhase(.reconnecting, status: attempt > 1 ? "Reconnecting (attempt \(attempt))..." : status)
+        setConnectionPhase(.reconnecting, status: attempt > 1 ? "Reconnecting (attempt \(attempt))" : status)
         recordEvent(
             kind: "reconnect.scheduled",
             message: "Reconnect attempt \(attempt) scheduled in \(Int(delaySeconds))s."
@@ -1437,7 +1437,7 @@ final class TerminalSessionEngine {
         lifecycleState = .attachingTmux
         connectionPhase = .attachingTmux
         pendingTmuxRecoveryResult = nil
-        statusText = resumedConnection ? "Restoring tmux session..." : "Attaching tmux session..."
+        statusText = resumedConnection ? "Restoring tmux session" : "Attaching tmux session"
         sessionBadge = resumedConnection ? .paused : nil
         connectionReport.lastStatus = resumedConnection ? "Transport reconnected" : "Transport connected"
         connectionReport.lastError = nil

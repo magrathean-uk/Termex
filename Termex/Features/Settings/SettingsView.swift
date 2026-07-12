@@ -545,6 +545,7 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
@@ -566,53 +567,56 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("Terminal") {
-                terminalPreviewCard
+        VStack(spacing: 0) {
+            settingsHeader
 
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("Font Size")
-                        Spacer()
-                        Text("\(Int(fontSize)) pt")
-                            .foregroundStyle(.secondary)
+            Form {
+                Section("Terminal") {
+                    terminalPreviewCard
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Font Size")
+                            Spacer()
+                            Text("\(Int(fontSize)) pt")
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Slider(
+                            value: $fontSize,
+                            in: AppSettings.minFontSize...AppSettings.maxFontSize,
+                            step: 1
+                        ) {
+                            Text("Font Size")
+                        } minimumValueLabel: {
+                            Text("\(Int(AppSettings.minFontSize))")
+                                .font(TermexDesign.Typography.caption)
+                        } maximumValueLabel: {
+                            Text("\(Int(AppSettings.maxFontSize))")
+                                .font(TermexDesign.Typography.caption)
+                        }
+                        .onChange(of: fontSize) { _, newValue in
+                            settings.terminalFontSize = newValue
+                        }
                     }
 
-                    Slider(
-                        value: $fontSize,
-                        in: AppSettings.minFontSize...AppSettings.maxFontSize,
-                        step: 1
-                    ) {
-                        Text("Font Size")
-                    } minimumValueLabel: {
-                        Text("\(Int(AppSettings.minFontSize))")
-                            .font(.caption)
-                    } maximumValueLabel: {
-                        Text("\(Int(AppSettings.maxFontSize))")
-                            .font(.caption)
+                    Picker("Font", selection: $settings.terminalFontName) {
+                        ForEach(AppSettings.availableFonts, id: \.self) { font in
+                            Text(AppSettings.fontDisplayName(for: font))
+                                .font(AppSettings.previewFont(named: font, size: 14))
+                                .tag(font)
+                        }
                     }
-                    .onChange(of: fontSize) { _, newValue in
-                        settings.terminalFontSize = newValue
-                    }
-                }
 
-                Picker("Font", selection: $settings.terminalFontName) {
-                    ForEach(AppSettings.availableFonts, id: \.self) { font in
-                        Text(AppSettings.fontDisplayName(for: font))
-                            .font(AppSettings.previewFont(named: font, size: 14))
-                            .tag(font)
+                    NavigationLink {
+                        ColorSchemePickerView()
+                    } label: {
+                        SettingsFeatureRow(
+                            title: "Color Scheme",
+                            subtitle: settings.terminalColorScheme.displayName
+                        )
                     }
-                }
-
-                NavigationLink {
-                    ColorSchemePickerView()
-                } label: {
-                    SettingsFeatureRow(
-                        title: "Color Scheme",
-                        subtitle: settings.terminalColorScheme.displayName
-                    )
-                }
-                .accessibilityIdentifier("settings.colorScheme")
+                    .accessibilityIdentifier("settings.colorScheme")
 
                 NavigationLink {
                     TerminalRendererPickerView()
@@ -776,7 +780,7 @@ struct SettingsView: View {
                         )
                         if missingLocalSecretsCount > 0 {
                             Text("\(missingLocalSecretsCount) credential issue\(missingLocalSecretsCount == 1 ? "" : "s")")
-                                .font(.footnote.weight(.semibold))
+                                .font(TermexDesign.Typography.badge)
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -786,7 +790,7 @@ struct SettingsView: View {
 
                 if missingLocalSecretsCount > 0 {
                     Text("Some synced credentials need to be re-imported on this device before those servers or keys will work.")
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -814,20 +818,21 @@ struct SettingsView: View {
                 }
             }
 
-            Section {
-                Button("Reset to Defaults") {
-                    settings.resetToDefaults()
-                    fontSize = settings.terminalFontSize
-                }
-                .foregroundStyle(.red)
+                Section {
+                    Button("Reset to Defaults") {
+                        settings.resetToDefaults()
+                        fontSize = settings.terminalFontSize
+                    }
+                    .foregroundStyle(.red)
 
-                Button("Wipe All App Data", role: .destructive) {
-                    showingWipeConfirmation = true
+                    Button("Wipe All App Data", role: .destructive) {
+                        showingWipeConfirmation = true
+                    }
                 }
             }
-
         }
-        .navigationTitle("Settings")
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .alert(
             "Wipe All App Data?",
             isPresented: $showingWipeConfirmation
@@ -875,19 +880,51 @@ struct SettingsView: View {
         }
     }
 
+    private var settingsHeader: some View {
+        HStack(spacing: 10) {
+            settingsHeaderButton("chevron.left", label: "Back") {
+                dismiss()
+            }
+            .accessibilityIdentifier("BackButton")
+
+            Text("Settings")
+                .font(TermexDesign.Typography.display)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            Color.clear
+                .frame(width: 40, height: 40)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private func settingsHeaderButton(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     private var terminalPreviewCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Terminal Preview")
-                        .font(.headline)
+                        .font(TermexDesign.Typography.rowTitle)
                     Text(settings.terminalColorScheme.detail)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 12)
                 Text(settings.terminalColorScheme.displayName)
-                    .font(.caption.weight(.semibold))
+                    .font(TermexDesign.Typography.badge)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -933,21 +970,21 @@ private struct AdvancedCapabilitiesView: View {
                 ForEach(statuses) { status in
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: iconName(for: status.availability))
-                            .font(.body.weight(.semibold))
+                            .font(TermexDesign.Typography.rowTitle)
                             .foregroundStyle(color(for: status.availability))
                             .frame(width: 26)
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(status.title)
-                                    .font(.headline)
+                                    .font(TermexDesign.Typography.rowTitle)
                                 Spacer(minLength: 12)
                                 Text(status.availability.label)
-                                    .font(.caption.weight(.semibold))
+                                    .font(TermexDesign.Typography.badge)
                                     .foregroundStyle(color(for: status.availability))
                             }
                             Text(status.detail)
-                                .font(.footnote)
+                                .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -965,11 +1002,11 @@ private struct AdvancedCapabilitiesView: View {
     private func iconName(for availability: AdvancedCapabilityStatus.Availability) -> String {
         switch availability {
         case .ready:
-            return "checkmark.circle.fill"
+            return "checkmark"
         case .partial:
-            return "circle.lefthalf.filled"
+            return "exclamationmark.triangle.fill"
         case .blocked:
-            return "xmark.circle.fill"
+            return "xmark"
         }
     }
 
@@ -999,17 +1036,17 @@ private struct TerminalRendererPickerView: View {
                         HStack(alignment: .top, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(backend.displayName)
-                                    .font(.headline)
+                                    .font(TermexDesign.Typography.rowTitle)
                                     .foregroundStyle(.primary)
                                 Text(backend.detail)
-                                    .font(.caption)
+                                    .font(TermexDesign.Typography.caption)
                                     .foregroundStyle(.secondary)
                             }
 
                             Spacer()
 
                             if settings.terminalRenderingBackend == backend {
-                                Image(systemName: "checkmark.circle.fill")
+                                Image(systemName: "checkmark")
                                     .foregroundStyle(.accent)
                                     .accessibilityHidden(true)
                             }
@@ -1037,7 +1074,7 @@ private struct SettingsFeatureRow: View {
             Text(title)
                 .foregroundStyle(.primary)
             Text(subtitle)
-                .font(.footnote)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         }
     }

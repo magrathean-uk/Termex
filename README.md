@@ -6,17 +6,17 @@ Built by [Magrathean UK](https://magrathean.uk).
 
 ## Current Release
 
-- App Store: `3.1.0`
-- Build: `13`
-- Headline areas in this release: native SFTP file transfer, reconnect and transfer hardening, tighter host-key and session cleanup, updated legal links, and App Store release automation through `asc-cli`.
-- App Store metadata for this release lives in [`docs/releases/v3.1.0-app-store.md`](./docs/releases/v3.1.0-app-store.md).
+- App Store version: `4.1`
+- Build: `19`
+- App Store text source: [`marketing/app-store/v4.1/metadata/`](./marketing/app-store/v4.1/metadata/)
+- The Xcode project remains the version/build source of truth; `scripts/release_to_asc.sh` resolves both values from Release build settings.
 
 ## Canonical docs
 
 - [Agent guide](./AGENTS.md)
 - [Runbook](./RUNBOOK.md)
 - [File transfer guide](./docs/file-transfer.md)
-- [Release metadata](./docs/releases/v3.1.0-app-store.md)
+- [Current App Store metadata](./marketing/app-store/v4.1/metadata/)
 
 ## Repo map
 
@@ -24,6 +24,7 @@ Built by [Magrathean UK](https://magrathean.uk).
 - `Termex/Core/` - SSH, security, storage, sync, diagnostics, transfer
 - `Termex/Features/` - onboarding, terminal, servers, settings, keys, known hosts, paywall, snippets
 - `Termex/UI/` - shared design system and common UI
+- `TermexWidgets/` - Live Activity and widget extension
 - `Packages/SSHCore/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/` - local packages
 - `TermexTests/` - unit and integration coverage
 - `TermexUITests/` - UI and marketing screenshot flows
@@ -90,7 +91,7 @@ No repo-level lint, format, or standalone typecheck command is currently configu
 
 Copyright © 2026 Magrathean UK Ltd. All rights reserved.
 
-Termex is proprietary software. See [`LICENSE`](./LICENSE) for the full licence text. Third-party components (notably swift-nio-ssh under Apache-2.0 and SwiftTerm under MIT, both vendored under `Packages/`) and their licences are listed in [`LICENSE.md`](./LICENSE.md). Public availability of this repository does not grant any right to copy, modify, redistribute, or use the Termex source outside the licence terms.
+Termex is proprietary software. See [`LICENSE`](./LICENSE) for the full licence text. Third-party components (notably swift-nio-ssh under Apache-2.0 and SwiftTerm under MIT, both vendored under `Packages/`) and their licences are listed in [`license.md`](./license.md). Public availability of this repository does not grant any right to copy, modify, redistribute, or use the Termex source outside the licence terms.
 
 The published Termex application (iOS) is governed by the user-facing terms published at:
 

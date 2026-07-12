@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact dashboard summary shown at the top of the server list.
 struct DashboardHeroView: View {
     struct Metric: Identifiable {
-        let id = UUID()
+        var id: String { title }
         let title: String
         let value: Int
         let systemImage: String
@@ -15,7 +15,7 @@ struct DashboardHeroView: View {
     let metrics: [Metric]
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 0) {
             ForEach(metrics) { metric in
                 metricTile(metric)
             }
@@ -25,19 +25,21 @@ struct DashboardHeroView: View {
 
     private func metricTile(_ metric: Metric) -> some View {
         let isLive = metric.emphasizeWhenNonZero && metric.value > 0
-        return VStack(spacing: 4) {
-            Image(systemName: metric.systemImage)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isLive ? metric.tint : Color.secondary)
-            Text("\(metric.value)")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(isLive ? metric.tint : Color.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .contentTransition(.numericText())
-                .animation(TermexDesign.Motion.standard, value: metric.value)
+        return VStack(spacing: 2) {
+            HStack(spacing: 4) {
+                Image(systemName: metric.systemImage)
+                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                    .foregroundStyle(isLive ? metric.tint : Color.secondary)
+                Text("\(metric.value)")
+                    .font(TermexDesign.Typography.rowTitle.monospacedDigit())
+                    .foregroundStyle(isLive ? metric.tint : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .contentTransition(.numericText())
+                    .animation(TermexDesign.Motion.standard, value: metric.value)
+            }
             Text(metric.title)
-                .font(.caption2.weight(.medium))
+                .font(TermexDesign.Typography.chromeMeta.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)

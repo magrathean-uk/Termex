@@ -10,7 +10,7 @@ struct ColorSchemePickerView: View {
                 ForEach(TerminalThemeGroup.allCases) { group in
                     VStack(alignment: .leading, spacing: 14) {
                         Text(group.displayName)
-                            .font(.headline)
+                            .font(TermexDesign.Typography.rowTitle)
                             .padding(.horizontal, 18)
 
                         VStack(spacing: 16) {
@@ -50,7 +50,7 @@ struct ColorSchemePickerView: View {
                     Spacer()
 
                     if settings.terminalColorScheme == scheme {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "checkmark")
                             .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
                     }

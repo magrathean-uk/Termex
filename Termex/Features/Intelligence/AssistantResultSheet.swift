@@ -24,7 +24,7 @@ struct AssistantResultSheet: View {
                     case .loading:
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("Thinking on-device…")
+                            Text("Thinking on-device")
                                 .foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -45,13 +45,13 @@ struct AssistantResultSheet: View {
 
                     case .failure(let message):
                         Label("Couldn't generate a response", systemImage: "exclamationmark.triangle")
-                            .font(.headline)
+                            .font(TermexDesign.Typography.rowTitle)
                         Text(message)
                             .foregroundStyle(.secondary)
                     }
 
                     Text("Generated on your device. Nothing is sent to a server.")
-                        .font(.caption2)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 8)
                 }

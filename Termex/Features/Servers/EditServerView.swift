@@ -148,9 +148,9 @@ struct EditServerView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(host.hostAlias)
-                                        .font(.headline)
+                                        .font(TermexDesign.Typography.rowTitle)
                                     Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
-                                        .font(.subheadline)
+                                        .font(TermexDesign.Typography.body)
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -217,7 +217,7 @@ struct EditServerView: View {
 
                     if let transportUnavailableMessage {
                         Text(transportUnavailableMessage)
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -241,7 +241,7 @@ struct EditServerView: View {
                             .accessibilityIdentifier("editServer.password")
                         if server?.passwordKeychainID != nil {
                             Text("Leave blank to keep existing password.")
-                                .font(.footnote)
+                                .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -264,14 +264,14 @@ struct EditServerView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(key.displayName)
                                             Text(key.keyType)
-                                                .font(.footnote)
+                                                .font(TermexDesign.Typography.caption)
                                                 .foregroundStyle(.secondary)
                                         }
                                         Spacer()
                                         if selectedKeyIDs.contains(key.keychainID) {
-                                            Image(systemName: "checkmark.circle.fill")
+                                            Image(systemName: "checkmark.square.fill")
                                         } else {
-                                            Image(systemName: "circle")
+                                            Image(systemName: "square")
                                         }
                                     }
                                 }
@@ -301,14 +301,14 @@ struct EditServerView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(cert.displayName)
                                             Text(cert.certType)
-                                                .font(.footnote)
+                                                .font(TermexDesign.Typography.caption)
                                                 .foregroundStyle(.secondary)
                                         }
                                         Spacer()
                                         if selectedCertificateIDs.contains(cert.id) {
-                                            Image(systemName: "checkmark.circle.fill")
+                                            Image(systemName: "checkmark.square.fill")
                                         } else {
-                                            Image(systemName: "circle")
+                                            Image(systemName: "square")
                                         }
                                     }
                                 }
@@ -338,7 +338,7 @@ struct EditServerView: View {
                             .submitLabel(.done)
                             .onSubmit { focusedField = nil }
                         Text("When enabled, Termex creates or reuses one tmux session per server. Leave directory blank to start at your home directory.")
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -355,7 +355,7 @@ struct EditServerView: View {
 
                     if snippets.isEmpty {
                         Text("No startup snippets saved.")
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(snippets) { snippet in
@@ -366,12 +366,12 @@ struct EditServerView: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(snippet.displayName)
                                         Text(snippet.command)
-                                            .font(.caption)
+                                            .font(TermexDesign.Typography.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                     }
                                     Spacer()
-                                    Image(systemName: startupSnippetIDs.contains(snippet.id) ? "checkmark.circle.fill" : "circle")
+                                    Image(systemName: startupSnippetIDs.contains(snippet.id) ? "checkmark.square.fill" : "square")
                                 }
                             }
                         }
@@ -380,7 +380,7 @@ struct EditServerView: View {
 
                 Section("Startup Environment") {
                     TextEditor(text: $environmentText)
-                        .font(.system(.body, design: .monospaced))
+                        .font(TermexDesign.Typography.body.monospaced())
                         .frame(minHeight: 86)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -419,14 +419,14 @@ struct EditServerView: View {
                         ForEach(selectedKeys) { key in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(key.displayName)
-                                    .font(.subheadline)
+                                    .font(TermexDesign.Typography.body)
                                 if attachedCertificateNames(for: key).isEmpty {
                                     Text("No certificates attached.")
-                                        .font(.caption2)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                 } else {
                                     Text(attachedCertificateNames(for: key).joined(separator: ", "))
-                                        .font(.caption2)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -462,7 +462,7 @@ struct EditServerView: View {
 
                     if let jumpHostValidationMessage {
                         Label(jumpHostValidationMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.orange)
                     }
                 }
@@ -926,7 +926,7 @@ struct PortForwardRow: View {
             }
 
             Text(forward.summary)
-                .font(.caption)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)

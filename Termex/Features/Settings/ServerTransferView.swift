@@ -29,12 +29,12 @@ struct ServerTransferView: View {
                 }
 
                 Text("Exports servers, keys, certificates, known hosts, and workplaces into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide.")
-                    .font(.footnote)
+                    .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
 
                 if let exportErrorMessage {
                     Text(exportErrorMessage)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.red)
                 }
             }
@@ -49,18 +49,18 @@ struct ServerTransferView: View {
                 }
 
                 Text("Import updates existing records when the archive contains the same IDs, and remaps secure Keychain references onto this device.")
-                    .font(.footnote)
+                    .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
 
                 if let importSuccessMessage {
                     Text(importSuccessMessage)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 if let importErrorMessage {
                     Text(importErrorMessage)
-                        .font(.footnote)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.red)
                 }
             }

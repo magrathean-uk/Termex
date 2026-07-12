@@ -103,6 +103,7 @@ struct OnboardingView: View {
     let onDemoMode: (() -> Void)?
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(SubscriptionManager.self) private var subscriptionManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
     @Query(sort: \ServerProfile.name) private var allServers: [ServerProfile]
@@ -475,7 +476,7 @@ struct OnboardingView: View {
             if authMode == .password {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Password")
-                        .font(.caption.weight(.semibold))
+                        .font(TermexDesign.Typography.badge)
                         .foregroundStyle(.secondary)
                     SecureField("Enter password", text: $password)
                         .textContentType(.oneTimeCode)
@@ -508,18 +509,18 @@ struct OnboardingView: View {
     private var destinationKeyContent: some View {
         HStack {
             Text("Keys")
-                .font(.subheadline.weight(.semibold))
+                .font(TermexDesign.Typography.action)
             Spacer()
             Button("Import Key") {
                 beginKeyImport(for: .destination)
             }
-            .font(.subheadline.weight(.semibold))
+            .font(TermexDesign.Typography.action)
             .accessibilityIdentifier("onboarding.importKey.destination")
         }
 
         if keys.isEmpty {
             Text("No keys imported yet.")
-                .font(.footnote)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         } else {
             ForEach(keys) { key in
@@ -538,18 +539,18 @@ struct OnboardingView: View {
     private var destinationCertificateContent: some View {
         HStack {
             Text("Certificates")
-                .font(.subheadline.weight(.semibold))
+                .font(TermexDesign.Typography.action)
             Spacer()
             Button("Import Certificate") {
                 beginCertificateImport(for: .destination)
             }
-            .font(.subheadline.weight(.semibold))
+            .font(TermexDesign.Typography.action)
             .accessibilityIdentifier("onboarding.importCertificate.destination")
         }
 
         if certificates.isEmpty {
             Text("No certificates imported yet.")
-                .font(.footnote)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         } else {
             ForEach(certificates) { certificate in
@@ -570,10 +571,10 @@ struct OnboardingView: View {
             ForEach(selectedKeys) { key in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(key.displayName)
-                        .font(.caption.weight(.semibold))
+                        .font(TermexDesign.Typography.badge)
                     let attached = attachedCertificateNames(for: key)
                     Text(attached.isEmpty ? "No certificates attached." : attached.joined(separator: ", "))
-                        .font(.caption2)
+                        .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -593,10 +594,10 @@ struct OnboardingView: View {
                             .frame(width: 26)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(host.hostAlias)
-                                .font(.subheadline.weight(.semibold))
+                                .font(TermexDesign.Typography.action)
                                 .foregroundStyle(.primary)
                             Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
-                                .font(.caption)
+                                .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -609,7 +610,7 @@ struct OnboardingView: View {
             OnboardingInlineNotice(text: configError, kind: .info)
         } else {
             Text("Import or refresh your SSH config to fill this form.")
-                .font(.footnote)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         }
 
@@ -649,7 +650,7 @@ struct OnboardingView: View {
         switch jumpHostMode {
         case .direct:
             Text("Termex connects straight to the target host.")
-                .font(.footnote)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
 
         case .existing:
@@ -739,7 +740,7 @@ struct OnboardingView: View {
 
             if jumpReuseMainAuthentication {
                 Text(jumpReuseSummary)
-                    .font(.footnote)
+                    .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
             } else {
                 Picker("Jump Auth Mode", selection: $jumpAuthMode) {
@@ -751,7 +752,7 @@ struct OnboardingView: View {
                 if jumpAuthMode == .password {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Jump Password")
-                            .font(.caption.weight(.semibold))
+                            .font(TermexDesign.Typography.badge)
                             .foregroundStyle(.secondary)
                         SecureField("Enter jump-host password", text: $jumpPassword)
                             .textContentType(.oneTimeCode)
@@ -779,7 +780,7 @@ struct OnboardingView: View {
                         } label: {
                             Text("Import Key")
                         }
-                        .font(.subheadline.weight(.semibold))
+                        .font(TermexDesign.Typography.action)
                         .accessibilityIdentifier("onboarding.importKey.jumpHost")
 
                         Spacer()
@@ -789,13 +790,13 @@ struct OnboardingView: View {
                         } label: {
                             Text("Import Certificate")
                         }
-                        .font(.subheadline.weight(.semibold))
+                        .font(TermexDesign.Typography.action)
                         .accessibilityIdentifier("onboarding.importCertificate.jumpHost")
                     }
 
                     if keys.isEmpty {
                         Text("No keys imported yet.")
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(keys) { key in
@@ -811,7 +812,7 @@ struct OnboardingView: View {
 
                     if certificates.isEmpty {
                         Text("No certificates imported yet.")
-                            .font(.footnote)
+                            .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(certificates) { certificate in
@@ -829,15 +830,15 @@ struct OnboardingView: View {
                         ForEach(jumpSelectedKeys) { key in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(key.displayName)
-                                    .font(.caption.weight(.semibold))
+                                    .font(TermexDesign.Typography.badge)
                                 let attached = attachedCertificateNames(for: key)
                                 if attached.isEmpty {
                                     Text("No certificates attached to this key.")
-                                        .font(.caption2)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                 } else {
                                     Text(attached.joined(separator: ", "))
-                                        .font(.caption2)
+                                        .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -852,7 +853,7 @@ struct OnboardingView: View {
     private var portForwardingContent: some View {
         if portForwards.isEmpty {
             Text("No port forwards configured.")
-                .font(.footnote)
+                .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         } else {
             ForEach($portForwards) { $forward in
@@ -865,7 +866,7 @@ struct OnboardingView: View {
                         } label: {
                             Text("Remove")
                         }
-                        .font(.caption.weight(.semibold))
+                        .font(TermexDesign.Typography.badge)
                     }
                 }
                 .padding(12)
@@ -883,7 +884,7 @@ struct OnboardingView: View {
         Button("Add Port Forward") {
             portForwards.append(PortForwardConfig())
         }
-        .font(.subheadline.weight(.semibold))
+        .font(TermexDesign.Typography.action)
         .accessibilityIdentifier("onboarding.forward.add")
     }
 
@@ -933,10 +934,10 @@ struct OnboardingView: View {
             switch sshProbeStatus {
             case .idle:
                 Text("Optional. You can create the server without testing.")
-                    .font(.footnote)
+                    .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
             case .testing:
-                OnboardingInlineNotice(text: "Testing SSH connection...", kind: .info)
+                OnboardingInlineNotice(text: "Testing SSH connection", kind: .info)
             case let .success(message):
                 OnboardingInlineNotice(text: message, kind: .success)
             case let .failure(message):
@@ -984,7 +985,7 @@ struct OnboardingView: View {
         TermexPinnedCTA {
             if let errorMessage {
                 Text(errorMessage)
-                    .font(.footnote.weight(.semibold))
+                    .font(TermexDesign.Typography.badge)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.opacity)
@@ -1140,7 +1141,7 @@ struct OnboardingView: View {
             return false
         }
         guard let portValue = Int(portString), (1 ... 65535).contains(portValue) else {
-            errorMessage = "Jump-host port must be 1...65535."
+            errorMessage = "Jump-host port must be from 1 to 65535."
             return false
         }
 
@@ -1219,7 +1220,7 @@ struct OnboardingView: View {
     }
 
     private var isDemoModeEnabled: Bool {
-        SubscriptionManager.isDemoModeEnabled()
+        subscriptionManager.isDemoMode
     }
 
     private func buildServerDraft() -> OnboardingServerDraft? {
@@ -1688,9 +1689,9 @@ private enum OnboardingSectionStyle {
     var titleFont: Font {
         switch self {
         case .regular:
-            return .headline
+            return TermexDesign.Typography.rowTitle
         case .compact:
-            return .subheadline.weight(.semibold)
+            return TermexDesign.Typography.action
         }
     }
 }
@@ -1728,7 +1729,7 @@ private struct OnboardingField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(TermexDesign.Typography.badge)
                 .foregroundStyle(.secondary)
 
             field
@@ -1843,7 +1844,7 @@ private struct OnboardingStepHeader: View {
             }
 
             Text(title)
-                .font(.system(.title, design: .rounded).weight(.bold))
+                .font(TermexDesign.Typography.display)
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1851,7 +1852,7 @@ private struct OnboardingStepHeader: View {
 
             if let subtitle {
                 Text(subtitle)
-                    .font(.subheadline)
+                    .font(TermexDesign.Typography.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1906,7 +1907,7 @@ private struct OnboardingDisclosureSection<Content: View>: View {
                 Spacer(minLength: 0)
 
                 Image(systemName: "chevron.down")
-                    .font(.caption.weight(.semibold))
+                    .font(TermexDesign.Typography.badge)
                     .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(isExpanded ? 180 : 0))
             }
@@ -1957,7 +1958,7 @@ private struct OnboardingInlineNotice: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: iconName)
-                .font(.subheadline.weight(.semibold))
+                .font(TermexDesign.Typography.action)
             Text(text)
                 .font(TermexDesign.Typography.helper)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1976,9 +1977,9 @@ private struct OnboardingInlineNotice: View {
         case .error:
             return "exclamationmark.triangle.fill"
         case .success:
-            return "checkmark.circle.fill"
+            return "checkmark"
         case .info:
-            return "info.circle.fill"
+            return "info"
         case .warning:
             return "exclamationmark.triangle.fill"
         }
@@ -2044,7 +2045,7 @@ private struct SelectionRow: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                Image(systemName: selected ? "checkmark.square.fill" : "square")
                     .foregroundStyle(selected ? Color.primary : .secondary)
             }
         }
@@ -2172,7 +2173,7 @@ private struct JumpHostModeCard: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
                     .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
                     .foregroundStyle(isSelected ? selectedForeground : .secondary)
 
@@ -2386,6 +2387,7 @@ private extension String {
 
 #Preview {
     OnboardingView(onComplete: { _ in })
+        .environment(SubscriptionManager.shared)
         .modelContainer(
             for: [
                 ServerProfile.self,

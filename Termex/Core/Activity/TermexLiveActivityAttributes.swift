@@ -7,6 +7,7 @@ struct TermexLiveActivityAttributes: ActivityAttributes {
         var activeSessions: Int
         var runningTransfers: Int
         var latestRenderHealth: String?
+        var activeServerName: String?
         var transferFileName: String?
         var transferBytesTransferred: Int64?
         var transferBytesTotal: Int64?

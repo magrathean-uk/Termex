@@ -1,0 +1,6 @@
+Termex 4.1 is a focused follow-up to the Termex 4 release.
+
+- SSH config imports stay usable after the original imported folder is removed.
+- Quick Connect and dashboard controls are more compact and closer to standard iOS sizing.
+- v4 SSH, SFTP, tmux resume, key, snippet, diagnostics, and local assistance improvements remain intact.
+- Live SSH and SFTP coverage has been rechecked across the Linux fixture matrix.

@@ -149,6 +149,7 @@ struct TerminalScreen: View {
         }
         .navigationTitle(viewModel.title)
         .navigationBarTitleDisplayMode(.inline)
+        .statusBarHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
@@ -192,7 +193,7 @@ struct TerminalScreen: View {
             }
             .preferredColorScheme(theme.preferredChromeColorScheme)
         }
-        .sheet(isPresented: $showingTransfersSheet) {
+        .fullScreenCover(isPresented: $showingTransfersSheet) {
             TransfersSheet(registry: .shared, serverFilter: viewModel.server.id.uuidString)
         }
         .sheet(item: $webPreviewRequest) { request in
@@ -591,7 +592,7 @@ private struct TerminalActionsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Terminal Actions")
-                .font(.headline.weight(.semibold))
+                .font(TermexDesign.Typography.sheetTitle)
                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
 
             VStack(spacing: 8) {
@@ -614,13 +615,13 @@ private struct TerminalActionsSheet: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: systemName)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
                     .frame(width: 24)
                 Text(title)
-                    .font(.body.weight(.medium))
+                    .font(TermexDesign.Typography.body.weight(.medium))
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.bold))
+                    .font(TermexDesign.Typography.helper.weight(.bold))
                     .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
             }
             .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
@@ -661,7 +662,7 @@ private struct CommandPaletteSheet: View {
                                 Text(item.title)
                                     .lineLimit(1)
                                 Text(item.subtitle)
-                                    .font(.caption)
+                                    .font(TermexDesign.Typography.helper)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -721,7 +722,7 @@ private struct CommandPaletteSheet: View {
         switch category {
         case .server: return "server.rack"
         case .snippet: return "text.badge.plus"
-        case .recentCommand: return "clock.arrow.circlepath"
+        case .recentCommand: return "clock"
         case .transfer: return "arrow.up.arrow.down"
         case .forward: return "arrow.triangle.branch"
         case .setting: return "gearshape"

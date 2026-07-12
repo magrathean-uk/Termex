@@ -782,10 +782,10 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testFirstConnectPhaseUsesDeterministicStatusCopy() {
-        XCTAssertEqual(ConnectionPhase.resolvingConfig.statusText, "Resolving connection...")
-        XCTAssertEqual(ConnectionPhase.awaitingTrust.statusText, "Waiting for host trust...")
-        XCTAssertEqual(ConnectionPhase.authenticating.statusText, "Authenticating...")
-        XCTAssertEqual(ConnectionPhase.openingShell.statusText, "Opening shell...")
+        XCTAssertEqual(ConnectionPhase.resolvingConfig.statusText, "Resolving connection")
+        XCTAssertEqual(ConnectionPhase.awaitingTrust.statusText, "Waiting for host trust")
+        XCTAssertEqual(ConnectionPhase.authenticating.statusText, "Authenticating")
+        XCTAssertEqual(ConnectionPhase.openingShell.statusText, "Opening shell")
         XCTAssertEqual(ConnectionPhase.failed.statusText, nil)
     }
 

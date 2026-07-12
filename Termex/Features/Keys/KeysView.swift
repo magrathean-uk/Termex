@@ -344,7 +344,7 @@ struct KeyImportView: View {
                     .autocorrectionDisabled()
                 TextEditor(text: $viewModel.keyText)
                     .frame(minHeight: 140)
-                    .font(.system(.footnote, design: .monospaced))
+                    .font(TermexDesign.Typography.caption.monospaced())
                     .autocorrectionDisabled()
                     .onChange(of: viewModel.keyText) { _, _ in
                         viewModel.checkEncryption()

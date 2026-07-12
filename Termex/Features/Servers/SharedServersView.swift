@@ -1,26 +1,30 @@
 import SwiftUI
 
 struct SharedServersView: View {
+    @Environment(\.dismiss) private var dismiss
     @State private var discovery = SharedServerDiscovery()
     @State private var seedToSave: ServerDraftSeed?
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                heroCard
-                stateContent
-            }
-            .padding(18)
-        }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle("Shared Servers")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Refresh") {
-                    discovery.refresh()
+        VStack(spacing: 0) {
+            sharedServersHeader
+
+            List {
+                Section {
+                    discoverySummaryRow
+                }
+
+                Section("Nearby") {
+                    stateContent
                 }
             }
+            .listStyle(.plain)
+            .refreshable {
+                discovery.refresh()
+            }
         }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             discovery.start()
         }
@@ -32,6 +36,44 @@ struct SharedServersView: View {
         }
     }
 
+    private var sharedServersHeader: some View {
+        HStack(spacing: 10) {
+            headerIcon("chevron.left", label: "Back") {
+                dismiss()
+            }
+            .accessibilityIdentifier("BackButton")
+
+            Text("Shared Servers")
+                .font(TermexDesign.Typography.display)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            headerIcon("arrow.clockwise", label: "Refresh") {
+                discovery.refresh()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .systemBackground))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(.separator).opacity(0.25))
+                .frame(height: 1)
+        }
+    }
+
+    private func headerIcon(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     @ViewBuilder
     private var stateContent: some View {
         switch discovery.state {
@@ -40,34 +82,34 @@ struct SharedServersView: View {
         case .empty:
             emptyState
         case let .offline(message):
-            failureState(
+            messageState(
                 title: "Discovery Offline",
+                systemImage: "wifi.slash",
                 message: message.isEmpty ? "The network browser is offline or waiting for permission." : message
             )
         case let .failed(message):
-            failureState(
+            messageState(
                 title: "Discovery Failed",
+                systemImage: "exclamationmark.triangle",
                 message: message.isEmpty ? "Bonjour discovery could not start." : message
             )
         case .ready:
             if discovery.services.isEmpty {
                 emptyState
             } else {
-                LazyVStack(spacing: 12) {
-                    ForEach(discovery.services) { service in
-                        serviceCard(service)
-                    }
+                ForEach(discovery.services) { service in
+                    serviceRow(service)
                 }
             }
         }
     }
 
-    private var heroCard: some View {
-        HStack(alignment: .top, spacing: 14) {
+    private var discoverySummaryRow: some View {
+        HStack(spacing: 12) {
             Image(systemName: "dot.radiowaves.left.and.right")
-                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
-                .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
+                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .foregroundStyle(TermexDesign.Brand.accent)
+                .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Nearby SSH Discovery")
@@ -77,18 +119,13 @@ struct SharedServersView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 0)
 
             Text("\(discovery.services.count)")
-                .font(.title3.weight(.semibold))
+                .font(TermexDesign.Typography.rowTitle.monospacedDigit())
                 .monospacedDigit()
         }
-        .padding(18)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
-        )
+        .padding(.vertical, 4)
     }
 
     private var heroSubtitle: String {
@@ -109,94 +146,59 @@ struct SharedServersView: View {
     }
 
     private var loadingState: some View {
-        VStack(spacing: 14) {
+        HStack(spacing: 12) {
             ProgressView()
-                .controlSize(.large)
-            Text("Searching for shared servers")
-                .font(TermexDesign.Typography.rowTitle)
-            Text("Bonjour discovery is scanning the local network now.")
-                .font(TermexDesign.Typography.helper)
-                .foregroundStyle(.secondary)
+                .controlSize(.small)
+            TermexRowLabel(
+                "Searching for shared servers",
+                subtitle: "Bonjour discovery is scanning the local network now."
+            )
         }
-        .frame(maxWidth: .infinity)
-        .padding(28)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
-        )
-        .padding(.top, 24)
+        .padding(.vertical, 4)
     }
 
     private var emptyState: some View {
-        ContentUnavailableView(
-            "No Shared Servers Yet",
+        messageState(
+            title: "No Shared Servers Yet",
             systemImage: "dot.radiowaves.left.and.right",
-            description: Text("Bonjour discovery only shows SSH services announced on your current local network.")
+            message: "Bonjour discovery only shows SSH services announced on your current local network."
         )
-        .frame(maxWidth: .infinity)
-        .padding(.top, 36)
     }
 
-    private func failureState(title: String, message: String) -> some View {
-        ContentUnavailableView(
-            title,
-            systemImage: "exclamationmark.triangle.fill",
-            description: Text(message)
-        )
-        .frame(maxWidth: .infinity)
-        .padding(.top, 36)
+    private func messageState(title: String, systemImage: String, message: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+            TermexRowLabel(title, subtitle: message)
+        }
+        .padding(.vertical, 4)
     }
 
-    private func serviceCard(_ service: DiscoveredSSHService) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "server.rack")
-                    .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
-                    .frame(width: TermexDesign.Control.compactPillMinHeight, height: TermexDesign.Control.compactPillMinHeight)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
+    private func serviceRow(_ service: DiscoveredSSHService) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "server.rack")
+                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .foregroundStyle(TermexDesign.Brand.accent)
+                .frame(width: 24)
 
-                TermexRowLabel(service.serviceName, subtitle: service.endpointDescription)
-
-                Spacer(minLength: 0)
-            }
+            TermexRowLabel(service.serviceName, subtitle: service.endpointDescription)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             if service.canSave {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-                        .foregroundStyle(.green)
-                    Text("Resolved and ready to save.")
-                        .font(TermexDesign.Typography.helper.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-
-                Button {
+                Button("Save") {
                     seedToSave = service.serverSeed
-                } label: {
-                    Label("Save as Server", systemImage: "plus.circle.fill")
-                        .font(TermexDesign.Typography.chromeTitle)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: TermexDesign.Control.compactPillMinHeight)
                 }
-                .buttonStyle(.borderedProminent)
+                .font(TermexDesign.Typography.chromeTitle)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("sharedServers.save.\(service.serviceName)")
             } else {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Resolving host details.")
-                        .font(TermexDesign.Typography.helper.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Resolving host details")
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
-        )
+        .padding(.vertical, 4)
     }
 }
