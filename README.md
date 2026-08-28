@@ -32,13 +32,13 @@ Built by [Magrathean UK](https://magrathean.uk).
 
 ## Development quick start
 
-Local build and test commands expect the shared machine env file:
+Local build and test commands use shared DerivedData and SwiftPM cache paths. Source a sibling environment file or override it with `TERMEX_BUILD_ENV`:
 
 ```bash
-source /Users/bolyki/dev/source/build-env.sh
+source "${TERMEX_BUILD_ENV:-../build-env.sh}"
 ```
 
-It provides the derived-data and SwiftPM cache paths used by manual `xcodebuild` commands. If that file is absent, app builds and live-gate scripts are blocked until the local environment is restored.
+The external file must define `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. Keep workstation-specific paths, credentials, signing material, and local fixture locations outside this repository.
 
 Build the local app scheme:
 
