@@ -1,6 +1,6 @@
 # Runbook
 
-Current release: `4.1` (`19`). Confirm both from Release build settings before archive or upload.
+Current release: `5.0` (`20`). Confirm both from Release build settings before archive or upload.
 
 ## Prerequisites
 
@@ -109,7 +109,7 @@ The full dispatch check archives and exports locally without uploading or changi
 
 The release script validates bundle id, marketing version, and build number before upload, then packages the IPA from the re-signed export payload on this Mac.
 
-App Store text metadata for the current release lives in `marketing/app-store/v4.1/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through `asc-cli` before upload.
+App Store text metadata for the current release lives in `marketing/app-store/v5.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through `asc-cli` before upload.
 
 ## Guardrails
 

@@ -2,7 +2,7 @@
 
 Start here for every Termex task. Keep this file short and practical; move deep feature notes to README, RUNBOOK, or docs.
 
-Current release: `4.1` (`19`). The Xcode project is the version source of truth; App Store text lives under `marketing/app-store/v4.1/metadata/`.
+Current release: `5.0` (`20`). The Xcode project is the version source of truth; App Store text lives under `marketing/app-store/v5.0/metadata/`.
 
 ## Read First
 

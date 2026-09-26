@@ -1,0 +1,7 @@
+Termex 5.0 brings iOS 27 readiness and reliability improvements.
+
+- Improved terminal input handling for Unicode text and emoji.
+- More reliable SSH forwarding, Mosh sessions, and tmux session restoration.
+- Fixed app lock protection at launch and when returning to the app.
+- Improved SSH configuration imports, credential migration, and server saving.
+- Refined layouts and controls, with fixes across file transfers, settings, and onboarding.

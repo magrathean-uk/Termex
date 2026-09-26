@@ -6,9 +6,9 @@ Built by [Magrathean UK](https://magrathean.uk).
 
 ## Current Release
 
-- App Store version: `4.1`
-- Build: `19`
-- App Store text source: [`marketing/app-store/v4.1/metadata/`](./marketing/app-store/v4.1/metadata/)
+- App Store version: `5.0`
+- Build: `20`
+- App Store text source: [`marketing/app-store/v5.0/metadata/`](./marketing/app-store/v5.0/metadata/)
 - The Xcode project remains the version/build source of truth; `scripts/release_to_asc.sh` resolves both values from Release build settings.
 
 ## Canonical docs
@@ -16,7 +16,7 @@ Built by [Magrathean UK](https://magrathean.uk).
 - [Agent guide](./AGENTS.md)
 - [Runbook](./RUNBOOK.md)
 - [File transfer guide](./docs/file-transfer.md)
-- [Current App Store metadata](./marketing/app-store/v4.1/metadata/)
+- [Current App Store metadata](./marketing/app-store/v5.0/metadata/)
 
 ## Repo map
 

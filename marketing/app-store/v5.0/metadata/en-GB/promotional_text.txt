@@ -1,0 +1,1 @@
+Ready for iOS 27, with improved terminal input, more reliable SSH and Mosh sessions, stronger app lock protection, and fixes throughout Termex.

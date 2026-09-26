@@ -1,0 +1,5 @@
+Termex 5.0 includes iOS 27 readiness improvements and bug fixes.
+
+The release keeps all SSH credentials and server secrets local in Keychain-backed storage. The app provides SSH terminal sessions, native SFTP transfer, known-host validation, tmux resume flows, diagnostics, and local-only command assistance on supported devices.
+
+No special reviewer account is required. Demo mode is available from onboarding without connecting to a live server.
