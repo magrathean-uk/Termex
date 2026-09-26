@@ -96,7 +96,7 @@ Live SFTP coverage:
 
 ## Release
 
-Use local credentials only. The shared App Store Connect key stays under `~/dev/creds/apple/`.
+Use local credentials only. Set `TERMEX_ASC_KEY_PATH` to the local App Store Connect key under `~/dev/creds/` when it is not at the script’s default `~/dev/creds/apple/` location. Never commit the key.
 
 ```bash
 ./scripts/test_release_dispatch.sh
@@ -107,9 +107,9 @@ Use local credentials only. The shared App Store Connect key stays under `~/dev/
 
 The full dispatch check archives and exports locally without uploading or changing App Store metadata. `release_to_asc.sh --skip-upload` still syncs metadata; add `--skip-metadata-sync` for a completely local preflight.
 
-The release script validates bundle id, marketing version, and build number before upload, then packages the IPA from the re-signed export payload on this Mac.
+The release script normalizes the embedded Mosh framework metadata before export signing and uses Apple’s system `rsync` during export. It validates bundle ID, marketing version, and build number before upload; manual packaging from the re-signed export payload is a fallback if Xcode export fails.
 
-App Store text metadata for the current release lives in `marketing/app-store/v5.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through `asc-cli` before upload.
+App Store text metadata for the current release lives in `marketing/app-store/v5.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through the legacy `asc-cli` command interface before upload. The installed rorkai `asc` 5.4 CLI uses a different interface: use `--skip-metadata-sync` with the release script and sync metadata with its `localizations update` and `review details-update` commands after checking their help. Do not run the legacy metadata helper against that CLI.
 
 ## Guardrails
 
