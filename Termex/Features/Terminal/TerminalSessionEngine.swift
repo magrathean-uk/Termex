@@ -867,7 +867,7 @@ final class TerminalSessionEngine {
                 do {
                     try await write.session.send(write.payload)
                 } catch {
-                    await self?.noteInputWriteFailure(error)
+                    self?.noteInputWriteFailure(error)
                 }
             }
         }

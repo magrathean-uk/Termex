@@ -40,7 +40,7 @@ enum TransferNotifier {
             content.title = title
             content.body = body
             let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-            center.add(request)
+            UNUserNotificationCenter.current().add(request)
         }
     }
 }
