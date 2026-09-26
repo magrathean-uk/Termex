@@ -4,9 +4,13 @@ Termex file transfer uses SFTP over the same trusted SSH connection as the termi
 
 ## Terminal Buttons
 
-Use `+` to upload a local file to the connected server. Use `↓` to download a remote file from the connected server.
+Use `+` to upload a local file to the connected server. Use `↓` or **Remote Files** to open the remote file browser. SFTP requires Termex Pro and an authenticated SSH connection.
 
 Termex chooses the remote folder from OSC 7 cwd updates emitted by your shell. If no cwd has arrived yet, Termex falls back to the SFTP home directory from `REALPATH(".")` and shows that fallback before starting the upload.
+
+## Remote File Browser
+
+Open a folder to browse it, or open a file in the editor. Row actions support download, rename, delete, and permission changes through **Mode**. The toolbar supports creating folders, uploading files, and refreshing the listing. Use selection mode for bulk file downloads, deletion, and permission changes; directory downloads are skipped.
 
 ## Shell Integration
 
@@ -42,4 +46,4 @@ If a transfer is canceled or the connection drops at the wrong moment, a `.terme
 
 Directory transfer is not built in. Use `tar` as a workaround, then upload or download the archive.
 
-Drag and drop, chmod editing, and a remote browser drawer are not part of this transfer flow.
+The remote browser can manage folders, but it does not recursively upload or download their contents.

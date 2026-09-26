@@ -476,6 +476,8 @@ struct RootView: View {
                     }
                 }
             }
+            .allowsHitTesting(!sensitiveContentIsBlocked)
+            .accessibilityHidden(sensitiveContentIsBlocked)
             .sheet(isPresented: $showingAddServer) {
                 EditServerView(server: nil)
             }
@@ -534,40 +536,29 @@ struct RootView: View {
             } message: {
                 Text(quickConnectError ?? "Enter a saved-server target.")
             }
-            if appLock.isEnabled, scenePhase != .active {
-                PrivacyShieldOverlay()
-                    .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            }
-            if appLock.isLocked {
-                AppLockOverlay()
-                    .transition(
-                        .asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.96)),
-                            removal: .opacity
-                        )
-                    )
-            }
         }
         .animation(TermexDesign.Motion.standard, value: appLock.isLocked)
         .animation(TermexDesign.Motion.standard, value: scenePhase)
         .onAppear {
             #if DEBUG
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("-TERMEX_UI_TEST_OPEN_DEMO_TERMINAL") {
+            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_DEMO_TERMINAL") {
                 showingDemoTerminal = true
             }
-            if args.contains("-TERMEX_UI_TEST_OPEN_ADD_SERVER") {
+            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_ADD_SERVER") {
                 showingAddServer = true
             }
-            if args.contains("-TERMEX_UI_TEST_OPEN_TRANSFERS") {
+            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_TRANSFERS") {
                 showingTransfersSheet = true
             }
-            if args.contains("-TERMEX_UI_TEST_OPEN_SETTINGS") {
+            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_SETTINGS") {
                 showingSettingsForTest = true
             }
             #endif
-            consumeShortcutRequestIfNeeded()
+            consumeIncomingURLIfNeeded()
+            if !sensitiveContentIsBlocked {
+                consumeShortcutRequestIfNeeded()
+            }
             Task {
                 await TermexLiveActivityController.shared.adoptOrEndOrphans()
             }
@@ -598,16 +589,15 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
-                appLock.applicationDidEnterBackground()
                 sessionStore.applicationDidEnterBackground()
                 TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
             case .active:
-                appLock.applicationDidBecomeActive()
                 TransferEngineRegistry.shared.livenessGuard.handleAppWillEnterForeground()
                 if !appLock.isLocked {
                     sessionStore.applicationDidBecomeActive(using: modelContext)
+                    consumeIncomingURLIfNeeded()
+                    consumeShortcutRequestIfNeeded()
                 }
-                consumeShortcutRequestIfNeeded()
             case .inactive:
                 break
             @unknown default:
@@ -617,6 +607,9 @@ struct RootView: View {
         .onChange(of: appLock.isLocked) { wasLocked, isLocked in
             guard wasLocked, !isLocked, scenePhase == .active else { return }
             sessionStore.applicationDidBecomeActive(using: modelContext)
+            consumeIncomingURLIfNeeded()
+            consumeShortcutRequestIfNeeded()
+            schedulePendingAutoOpen()
         }
         .onChange(of: NetworkMonitor.shared.isConnected) { previousConnection, isConnected in
             guard isConnected, !previousConnection, scenePhase == .active, !appLock.isLocked else { return }
@@ -637,11 +630,8 @@ struct RootView: View {
             scheduleLiveActivityUpdate()
         }
         .onChange(of: incomingURLRouter.pendingSSHInput) { _, value in
-            guard let value else { return }
-            incomingURLRouter.pendingSSHInput = nil
-            quickConnectInput = value
-            quickConnectError = nil
-            showingQuickConnect = true
+            guard value != nil else { return }
+            consumeIncomingURLIfNeeded()
         }
     }
 
@@ -786,10 +776,23 @@ struct RootView: View {
     }
 
     private func consumeShortcutRequestIfNeeded() {
+        guard !sensitiveContentIsBlocked else { return }
         guard let serverID = TermexShortcutRequestStore.consumePendingServerID() else { return }
         pendingAutoOpenServerID = serverID
         didRestoreLastRoute = true
         schedulePendingAutoOpen()
+    }
+
+    private var sensitiveContentIsBlocked: Bool {
+        appLock.isLocked || (appLock.isEnabled && scenePhase != .active)
+    }
+
+    private func consumeIncomingURLIfNeeded() {
+        guard !sensitiveContentIsBlocked else { return }
+        guard let input = incomingURLRouter.consumePendingSSHInput() else { return }
+        quickConnectInput = input
+        quickConnectError = nil
+        showingQuickConnect = true
     }
 
     private func deleteServer(_ server: ServerProfile) {
@@ -857,11 +860,16 @@ struct RootView: View {
     }
 
     private func schedulePendingAutoOpen() {
+        guard !sensitiveContentIsBlocked else { return }
         guard let serverID = pendingAutoOpenServerID else { return }
         pendingAutoOpenTask?.cancel()
         pendingAutoOpenTask = Task { @MainActor in
             for attempt in 0 ..< 20 {
                 if Task.isCancelled { return }
+                if sensitiveContentIsBlocked {
+                    pendingAutoOpenTask = nil
+                    return
+                }
 
                 let resolved = servers.first(where: { $0.id == serverID }) ?? resolvedServer(for: serverID)
                 if let resolved {
@@ -1080,57 +1088,5 @@ private struct ServerRouteView: View {
 
         Log.sessionDebug("server route exhausted lookup id=\(serverID.uuidString)")
         didExhaustLookup = true
-    }
-}
-
-private struct PrivacyShieldOverlay: View {
-    var body: some View {
-        ZStack {
-            Color(.systemBackground)
-                .ignoresSafeArea()
-
-            Image(systemName: "lock.fill")
-                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct AppLockOverlay: View {
-    @Bindable private var appLock = AppLockCoordinator.shared
-
-    var body: some View {
-        ZStack {
-            Color(.systemBackground)
-                .ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: TermexDesign.Icon.emptyState, weight: .semibold))
-                Text("Termex Locked")
-                    .font(TermexDesign.Typography.display)
-                Text("Unlock with \(appLock.biometryName) or your device passcode to return to your sessions.")
-                    .font(TermexDesign.Typography.body)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-
-                if let error = appLock.lastErrorMessage {
-                    Text(error)
-                        .font(TermexDesign.Typography.helper)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-
-                Button(appLock.isAuthenticating ? "Unlocking" : "Unlock") {
-                    Task {
-                        await appLock.authenticateIfNeeded()
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(appLock.isAuthenticating)
-            }
-            .padding(24)
-            .frame(maxWidth: 360)
-        }
     }
 }

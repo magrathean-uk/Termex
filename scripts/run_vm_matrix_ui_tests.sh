@@ -2,7 +2,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source /Users/bolyki/dev/source/build-env.sh
+default_build_env="$ROOT/../build-env.sh"
+if [[ -f "$ROOT/build-env.sh" ]]; then
+  default_build_env="$ROOT/build-env.sh"
+fi
+build_env_path="${TERMEX_BUILD_ENV:-${TERMEX_BUILD_ENV_PATH:-$default_build_env}}"
+if [[ ! -f "$build_env_path" ]]; then
+  echo "Missing required build environment: $build_env_path" >&2
+  exit 1
+fi
+source "$build_env_path"
+: "${XCODE_DERIVED_DATA_PATH:?build-env.sh must define XCODE_DERIVED_DATA_PATH}"
+: "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
 umask 077
 
 LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-/Users/bolyki/dev/test/termex-vms/login.json}"
@@ -15,7 +26,7 @@ VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 TEST_SET="${TERMEX_UI_TEST_SET:-full}"
 PREPARE_PLAIN_KEYS="${TERMEX_VM_PREPARE_PLAIN_KEYS:-1}"
 PREPARE_TMUX="${TERMEX_VM_PREPARE_TMUX:-1}"
-XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$BOLYKI_DEV_LIBS/derived-data-termex}"
+XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$XCODE_DERIVED_DATA_PATH}"
 TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"
 TERMEX_UI_TEST_RETRY_ON_FAILURE="${TERMEX_UI_TEST_RETRY_ON_FAILURE:-1}"
 ARTIFACTS_DIR="${TERMEX_VM_UI_ARTIFACTS_DIR:-$ROOT/artifacts/vm-ui-matrix/$(date +%Y%m%d-%H%M%S)}"
@@ -106,8 +117,7 @@ prepare_simulator_after_shutdown() {
     xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || true
     sleep "${TERMEX_UI_TEST_POST_BOOT_SLEEP:-2}"
   else
-    xcrun simctl shutdown all >/dev/null 2>&1 || true
-    sleep 5
+    echo "Skipping simulator restart: set TERMEX_UI_TEST_DESTINATION to an explicit id=UUID to restart only the test device." >&2
   fi
 }
 
@@ -171,6 +181,10 @@ run_ui_xcodebuild() {
       return "$status"
     fi
 
+    if ! simulator_udid >/dev/null; then
+      echo "Simulator recovery requires TERMEX_UI_TEST_DESTINATION with an explicit id=UUID. Last log: $log_file" >&2
+      return "$status"
+    fi
     echo "$reason on attempt $attempt/$max_attempts; retrying after simulator restart. Log: $log_file" >&2
     prepare_simulator_after_shutdown
     attempt=$((attempt + 1))
@@ -181,6 +195,29 @@ reset_simulator_app_if_possible() {
   if [[ "$DESTINATION" =~ id=([^,]+) ]]; then
     xcrun simctl uninstall "${BASH_REMATCH[1]}" com.magrathean.TermexApp >/dev/null 2>&1 || true
   fi
+}
+
+run_vm_ui_group() {
+  local vm="$1"
+  local label="$2"
+  shift 2
+  local selectors=()
+  local test_name
+  for test_name in "$@"; do
+    echo "--- $vm: $test_name"
+    selectors+=("-only-testing:$test_name")
+  done
+  reset_simulator_app_if_possible
+  run_ui_xcodebuild "$vm" "$label" \
+    "${XCODEBUILD_FLAGS[@]}" \
+    -project Termex.xcodeproj \
+    -scheme "Termex (Dev)" \
+    -destination "$DESTINATION" \
+    -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
+    -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
+    -parallel-testing-enabled NO \
+    "${selectors[@]}" \
+    test
 }
 
 for vm in $VM_LIST; do
@@ -307,17 +344,11 @@ TERMEX_SFTP
       valid_tmux'
   fi
 
-  for test_name in "${ONLY_TESTING[@]}"; do
-    echo "--- $vm: $test_name"
-    reset_simulator_app_if_possible
-    run_ui_xcodebuild "$vm" "$test_name" \
-      "${XCODEBUILD_FLAGS[@]}" \
-      -project Termex.xcodeproj \
-      -scheme "Termex (Dev)" \
-      -destination "$DESTINATION" \
-      -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
-      -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
-      "-only-testing:$test_name" \
-      test
-  done
+  if [[ "${TERMEX_UI_TEST_BATCH:-0}" == "1" ]]; then
+    run_vm_ui_group "$vm" "batch" "${ONLY_TESTING[@]}"
+  else
+    for test_name in "${ONLY_TESTING[@]}"; do
+      run_vm_ui_group "$vm" "$test_name" "$test_name"
+    done
+  fi
 done

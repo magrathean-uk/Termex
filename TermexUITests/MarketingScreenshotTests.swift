@@ -73,7 +73,7 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
-        openRootElement(identifier: "root.sharedServers", fallbackLabels: ["Shared Servers"], in: rootApp)
+        openRootElement(identifier: "root.sharedServers", in: rootApp)
         waitForAny(
             [
                 rootApp.navigationBars["Shared Servers"],
@@ -140,7 +140,9 @@ final class MarketingScreenshotTests: XCTestCase {
 
     private func screenshotDirectory() throws -> URL {
         let family = UIDevice.current.userInterfaceIdiom == .pad ? "iPad13" : "iPhone17ProMax"
-        let artifactRoot = URL(fileURLWithPath: "/Users/bolyki/dev/source/Termex/artifacts/appstore-screens-v4/raw", isDirectory: true)
+        let outputPath = ProcessInfo.processInfo.environment["TERMEX_SCREENSHOT_DIR"]
+            ?? "/Users/bolyki/dev/source/Termex/artifacts/appstore-screens-v4/raw"
+        let artifactRoot = URL(fileURLWithPath: outputPath, isDirectory: true)
         return artifactRoot.appendingPathComponent(family, isDirectory: true)
     }
 
@@ -176,11 +178,11 @@ final class MarketingScreenshotTests: XCTestCase {
         while !element.isHittable && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
-        if element.isHittable {
-            element.tap()
-        } else {
-            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !element.isHittable {
+            scrollToElement(element, in: XCUIApplication())
         }
+        XCTAssertTrue(element.isHittable, "Element cannot be tapped: \(element)", file: file, line: line)
+        element.tap()
     }
 
     private func selectKeyAuthMode(in app: XCUIApplication) {
@@ -195,24 +197,11 @@ final class MarketingScreenshotTests: XCTestCase {
         tap(app.buttons[label])
     }
 
-    private func openRootElement(identifier: String, fallbackLabels: [String], in app: XCUIApplication) {
+    private func openRootElement(identifier: String, in app: XCUIApplication) {
         let target = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-        if target.exists || target.waitForExistence(timeout: 1) {
-            scrollToElement(target, in: app)
-            tap(target)
-            return
-        }
-
-        for label in fallbackLabels {
-            let button = app.buttons[label]
-            if button.exists || button.waitForExistence(timeout: 1) {
-                scrollToButton(label: label, in: app)
-                tap(button)
-                return
-            }
-        }
-
-        XCTFail("Root element did not appear: \(identifier)")
+        // Lazy list rows can be absent from the accessibility tree until scrolled in.
+        scrollToElement(target, in: app)
+        tap(target)
     }
 
     private func openSettingsRow(identifier: String, in app: XCUIApplication) {
@@ -222,17 +211,32 @@ final class MarketingScreenshotTests: XCTestCase {
     }
 
     private func fillConnectionFields(in app: XCUIApplication) {
-        tap(app.textFields["onboarding.connection.name"])
-        app.typeText("Demo Server")
-
-        tap(app.textFields["onboarding.connection.host"])
-        app.typeText("demo.termex.local")
-
-        tap(app.textFields["onboarding.connection.port"])
-        app.typeText("22")
-
-        tap(app.textFields["onboarding.connection.username"])
-        app.typeText("demo")
+        for (identifier, value) in [
+            ("onboarding.connection.name", "Demo Server"),
+            ("onboarding.connection.host", "demo.termex.local"),
+            ("onboarding.connection.port", "22"),
+            ("onboarding.connection.username", "demo")
+        ] {
+            let field = app.textFields[identifier]
+            waitFor(field, timeout: 10)
+            // iOS can report a scrolled field as hittable behind the pinned CTA.
+            // Bring its full frame above that bar before requesting keyboard focus.
+            for _ in 0..<20 {
+                let bottom = app.buttons["onboarding.connection.continue"].frame.minY
+                if field.isHittable, field.frame.minY >= 100, field.frame.maxY < bottom - 8 {
+                    break
+                }
+                scroll(app.scrollViews.firstMatch, upward: field.frame.maxY >= bottom - 8)
+            }
+            tap(field)
+            if field.value as? String != value {
+                if let current = field.value as? String, current != field.placeholderValue {
+                    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+                }
+                field.typeText(value)
+            }
+            XCTAssertEqual(field.value as? String, value)
+        }
 
         let doneButton = app.buttons["onboarding.keyboardDone"]
         if doneButton.waitForExistence(timeout: 2), doneButton.isHittable {
@@ -289,35 +293,38 @@ final class MarketingScreenshotTests: XCTestCase {
             if element.isHittable {
                 return
             }
-            if let scrollable = scrollables.first {
-                scrollable.swipeDown()
-            } else {
-                app.swipeDown()
-            }
+            scroll(scrollables.first ?? app, upward: false)
         }
 
-        for _ in 0..<10 {
+        for _ in 0..<30 {
             if element.isHittable {
                 return
             }
-            if let scrollable = scrollables.first {
-                scrollable.swipeUp()
-            } else {
-                app.swipeUp()
-            }
+            scroll(scrollables.first ?? app, upward: true)
         }
 
-        for _ in 0..<10 {
+        for _ in 0..<30 {
             if element.isHittable {
                 return
             }
-            if let scrollable = scrollables.first {
-                scrollable.swipeDown()
-            } else {
-                app.swipeDown()
-            }
+            scroll(scrollables.first ?? app, upward: false)
         }
 
-        XCTAssertTrue(element.waitForExistence(timeout: 5))
+        XCTAssertTrue(element.isHittable, "Element stayed outside the tappable area: \(element)")
+    }
+
+    private func scroll(_ container: XCUIElement, upward: Bool) {
+        if !XCUIApplication().buttons["onboarding.connection.continue"].exists {
+            if upward {
+                container.swipeUp()
+            } else {
+                container.swipeDown()
+            }
+            return
+        }
+        // Stay above pinned actions and the keyboard at accessibility text sizes.
+        let top = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        let bottom = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        (upward ? bottom : top).press(forDuration: 0.05, thenDragTo: upward ? top : bottom)
     }
 }

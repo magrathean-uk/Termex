@@ -646,7 +646,11 @@ enum TermexArchiveTransfer {
         secureStore: SecureStoreAdapter
     ) throws -> TermexImportSummary {
         var summary = TermexImportSummary()
+        let autosaveWasEnabled = context.autosaveEnabled
         context.autosaveEnabled = false
+        defer {
+            context.autosaveEnabled = autosaveWasEnabled
+        }
 
         var secureTransaction = SecureStoreTransaction(store: secureStore)
 

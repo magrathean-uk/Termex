@@ -649,7 +649,7 @@ final class TermexUITests: XCTestCase {
         let diagnosticsButton = app.buttons["settings.diagnostics"]
         XCTAssertTrue(scrollToElement(diagnosticsButton, in: app))
         diagnosticsButton.tap()
-        XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["diagnostics.title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Share App Diagnostics"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Delete Local Diagnostics"].waitForExistence(timeout: 5))
     }
@@ -728,11 +728,11 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
         badge.tap()
 
-        XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["verified"].waitForExistence(timeout: 5))
 
-        app.navigationBars["Transfers"].buttons["Done"].tap()
+        app.buttons["transfers.done"].tap()
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
 
         let progress = app.descendants(matching: .any)
@@ -742,7 +742,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(progress.label.contains("Transfer progress"))
         openTransferProgress(progress, in: app)
 
-        XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
     }
 
@@ -764,7 +764,7 @@ final class TermexUITests: XCTestCase {
 
         openTransferProgress(progress, in: app)
 
-        XCTAssertTrue(app.navigationBars["Transfers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
     }
 
@@ -861,7 +861,8 @@ final class TermexUITests: XCTestCase {
         functionRowPreset.tap()
 
         app.navigationBars["Extra Keys"].buttons.element(boundBy: 0).tap()
-        app.navigationBars["Settings"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["settings.back"].waitForExistence(timeout: 5))
+        app.buttons["settings.back"].tap()
 
         let demoTerminalButton = app.buttons["root.openDemoTerminal"]
         XCTAssertTrue(scrollToElement(demoTerminalButton, in: app))
@@ -1031,7 +1032,7 @@ final class TermexUITests: XCTestCase {
             }
         }
 
-        XCTAssertTrue(app.navigationBars["Demo Terminal"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["demoTerminal.title"].waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -1055,14 +1056,14 @@ final class TermexUITests: XCTestCase {
 
     @MainActor
     private func openTransferProgress(_ progress: XCUIElement, in app: XCUIApplication) {
-        let transfersNavBar = app.navigationBars["Transfers"]
-        for _ in 0..<3 where !transfersNavBar.exists {
+        let transfersDone = app.buttons["transfers.done"]
+        for _ in 0..<3 where !transfersDone.exists {
             if progress.isHittable {
                 progress.tap()
             } else {
                 progress.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             }
-            if transfersNavBar.waitForExistence(timeout: 3) {
+            if transfersDone.waitForExistence(timeout: 3) {
                 break
             }
         }
@@ -1081,7 +1082,7 @@ final class TermexUITests: XCTestCase {
         let settingsButton = app.buttons["root.settings"]
         XCTAssertTrue(scrollToElement(settingsButton, in: app))
         settingsButton.tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["settings.title"].waitForExistence(timeout: 5))
     }
 
     @MainActor

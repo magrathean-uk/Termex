@@ -537,26 +537,7 @@ struct RemoteFileBrowserSheet: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(viewModel.entries) { entry in
-                            HStack(spacing: 10) {
-                                Image(systemName: icon(for: entry))
-                                    .frame(width: 24)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(entry.filename)
-                                        .lineLimit(1)
-                                    Text(detail(for: entry))
-                                        .font(TermexDesign.Typography.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                guard !isEditing else { return }
-                                if entry.isDirectory {
-                                    Task { await viewModel.enter(entry) }
-                                } else {
-                                    editorViewModel = viewModel.editorViewModel(for: entry)
-                                }
-                            }
+                            entryControl(for: entry)
                             .tag(entry.path)
                             .swipeActions(edge: .leading) {
                                 Button {
@@ -656,21 +637,18 @@ struct RemoteFileBrowserSheet: View {
                     }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
+                    Button("New Folder", systemImage: "folder.badge.plus") {
                         showingNewFolder = true
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
                     }
-                    Button {
+                    .accessibilityIdentifier("remoteFiles.newFolder")
+                    Button("Upload", systemImage: "arrow.up.doc") {
                         showingUploadImporter = true
-                    } label: {
-                        Image(systemName: "arrow.up.doc")
                     }
-                    Button {
+                    .accessibilityIdentifier("remoteFiles.upload")
+                    Button("Refresh", systemImage: "arrow.clockwise") {
                         Task { await viewModel.load() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
                     }
+                    .accessibilityIdentifier("remoteFiles.refresh")
                     EditButton()
                 }
             }
@@ -755,6 +733,43 @@ struct RemoteFileBrowserSheet: View {
         case .symlink: return "link"
         case .file: return "doc"
         case .unknown: return "questionmark.square"
+        }
+    }
+
+    @ViewBuilder
+    private func entryControl(for entry: SFTPClient.DirectoryEntry) -> some View {
+        if isEditing {
+            entryLabel(for: entry)
+        } else {
+            Button {
+                open(entry)
+            } label: {
+                entryLabel(for: entry)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func entryLabel(for entry: SFTPClient.DirectoryEntry) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon(for: entry))
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.filename)
+                    .lineLimit(1)
+                Text(detail(for: entry))
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func open(_ entry: SFTPClient.DirectoryEntry) {
+        if entry.isDirectory {
+            Task { await viewModel.enter(entry) }
+        } else {
+            editorViewModel = viewModel.editorViewModel(for: entry)
         }
     }
 

@@ -23,11 +23,11 @@ public final class UTF8StreamDecoder {
             let seqLen: Int
             if byte & 0x80 == 0 {
                 seqLen = 1
-            } else if byte & 0xE0 == 0xC0 {
+            } else if byte >= 0xC2 && byte <= 0xDF {
                 seqLen = 2
-            } else if byte & 0xF0 == 0xE0 {
+            } else if byte >= 0xE0 && byte <= 0xEF {
                 seqLen = 3
-            } else if byte & 0xF8 == 0xF0 {
+            } else if byte >= 0xF0 && byte <= 0xF4 {
                 seqLen = 4
             } else {
                 output.append(contentsOf: [0xEF, 0xBF, 0xBD])
@@ -42,6 +42,21 @@ public final class UTF8StreamDecoder {
             for j in 1..<seqLen {
                 if input[i + j] & 0xC0 != 0x80 {
                     valid = false
+                    break
+                }
+            }
+            if valid, seqLen > 1 {
+                let firstContinuation = input[i + 1]
+                switch byte {
+                case 0xE0 where firstContinuation < 0xA0:
+                    valid = false // Overlong 3-byte encoding.
+                case 0xED where firstContinuation > 0x9F:
+                    valid = false // UTF-16 surrogate range.
+                case 0xF0 where firstContinuation < 0x90:
+                    valid = false // Overlong 4-byte encoding.
+                case 0xF4 where firstContinuation > 0x8F:
+                    valid = false // Above U+10FFFF.
+                default:
                     break
                 }
             }

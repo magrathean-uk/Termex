@@ -5,6 +5,7 @@ import UIKit
 struct TerminalWorkspaceView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @State private var activeServers: [ServerProfile]
@@ -316,16 +317,7 @@ struct TerminalWorkspaceView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                workspaceActionButton("Add Session", systemName: "plus", filled: true) {
-                    showingPicker = true
-                }
-                .accessibilityIdentifier("workspace.addSession")
-
-                workspaceActionButton("Add Server", systemName: "server.rack", filled: false) {
-                    showingAddServer = true
-                }
-            }
+            workspaceActions
 
             Spacer(minLength: 0)
         }
@@ -356,6 +348,24 @@ struct TerminalWorkspaceView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var workspaceActions: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+
+        layout {
+            workspaceActionButton("Add Session", systemName: "plus", filled: true) {
+                showingPicker = true
+            }
+            .accessibilityIdentifier("workspace.addSession")
+
+            workspaceActionButton("Add Server", systemName: "server.rack", filled: false) {
+                showingAddServer = true
+            }
+        }
     }
 }
 

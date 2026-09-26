@@ -7,6 +7,7 @@ struct ExtraKeysView: View {
     let altMode: TerminalModifierMode
     let onHideKeyboard: (() -> Void)?
     let onKey: (ExtraKey, Bool) -> Void
+    @ScaledMetric(relativeTo: .body) private var extraKeyHeight: CGFloat = 36
     private var settings = AppSettings.shared
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
@@ -73,8 +74,6 @@ struct ExtraKeysView: View {
         .accessibilityLabel("Extra terminal keys")
         .accessibilityIdentifier("terminal.extraKeys")
     }
-
-    private var extraKeyHeight: CGFloat { 36 }
 
     private var hideKeyboardSlotWidth: CGFloat { 52 }
 

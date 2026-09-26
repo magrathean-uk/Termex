@@ -25,10 +25,10 @@ Current release: `4.1` (`19`). The Xcode project is the version source of truth;
 Expected local setup:
 
 ```bash
-source /Users/bolyki/dev/source/build-env.sh
+source ./build-env.sh
 ```
 
-That local file is expected to provide `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. If it is missing, list that as a blocker instead of inventing replacement repo files or committing local secrets.
+The workstation-local `build-env.sh` is excluded from Git and must provide `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. Scripts also accept `TERMEX_BUILD_ENV` and fall back to `../build-env.sh` when the local file is absent. If no environment file exists, list that as a blocker rather than inventing paths or committing local secrets.
 
 Build:
 
@@ -69,7 +69,7 @@ No repo-level SwiftLint, SwiftFormat, or standalone typecheck command is present
 
 ## Rules
 
-- Before build, test, or release work, verify the shared build-env file exists and source it when present.
+- Before build, test, or release work, verify the local or configured build-env file exists and source it.
 - Keep secrets in Keychain or structured local `~/dev/creds/` material, never in repo docs or source.
 - Preserve strict-concurrency assumptions, known-host enforcement, and tmux resume behavior.
 - Treat local packages and vendored SSH code as source of truth; do not update vendored upstreams casually.

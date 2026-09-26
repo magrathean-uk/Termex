@@ -118,7 +118,7 @@ private struct TerminalViewConfiguration {
     }
 }
 
-@Observable
+@MainActor @Observable
 public final class TerminalController {
     @ObservationIgnored
     fileprivate var terminalView: TerminalView?
@@ -739,7 +739,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         )
     }
 
-    public final class Coordinator: NSObject, TerminalViewDelegate {
+    @MainActor
+    public final class Coordinator: NSObject, @preconcurrency TerminalViewDelegate {
         private let controller: TerminalController
         private let onInput: (ArraySlice<UInt8>) -> Void
         private let onResize: (Int, Int) -> Void

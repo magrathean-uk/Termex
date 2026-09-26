@@ -77,6 +77,7 @@ struct TransfersSheet: View {
             Text("Transfers")
                 .font(TermexDesign.Typography.display)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("transfers.title")
 
             Button("Done") {
                 dismiss()

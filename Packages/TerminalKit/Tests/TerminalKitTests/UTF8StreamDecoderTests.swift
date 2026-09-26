@@ -12,6 +12,11 @@ final class UTF8StreamDecoderTests: XCTestCase {
         XCTAssertEqual(output, input)
     }
 
+    func testSingleASCIIByteDoesNotReadPastInput() {
+        let decoder = UTF8StreamDecoder()
+        XCTAssertEqual(decoder.decode([0x41][...]), [0x41])
+    }
+
     func testEmptyInput() {
         let decoder = UTF8StreamDecoder()
         let output = decoder.decode([][...])
@@ -109,6 +114,24 @@ final class UTF8StreamDecoderTests: XCTestCase {
         // 0x80 without a leading byte
         let output = decoder.decode([0x80][...])
         XCTAssertEqual(output, [0xEF, 0xBF, 0xBD])
+    }
+
+    func testRejectsOverlongSequence() {
+        let decoder = UTF8StreamDecoder()
+        // U+0000 encoded with two bytes is prohibited by UTF-8.
+        let output = decoder.decode([0xC0, 0x80][...])
+        XCTAssertEqual(output, [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD])
+    }
+
+    func testRejectsSurrogateAndOutOfRangeScalars() {
+        let decoder = UTF8StreamDecoder()
+
+        // U+D800 and U+110000 are not Unicode scalar values.
+        let surrogate = decoder.decode([0xED, 0xA0, 0x80][...])
+        XCTAssertEqual(surrogate, [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD])
+
+        let outOfRange = decoder.decode([0xF4, 0x90, 0x80, 0x80][...])
+        XCTAssertEqual(outOfRange, [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD])
     }
 
     // MARK: - Flush

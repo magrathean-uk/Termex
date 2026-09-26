@@ -9,9 +9,11 @@ final class AppLockCoordinator {
         static let isEnabled = "appLockEnabled"
     }
 
+    private let defaults: UserDefaults
+
     var isEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(isEnabled, forKey: Keys.isEnabled)
+            defaults.set(isEnabled, forKey: Keys.isEnabled)
             if !isEnabled {
                 isLocked = false
                 shouldUnlockOnNextActive = false
@@ -28,8 +30,12 @@ final class AppLockCoordinator {
 
     private var shouldUnlockOnNextActive = false
 
-    private init() {
-        isEnabled = UserDefaults.standard.object(forKey: Keys.isEnabled) as? Bool ?? false
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        isEnabled = defaults.bool(forKey: Keys.isEnabled)
+        if isEnabled {
+            isLocked = true
+        }
         refreshAvailability()
     }
 
@@ -78,6 +84,9 @@ final class AppLockCoordinator {
     func applicationDidBecomeActive() {
         refreshAvailability()
         guard shouldUnlockOnNextActive, isLocked else { return }
+        // Authentication itself changes scene activity. A cancelled prompt must
+        // leave Unlock available instead of immediately presenting another one.
+        shouldUnlockOnNextActive = false
         Task {
             await authenticateIfNeeded()
         }

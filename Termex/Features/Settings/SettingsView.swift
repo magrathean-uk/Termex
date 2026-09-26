@@ -547,6 +547,7 @@ struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
@@ -885,12 +886,13 @@ struct SettingsView: View {
             settingsHeaderButton("chevron.left", label: "Back") {
                 dismiss()
             }
-            .accessibilityIdentifier("BackButton")
+            .accessibilityIdentifier("settings.back")
 
             Text("Settings")
                 .font(TermexDesign.Typography.display)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .center)
+                .accessibilityIdentifier("settings.title")
 
             Color.clear
                 .frame(width: 40, height: 40)
@@ -914,7 +916,11 @@ struct SettingsView: View {
 
     private var terminalPreviewCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .top))
+
+            layout {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Terminal Preview")
                         .font(TermexDesign.Typography.rowTitle)
@@ -922,7 +928,9 @@ struct SettingsView: View {
                         .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 12)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer(minLength: 12)
+                }
                 Text(settings.terminalColorScheme.displayName)
                     .font(TermexDesign.Typography.badge)
                     .foregroundStyle(.secondary)

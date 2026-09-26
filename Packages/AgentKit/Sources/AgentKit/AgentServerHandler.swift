@@ -8,26 +8,39 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
     public typealias OutboundOut = ByteBuffer
 
     private let provider: AgentIdentityProvider
+    // OpenSSH limits agent messages to 256 KiB. Keep the same bound before
+    // accumulating an incomplete frame from an agent-forwarding peer.
+    private static let maximumFrameLength = 256 * 1024
     private var buffer = ByteBuffer()
     private var sessionBindings: Set<Data> = []
     private var authBound = false
+    private var isClosing = false
 
     public init(provider: AgentIdentityProvider) {
         self.provider = provider
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !isClosing else { return }
         var inbound = unwrapInboundIn(data)
+        buffer.discardReadBytes()
         buffer.writeBuffer(&inbound)
 
         while true {
             guard let length: UInt32 = buffer.getInteger(at: buffer.readerIndex) else { return }
             let frameLength = Int(length)
+            guard frameLength <= Self.maximumFrameLength else {
+                isClosing = true
+                buffer.clear()
+                Self.writeFailureAndClose(context: context)
+                return
+            }
             guard buffer.readableBytes >= frameLength + 4 else { return }
             _ = buffer.readInteger(as: UInt32.self)
             guard let payloadBuffer = buffer.readSlice(length: frameLength) else { return }
             let payload = Data(payloadBuffer.readableBytesView)
             handleMessage(payload, context: context)
+            buffer.discardReadBytes()
         }
     }
 
@@ -190,6 +203,13 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
         var writer = AgentWireWriter()
         writer.writeByte(AgentMessageType.failure.rawValue)
         writeResponse(writer.data, context: context)
+    }
+
+    private static func writeFailureAndClose(context: ChannelHandlerContext) {
+        var writer = AgentWireWriter()
+        writer.writeByte(AgentMessageType.failure.rawValue)
+        writeResponse(writer.data, context: context)
+        context.close(promise: nil)
     }
 
     private static func writeFailure(to channel: any Channel) {

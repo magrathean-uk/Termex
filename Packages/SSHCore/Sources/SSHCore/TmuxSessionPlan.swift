@@ -226,7 +226,7 @@ public enum TmuxSessionPlan {
             startup_already_ran=$(tmux show-options -t \(session) -v \"$startup_marker\" 2>/dev/null || true)
             if [ \"$startup_already_ran\" != \"$startup_command\" ]; then
                 tmux send-keys -t \(session) \"$startup_command\" C-m
-                tmux send-keys -t \(session) \"if [ $? -ne 0 ]; then printf '\\n%s\\n' '$termex_tmux_marker_startup_failed'; fi\" C-m
+                tmux send-keys -t \(session) \"if [ \\$? -ne 0 ]; then printf '\\n%s\\n' '$termex_tmux_marker_startup_failed'; fi\" C-m
                 tmux set-option -t \(session) \"$startup_marker\" \"$startup_command\" >/dev/null 2>&1 || true
             fi
         fi

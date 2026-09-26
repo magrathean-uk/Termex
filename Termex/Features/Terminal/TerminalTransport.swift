@@ -1,6 +1,7 @@
 import AgentKit
 import Foundation
 import SSHCore
+import TerminalKit
 
 protocol TerminalTransportSession: Sendable {
     var output: AsyncStream<[UInt8]> { get }
@@ -283,6 +284,7 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
     private let continuation: AsyncStream<[UInt8]>.Continuation
     private let shell: LocalTerminalSession
     private let lock = NSLock()
+    private let inputDecoder = UTF8StreamDecoder()
     private var commandBuffer = ""
     private var escapeSequenceBuffer: [UInt8] = []
     private var isClosed = false
@@ -303,8 +305,9 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
     func send(_ data: Data) async throws {
         lock.withLock {
             guard !isClosed else { return }
-            for byte in data {
-                handle(byte)
+            let decoded = inputDecoder.decode(Array(data)[...])
+            for scalar in String(decoding: decoded, as: UTF8.self).unicodeScalars {
+                handle(scalar)
             }
         }
     }
@@ -325,13 +328,18 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
         }
     }
 
-    private func handle(_ byte: UInt8) {
-        if byte == 0x1B || !escapeSequenceBuffer.isEmpty {
+    private func handle(_ scalar: Unicode.Scalar) {
+        if scalar.value < 0x80,
+           scalar.value == 0x1B || !escapeSequenceBuffer.isEmpty {
+            let byte = UInt8(scalar.value)
             handleEscapeSequenceByte(byte)
             return
         }
+        // Escape sequences contain ASCII bytes. A Unicode scalar ends an
+        // incomplete sequence and must not leave later input trapped in it.
+        escapeSequenceBuffer.removeAll(keepingCapacity: true)
 
-        switch byte {
+        switch scalar.value {
         case 0x0D, 0x0A:
             let command = commandBuffer
             commandBuffer = ""
@@ -345,13 +353,12 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
                 emit("\u{8} \u{8}")
             }
         default:
-            guard let scalar = UnicodeScalar(Int(byte)),
-                  !CharacterSet.controlCharacters.contains(scalar)
-            else {
+            // Format scalars such as ZWJ belong to emoji and composed text.
+            guard scalar.properties.generalCategory != .control else {
                 return
             }
-            commandBuffer.append(Character(scalar))
-            emit(String(Character(scalar)))
+            commandBuffer.unicodeScalars.append(scalar)
+            emit(String(scalar))
         }
     }
 

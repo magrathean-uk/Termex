@@ -133,7 +133,12 @@ public struct SSHConfigLoader {
 
     public func expandedContents(from url: URL) throws -> String {
         let contents = try String(contentsOf: url, encoding: .utf8)
-        return try expandIncludes(in: contents, baseURL: url.deletingLastPathComponent())
+        let canonicalURL = canonicalFileURL(url)
+        return try expandIncludes(
+            in: contents,
+            baseURL: canonicalURL.deletingLastPathComponent(),
+            activeIncludes: [canonicalURL]
+        )
     }
 }
 
@@ -263,7 +268,17 @@ private func expandTilde(_ value: String) -> String {
     (value as NSString).expandingTildeInPath
 }
 
-private func expandIncludes(in contents: String, baseURL: URL) throws -> String {
+private let maximumIncludeDepth = 64
+
+private func canonicalFileURL(_ url: URL) -> URL {
+    url.standardizedFileURL.resolvingSymlinksInPath()
+}
+
+private func expandIncludes(
+    in contents: String,
+    baseURL: URL,
+    activeIncludes: Set<URL>
+) throws -> String {
     var expandedLines: [String] = []
 
     for rawLine in contents.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -274,8 +289,20 @@ private func expandIncludes(in contents: String, baseURL: URL) throws -> String 
             let includePaths = Array(tokens.dropFirst())
             let resolved = try resolveIncludes(includePaths, baseURL: baseURL)
             for includeURL in resolved {
+                guard !activeIncludes.contains(includeURL) else {
+                    throw SSHConfigError.invalidConfig("SSH config Include cycle: \(includeURL.path)")
+                }
+                guard activeIncludes.count < maximumIncludeDepth else {
+                    throw SSHConfigError.invalidConfig("SSH config Include depth exceeds \(maximumIncludeDepth).")
+                }
                 let content = try String(contentsOf: includeURL, encoding: .utf8)
-                let nested = try expandIncludes(in: content, baseURL: includeURL.deletingLastPathComponent())
+                var nestedActiveIncludes = activeIncludes
+                nestedActiveIncludes.insert(includeURL)
+                let nested = try expandIncludes(
+                    in: content,
+                    baseURL: includeURL.deletingLastPathComponent(),
+                    activeIncludes: nestedActiveIncludes
+                )
                 expandedLines.append(nested)
             }
         } else {
@@ -298,7 +325,7 @@ private func resolveIncludes(_ paths: [String], baseURL: URL) throws -> [URL] {
     for path in paths {
         let resolvedPath = (path as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: resolvedPath, relativeTo: baseURL)
-        let standardized = url.standardizedFileURL
+        let standardized = canonicalFileURL(url)
 
         if standardized.path.contains("*") || standardized.path.contains("?") {
             let matches = try globMatch(patternURL: standardized)
@@ -315,7 +342,10 @@ private func globMatch(patternURL: URL) throws -> [URL] {
     let directory = patternURL.deletingLastPathComponent()
     let pattern = patternURL.lastPathComponent
     let files = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-    return files.filter { wildcardMatch(pattern: pattern, value: $0.lastPathComponent) }
+    return files
+        .filter { wildcardMatch(pattern: pattern, value: $0.lastPathComponent) }
+        .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        .map(canonicalFileURL)
 }
 
 private func wildcardMatch(pattern: String, value: String) -> Bool {

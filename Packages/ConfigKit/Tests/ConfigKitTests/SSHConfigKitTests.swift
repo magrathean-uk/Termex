@@ -83,4 +83,96 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(host.dynamicForwards[0].bindAddress, "::1")
         XCTAssertEqual(host.dynamicForwards[0].bindPort, 1080)
     }
+
+    func testMutuallyReferentialIncludesThrowInvalidConfig() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let configURL = directory.appendingPathComponent("a.conf")
+        let secondURL = directory.appendingPathComponent("b.conf")
+        try "Include b.conf\n".write(to: configURL, atomically: true, encoding: .utf8)
+        try "Include a.conf\n".write(to: secondURL, atomically: true, encoding: .utf8)
+
+        XCTAssertThrowsError(try SSHConfigLoader().load(from: configURL)) { error in
+            XCTAssertEqual(error.localizedDescription, "SSH config Include cycle: \(configURL.path)")
+        }
+    }
+
+    func testIncludeCycleThroughSymlinkThrowsInvalidConfig() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let configURL = directory.appendingPathComponent("config")
+        let aliasURL = directory.appendingPathComponent("alias.conf")
+        try "Include alias.conf\n".write(to: configURL, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: aliasURL, withDestinationURL: configURL)
+
+        XCTAssertThrowsError(try SSHConfigLoader().load(from: configURL)) { error in
+            XCTAssertEqual(error.localizedDescription, "SSH config Include cycle: \(configURL.path)")
+        }
+    }
+
+    func testRepeatedIncludeInSeparateBranchesIsAllowed() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let configURL = directory.appendingPathComponent("config")
+        try "Include first.conf second.conf\n".write(to: configURL, atomically: true, encoding: .utf8)
+        try "Include shared.conf\n".write(
+            to: directory.appendingPathComponent("first.conf"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "Include shared.conf\n".write(
+            to: directory.appendingPathComponent("second.conf"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "Host shared\n  HostName shared.example.com\n".write(
+            to: directory.appendingPathComponent("shared.conf"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let expanded = try SSHConfigLoader().expandedContents(from: configURL)
+        XCTAssertEqual(expanded.components(separatedBy: "Host shared").count - 1, 2)
+    }
+
+    func testGlobIncludesUseLexicalLinkNamesBeforeCanonicalizing() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let configURL = directory.appendingPathComponent("config")
+        let targetURL = directory.appendingPathComponent("90-end.conf")
+        try """
+        Host prod
+          User end
+        """.write(to: targetURL, atomically: true, encoding: .utf8)
+        try """
+        Host prod
+          User middle
+        """.write(
+            to: directory.appendingPathComponent("50-middle.conf"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("10-link.conf"),
+            withDestinationURL: targetURL
+        )
+        try "Include *.conf\n".write(to: configURL, atomically: true, encoding: .utf8)
+
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        let host = try XCTUnwrap(resolver.resolve(host: "prod"))
+
+        XCTAssertEqual(host.user, "end")
+    }
 }

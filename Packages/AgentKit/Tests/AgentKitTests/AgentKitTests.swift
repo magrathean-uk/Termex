@@ -61,6 +61,36 @@ final class AgentKitTests: XCTestCase {
         _ = try await channel.finish()
     }
 
+    func testOversizedFrameReturnsFailureWithoutBufferingPayload() async throws {
+        let provider = RecordingAgentProvider(identities: [], signature: Data())
+        let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
+
+        var header = channel.allocator.buffer(capacity: 4)
+        header.writeInteger(UInt32.max)
+        try await channel.writeInbound(header)
+
+        var reader = AgentWireReader(try await outboundPayload(from: channel))
+        XCTAssertEqual(reader.readByte(), AgentMessageType.failure.rawValue)
+        _ = try? await channel.finish()
+    }
+
+    func testRepeatedIdentityRequestsRemainServable() async throws {
+        let provider = RecordingAgentProvider(
+            identities: [AgentIdentity(publicKey: Data([1]), comment: "key")],
+            signature: Data()
+        )
+        let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
+
+        var request = AgentWireWriter()
+        request.writeByte(AgentMessageType.requestIdentities.rawValue)
+        for _ in 0..<32 {
+            try await channel.writeInbound(frame(request.data, allocator: channel.allocator))
+            var response = AgentWireReader(try await outboundPayload(from: channel))
+            XCTAssertEqual(response.readByte(), AgentMessageType.identitiesAnswer.rawValue)
+        }
+        _ = try await channel.finish()
+    }
+
     func testSessionBindAcceptsValidSignatureAndRejectsReplay() async throws {
         let provider = RecordingAgentProvider(identities: [], signature: Data())
         let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])

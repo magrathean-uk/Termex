@@ -178,21 +178,13 @@ final class SessionStore {
     func persistedResumeTarget(validServers: [ServerProfile]) -> ResumeTarget? {
         guard let target = SessionResumeStore.load() else { return nil }
         let validIDs = Set(validServers.filter(\.usePersistentTmux).map(\.id))
-        let filteredIDs = target.serverIDs.filter { validIDs.contains($0) }
-        let filteredPrimary = target.primaryServerID.flatMap { validIDs.contains($0) ? $0 : nil }
 
-        guard !filteredIDs.isEmpty else {
+        guard let normalized = target.retainingOnlyServers(in: validIDs) else {
             resumableServerIDs = []
             SessionResumeStore.clear()
             return nil
         }
 
-        let normalized = ResumeTarget(
-            serverIDs: filteredIDs,
-            primaryServerID: filteredPrimary ?? filteredIDs.last,
-            expectsPersistentTmux: target.expectsPersistentTmux,
-            lastUpdatedAt: target.lastUpdatedAt
-        )
         if normalized != target {
             SessionResumeStore.save(normalized)
         }

@@ -32,28 +32,26 @@ struct EditWorkplaceView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(allServers) { server in
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(server.displayName)
-                                        .font(TermexDesign.Typography.rowTitle)
-                                    Text("\(server.username)@\(server.hostname)")
-                                        .font(TermexDesign.Typography.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if selectedServerIDs.contains(server.id) {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.blue)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                if selectedServerIDs.contains(server.id) {
-                                    selectedServerIDs.remove(server.id)
-                                } else {
-                                    selectedServerIDs.insert(server.id)
+                            Button {
+                                toggleSelection(for: server)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(server.displayName)
+                                            .font(TermexDesign.Typography.rowTitle)
+                                        Text("\(server.username)@\(server.hostname)")
+                                            .font(TermexDesign.Typography.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if selectedServerIDs.contains(server.id) {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(.blue)
+                                    }
                                 }
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(selectedServerIDs.contains(server.id) ? "Selected" : "Not selected")
                         }
                     }
                 }
@@ -98,5 +96,13 @@ struct EditWorkplaceView: View {
             return
         }
         dismiss()
+    }
+
+    private func toggleSelection(for server: ServerProfile) {
+        if selectedServerIDs.contains(server.id) {
+            selectedServerIDs.remove(server.id)
+        } else {
+            selectedServerIDs.insert(server.id)
+        }
     }
 }

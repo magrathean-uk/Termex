@@ -393,75 +393,181 @@ final class SOCKS5Handler: ChannelDuplexHandler, @unchecked Sendable {
     private enum State {
         case greeting
         case request
+        case connecting
         case proxy(Channel)
     }
 
+    private static let maximumPendingBytes = 1024 * 1024
+
     private var state: State = .greeting
+    private var clientClosed = false
+    private var pendingBuffer: ByteBuffer?
     private let openDirectTCPIP: (String, Int, SocketAddress?) -> EventLoopFuture<Channel>
 
     init(openDirectTCPIP: @escaping (String, Int, SocketAddress?) -> EventLoopFuture<Channel>) {
         self.openDirectTCPIP = openDirectTCPIP
     }
 
+    func channelInactive(context: ChannelHandlerContext) {
+        clientClosed = true
+        pendingBuffer = nil
+        context.fireChannelInactive()
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        var buffer = unwrapInboundIn(data)
+        let incoming = unwrapInboundIn(data)
         switch state {
-        case .greeting:
-            guard let version = buffer.readInteger(as: UInt8.self), version == 0x05,
-                  let methodsCount = buffer.readInteger(as: UInt8.self),
-                  buffer.readableBytes >= Int(methodsCount) else {
-                context.fireErrorCaught(SSHForwardError.socksInvalidRequest)
+        case .proxy:
+            context.fireChannelRead(wrapInboundOut(incoming))
+        case .greeting, .request, .connecting:
+            guard appendToPendingBuffer(incoming) else {
+                sendFailure(context: context, reply: 0x01)
                 return
             }
-            _ = buffer.readBytes(length: Int(methodsCount))
+            processPendingBuffer(context: context)
+        }
+    }
+
+    private func appendToPendingBuffer(_ incoming: ByteBuffer) -> Bool {
+        let currentByteCount = pendingBuffer?.readableBytes ?? 0
+        guard incoming.readableBytes <= Self.maximumPendingBytes - currentByteCount else {
+            pendingBuffer = nil
+            return false
+        }
+        guard var pendingBuffer else {
+            pendingBuffer = incoming
+            return true
+        }
+        var incoming = incoming
+        pendingBuffer.writeBuffer(&incoming)
+        self.pendingBuffer = pendingBuffer
+        return true
+    }
+
+    private func processPendingBuffer(context: ChannelHandlerContext) {
+        guard var buffer = pendingBuffer else { return }
+
+        switch state {
+        case .greeting:
+            guard buffer.readableBytes >= 2 else { return }
+            guard buffer.getInteger(at: buffer.readerIndex, as: UInt8.self) == 0x05,
+                  let methodsCount = buffer.getInteger(at: buffer.readerIndex + 1, as: UInt8.self)
+            else {
+                rejectInvalidRequest(context: context)
+                return
+            }
+            let greetingLength = 2 + Int(methodsCount)
+            guard buffer.readableBytes >= greetingLength else { return }
+            let methodStart = buffer.readerIndex + 2
+            let methods = buffer.getBytes(at: methodStart, length: Int(methodsCount)) ?? []
+            buffer.moveReaderIndex(forwardBy: greetingLength)
+            pendingBuffer = buffer
+            guard methods.contains(0x00) else {
+                sendGreetingFailure(context: context)
+                return
+            }
             var reply = context.channel.allocator.buffer(capacity: 2)
             reply.writeBytes([0x05, 0x00])
             context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
             state = .request
-            if buffer.readableBytes > 0 {
-                context.fireChannelRead(wrapInboundOut(buffer))
-            }
+            processPendingBuffer(context: context)
+
         case .request:
-            guard let version = buffer.readInteger(as: UInt8.self), version == 0x05,
-                  let command = buffer.readInteger(as: UInt8.self),
-                  let _ = buffer.readInteger(as: UInt8.self) else {
-                context.fireErrorCaught(SSHForwardError.socksInvalidRequest)
+            guard buffer.readableBytes >= 4 else { return }
+            let readerIndex = buffer.readerIndex
+            guard buffer.getInteger(at: readerIndex, as: UInt8.self) == 0x05,
+                  let command = buffer.getInteger(at: readerIndex + 1, as: UInt8.self),
+                  buffer.getInteger(at: readerIndex + 2, as: UInt8.self) == 0x00,
+                  let addressType = buffer.getInteger(at: readerIndex + 3, as: UInt8.self)
+            else {
+                rejectInvalidRequest(context: context)
                 return
             }
             guard command == 0x01 else {
                 sendFailure(context: context, reply: 0x07)
                 return
             }
-            guard let addressType = buffer.readInteger(as: UInt8.self) else {
-                context.fireErrorCaught(SSHForwardError.socksInvalidRequest)
-                return
-            }
-            guard let targetHost = parseAddress(type: addressType, buffer: &buffer) else {
+
+            let requestLength: Int
+            switch addressType {
+            case 0x01:
+                requestLength = 4 + 4 + 2
+            case 0x03:
+                guard buffer.readableBytes >= 5,
+                      let hostnameLength = buffer.getInteger(at: readerIndex + 4, as: UInt8.self)
+                else { return }
+                requestLength = 4 + 1 + Int(hostnameLength) + 2
+            case 0x04:
+                requestLength = 4 + 16 + 2
+            default:
                 sendFailure(context: context, reply: 0x08)
                 return
             }
-            guard let port = buffer.readInteger(as: UInt16.self) else {
-                context.fireErrorCaught(SSHForwardError.socksInvalidRequest)
+            guard buffer.readableBytes >= requestLength else { return }
+
+            var requestBuffer = buffer
+            _ = requestBuffer.readInteger(as: UInt8.self)
+            _ = requestBuffer.readInteger(as: UInt8.self)
+            _ = requestBuffer.readInteger(as: UInt8.self)
+            _ = requestBuffer.readInteger(as: UInt8.self)
+            guard let targetHost = parseAddress(type: addressType, buffer: &requestBuffer),
+                  let port = requestBuffer.readInteger(as: UInt16.self)
+            else {
+                rejectInvalidRequest(context: context)
                 return
             }
+            buffer.moveReaderIndex(forwardBy: requestLength)
+            pendingBuffer = buffer
+            state = .connecting
 
             let originator = context.channel.remoteAddress
-            // NIO futures execute on the same EventLoop — context capture is safe
+            // NIO futures execute on the same EventLoop — context capture is safe.
             nonisolated(unsafe) let ctx = context
-            openDirectTCPIP(targetHost, Int(port), originator).flatMap { outbound in
+            openDirectTCPIP(targetHost, Int(port), originator).flatMap { outbound -> EventLoopFuture<Void> in
+                guard !self.clientClosed else {
+                    outbound.close(promise: nil)
+                    return ctx.eventLoop.makeFailedFuture(SSHForwardError.socksInvalidRequest)
+                }
                 let (local, remote) = GlueHandler.matchedPair()
                 return outbound.pipeline.addHandlers([SSHWrapperHandler(), remote]).flatMap {
-                    ctx.channel.pipeline.addHandler(local)
+                    guard !self.clientClosed else {
+                        return ctx.eventLoop.makeFailedFuture(SSHForwardError.socksInvalidRequest)
+                    }
+                    return ctx.channel.pipeline.addHandler(local)
                 }.map {
                     self.sendSuccess(context: ctx)
                     self.state = .proxy(outbound)
+                    self.forwardPendingBuffer(context: ctx)
+                }.flatMapError { error in
+                    outbound.close(promise: nil)
+                    return ctx.eventLoop.makeFailedFuture(error)
                 }
             }.whenFailure { _ in
-                self.sendFailure(context: ctx, reply: 0x01)
+                if !self.clientClosed {
+                    self.sendFailure(context: ctx, reply: 0x01)
+                }
             }
+
+        case .connecting:
+            pendingBuffer = buffer
+
         case .proxy:
-            context.fireChannelRead(wrapInboundOut(buffer))
+            break
         }
+    }
+
+    private func forwardPendingBuffer(context: ChannelHandlerContext) {
+        guard let buffer = pendingBuffer else { return }
+        pendingBuffer = nil
+        guard buffer.readableBytes > 0 else { return }
+        context.fireChannelRead(wrapInboundOut(buffer))
+        context.fireChannelReadComplete()
+    }
+
+    private func rejectInvalidRequest(context: ChannelHandlerContext) {
+        pendingBuffer = nil
+        context.fireErrorCaught(SSHForwardError.socksInvalidRequest)
+        context.close(promise: nil)
     }
 
     private func parseAddress(type: UInt8, buffer: inout ByteBuffer) -> String? {
@@ -490,6 +596,13 @@ final class SOCKS5Handler: ChannelDuplexHandler, @unchecked Sendable {
         reply.writeBytes([0x00, 0x00, 0x00, 0x00])
         reply.writeInteger(UInt16(0))
         context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
+    }
+
+    private func sendGreetingFailure(context: ChannelHandlerContext) {
+        var buffer = context.channel.allocator.buffer(capacity: 2)
+        buffer.writeBytes([0x05, 0xFF])
+        context.writeAndFlush(wrapOutboundOut(buffer), promise: nil)
+        context.close(promise: nil)
     }
 
     private func sendFailure(context: ChannelHandlerContext, reply: UInt8) {

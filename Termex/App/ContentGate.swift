@@ -8,6 +8,7 @@ struct ContentGate: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    @Bindable private var appLock = AppLockCoordinator.shared
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage("missingLocalSecretsSummary") private var missingLocalSecretsSummary = ""
@@ -15,6 +16,7 @@ struct ContentGate: View {
     private var paywallPresenter = PaywallPresenter.shared
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
+    @State private var onboardingSaveError: String?
     @State private var lastStartupMaintenanceSignature = ""
     @State private var startupMaintenanceAlert: StartupMaintenanceAlert?
 
@@ -54,6 +56,12 @@ struct ContentGate: View {
             )
             .environment(subscriptionManager)
         }
+        .background {
+            AppLockWindowShield(
+                isPresented: appLock.isEnabled && (appLock.isLocked || scenePhase != .active),
+                blocksInput: appLock.isLocked && scenePhase == .active
+            )
+        }
         .animation(TermexDesign.Motion.emphasis, value: hasCompletedOnboarding)
         .overlay(KnownHostsPromptPresenter(coordinator: .shared))
         .alert(item: $startupMaintenanceAlert) { alert in
@@ -62,6 +70,17 @@ struct ContentGate: View {
                 message: Text(alert.message),
                 dismissButton: .default(Text("OK"))
             )
+        }
+        .alert(
+            "Couldn't Save Server",
+            isPresented: Binding(
+                get: { onboardingSaveError != nil },
+                set: { if !$0 { onboardingSaveError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(onboardingSaveError ?? "Try saving the server again.")
         }
         .onChange(of: paywallPresenter.requestedFeature) { _, feature in
             showPaywall = feature != nil
@@ -72,11 +91,22 @@ struct ContentGate: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .background:
+                appLock.applicationDidEnterBackground()
+            case .active:
+                appLock.applicationDidBecomeActive()
                 runStartupMaintenance()
+            case .inactive:
+                break
+            @unknown default:
+                break
             }
         }
         .onAppear {
+            if scenePhase == .active {
+                appLock.applicationDidBecomeActive()
+            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_OPEN_PAYWALL") {
                 paywallPresenter.requestUpgrade(for: .sftp)
@@ -159,8 +189,17 @@ struct ContentGate: View {
     }
 
     private func finishOnboarding() {
-        onboardingTerminalServerID = createPendingOnboardingServerIfNeeded()
-        hasCompletedOnboarding = true
+        let serverID = createPendingOnboardingServerIfNeeded()
+        switch OnboardingCompletionPolicy.outcome(
+            savedServerID: serverID,
+            hasPendingDraft: pendingOnboardingServer != nil
+        ) {
+        case .stayOnboarding:
+            onboardingSaveError = "Your server details are still here. Try saving again."
+        case .enterRoot(let serverID):
+            onboardingTerminalServerID = serverID
+            hasCompletedOnboarding = true
+        }
     }
 
     private func enableDemoModeForOnboarding() {
@@ -180,7 +219,6 @@ struct ContentGate: View {
 
     private func createPendingOnboardingServerIfNeeded() -> UUID? {
         guard let draft = pendingOnboardingServer else { return nil }
-        defer { pendingOnboardingServer = nil }
 
         do {
             let serverID = try ServerProfileWriter.save(
@@ -188,6 +226,7 @@ struct ContentGate: View {
                 mode: .insert,
                 context: modelContext
             )
+            pendingOnboardingServer = nil
             Log.sessionDebug("onboarding createPendingOnboardingServerIfNeeded created server id=\(serverID.uuidString)")
             return serverID
         } catch {
@@ -201,6 +240,20 @@ private struct StartupMaintenanceAlert: Identifiable {
     let id = UUID()
     let title: String
     let message: String
+}
+
+enum OnboardingCompletionPolicy {
+    enum Outcome: Equatable {
+        case stayOnboarding
+        case enterRoot(serverID: UUID?)
+    }
+
+    static func outcome(savedServerID: UUID?, hasPendingDraft: Bool) -> Outcome {
+        if let savedServerID {
+            return .enterRoot(serverID: savedServerID)
+        }
+        return hasPendingDraft ? .stayOnboarding : .enterRoot(serverID: nil)
+    }
 }
 
 #Preview("Onboarding") {

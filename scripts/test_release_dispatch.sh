@@ -3,13 +3,20 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
-build_env_path="${TERMEX_BUILD_ENV_PATH:-$repo_root/../build-env.sh}"
-if [[ -f "$build_env_path" ]]; then
-  source "$build_env_path"
+default_build_env="$repo_root/../build-env.sh"
+if [[ -f "$repo_root/build-env.sh" ]]; then
+  default_build_env="$repo_root/build-env.sh"
 fi
-: "${BOLYKI_DEV_LIBS:=$HOME/dev/library}"
-: "${XCODE_DERIVED_DATA_PATH:=${TERMEX_XCODE_DERIVED_DATA_PATH:-$BOLYKI_DEV_LIBS/derived-data-termex}}"
-: "${SWIFTPM_SHARED_CACHE:=${TERMEX_SWIFTPM_SHARED_CACHE:-$BOLYKI_DEV_LIBS/swiftpm}}"
+build_env_path="${TERMEX_BUILD_ENV:-${TERMEX_BUILD_ENV_PATH:-$default_build_env}}"
+if [[ ! -f "$build_env_path" ]]; then
+  echo "Missing required build environment: $build_env_path" >&2
+  exit 1
+fi
+source "$build_env_path"
+: "${XCODE_DERIVED_DATA_PATH:?build-env.sh must define XCODE_DERIVED_DATA_PATH}"
+: "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
+XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$XCODE_DERIVED_DATA_PATH}"
+SWIFTPM_SHARED_CACHE="${TERMEX_SWIFTPM_SHARED_CACHE:-$SWIFTPM_SHARED_CACHE}"
 mkdir -p "$XCODE_DERIVED_DATA_PATH" "$SWIFTPM_SHARED_CACHE"
 rg_bin="${TERMEX_RG_BIN:-/opt/homebrew/bin/rg}"
 if [[ ! -x "$rg_bin" ]]; then
@@ -140,7 +147,7 @@ done
 
 if [[ $full_check -eq 1 ]]; then
   ipa_path="/tmp/termex-release-preflight-${marketing_version}-${build_number}.ipa"
-  "$repo_root/scripts/release_to_asc.sh" --skip-upload --ipa-path "$ipa_path"
+  "$repo_root/scripts/release_to_asc.sh" --skip-upload --skip-metadata-sync --ipa-path "$ipa_path"
   [[ -f "$ipa_path" ]] || {
     echo "full preflight did not create ipa: $ipa_path" >&2
     exit 1

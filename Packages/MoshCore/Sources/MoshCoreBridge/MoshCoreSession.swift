@@ -14,7 +14,7 @@ public final class MoshCoreSession: @unchecked Sendable {
 
     private let continuation: AsyncStream<[UInt8]>.Continuation
     private let stateLock = NSLock()
-    private let windowSize: UnsafeMutablePointer<winsize>
+    private let resources: MoshInvocationResources
     private var inputWriteFD: Int32
     private var outputReadFD: Int32
     private var isClosed = false
@@ -44,10 +44,15 @@ public final class MoshCoreSession: @unchecked Sendable {
             throw MoshCoreSessionError.pipeFailed(errno)
         }
 
-        guard let inputFile = fdopen(inputPipe[0], "r"),
-              let outputFile = fdopen(outputPipe[1], "w")
-        else {
+        guard let inputFile = fdopen(inputPipe[0], "r") else {
             Darwin.close(inputPipe[0])
+            Darwin.close(inputPipe[1])
+            Darwin.close(outputPipe[0])
+            Darwin.close(outputPipe[1])
+            throw MoshCoreSessionError.fileOpenFailed
+        }
+        guard let outputFile = fdopen(outputPipe[1], "w") else {
+            fclose(inputFile)
             Darwin.close(inputPipe[1])
             Darwin.close(outputPipe[0])
             Darwin.close(outputPipe[1])
@@ -57,15 +62,28 @@ public final class MoshCoreSession: @unchecked Sendable {
         setvbuf(inputFile, nil, _IONBF, 0)
         setvbuf(outputFile, nil, _IONBF, 0)
 
+        let readerFD = Darwin.dup(outputPipe[0])
+        guard readerFD >= 0 else {
+            let error = errno
+            fclose(inputFile)
+            fclose(outputFile)
+            Darwin.close(inputPipe[1])
+            Darwin.close(outputPipe[0])
+            throw MoshCoreSessionError.pipeFailed(error)
+        }
+
         inputWriteFD = inputPipe[1]
         outputReadFD = outputPipe[0]
-        windowSize = UnsafeMutablePointer<winsize>.allocate(capacity: 1)
+        let windowSize = UnsafeMutablePointer<winsize>.allocate(capacity: 1)
         windowSize.initialize(to: Self.makeWindowSize(columns: columns, rows: rows))
-
-        startReader(fileDescriptor: outputPipe[0])
-        startMosh(
+        resources = MoshInvocationResources(
             inputFile: inputFile,
             outputFile: outputFile,
+            windowSize: windowSize
+        )
+
+        startReader(fileDescriptor: readerFD)
+        startMosh(
             host: host,
             port: String(port),
             key: key,
@@ -75,12 +93,11 @@ public final class MoshCoreSession: @unchecked Sendable {
 
     deinit {
         closeSync()
-        windowSize.deinitialize(count: 1)
-        windowSize.deallocate()
     }
 
     public func send(_ data: Data) throws {
-        let fileDescriptor = try activeInputFileDescriptor()
+        let fileDescriptor = try duplicatedInputFileDescriptor()
+        defer { Darwin.close(fileDescriptor) }
         try data.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return }
             var written = 0
@@ -103,7 +120,7 @@ public final class MoshCoreSession: @unchecked Sendable {
 
     public func resize(columns: Int, rows: Int) {
         stateLock.lock()
-        windowSize.pointee = Self.makeWindowSize(columns: columns, rows: rows)
+        resources.windowSize.pointee = Self.makeWindowSize(columns: columns, rows: rows)
         stateLock.unlock()
     }
 
@@ -111,13 +128,22 @@ public final class MoshCoreSession: @unchecked Sendable {
         closeSync()
     }
 
-    private func activeInputFileDescriptor() throws -> Int32 {
+    private func duplicatedInputFileDescriptor() throws -> Int32 {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard !isClosed, inputWriteFD >= 0 else {
             throw MoshCoreSessionError.closed
         }
-        return inputWriteFD
+        let duplicated = Darwin.dup(inputWriteFD)
+        guard duplicated >= 0 else {
+            throw MoshCoreSessionError.writeFailed(errno)
+        }
+        guard Darwin.fcntl(duplicated, F_SETNOSIGPIPE, 1) == 0 else {
+            let error = errno
+            Darwin.close(duplicated)
+            throw MoshCoreSessionError.writeFailed(error)
+        }
+        return duplicated
     }
 
     private func closeSync() {
@@ -145,6 +171,7 @@ public final class MoshCoreSession: @unchecked Sendable {
     private func startReader(fileDescriptor: Int32) {
         let continuation = continuation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer { Darwin.close(fileDescriptor) }
             var buffer = [UInt8](repeating: 0, count: 4096)
             while true {
                 let count = Darwin.read(fileDescriptor, &buffer, buffer.count)
@@ -156,32 +183,30 @@ public final class MoshCoreSession: @unchecked Sendable {
                 }
                 continuation.yield(Array(buffer.prefix(count)))
             }
-            self?.closeSync()
+            if let self {
+                self.closeSync()
+            } else {
+                continuation.finish()
+            }
         }
     }
 
     private func startMosh(
-        inputFile: UnsafeMutablePointer<FILE>,
-        outputFile: UnsafeMutablePointer<FILE>,
         host: String,
         port: String,
         key: String,
         predictionMode: String
     ) {
-        let resources = MoshInvocationResources(
-            inputFile: inputFile,
-            outputFile: outputFile,
-            windowSize: windowSize
-        )
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let invocationResources = resources
+        DispatchQueue.global(qos: .userInitiated).async {
             host.withCString { hostPointer in
                 port.withCString { portPointer in
                     key.withCString { keyPointer in
                         predictionMode.withCString { predictionPointer in
                             _ = mosh_main(
-                                resources.inputFile,
-                                resources.outputFile,
-                                resources.windowSize,
+                                invocationResources.inputFile,
+                                invocationResources.outputFile,
+                                invocationResources.windowSize,
                                 moshStateCallback,
                                 nil,
                                 hostPointer,
@@ -196,9 +221,8 @@ public final class MoshCoreSession: @unchecked Sendable {
                     }
                 }
             }
-            fclose(resources.inputFile)
-            fclose(resources.outputFile)
-            self?.closeSync()
+            fclose(invocationResources.inputFile)
+            fclose(invocationResources.outputFile)
         }
     }
 
@@ -218,8 +242,23 @@ private let moshStateCallback: @convention(c) (
     Int
 ) -> Void = { _, _, _ in }
 
-private struct MoshInvocationResources: @unchecked Sendable {
-    var inputFile: UnsafeMutablePointer<FILE>
-    var outputFile: UnsafeMutablePointer<FILE>
-    var windowSize: UnsafeMutablePointer<winsize>
+private final class MoshInvocationResources: @unchecked Sendable {
+    let inputFile: UnsafeMutablePointer<FILE>
+    let outputFile: UnsafeMutablePointer<FILE>
+    let windowSize: UnsafeMutablePointer<winsize>
+
+    init(
+        inputFile: UnsafeMutablePointer<FILE>,
+        outputFile: UnsafeMutablePointer<FILE>,
+        windowSize: UnsafeMutablePointer<winsize>
+    ) {
+        self.inputFile = inputFile
+        self.outputFile = outputFile
+        self.windowSize = windowSize
+    }
+
+    deinit {
+        windowSize.deinitialize(count: 1)
+        windowSize.deallocate()
+    }
 }

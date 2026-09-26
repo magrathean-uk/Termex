@@ -187,7 +187,7 @@ final class TmuxSessionPlanTests: XCTestCase {
 
         let script = TmuxSessionPlan.attachCommand(for: config)
 
-        XCTAssertTrue(script.contains("if [ $? -ne 0 ]; then"))
+        XCTAssertTrue(script.contains("if [ \\$? -ne 0 ]; then"))
         XCTAssertFalse(script.contains(TmuxAttachResult.startupCommandFailed.marker))
         XCTAssertTrue(script.contains("$termex_tmux_marker_startup_failed"))
     }

@@ -111,6 +111,7 @@ struct DiagnosticsView: View {
                 .font(TermexDesign.Typography.display)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .center)
+                .accessibilityIdentifier("diagnostics.title")
 
             Color.clear
                 .frame(width: 40, height: 40)

@@ -32,13 +32,15 @@ Built by [Magrathean UK](https://magrathean.uk).
 
 ## Development quick start
 
-Local build and test commands use shared DerivedData and SwiftPM cache paths. Source a sibling environment file or override it with `TERMEX_BUILD_ENV`:
+Local build and test commands use shared DerivedData and SwiftPM cache paths. Source the workstation-local environment file or override it with `TERMEX_BUILD_ENV`:
 
 ```bash
-source "${TERMEX_BUILD_ENV:-../build-env.sh}"
+source "${TERMEX_BUILD_ENV:-./build-env.sh}"
 ```
 
-The external file must define `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. Keep workstation-specific paths, credentials, signing material, and local fixture locations outside this repository.
+The local file must define `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE` and stay excluded from Git. Keep credentials and signing material outside this repository.
+
+Build, UI, and release scripts honor `TERMEX_BUILD_ENV` (and the legacy `TERMEX_BUILD_ENV_PATH` alias), otherwise prefer `./build-env.sh` and fall back to `../build-env.sh`. They fail with a setup error if the file or either required value is missing, and preserve its DerivedData path unless `TERMEX_XCODE_DERIVED_DATA_PATH` is explicitly set.
 
 Build the local app scheme:
 

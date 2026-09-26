@@ -142,6 +142,37 @@ struct ResumeTarget: Codable, Hashable {
         }
         return .direct
     }
+
+    func retainingOnlyServers(in validServerIDs: Set<UUID>) -> Self? {
+        let retainedServerIDs = serverIDs.filter { validServerIDs.contains($0) }
+        guard !retainedServerIDs.isEmpty else { return nil }
+
+        let retainedPrimaryServerID = primaryServerID.flatMap {
+            retainedServerIDs.contains($0) ? $0 : nil
+        } ?? retainedServerIDs.last
+
+        let retainedDisposition: ResumeDisposition
+        switch disposition {
+        case .tmux(let serverID, _, _) where retainedServerIDs.contains(serverID):
+            retainedDisposition = disposition
+        case .tmux:
+            retainedDisposition = Self.defaultDisposition(
+                serverIDs: retainedServerIDs,
+                primaryServerID: retainedPrimaryServerID,
+                expectsPersistentTmux: expectsPersistentTmux
+            )
+        case .none, .direct:
+            retainedDisposition = disposition
+        }
+
+        return Self(
+            serverIDs: retainedServerIDs,
+            primaryServerID: retainedPrimaryServerID,
+            disposition: retainedDisposition,
+            expectsPersistentTmux: expectsPersistentTmux,
+            lastUpdatedAt: lastUpdatedAt
+        )
+    }
 }
 
 enum SessionResumeStore {

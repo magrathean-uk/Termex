@@ -2,7 +2,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source /Users/bolyki/dev/source/build-env.sh
+default_build_env="$ROOT/../build-env.sh"
+if [[ -f "$ROOT/build-env.sh" ]]; then
+  default_build_env="$ROOT/build-env.sh"
+fi
+build_env_path="${TERMEX_BUILD_ENV:-${TERMEX_BUILD_ENV_PATH:-$default_build_env}}"
+if [[ ! -f "$build_env_path" ]]; then
+  echo "Missing required build environment: $build_env_path" >&2
+  exit 1
+fi
+source "$build_env_path"
+: "${XCODE_DERIVED_DATA_PATH:?build-env.sh must define XCODE_DERIVED_DATA_PATH}"
+: "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
 
 DESTINATION="${TERMEX_UI_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
 TEST_SET="${TERMEX_UI_TEST_SET:-full}"
@@ -58,10 +69,17 @@ run_ui_xcodebuild() {
   fi
 
   if grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil' "$log_file"; then
-    echo "UI test runner launch failed in simulator; retrying once after simulator shutdown." >&2
-    rm -f "$log_file"
-    xcrun simctl shutdown all >/dev/null 2>&1 || true
-    sleep 5
+    if [[ "$DESTINATION" =~ id=([^,]+) ]]; then
+      echo "UI test runner launch failed in simulator; retrying once." >&2
+      rm -f "$log_file"
+      local simulator_id="${BASH_REMATCH[1]}"
+      xcrun simctl shutdown "$simulator_id" >/dev/null 2>&1 || true
+      xcrun simctl boot "$simulator_id" >/dev/null 2>&1 || true
+      xcrun simctl bootstatus "$simulator_id" -b >/dev/null 2>&1 || true
+    else
+      echo "Simulator recovery requires TERMEX_UI_TEST_DESTINATION with an explicit id=UUID. Last log: $log_file" >&2
+      return "$status"
+    fi
     xcodebuild "$@"
     return
   fi

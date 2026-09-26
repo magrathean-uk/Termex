@@ -7,10 +7,14 @@ Current release: `4.1` (`19`). Confirm both from Release build settings before a
 Use the local build environment before app build, app test, UI test, full-gate, or release work:
 
 ```bash
-source /Users/bolyki/dev/source/build-env.sh
+source "${TERMEX_BUILD_ENV:-./build-env.sh}"
 ```
 
-The repo docs and scripts expect it to provide `XCODE_DERIVED_DATA_PATH`, `SWIFTPM_SHARED_CACHE`, and local machine paths. If the file is missing, do not create a replacement in this repo. Report the missing shared env file as a local setup blocker.
+The workstation-local file must provide `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE` and remain excluded from Git. Scripts fall back to `../build-env.sh` if the local file is absent. If neither file nor an explicit override exists, report the missing environment as a setup blocker.
+
+For a different existing environment file, export `TERMEX_BUILD_ENV=/absolute/path/to/build-env.sh` before running scripts. `TERMEX_BUILD_ENV_PATH` remains a supported alias. Scripts require both cache paths and preserve the configured DerivedData path unless `TERMEX_XCODE_DERIVED_DATA_PATH` is explicitly set.
+
+For iOS 27 verification, use Xcode 27 and set `TERMEX_UI_TEST_DESTINATION` to an installed iOS 27 simulator UUID (`platform=iOS Simulator,id=UUID`). Pass the same destination to manual `xcodebuild` commands; a device name alone can select an older installed runtime.
 
 Use the shared schemes in `Termex.xcodeproj/xcshareddata/xcschemes/`:
 
@@ -20,7 +24,7 @@ Use the shared schemes in `Termex.xcodeproj/xcshareddata/xcschemes/`:
 ## Local lanes
 
 ```bash
-source /Users/bolyki/dev/source/build-env.sh
+source "${TERMEX_BUILD_ENV:-./build-env.sh}"
 xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
 cd Packages/SSHCore && swift test
 cd Packages/TerminalKit && swift test
@@ -48,6 +52,10 @@ cd Packages/TerminalKit && swift test
 
 There is no repo-level SwiftLint, SwiftFormat, or standalone typecheck command in this checkout. Use the build and test lanes as the compile/typecheck gate.
 
+The full feature gate accepts `TERMEX_SWIFTPM_BUILD_ROOT` and `TERMEX_SWIFTPM_CACHE_PATH` for package build and cache locations, plus `TERMEX_SWIFTPM_JOBS` (default `4`).
+
+Set `TERMEX_UI_TEST_BATCH=1` to run non-live UI checks together and each VM's live checks together. Each test still resets app state, and UI tests run serially on the selected simulator. `TERMEX_UI_TEST_TIMEOUT_SECONDS` applies to the entire batch in this mode; use `3600` for the full matrix. The default keeps separate runner invocations per test.
+
 ## Live SSH UI
 
 Prepare one or two real VMs before running live UI coverage:
@@ -69,7 +77,7 @@ TERMEX_UI_TEST_SET=full bash scripts/run_live_ui_tests.sh
 
 - `smoke` covers key auth, password auth, bad password, and theme picker.
 - `full` adds slow trust, tmux, relaunch restore, certificate auth, jump host, and port forwarding.
-- `TermexUITests/MarketingScreenshotTests.swift` writes current candidates under `artifacts/appstore-screens-v4/raw/<device-family>/`. Treat those files as generated review artifacts; curate only approved release assets intentionally.
+- `TermexUITests/MarketingScreenshotTests.swift` writes current candidates under `artifacts/appstore-screens-v4/raw/<device-family>/`. Set `TERMEX_SCREENSHOT_DIR` on the `xcodebuild` command to select another output root. Treat those files as generated review artifacts; curate only approved release assets intentionally.
 
 For local QEMU VM coverage, run preflight before live matrix or full gate:
 
@@ -97,6 +105,8 @@ Use local credentials only. The shared App Store Connect key stays under `~/dev/
 ./scripts/release_to_asc.sh
 ```
 
+The full dispatch check archives and exports locally without uploading or changing App Store metadata. `release_to_asc.sh --skip-upload` still syncs metadata; add `--skip-metadata-sync` for a completely local preflight.
+
 The release script validates bundle id, marketing version, and build number before upload, then packages the IPA from the re-signed export payload on this Mac.
 
 App Store text metadata for the current release lives in `marketing/app-store/v4.1/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through `asc-cli` before upload.
@@ -120,4 +130,4 @@ App Store text metadata for the current release lives in `marketing/app-store/v4
 
 ## Known local blocker
 
-`/Users/bolyki/dev/source/build-env.sh` is required by docs and several scripts. If absent, app build/test/full-gate commands should be reported blocked until local setup is restored.
+An existing `build-env.sh` is required: use the local file, the sibling fallback, or `TERMEX_BUILD_ENV`. If none exists, app build/test/full-gate commands are blocked until local setup is restored.

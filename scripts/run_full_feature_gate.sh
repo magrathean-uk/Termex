@@ -2,7 +2,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source /Users/bolyki/dev/source/build-env.sh
+default_build_env="$ROOT/../build-env.sh"
+if [[ -f "$ROOT/build-env.sh" ]]; then
+  default_build_env="$ROOT/build-env.sh"
+fi
+build_env_path="${TERMEX_BUILD_ENV:-${TERMEX_BUILD_ENV_PATH:-$default_build_env}}"
+if [[ ! -f "$build_env_path" ]]; then
+  echo "Missing required build environment: $build_env_path" >&2
+  exit 1
+fi
+source "$build_env_path"
+: "${XCODE_DERIVED_DATA_PATH:?build-env.sh must define XCODE_DERIVED_DATA_PATH}"
+: "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
 
 DESTINATION="${TERMEX_UI_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
 if [[ "$DESTINATION" =~ ^id= ]]; then
@@ -12,7 +23,7 @@ VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 ARTIFACTS_DIR="${TERMEX_FEATURE_GATE_ARTIFACTS_DIR:-$ROOT/artifacts/full-feature-gate/$(date +%Y%m%d-%H%M%S)}"
 TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-/Users/bolyki/dev/test/termex-vms}"
 LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-$TERMEX_VM_ROOT/login.json}"
-XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$BOLYKI_DEV_LIBS/derived-data-termex}"
+XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$XCODE_DERIVED_DATA_PATH}"
 TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"
 XCODEBUILD_FLAGS=()
 if [[ "${TERMEX_XCODEBUILD_QUIET:-0}" == "1" ]]; then
@@ -42,8 +53,7 @@ prepare_simulator_after_shutdown() {
     xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || true
     sleep "${TERMEX_UI_TEST_POST_BOOT_SLEEP:-2}"
   else
-    xcrun simctl shutdown all >/dev/null 2>&1 || true
-    sleep 5
+    echo "Skipping simulator restart: set TERMEX_UI_TEST_DESTINATION to an explicit id=UUID to restart only the test device." >&2
   fi
 }
 
@@ -107,6 +117,10 @@ run_simulator_xcodebuild() {
       return "$status"
     fi
 
+    if ! simulator_udid >/dev/null; then
+      echo "Simulator recovery requires TERMEX_UI_TEST_DESTINATION with an explicit id=UUID. Last log: $log_file" >&2
+      return "$status"
+    fi
     echo "Simulator runner failed on attempt $attempt/$attempts; retrying after simulator restart. Log: $log_file" >&2
     prepare_simulator_after_shutdown
     attempt=$((attempt + 1))
@@ -132,14 +146,31 @@ TERMEX_UI_TESTING=1 TERMEX_UI_TEST_RESET=1 \
   -destination "$DESTINATION" \
   -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
   -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
+  -parallel-testing-enabled NO \
   -only-testing:TermexTests \
   test
 
-(cd Packages/ConfigKit && swift test)
-(cd Packages/TerminalKit && swift test)
-(cd Packages/SSHCore && swift test)
+run_package_tests() {
+  local package="$1"
+  shift
+  local paths=()
+  if [[ -n "${TERMEX_SWIFTPM_BUILD_ROOT:-}" ]]; then
+    paths+=(--scratch-path "$TERMEX_SWIFTPM_BUILD_ROOT/$package")
+  fi
+  if [[ -n "${TERMEX_SWIFTPM_CACHE_PATH:-}" ]]; then
+    paths+=(--cache-path "$TERMEX_SWIFTPM_CACHE_PATH")
+  fi
+  swift test --package-path "$ROOT/Packages/$package" \
+    --jobs "${TERMEX_SWIFTPM_JOBS:-4}" "${paths[@]}" "$@"
+}
+
+run_package_tests ConfigKit
+run_package_tests TerminalKit
+run_package_tests AgentKit
+run_package_tests SSHCore
 
 NON_LIVE_UI_TESTS=(
+  "TermexUITests/AppLockUITests/testEnabledLockCoversColdLaunch"
   "TermexUITests/TermexUITests/testOnboardingImportsKeyInlineAndReachesFinish"
   "TermexUITests/TermexUITests/testOnboardingImportKeyPresentsDocumentPicker"
   "TermexUITests/TermexUITests/testAddServerImportKeyPresentsDocumentPicker"
@@ -154,8 +185,13 @@ NON_LIVE_UI_TESTS=(
   "TermexUITests/TermexUITests/testPersistentTmuxToggleAppearsOnFinish"
 )
 
-for test_name in "${NON_LIVE_UI_TESTS[@]}"; do
-  echo "==> Non-live UI: $test_name"
+run_non_live_ui() {
+  local selectors=()
+  local test_name
+  for test_name in "$@"; do
+    echo "==> Non-live UI: $test_name"
+    selectors+=("-only-testing:$test_name")
+  done
   if [[ "${TERMEX_UI_TEST_SHUTDOWN_BETWEEN:-1}" == "1" ]]; then
     prepare_simulator_after_shutdown
   fi
@@ -167,9 +203,18 @@ for test_name in "${NON_LIVE_UI_TESTS[@]}"; do
     -destination "$DESTINATION" \
     -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
     -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
-    "-only-testing:$test_name" \
+    -parallel-testing-enabled NO \
+    "${selectors[@]}" \
     test
-done
+}
+
+if [[ "${TERMEX_UI_TEST_BATCH:-0}" == "1" ]]; then
+  run_non_live_ui "${NON_LIVE_UI_TESTS[@]}"
+else
+  for test_name in "${NON_LIVE_UI_TESTS[@]}"; do
+    run_non_live_ui "$test_name"
+  done
+fi
 
 TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
 TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
@@ -228,7 +273,7 @@ PY
 
 echo "==> SFTP live matrix"
 TERMEX_VM_LIST="$VM_LIST" TERMEX_SFTP_MATRIX_REQUIRED="${TERMEX_SFTP_MATRIX_REQUIRED:-1}" \
-  swift test --package-path Packages/SSHCore --filter "SFTPMatrixLiveTests|LiveSFTPIntegrationTests" \
+  run_package_tests SSHCore --filter "SFTPMatrixLiveTests|LiveSFTPIntegrationTests" \
   | tee "$ARTIFACTS_DIR/sftp-live.log"
 
 echo "==> SFTP throughput summary"

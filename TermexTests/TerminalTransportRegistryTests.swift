@@ -75,6 +75,57 @@ final class TerminalTransportRegistryTests: XCTestCase {
         }
     }
 
+    func testLocalTransportPreservesUnicodeAcrossByteBoundaries() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
+        let text = "café 東京 👩🏽‍💻"
+
+        for byte in "echo \(text)\r".utf8 {
+            try await session.send(Data([byte]))
+        }
+        await session.close()
+
+        var bytes: [UInt8] = []
+        for await chunk in session.output {
+            bytes.append(contentsOf: chunk)
+        }
+        XCTAssertEqual(
+            String(decoding: bytes, as: UTF8.self),
+            "Termex local terminal\r\n~$ echo \(text)\r\n\(text)\r\n~$ "
+        )
+    }
+
+    func testLocalTransportBackspaceRemovesWholeUnicodeCharacter() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
+
+        try await session.send("echo café\u{7F}é\r")
+        await session.close()
+
+        var bytes: [UInt8] = []
+        for await chunk in session.output {
+            bytes.append(contentsOf: chunk)
+        }
+        XCTAssertTrue(String(decoding: bytes, as: UTF8.self).hasSuffix("\r\ncafé\r\n~$ "))
+    }
+
+    func testLocalTransportRecoversFromEscapeBeforeUnicode() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
+
+        try await session.send("echo \u{1B}éx \u{1B}[東京y\r")
+        await session.close()
+
+        var bytes: [UInt8] = []
+        for await chunk in session.output {
+            bytes.append(contentsOf: chunk)
+        }
+        XCTAssertTrue(String(decoding: bytes, as: UTF8.self).hasSuffix("\r\néx 東京y\r\n~$ "))
+    }
+
     func testMoshDriverBootstrapsRemoteServerWhenClientCoreIsInjected() async throws {
         let server = ServerProfile(name: "Mosh", hostname: "example.com", username: "deploy")
         server.connectionTransport = .mosh

@@ -19,4 +19,9 @@ final class IncomingURLRouter {
         guard QuickConnectParser.parse(url.absoluteString) != nil else { return }
         pendingSSHInput = url.absoluteString
     }
+
+    func consumePendingSSHInput() -> String? {
+        defer { pendingSSHInput = nil }
+        return pendingSSHInput
+    }
 }

@@ -103,6 +103,7 @@ struct OnboardingView: View {
     let onDemoMode: (() -> Void)?
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
@@ -1004,7 +1005,10 @@ struct OnboardingView: View {
             .accessibilityIdentifier(primaryButtonAccessibilityIdentifier)
 
             if !isKeyboardVisible {
-                HStack(spacing: 12) {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
                     if step == .welcome {
                         if let onDemoMode {
                             Button(isDemoModeEnabled ? "Demo Enabled" : "Try Demo") {
@@ -1030,7 +1034,9 @@ struct OnboardingView: View {
                     .controlSize(.regular)
                     .accessibilityIdentifier("onboarding.addLater")
 
-                    Spacer(minLength: 0)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                    }
                 }
             }
         }

@@ -2,9 +2,9 @@ import SwiftUI
 
 enum TermexDesign {
     enum Typography {
-        static let display: Font = .system(size: 20, weight: .semibold)
-        static let body: Font = .system(size: 15)
-        static let caption: Font = .system(size: 12)
+        static let display: Font = .title3.weight(.semibold)
+        static let body: Font = .subheadline
+        static let caption: Font = .caption
         static let rowTitle: Font = body.weight(.semibold)
         static let rowSubtitle: Font = caption
         static let helper: Font = caption

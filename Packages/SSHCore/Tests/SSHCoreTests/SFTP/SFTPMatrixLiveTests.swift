@@ -4,6 +4,31 @@ import XCTest
 import SSHCore
 
 final class SFTPMatrixLiveTests: XCTestCase {
+    func testExplicitMatrixSelectionOverridesDirectHostConfiguration() throws {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-sftp-matrix-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let keyPath = temporaryDirectory.appendingPathComponent("test-key")
+        try "test-key".write(to: keyPath, atomically: true, encoding: .utf8)
+        let loginPath = temporaryDirectory.appendingPathComponent("login.json")
+        let entries = ["debian", "fedora", "alma", "opensuse"].map { name in
+            "\"\(name)\": {\"name\": \"\(name)\", \"host\": \"\(name).example.test\", \"port\": 22, \"password_logins\": [], \"cert_logins\": [{\"username\": \"tester\", \"key\": \"\(keyPath.path)\"}]}"
+        }.joined(separator: ",")
+        try "{\(entries)}".write(to: loginPath, atomically: true, encoding: .utf8)
+
+        let matrix = try SFTPTestVMMatrix.load(from: [
+            "TERMEX_VM_LOGIN_JSON": loginPath.path,
+            "TERMEX_VM_LIST": "debian fedora alma opensuse",
+            "TERMEX_UI_TEST_LIVE_HOST": "direct.example.test",
+            "TERMEX_UI_TEST_LIVE_USERNAME": "direct-user",
+            "TERMEX_UI_TEST_KEY_TEXT": "direct-key"
+        ])
+
+        XCTAssertEqual(matrix.selectedVMs.map(\.name), ["debian", "fedora", "alma", "opensuse"])
+    }
+
     func testRoundTripAllConfiguredVMs() async throws {
         let matrix = try SFTPTestVMMatrix.loadFromEnvironment()
         var tested = 0
@@ -261,8 +286,12 @@ private enum SFTPTestVMMatrix {
     }
 
     static func loadFromEnvironment() throws -> (selectedVMs: [SFTPTestVM], sizesMiB: [Int]) {
-        let env = ProcessInfo.processInfo.environment
-        if let direct = directVM(from: env) {
+        try load(from: ProcessInfo.processInfo.environment)
+    }
+
+    static func load(from env: [String: String]) throws -> (selectedVMs: [SFTPTestVM], sizesMiB: [Int]) {
+        let matrixRequested = env["TERMEX_VM_LIST"] != nil
+        if !matrixRequested, let direct = directVM(from: env) {
             return ([direct], sizesMiB)
         }
 

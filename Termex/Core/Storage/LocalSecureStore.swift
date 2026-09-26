@@ -64,9 +64,7 @@ enum LocalSecureStore {
         if status == errSecSuccess {
             return item as? Data
         }
-        if status == errSecItemNotFound {
-            // Not an error — item simply doesn't exist yet
-        } else {
+        guard status == errSecItemNotFound else {
             // Unexpected Keychain error — log for diagnostics
             let description: String
             switch status {
@@ -80,6 +78,7 @@ enum LocalSecureStore {
                 description = "Unknown error"
             }
             logger.error("Keychain read failed for '\(id)': \(description) (OSStatus \(status))")
+            return nil
         }
 
         // Legacy migration: if file exists, move it into Keychain.
@@ -90,7 +89,11 @@ enum LocalSecureStore {
         guard let legacyData = try? Data(contentsOf: legacyURL) else {
             return nil
         }
-        try? save(id: id, data: legacyData)
+        do {
+            try save(id: id, data: legacyData)
+        } catch {
+            return nil
+        }
         try? FileManager.default.removeItem(at: legacyURL)
         return legacyData
     }
