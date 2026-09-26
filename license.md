@@ -1,68 +1,61 @@
-# License — Termex
+# Licence and third-party notices
 
-## This Project
+## Termex
 
-Termex is **proprietary software** owned by Magrathean UK Ltd.
+The root [`LICENSE`](./LICENSE) is the controlling licence for Termex source.
+It identifies the software as proprietary and preserves the rights granted by
+third-party component licences. This notice is an inventory only. It does not
+change the root licence or grant a licence to Termex.
 
-> See [`LICENSE`](./LICENSE) for the full proprietary licence text.
-> Copyright © 2026 Magrathean UK Ltd. All rights reserved.
+Copyright © 2026 Magrathean UK Ltd. All rights reserved.
 
-This file (`LICENSE.md`) is the **third-party notice and component inventory** for Termex. It does not grant any licence to the Termex source itself; the Termex source is governed exclusively by [`LICENSE`](./LICENSE).
+## In-tree third-party components
 
----
+| Component | Licence | Licence text |
+| --- | --- | --- |
+| SwiftTerm (Miguel de Icaza / xterm.js lineage) | MIT | [`Packages/SwiftTerm/LICENSE`](./Packages/SwiftTerm/LICENSE) |
+| swift-nio-ssh (Apple) | Apache-2.0 | [`Packages/swift-nio-ssh/LICENSE.txt`](./Packages/swift-nio-ssh/LICENSE.txt) |
 
-## Third-Party Dependencies
-
-Termex is a Swift SSH terminal application. It vendored copies of `swift-nio-ssh`
-(Apache-2.0) and `SwiftTerm` (MIT) under `Packages/`, and pulls several Apple
-open-source packages via SPM.
-
-### Apple SPM packages
-
-Declared in `Packages/SSHCore/Package.swift` and `Packages/AgentKit/Package.swift`:
-
-| Package | License | Declared in |
-|---------|---------|-------------|
-| `swift-nio` (apple) | Apache-2.0 | `Packages/SSHCore/Package.swift`, `Packages/AgentKit/Package.swift` |
-| `swift-crypto` (apple) | Apache-2.0 | `Packages/SSHCore/Package.swift`, `Packages/AgentKit/Package.swift` |
-
-Declared in `Packages/swift-nio-ssh/Package.swift` (SPDX: Apache-2.0):
-
-| Package | License | Declared in |
-|---------|---------|-------------|
-| `swift-atomics` (apple) | Apache-2.0 | `Packages/swift-nio-ssh/Package.swift` |
-| `swift-docc-plugin` (apple) | Apache-2.0 | `Packages/swift-nio-ssh/Package.swift` |
-
-Declared in `Packages/SwiftTerm/Package.swift`:
-
-| Package | License | Declared in |
-|---------|---------|-------------|
-| `swift-argument-parser` (apple) | Apache-2.0 | `Packages/SwiftTerm/Package.swift` |
-| `swift-docc-plugin` (apple) | Apache-2.0 | `Packages/SwiftTerm/Package.swift` |
-| `package-benchmark` (ordo-one) | Apache-2.0 | `Packages/SwiftTerm/Package.swift` |
-
-Declared in `Packages/ConfigKit/Package.swift`:
-
-| Package | License | Declared in |
-|---------|---------|-------------|
-| `SshConfig` (xxlabaza) | Apache-2.0 | `Packages/ConfigKit/Package.swift` |
-
-### Vendored packages (source included in this repo)
-
-| Package | License | Location |
-|---------|---------|----------|
-| `SwiftTerm` (Miguel de Icaza / xterm.js lineage) | **MIT** | `Packages/SwiftTerm/LICENSE` |
-| `swift-nio-ssh` (Apple) | Apache-2.0 | `Packages/swift-nio-ssh/LICENSE.txt` (SPDX: Apache-2.0) |
+`Packages/SSHCore/Sources/CBcrypt` also includes source-file copyright and
+redistribution notices. Preserve those notices with that source.
 
 > `SwiftTerm` carries a multi-origin MIT licence covering Miguel de Icaza, the xterm.js
 > authors, SourceLair, and Christopher Jeffrey. The full copyright chain is in
-> `Packages/SwiftTerm/LICENSE`.
+> [`Packages/SwiftTerm/LICENSE`](./Packages/SwiftTerm/LICENSE).
 
----
+## Declared dependencies
 
-## License Obligations Summary
+The following classifications preserve the existing Termex third-party notice.
+The Swift package manifests and lockfiles identify the package revisions, but
+they are not a substitute for the applicable licence and notice texts.
 
-| License | Action required on redistribution |
-|---------|-----------------------------------|
-| MIT | Retain copyright notice and licence text (see `Packages/SwiftTerm/LICENSE`) |
-| Apache-2.0 | Retain NOTICE file (if any) and licence text |
+| Component | Existing notice classification | Manifest location |
+| --- | --- | --- |
+| swift-nio | Apache-2.0 | `Packages/SSHCore/Package.swift`, `Packages/AgentKit/Package.swift` |
+| swift-crypto | Apache-2.0 | `Packages/SSHCore/Package.swift`, `Packages/AgentKit/Package.swift` |
+| swift-atomics | Apache-2.0 | `Packages/swift-nio-ssh/Package.swift` |
+| swift-docc-plugin | Apache-2.0 | `Packages/swift-nio-ssh/Package.swift`, `Packages/SwiftTerm/Package.swift` |
+| swift-argument-parser | Apache-2.0 | `Packages/SwiftTerm/Package.swift` |
+| package-benchmark | Apache-2.0 | `Packages/SwiftTerm/Package.swift` |
+| SshConfig | Apache-2.0 | `Packages/ConfigKit/Package.swift` |
+
+Current lockfiles also resolve `swift-asn1`, `swift-collections`,
+`swift-system`, and `swift-docc-symbolkit`. Their licence texts and notice
+requirements are not present in this checkout and must be collected from the
+exact resolved releases before distribution.
+
+`Packages/MoshCore/Package.swift` also declares binary targets from the
+`blinksh/mosh-apple` and `blinksh/protobuf-apple` release URLs. This checkout
+does not contain their licence or notice texts. Do not infer their terms from
+the target names.
+
+## Distribution check
+
+Before a distribution, capture the resolved revisions, retain the licence and
+notice material required by each component, and check the final artefact. The
+in-tree SwiftTerm and swift-nio-ssh texts must travel with any distribution
+where their licences require it. The existing notice summarizes the usual
+redistribution requirements as retaining the MIT copyright and licence text,
+and retaining the Apache-2.0 licence text plus any applicable NOTICE text. See
+[licensing guidance](./docs/licensing.md) for the release review boundary and
+[trademark statements](./TRADEMARKS.md) for the existing project statements.

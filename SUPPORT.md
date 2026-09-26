@@ -1,0 +1,20 @@
+# Termex support
+
+Use **Settings > Legal & Support > Contact Developer** in the app, or email [contact+termex@magrathean.uk](mailto:contact+termex@magrathean.uk). For suspected vulnerabilities, follow [SECURITY.md](SECURITY.md).
+
+## What to include
+
+- Termex version and build, device model, and iOS version.
+- What you expected, what happened, and the smallest steps that reproduce it.
+- Whether the issue involves SSH authentication, host trust, tmux, a jump host, forwarding, or SFTP.
+- For transfers, the direction, approximate size, and displayed integrity or resume status.
+
+Do not send passwords, private keys, passphrases, tokens, or unredacted server details. Review screenshots, terminal output, and diagnostics before sharing. Support bundles can contain connection reports and transcripts, so create and share them only when needed.
+
+## Useful guides
+
+- [File transfer](docs/file-transfer.md): destination selection, resume, temporary files, and integrity checks.
+- [Development runbook](RUNBOOK.md): build, test, live fixtures, and release commands.
+- [Privacy policy](https://termexapp.eu/privacy/) and [terms of service](https://termexapp.eu/terms/).
+
+Licensing enquiries use [contact@magrathean.uk](mailto:contact@magrathean.uk), as listed in the repository's licence documents.

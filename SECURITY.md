@@ -1,14 +1,35 @@
-# Security Policy — Termex
+# Security Policy
 
-## Private Reporting
+## Scope
 
-Report vulnerabilities through GitHub private vulnerability reporting or email `contact@magrathean.uk` with subject `SECURITY: Termex`.
+Termex is an iOS SSH client with terminal sessions, SFTP transfer, tmux resume,
+port forwarding, SOCKS5 proxying, agent forwarding, and optional Mosh support.
+The main security boundaries are remote-server identity, authentication
+material, local application data, archive import, and network routing.
 
-Do not publish credentials, private keys, database dumps, signing certificates, or exploit details.
+The source currently stores private keys, passwords, and passphrases in the
+device Keychain. Server metadata can remain local or, when the user selects
+Apple-only sync, use CloudKit. The implementation also contains optional
+DNS-over-HTTPS SSHFP lookup, which sends the configured host name to its
+resolver when that feature is enabled. This policy describes intended controls;
+it is not a security audit or a statement of data-retention terms.
 
-Include affected version/commit, platform, topology, reproduction steps, impact, and redacted evidence.
+## Security expectations
 
-## Scope & Safe Harbour
+- A connection must validate its host key. A new key requires user trust, and a changed trusted key must not be silently accepted.
+- Secret material must not be stored in SwiftData, diagnostics, logs, or syncable metadata.
+- Archive import must authenticate and validate its contents before applying them.
+- Forwarding, SOCKS5, SFTP, agent forwarding, and jump-host routing must not bypass the host-key or authentication boundary.
+- Diagnostic collection and transfer notifications are local. Do not add external crash telemetry.
+
+## Reporting a vulnerability
+
+Report vulnerabilities to [contact@magrathean.uk](mailto:contact@magrathean.uk?subject=SECURITY%3A%20Termex).
+Include the affected version or commit, platform, topology, reproduction steps,
+impact, and redacted evidence. Do not include credentials, private keys,
+database dumps, signing certificates, or public exploit details.
+
+## Good-faith research
 
 Magrathean UK Ltd. will not pursue a good-faith researcher for security disclosures that:
 - Target non-production test systems or researcher-owned environments;
@@ -19,3 +40,11 @@ Magrathean UK Ltd. will not pursue a good-faith researcher for security disclosu
 ## Excluded Conduct
 
 No safe harbour covers phishing, credential stuffing, accessing private production infrastructure, large-scale scanning, denial of service, or unlawful conduct.
+
+## Reportable findings
+
+Report weaknesses with realistic reachability and impact, including host-key
+validation bypasses, disclosure or loss of credentials or archives, unsafe
+import handling, unauthorised routing through forwarding features, or data sent
+outside the stated boundaries. Include the relevant feature setting and whether
+the target system was researcher-owned or authorised.

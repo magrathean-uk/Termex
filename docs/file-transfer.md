@@ -1,49 +1,45 @@
-# File Transfer
+# File transfer
 
-Termex file transfer uses SFTP over the same trusted SSH connection as the terminal.
+Termex uses SFTP with the server authentication, host trust, and routing settings from your SSH session. File transfer requires Termex Pro and an authenticated SSH connection.
 
-## Terminal Buttons
+## Choose a destination
 
-Use `+` to upload a local file to the connected server. Use `↓` or **Remote Files** to open the remote file browser. SFTP requires Termex Pro and an authenticated SSH connection.
+Use **Upload** in the terminal transfer bar to choose local files. Use **Download** or **Remote Files** to open the remote browser.
 
-Termex chooses the remote folder from OSC 7 cwd updates emitted by your shell. If no cwd has arrived yet, Termex falls back to the SFTP home directory from `REALPATH(".")` and shows that fallback before starting the upload.
+Termex uses OSC 7 current-directory updates from the remote shell to select the upload destination. Without a directory update, it falls back to the SFTP home directory resolved by `REALPATH(".")`. Check the displayed destination before uploading.
 
-## Remote File Browser
+## Browse remote files
 
-Open a folder to browse it, or open a file in the editor. Row actions support download, rename, delete, and permission changes through **Mode**. The toolbar supports creating folders, uploading files, and refreshing the listing. Use selection mode for bulk file downloads, deletion, and permission changes; directory downloads are skipped.
+Open a folder to browse it or a file to edit it. Row actions include download, rename, delete, and permission changes through **Mode**. The toolbar offers folder creation, upload, refresh, and selection controls.
 
-## Shell Integration
+Selection mode supports bulk file downloads, deletion, and permission changes. Multi-select download skips folders and reports how many it skipped. A folder's individual **Download** row action can download its contents recursively. Recursive downloads skip symbolic links and entries whose type is unknown.
 
-Install shell integration per server from the transfer or server settings flow. Termex appends an idempotent snippet to the selected remote shell rc file so the shell emits OSC 7 when the current directory changes.
+Folder transfers do not provide the same whole-transfer SHA-256 verification or saved byte-offset resume as individual files. For a single resumable, verifiable transfer of a directory, create an archive on the source system and transfer that file.
 
-Uninstall by removing the Termex-marked block from that rc file, then reconnect. The SFTP transfer path still works without shell integration; only automatic cwd targeting is lost.
+## Shell integration
 
-If you use tmux, set `set-option -g allow-passthrough on` so OSC 7 cwd updates propagate from your shell through tmux to Termex.
+When no current-directory update is available, use **Enable shell integration** in the terminal transfer bar. Choose zsh, bash, or fish and review the remote shell configuration path. **Install** appends a marked snippet once so the shell reports its directory at the prompt. This changes the selected remote configuration file.
 
-## Resume
+Use **Uninstall** in the same sheet to remove the managed block, or remove the block between `# termex-osc7-v1` and `# /termex-osc7-v1` yourself. Reconnect after changing shell startup configuration. SFTP still works without this integration; automatic targeting of the shell's current directory is unavailable.
 
-Transfers keep resumable progress when the connection drops after bytes have moved or when the app pauses an active transfer in the background. Termex resumes from the saved offset when network is available and the server-side temporary file or local temporary file still matches the saved progress.
+In a tmux session, check that the displayed directory follows your shell after changing folders. If it does not, choose the destination in the remote browser instead of relying on automatic current-directory tracking.
 
-Queued transfers that have not started can run from the beginning later. User-canceled transfers do not resume.
+## Resume and temporary files
 
-Termex warns before files over 50 MiB because those transfers are more likely to be interrupted on mobile networks or during app suspension.
+Individual file transfers can retain progress after a connection interruption or a background pause. Resumption depends on the saved progress and the corresponding remote or local temporary file. Queued transfers that have not started can run from the beginning later. User-cancelled transfers do not resume.
 
-## Temporary Files
+The terminal upload picker warns for files of 50 MiB or more unless you have disabled that warning. Large transfers are more likely to be interrupted by mobile connectivity changes or app suspension.
 
-Uploads write to a hidden `.termex-tmp-...` file next to the destination, then rename it into place after the upload succeeds. Downloads use the same `.termex-tmp-...` pattern locally before replacing the final file.
+Single-file uploads write to a hidden `.termex-tmp-...` file beside the destination and rename it into place on completion. Downloads stage a temporary file locally before replacing the destination. Interrupted transfers can leave temporary files behind. Remove a leftover only after checking that no running or resumable transfer needs it.
 
-If a transfer is canceled or the connection drops at the wrong moment, a `.termex-tmp-...` file can be left behind. Remove it by hand once you confirm no transfer is still running.
+## Integrity results
 
-## Integrity
+| Result | Meaning |
+| --- | --- |
+| `verified` | The local and remote SHA-256 results matched. |
+| `unverified` | The transfer completed without a successful remote hash comparison. |
+| `integrity mismatch` | The local and remote hashes differed. Do not rely on the transferred result. |
 
-`verified` means the transferred bytes matched the expected SHA-256 check.
+Remote verification tries `sha256sum`, then `shasum -a 256`. Missing tools, an unusable result, or a verification connection failure can leave a completed transfer unverified. Directory transfers are also unverified as a whole. An upload with a detected mismatch is not renamed over the destination; a downloaded file can already exist locally when its mismatch is detected.
 
-`unverified` means Termex could not complete the SHA-256 check, usually because the server lacks `sha256sum` or the verifier command failed. The transfer may still have completed, but Termex cannot prove it.
-
-`integrity mismatch` means the SHA-256 result did not match. Treat the file as unsafe, delete it, and retry.
-
-## Out Of Scope
-
-Directory transfer is not built in. Use `tar` as a workaround, then upload or download the archive.
-
-The remote browser can manage folders, but it does not recursively upload or download their contents.
+If verification fails or the result is unexpected, retain any known-good original and retry after checking the source and destination. For help, see [support](../SUPPORT.md).
