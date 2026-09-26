@@ -200,9 +200,19 @@ xcodebuild \
   -allowProvisioningUpdates \
   archive
 
+echo "==> Normalizing embedded Mosh metadata before export signing"
+embedded_mosh_plist="$archive_path/Products/Applications/Termex.app/Frameworks/mosh.framework/Info.plist"
+if [[ -f "$embedded_mosh_plist" ]]; then
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$embedded_mosh_plist"
+  /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$embedded_mosh_plist"
+fi
+
 echo "==> Exporting archive"
 set +e
-xcodebuild \
+# Xcode's rsync launches a second rsync from PATH. Keep both on Apple's
+# implementation so Homebrew's incompatible extended-attribute flags cannot
+# break the final package copy.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin xcodebuild \
   -exportArchive \
   -archivePath "$archive_path" \
   -exportPath "$export_path" \
