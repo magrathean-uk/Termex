@@ -42,4 +42,4 @@ Single-file uploads write to a hidden `.termex-tmp-...` file beside the destinat
 
 Remote verification tries `sha256sum`, then `shasum -a 256`. Missing tools, an unusable result, or a verification connection failure can leave a completed transfer unverified. Directory transfers are also unverified as a whole. An upload with a detected mismatch is not renamed over the destination; a downloaded file can already exist locally when its mismatch is detected.
 
-If verification fails or the result is unexpected, retain any known-good original and retry after checking the source and destination. For help, see [support](../SUPPORT.md).
+If verification fails or the result is unexpected, retain any known-good original and retry after checking the source and destination. For help, see [support](../../.github/SUPPORT.md).

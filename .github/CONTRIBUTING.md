@@ -1,12 +1,12 @@
 # Contributing to Termex
 
-Termex source is proprietary. Read [LICENSE](LICENSE) and [licensing notes](docs/licensing.md) before preparing or sharing source changes. Repository access does not grant permission beyond those terms. For contribution or licensing questions, use the existing contact at [contact@magrathean.uk](mailto:contact@magrathean.uk).
+Termex source is proprietary. Read [LICENSE](../LICENSE) and [licensing notes](../docs/legal/licensing.md) before preparing or sharing source changes. Repository access does not grant permission beyond those terms. For contribution or licensing questions, use the existing contact at [contact@magrathean.uk](mailto:contact@magrathean.uk).
 
 ## Prepare a focused change
 
 Work from the current checkout and preserve unrelated edits. Describe the problem, expected behavior, and affected feature. Keep changes small; avoid unrelated refactors, dependency upgrades, and generated output. Treat vendored SwiftTerm and swift-nio-ssh code as maintained local dependencies, and change it only when needed for the task.
 
-Use the [runbook](RUNBOOK.md) for environment setup and executable commands. Update documentation when setup, commands, transfers, release behavior, or user-visible limitations change.
+Use the [runbook](../docs/development/runbook.md) for environment setup and executable commands. Update documentation when setup, commands, transfers, release behavior, or user-visible limitations change.
 
 ## Validate the behavior
 

@@ -1,0 +1,36 @@
+Termex
+Copyright © 2026 MAGRATHEAN UK LTD
+
+Termex is proprietary software. See LICENSE.
+
+This product includes third-party material:
+
+SwiftTerm (vendored at Packages/SwiftTerm/) — MIT License, multiple copyright holders
+(Miguel de Icaza, the xterm.js authors, SourceLair and Christopher Jeffrey). Full text:
+Packages/SwiftTerm/LICENSE.
+
+swift-nio-ssh (vendored at Packages/swift-nio-ssh/) — Apache License, Version 2.0. Full
+text: Packages/swift-nio-ssh/LICENSE.txt.
+
+swift-nio, swift-crypto, swift-atomics, swift-docc-plugin, swift-argument-parser,
+package-benchmark and SshConfig — Apache License, Version 2.0. See
+docs/legal/third-party-notices.md for the full inventory, including components whose
+licence text is not yet bundled in this checkout.
+
+Packages/SSHCore/Sources/CBcrypt/ (bcrypt and Blowfish, OpenBSD-derived) — this product
+includes software developed by Niels Provos. The original copyright, conditions and
+disclaimer notices are retained in the source.
+
+Packages/MoshCore/ declares two binary targets fetched at build time, neither of which
+bundles a licence or notice file in this checkout:
+
+- `mosh`, from https://github.com/blinksh/mosh-apple (release v1.4.0+blink-18.4.5) —
+  GNU General Public License, version 3 (GPL-3.0).
+- `Protobuf_C_`, from https://github.com/blinksh/protobuf-apple (release v3.21.1) — licence
+  not yet confirmed in this checkout.
+
+See docs/legal/third-party-notices.md for further detail. This is a factual record, not a
+statement of Termex's distribution obligations under these licences.
+
+Termex is independent. It is not affiliated with, endorsed by or supported by the Linux,
+OpenSSH, tmux or Mosh projects, or by Apple Inc.

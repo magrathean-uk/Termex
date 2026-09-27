@@ -7,8 +7,8 @@ Current release: `5.0` (`20`). The Xcode project is the version source of truth;
 ## Read First
 
 - [README](./README.md)
-- [Runbook](./RUNBOOK.md)
-- [File transfer guide](./docs/file-transfer.md) when touching SFTP or transfer UX.
+- [Runbook](./docs/development/runbook.md)
+- [File transfer guide](./docs/guides/file-transfer.md) when touching SFTP or transfer UX.
 - `Termex.xcodeproj/xcshareddata/xcschemes/`
 
 ## Repo Shape
@@ -81,6 +81,12 @@ No repo-level SwiftLint, SwiftFormat, or standalone typecheck command is present
 ## Telemetry
 
 - Do not add Sentry or external crash telemetry. Keep diagnostics local unless a repo runbook says otherwise.
+
+## Legal
+
+- Legal files (`LICENSE`, `NOTICE`, `docs/legal/`, contributor terms, copyright and
+  attribution strings) are owner-controlled: change them only on the owner's explicit
+  instruction.
 
 ## Done When
 

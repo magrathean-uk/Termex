@@ -13,8 +13,8 @@ Do not send passwords, private keys, passphrases, tokens, or unredacted server d
 
 ## Useful guides
 
-- [File transfer](docs/file-transfer.md): destination selection, resume, temporary files, and integrity checks.
-- [Development runbook](RUNBOOK.md): build, test, live fixtures, and release commands.
+- [File transfer](../docs/guides/file-transfer.md): destination selection, resume, temporary files, and integrity checks.
+- [Development runbook](../docs/development/runbook.md): build, test, live fixtures, and release commands.
 - [Privacy policy](https://termexapp.eu/privacy/) and [terms of service](https://termexapp.eu/terms/).
 
 Licensing enquiries use [contact@magrathean.uk](mailto:contact@magrathean.uk), as listed in the repository's licence documents.
