@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added packet-size, transport-protection and authentication-attempt constants.
 
 enum Constants {
     static let version = "SSH-2.0-SwiftNIOSSH_1.0"

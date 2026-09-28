@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a transport-protection initialiser, maximum packet size validation and maxAuthAttempts.
 
 /// Configuration for an SSH server.
 public struct SSHServerConfiguration {

@@ -1,5 +1,7 @@
 # ``NIOSSH``
 
+<!-- Modified by MAGRATHEAN UK LTD for Termex, 2026: reorganised the headings and updated the Swift version table. -->
+
 This project contains SSH support using SwiftNIO.
 
 ## Overview

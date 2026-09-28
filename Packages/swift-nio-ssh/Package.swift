@@ -12,6 +12,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: raised the minimum versions of swift-nio, swift-crypto, swift-atomics and swift-docc-plugin and added the CryptoExtras dependency.
 
 import PackageDescription
 

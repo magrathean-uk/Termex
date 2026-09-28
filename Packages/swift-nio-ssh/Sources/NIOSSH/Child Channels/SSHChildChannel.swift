@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: carries the configured maximum packet size and sends no window adjustment after close.
 
 import Atomics
 import NIOConcurrencyHelpers

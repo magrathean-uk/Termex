@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Added to this copy by MAGRATHEAN UK LTD for Termex, 2026; unchanged from apple/swift-nio-ssh 0.12.0.
 
 #if compiler(>=6.2)
 public typealias _NIOSSHSendableMetatype = SendableMetatype

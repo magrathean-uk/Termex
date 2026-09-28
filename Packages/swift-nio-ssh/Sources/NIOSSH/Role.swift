@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: shortened the switch statements and changed the maximum packet size to UInt32.
 
 /// The role of a given party in an SSH connection.
 public enum SSHConnectionRole {

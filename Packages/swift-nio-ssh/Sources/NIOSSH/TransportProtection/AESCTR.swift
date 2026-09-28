@@ -1,6 +1,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Termex addition to the vendored swift-nio-ssh fork.
+// Written by MAGRATHEAN UK LTD for Termex, 2026; not part of the upstream project.
 //
 // Adds AES-CTR ciphers with HMAC-SHA2 in encrypt-then-MAC (ETM) mode, the
 // modern construction OpenSSH prefers for CTR. This restores interop with

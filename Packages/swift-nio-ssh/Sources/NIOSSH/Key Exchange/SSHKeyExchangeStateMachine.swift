@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts ssh-rsa host keys for RSA SHA-2 signatures and prefers Curve25519 key exchange.
 
 import Crypto
 import NIOCore
