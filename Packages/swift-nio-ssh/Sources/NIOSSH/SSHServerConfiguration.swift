@@ -16,54 +16,69 @@
 public struct SSHServerConfiguration {
     /// The user authentication delegate to be used with this server.
     public var userAuthDelegate: NIOSSHServerUserAuthenticationDelegate
-    
-    /// The enabled TransportProtectionSchemes
-    public var transportProtectionSchemes: [NIOSSHTransportProtection.Type] = SSHConnectionStateMachine.bundledTransportProtectionSchemes
-    
-    /// The enabled KeyExchangeAlgorithms
+    /// Enabled transport protection schemes; includes Termex's AES-CTR fallback.
+    public var transportProtectionSchemes: [NIOSSHTransportProtection.Type]
+    /// Enabled key exchange algorithms, including Termex's configured algorithm set.
     public var keyExchangeAlgorithms: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations
-
     /// The global request delegate to be used with this server.
     public var globalRequestDelegate: GlobalRequestDelegate
-
     /// The host keys for this server.
     public var hostKeys: [NIOSSHPrivateKey]
-
-    /// The ssh banner to display to clients upon authentication
+    /// Banner shown to clients during authentication.
     public var banner: UserAuthBanner?
-    
-    /// The maximum packet size that this NIOSSH server will accept
-    public var maximumPacketSize = SSHPacketParser.defaultMaximumPacketSize
 
-    public init(hostKeys: [NIOSSHPrivateKey], userAuthDelegate: NIOSSHServerUserAuthenticationDelegate, globalRequestDelegate: GlobalRequestDelegate? = nil, banner: UserAuthBanner? = nil) {
+    /// Maximum channel data payload size this peer will receive and advertise.
+    /// Must be at least 32768 bytes and leave 1024 bytes for SSH framing and padding.
+    public var maximumPacketSize: Int = Constants.defaultMaximumChannelPacketSize {
+        didSet {
+            precondition(self.maximumPacketSize >= Constants.minimumChannelPacketSize,
+                         "maximumPacketSize must be at least 32768 bytes (RFC 4253 §6.1)")
+            precondition(self.maximumPacketSize <= Int(Constants.maximumChannelPacketSize),
+                         "maximumPacketSize must leave room for SSH framing and padding (RFC 4253 §6).")
+        }
+    }
+
+    /// Maximum SSH_MSG_USERAUTH_REQUEST messages processed on one connection.
+    public var maxAuthAttempts: Int? = nil
+
+    public init(
+        hostKeys: [NIOSSHPrivateKey],
+        userAuthDelegate: NIOSSHServerUserAuthenticationDelegate,
+        globalRequestDelegate: GlobalRequestDelegate? = nil,
+        banner: UserAuthBanner? = nil
+    ) {
+        self.init(
+            hostKeys: hostKeys,
+            userAuthDelegate: userAuthDelegate,
+            globalRequestDelegate: globalRequestDelegate,
+            banner: banner,
+            transportProtectionSchemes: Constants.bundledTransportProtectionSchemes
+        )
+    }
+
+    public init(
+        hostKeys: [NIOSSHPrivateKey],
+        userAuthDelegate: NIOSSHServerUserAuthenticationDelegate,
+        globalRequestDelegate: GlobalRequestDelegate? = nil,
+        banner: UserAuthBanner? = nil,
+        transportProtectionSchemes: [NIOSSHTransportProtection.Type]
+    ) {
         self.hostKeys = hostKeys
         self.userAuthDelegate = userAuthDelegate
         self.globalRequestDelegate = globalRequestDelegate ?? DefaultGlobalRequestDelegate()
         self.banner = banner
-    }
-
-    public init(hostKeys: [NIOSSHPrivateKey], userAuthDelegate: NIOSSHServerUserAuthenticationDelegate, globalRequestDelegate: GlobalRequestDelegate? = nil) {
-        self.init(hostKeys: hostKeys, userAuthDelegate: userAuthDelegate, globalRequestDelegate: globalRequestDelegate, banner: nil)
+        self.transportProtectionSchemes = transportProtectionSchemes
     }
 }
+
+@available(*, unavailable)
+extension SSHServerConfiguration: Sendable {}
 
 // MARK: - UserAuthBanner
 
 public extension SSHServerConfiguration {
-    /**
-     Server sends `UserAuthBanner` to client some time during authentication.
-     Client is obligated to display this banner to the end user, unless explicitely told
-     to ignore banners.
-     */
     struct UserAuthBanner {
-        /**
-         The message to be displayed by client to end user during authentication.
-         Note that control characters contained in message might be filtered by
-         client in accordance with RFC 4252.
-         */
         public var message: String
-
-        /// Tag describing the language used for message. Must obey RFC 3066
         public var languageTag: String
 
         public init(message: String, languageTag: String) {

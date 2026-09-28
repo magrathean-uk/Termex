@@ -11,9 +11,9 @@ let package = Package(
         .library(name: "SSHCore", targets: ["SSHCore"])
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.97.1"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.103.0"),
         .package(path: "../swift-nio-ssh"),
-        .package(url: "https://github.com/apple/swift-crypto", from: "4.3.1"),
+        .package(url: "https://github.com/apple/swift-crypto", from: "5.0.0"),
         .package(path: "../AgentKit")
     ],
     targets: [
@@ -28,7 +28,7 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "Crypto", package: "swift-crypto"),
-                .product(name: "_CryptoExtras", package: "swift-crypto"),
+                .product(name: "CryptoExtras", package: "swift-crypto"),
                 .product(name: "AgentKit", package: "AgentKit"),
                 "CBcrypt"
             ]

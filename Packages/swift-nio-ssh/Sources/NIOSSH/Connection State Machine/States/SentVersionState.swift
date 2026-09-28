@@ -30,11 +30,15 @@ extension SSHConnectionStateMachine {
         
         private let allocator: ByteBufferAllocator
 
-        init(idleState state: IdleState, allocator: ByteBufferAllocator, maximumPacketSize: Int) {
+        init(idleState state: IdleState, allocator: ByteBufferAllocator, maximumPacketSize: UInt32) {
             self.role = state.role
             self.serializer = state.serializer
 
-            self.parser = SSHPacketParser(allocator: allocator, maximumPacketSize: maximumPacketSize)
+            self.parser = SSHPacketParser(
+                isServer: self.role.isServer,
+                allocator: allocator,
+                maximumPacketSize: maximumPacketSize
+            )
             self.allocator = allocator
             self.connectionAttributes = state.connectionAttributes
         }

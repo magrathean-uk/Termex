@@ -931,7 +931,7 @@
 			repositoryURL = "https://github.com/apple/swift-crypto";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 4.3.1;
+				minimumVersion = 5.0.0;
 			};
 		};
 		995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */ = {
@@ -947,7 +947,7 @@
 			repositoryURL = "https://github.com/apple/swift-nio";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.97.1;
+				minimumVersion = 2.103.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

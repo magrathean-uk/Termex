@@ -34,9 +34,15 @@ final class SSHChannelMultiplexer {
     /// Whether new channels are allowed. Set to `false` once the parent channel is shut down at the TCP level.
     private var canCreateNewChannels: Bool
 
-    internal let maximumPacketSize: Int
+    /// The maximum channel data payload size advertised to peers.
+    private let maximumPacketSize: UInt32
 
-    init(delegate: SSHMultiplexerDelegate, allocator: ByteBufferAllocator, childChannelInitializer: SSHChildChannel.Initializer?, maximumPacketSize: Int = 1 << 17) {
+    init(
+        delegate: SSHMultiplexerDelegate,
+        allocator: ByteBufferAllocator,
+        childChannelInitializer: SSHChildChannel.Initializer?,
+        maximumPacketSize: UInt32
+    ) {
         self.channels = [:]
         self.channels.reserveCapacity(8)
         self.erroredChannels = []
@@ -196,15 +202,23 @@ extension SSHChannelMultiplexer {
             self.nextChannelID = 0
         }
 
-        // `maximumPacketSize` can be safely cast, because overrides of the default by implementations are expected to have sensible values
-        // These are also asserted in SSHPackageParser.init
-        let channel = SSHChildChannel(allocator: self.allocator,
-                                      parent: parentChannel,
-                                      multiplexer: self,
-                                      initializer: initializer,
-                                      localChannelID: channelID,
-                                      targetWindowSize: Int32(self.maximumPacketSize),
-                                      initialOutboundWindowSize: 0) // The initial outbound window size is presumed to be 0 until we're told otherwise.
+        var (windowSize, overflow) = Int(self.maximumPacketSize).multipliedReportingOverflow(
+            by: Constants.channelWindowSizePacketMultiple
+        )
+        if overflow || windowSize > Int32.max {
+            windowSize = Int(Int32.max)
+        }
+
+        let channel = SSHChildChannel(
+            allocator: self.allocator,
+            parent: parentChannel,
+            multiplexer: self,
+            initializer: initializer,
+            localChannelID: channelID,
+            targetWindowSize: Int32(windowSize),
+            initialOutboundWindowSize: 0,
+            maximumPacketSize: self.maximumPacketSize
+        )
 
         self.channels[channelID] = channel
         return channel

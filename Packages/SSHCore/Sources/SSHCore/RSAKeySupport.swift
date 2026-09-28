@@ -1,7 +1,7 @@
 import Foundation
 import NIOCore
 import Crypto
-import _CryptoExtras
+import CryptoExtras
 @preconcurrency import NIOSSH
 
 public enum RSAKeyAlgorithm: Sendable {

@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version:6.0
 
 import PackageDescription
 import Foundation
@@ -11,7 +11,19 @@ let platformExcludes: [String] = []
 
 let isGitHubActions = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
 let benchmarkDependencies: [Package.Dependency] = isGitHubActions ? [] : [
-    .package(url: "https://github.com/ordo-one/package-benchmark", .upToNextMajor(from: "1.29.11"))
+    .package(url: "https://github.com/ordo-one/package-benchmark", .upToNextMajor(from: "1.36.2"))
+]
+
+let buildInfoTargets: [Target] = [
+    .executableTarget(
+        name: "SwiftTermBuildInfoGenerator",
+        path: "Sources/SwiftTermBuildInfoGenerator"
+    ),
+    .plugin(
+        name: "SwiftTermBuildInfoPlugin",
+        capability: .buildTool(),
+        dependencies: ["SwiftTermBuildInfoGenerator"]
+    )
 ]
 
 #if os(Windows)
@@ -28,7 +40,8 @@ let targets: [Target] = [
         name: "SwiftTerm",
         dependencies: [],
         path: "Sources/SwiftTerm",
-        exclude: platformExcludes + ["Mac/README.md"]
+        exclude: platformExcludes + ["Mac/README.md"],
+        plugins: [.plugin(name: "SwiftTermBuildInfoPlugin")]
 //        swiftSettings: [
 //            .unsafeFlags(["-enforce-exclusivity=none"])
 //        ]
@@ -41,9 +54,13 @@ let targets: [Target] = [
     .testTarget(
         name: "SwiftTermTests",
         dependencies: ["SwiftTerm"],
-        path: "Tests/SwiftTermTests"
+        path: "Tests/SwiftTermTests",
+        resources: [
+            .copy("Fixtures/xterm-ghostty.infocmp"),
+            .copy("Fixtures/swifterm-terminfo.infocmp")
+        ]
     )
-]
+] + buildInfoTargets
 #else
 let products: [Product] = [
     .executable(name: "SwiftTermFuzz", targets: ["SwiftTermFuzz"]),
@@ -81,7 +98,8 @@ let targets: [Target] = [
         exclude: platformExcludes + ["Mac/README.md"],
         resources: [
             .process("Apple/Metal/Shaders.metal")
-        ]
+        ],
+        plugins: [.plugin(name: "SwiftTermBuildInfoPlugin")]
 //        swiftSettings: [
 //            .unsafeFlags(["-enforce-exclusivity=none"])
 //        ]
@@ -102,9 +120,13 @@ let targets: [Target] = [
     .testTarget(
         name: "SwiftTermTests",
         dependencies: ["SwiftTerm"],
-        path: "Tests/SwiftTermTests"
+        path: "Tests/SwiftTermTests",
+        resources: [
+            .copy("Fixtures/xterm-ghostty.infocmp"),
+            .copy("Fixtures/swifterm-terminfo.infocmp")
+        ]
     )
-] + benchmarkTargets
+] + benchmarkTargets + buildInfoTargets
 #endif
 
 let package = Package(
@@ -117,10 +139,10 @@ let package = Package(
     ],
     products: products,
     dependencies: [
-        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.0.0"),
-        .package(url: "https://github.com/apple/swift-docc-plugin", from: "1.4.3"),
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2"),
+        .package(url: "https://github.com/apple/swift-docc-plugin", from: "1.5.0"),
     ] + benchmarkDependencies,
 //        .package(url: "https://github.com/swiftlang/swift-subprocess", revision: "426790f3f24afa60b418450da0afaa20a8b3bdd4")
     targets: targets,
-    swiftLanguageVersions: [.v5]
+    swiftLanguageModes: [.v5]
 )

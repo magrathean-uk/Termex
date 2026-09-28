@@ -205,7 +205,8 @@ extension ByteBuffer {
     mutating func writeCompositeSSHString(_ compositeFunction: (inout ByteBuffer) throws -> Int) rethrows -> Int {
         // Reserve 4 bytes for the length.
         let originalWriterIndex = self.writerIndex
-        self.moveWriterIndex(forwardBy: 4)
+        // Writing the placeholder grows a zero-capacity buffer on current SwiftNIO.
+        self.writeInteger(UInt32(0))
 
         var writtenLength: Int
         do {

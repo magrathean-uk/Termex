@@ -1,7 +1,7 @@
 import Foundation
 import NIOCore
 import Crypto
-import _CryptoExtras
+import CryptoExtras
 
 public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendable {
     public typealias InboundIn = ByteBuffer

@@ -14,7 +14,7 @@ import Crypto
 import Foundation
 import NIOCore
 import NIOFoundationCompat
-import _CryptoExtras
+import CryptoExtras
 
 /// A 128-bit big-endian counter for AES-CTR. SSH advances the counter by one
 /// per encrypted 16-byte block across the whole connection (not reset per

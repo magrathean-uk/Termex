@@ -16,28 +16,52 @@
 public struct SSHClientConfiguration {
     /// The user authentication delegate to be used with this client.
     public var userAuthDelegate: NIOSSHClientUserAuthenticationDelegate
-
     /// The server authentication delegate to be used with this client.
     public var serverAuthDelegate: NIOSSHClientServerAuthenticationDelegate
-
     /// The global request delegate to be used with this client.
     public var globalRequestDelegate: GlobalRequestDelegate
 
-    /// The enabled TransportProtectionSchemes
+    /// Enabled transport protection schemes; includes Termex's AES-CTR fallback.
     public var transportProtectionSchemes: [NIOSSHTransportProtection.Type] = SSHConnectionStateMachine.bundledTransportProtectionSchemes
-
-    /// The enabled KeyExchangeAlgorithms
+    /// Enabled key exchange algorithms, including Termex's configured algorithm set.
     public var keyExchangeAlgorithms: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations
 
-    /// The maximum packet size that this NIOSSH client will accept
-    public var maximumPacketSize = SSHPacketParser.defaultMaximumPacketSize
+    /// Maximum channel data payload size this peer will receive and advertise.
+    /// Must be at least 32768 bytes and leave 1024 bytes for SSH framing and padding.
+    public var maximumPacketSize: Int = Constants.defaultMaximumChannelPacketSize {
+        didSet {
+            precondition(self.maximumPacketSize >= Constants.minimumChannelPacketSize,
+                         "maximumPacketSize must be at least 32768 bytes (RFC 4253 §6.1)")
+            precondition(self.maximumPacketSize <= Int(Constants.maximumChannelPacketSize),
+                         "maximumPacketSize must leave room for SSH framing and padding (RFC 4253 §6).")
+        }
+    }
 
-    public init(userAuthDelegate: NIOSSHClientUserAuthenticationDelegate,
-                serverAuthDelegate: NIOSSHClientServerAuthenticationDelegate,
-                globalRequestDelegate: GlobalRequestDelegate? = nil)
-    {
+    public init(
+        userAuthDelegate: NIOSSHClientUserAuthenticationDelegate,
+        serverAuthDelegate: NIOSSHClientServerAuthenticationDelegate,
+        globalRequestDelegate: GlobalRequestDelegate? = nil
+    ) {
+        self.init(
+            userAuthDelegate: userAuthDelegate,
+            serverAuthDelegate: serverAuthDelegate,
+            globalRequestDelegate: globalRequestDelegate,
+            transportProtectionSchemes: Constants.bundledTransportProtectionSchemes
+        )
+    }
+
+    public init(
+        userAuthDelegate: NIOSSHClientUserAuthenticationDelegate,
+        serverAuthDelegate: NIOSSHClientServerAuthenticationDelegate,
+        globalRequestDelegate: GlobalRequestDelegate? = nil,
+        transportProtectionSchemes: [NIOSSHTransportProtection.Type]
+    ) {
         self.userAuthDelegate = userAuthDelegate
         self.serverAuthDelegate = serverAuthDelegate
         self.globalRequestDelegate = globalRequestDelegate ?? DefaultGlobalRequestDelegate()
+        self.transportProtectionSchemes = transportProtectionSchemes
     }
 }
+
+@available(*, unavailable)
+extension SSHClientConfiguration: Sendable {}

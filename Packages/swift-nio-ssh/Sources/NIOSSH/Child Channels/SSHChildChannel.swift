@@ -77,6 +77,9 @@ final class SSHChildChannel {
     /// The max message size set by the peer. We initialize it to zero to begin with.
     private var peerMaxMessageSize: UInt32
 
+    /// The maximum channel payload size advertised to the peer.
+    private let maximumPacketSize: UInt32
+
     private var activationState: ActivationState
 
     // MARK: Stored properties for channel/channelcore conformance.
@@ -108,7 +111,8 @@ final class SSHChildChannel {
                               initializer: Initializer?,
                               localChannelID: UInt32,
                               targetWindowSize: Int32,
-                              initialOutboundWindowSize: UInt32)
+                              initialOutboundWindowSize: UInt32,
+                              maximumPacketSize: UInt32)
     {
         self.init(allocator: allocator,
                   parent: parent,
@@ -116,7 +120,8 @@ final class SSHChildChannel {
                   initializer: initializer,
                   initialState: .init(localChannelID: localChannelID),
                   targetWindowSize: targetWindowSize,
-                  initialOutboundWindowSize: initialOutboundWindowSize)
+                  initialOutboundWindowSize: initialOutboundWindowSize,
+                  maximumPacketSize: maximumPacketSize)
     }
 
     private init(allocator: ByteBufferAllocator,
@@ -125,7 +130,8 @@ final class SSHChildChannel {
                  initializer: Initializer?,
                  initialState: ChildChannelStateMachine,
                  targetWindowSize: Int32,
-                 initialOutboundWindowSize: UInt32)
+                 initialOutboundWindowSize: UInt32,
+                 maximumPacketSize: UInt32)
     {
         self.allocator = allocator
         self.closePromise = parent.eventLoop.makePromise()
@@ -140,6 +146,7 @@ final class SSHChildChannel {
         self.writabilityManager = ChildChannelWritabilityManager(initialWindowSize: initialOutboundWindowSize,
                                                                  parentIsWritable: parent.isWritable)
         self.peerMaxMessageSize = 0
+        self.maximumPacketSize = maximumPacketSize
 
         // To begin with we initialize autoRead and halfClosure to false, but we are going to fetch it from our parent before we
         // go much further.
@@ -477,7 +484,7 @@ extension SSHChildChannel: Channel, ChannelCore {
             let message = SSHMessage.ChannelOpenConfirmationMessage(recipientChannel: self.state.remoteChannelIdentifier!,
                                                                     senderChannel: self.state.localChannelIdentifier,
                                                                     initialWindowSize: self.windowManager.targetWindowSize,
-                                                                    maximumPacketSize: UInt32(self.multiplexer.maximumPacketSize)) // This is a weirdly hard-coded choice.
+                                                                    maximumPacketSize: self.maximumPacketSize) // This is a weirdly hard-coded choice.
             self.processOutboundMessage(.channelOpenConfirmation(message), promise: nil)
             self.writePendingToMultiplexer()
         } else if !self.state.isClosed {
@@ -485,7 +492,7 @@ extension SSHChildChannel: Channel, ChannelCore {
             let message = SSHMessage.ChannelOpenMessage(type: .init(self.type!),
                                                         senderChannel: self.state.localChannelIdentifier,
                                                         initialWindowSize: self.windowManager.targetWindowSize,
-                                                        maximumPacketSize: UInt32(self.multiplexer.maximumPacketSize))
+                                                        maximumPacketSize: self.maximumPacketSize)
             self.processOutboundMessage(.channelOpen(message), promise: nil)
             self.writePendingToMultiplexer()
         } else {
@@ -650,7 +657,7 @@ private extension SSHChildChannel {
         switch data {
         case .data(let data):
             // We only futz with the window manager if the channel is not already closed.
-            if !self.didClose, let increment = self.windowManager.unbufferBytes(data.data.readableBytes) {
+            if !self.didClose, !self.state.sentClose, let increment = self.windowManager.unbufferBytes(data.data.readableBytes) {
                 let update = SSHMessage.ChannelWindowAdjustMessage(recipientChannel: self.state.remoteChannelIdentifier!, bytesToAdd: UInt32(increment))
                 self.processOutboundMessage(.channelWindowAdjust(update), promise: nil)
             }

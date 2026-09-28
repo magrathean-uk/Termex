@@ -16,34 +16,21 @@
 public enum SSHConnectionRole {
     /// This entity is an SSH client.
     case client(SSHClientConfiguration)
-
     /// This entity is an SSH server.
     case server(SSHServerConfiguration)
 
     internal var isClient: Bool {
-        switch self {
-        case .client:
-            return true
-        case .server:
-            return false
-        }
+        switch self { case .client: return true; case .server: return false }
     }
 
     internal var isServer: Bool {
-        switch self {
-        case .client:
-            return false
-        case .server:
-            return true
-        }
+        switch self { case .client: return false; case .server: return true }
     }
 
     internal var transportProtectionSchemes: [NIOSSHTransportProtection.Type] {
         switch self {
-        case .client(let client):
-            return client.transportProtectionSchemes
-        case .server(let server):
-            return server.transportProtectionSchemes
+        case .client(let client): return client.transportProtectionSchemes
+        case .server(let server): return server.transportProtectionSchemes
         }
     }
 
@@ -53,19 +40,16 @@ public enum SSHConnectionRole {
 
     internal var keyExchangeAlgorithms: [NIOSSHKeyExchangeAlgorithmProtocol.Type] {
         switch self {
-        case .client(let client):
-            return client.keyExchangeAlgorithms
-        case .server(let server):
-            return server.keyExchangeAlgorithms
+        case .client(let client): return client.keyExchangeAlgorithms
+        case .server(let server): return server.keyExchangeAlgorithms
         }
     }
 
-    internal var maximumPacketSize: Int {
+    /// The maximum channel payload size this peer advertises and accepts.
+    internal var maximumPacketSize: UInt32 {
         switch self {
-        case .client(let client):
-            return client.maximumPacketSize
-        case .server(let server):
-            return server.maximumPacketSize
+        case .client(let configuration): return UInt32(configuration.maximumPacketSize)
+        case .server(let configuration): return UInt32(configuration.maximumPacketSize)
         }
     }
 }
