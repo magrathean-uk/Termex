@@ -6,11 +6,11 @@ Termex is proprietary software. See LICENSE.
 This product includes third-party material. docs/legal/third-party-notices.md gives the
 exact versions, sources and the full text of each upstream NOTICE file.
 
-SwiftTerm (vendored at Packages/SwiftTerm/) — MIT License, multiple copyright holders
-(Miguel de Icaza, the xterm.js authors, SourceLair and Christopher Jeffrey). Full text:
-Packages/SwiftTerm/LICENSE. SwiftTerm includes colour-conversion code ported from libsixel
-(MIT License, Hayaki Saito) and tables generated from the Unicode Character Database
-(Unicode License v3, Copyright © 1991-2026 Unicode, Inc.).
+SwiftTerm 1.20.0, modified (vendored at Packages/SwiftTerm/) — MIT License, multiple
+copyright holders (Miguel de Icaza, the xterm.js authors, SourceLair and Christopher
+Jeffrey). Full text: Packages/SwiftTerm/LICENSE. SwiftTerm includes colour-conversion
+code ported from libsixel (MIT License, Hayaki Saito) and tables generated from the
+Unicode Character Database (Unicode License v3, Copyright © 1991-2026 Unicode, Inc.).
 
 swift-nio-ssh (vendored at Packages/swift-nio-ssh/) — Apache License, Version 2.0,
 Copyright Apple Inc. and the SwiftNIO project authors. Full text:
@@ -41,7 +41,7 @@ bundles a licence or notice file in this checkout:
 - `mosh`, from https://github.com/blinksh/mosh-apple (release v1.4.0+blink-18.4.5) —
   GNU General Public License, version 3 (GPL-3.0).
 - `Protobuf_C_`, from https://github.com/blinksh/protobuf-apple (release v3.21.1) — a
-  build of Google's Protocol Buffers C++ runtime (CocoaPods pod Protobuf-C++ 3.21.x),
+  build of Google's Protocol Buffers C++ runtime 3.21.9 (CocoaPods pod Protobuf-C++),
   BSD 3-Clause License, Copyright 2008 Google Inc.
 
 See docs/legal/third-party-notices.md for further detail. This is a factual record, not a

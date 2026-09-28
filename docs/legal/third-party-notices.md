@@ -14,7 +14,7 @@ The app target links these components.
 
 | Component | Version | Licence (SPDX) | Copyright holder | Source |
 | --- | --- | --- | --- | --- |
-| SwiftTerm (vendored, `Packages/SwiftTerm`) | Upstream revision not recorded; must be confirmed | MIT | Miguel de Icaza; the xterm.js authors; SourceLair Private Company; Christopher Jeffrey | https://github.com/migueldeicaza/SwiftTerm |
+| SwiftTerm (vendored, `Packages/SwiftTerm`) | Modified copy of 1.20.0 (commit `5d14406`) | MIT | Miguel de Icaza; the xterm.js authors; SourceLair Private Company; Christopher Jeffrey | https://github.com/migueldeicaza/SwiftTerm |
 | swift-nio-ssh (vendored, `Packages/swift-nio-ssh`) | Modified copy of 0.3.5 (commit `791437a`) | Apache-2.0 | Apple Inc. and the SwiftNIO project authors | https://github.com/Joannis/swift-nio-ssh, a fork of https://github.com/apple/swift-nio-ssh |
 | SwiftNIO | 2.103.0 (`21de5f0`) | Apache-2.0 | Apple Inc. and the SwiftNIO project authors | https://github.com/apple/swift-nio |
 | Swift Crypto | 5.0.0 (`a9d1d5a`) | Apache-2.0 | Apple Inc. and the SwiftCrypto project authors | https://github.com/apple/swift-crypto |
@@ -24,7 +24,7 @@ The app target links these components.
 | Swift Collections | 1.7.1 (`98ef3c9`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-collections |
 | SshConfig | 1.0.1 (`7974cd3`) | Apache-2.0 | Artem Labazin | https://github.com/xxlabaza/SshConfig |
 | `mosh` binary target (`Packages/MoshCore`) | Release `v1.4.0+blink-18.4.5` | GPL-3.0 | See the Mosh project | https://github.com/blinksh/mosh-apple |
-| `Protobuf_C_` binary target (`Packages/MoshCore`) | Release `v3.21.1` of the wrapper; Protocol Buffers 3.21.x | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple |
+| `Protobuf_C_` binary target (`Packages/MoshCore`) | Release `v3.21.1` of the wrapper; Protocol Buffers 3.21.9 | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple |
 
 Swift Atomics and Swift Collections are used by SwiftNIO and, for Swift Atomics, by
 swift-nio-ssh. SwiftASN1 is used by Swift Crypto's CryptoExtras. `Apache-2.0 WITH
@@ -34,6 +34,17 @@ stated at the end of each of those licence files.
 `Packages/SSHCore/Sources/CBcrypt` contains OpenBSD-derived bcrypt and Blowfish code whose
 source files carry their own copyright, conditions and disclaimer notices, including
 software developed by Niels Provos. Those notices stay with that source.
+
+## Modified SwiftTerm
+
+`Packages/SwiftTerm` is a modified copy of SwiftTerm 1.20.0 (commit `5d14406`,
+https://github.com/migueldeicaza/SwiftTerm). Seven files under `Sources/SwiftTerm` differ
+from that release: `Terminal.swift`, `Apple/TerminalViewDelegate.swift`,
+`Apple/Metal/MetalBufferingMode.swift`, `Apple/Metal/MetalTerminalRenderer.swift`,
+`Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift` and
+`iOS/iOSTerminalView.swift`. The package manifest, the sample app and the README also
+differ, and some upstream development tools are not included. `Packages/SwiftTerm/LICENSE`
+is the release's licence text.
 
 ## Material inside SwiftTerm
 
@@ -131,9 +142,8 @@ version constraint `~> 3.21`, which is Google's Protocol Buffers C++ runtime. Th
 declares the BSD-3-Clause licence, and the Protocol Buffers licence reads "Copyright 2008
 Google Inc. All rights reserved." The release's published SHA-256 for
 `Protobuf_C_-static.xcframework.zip` matches the checksum in the manifest. The wrapper
-repository has no licence file, and the exact 3.21.x version inside the binary is not
-recorded; it must be confirmed from the binary. The release was published on 28 November
-2022, when the latest 3.21 release was 3.21.9.
+repository has no licence file. The headers inside that archive define
+`GOOGLE_PROTOBUF_VERSION 3021009`, so the binary is Protocol Buffers 3.21.9.
 
 This is a factual record of what the manifest declares and what the owner has confirmed
 for `mosh`; it does not draw a conclusion about Termex's distribution obligations under
