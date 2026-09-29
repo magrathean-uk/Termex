@@ -14,6 +14,8 @@ The workstation-local file must provide `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_S
 
 For a different existing environment file, export `TERMEX_BUILD_ENV=/absolute/path/to/build-env.sh` before running scripts. `TERMEX_BUILD_ENV_PATH` remains a supported alias. Scripts require both cache paths and preserve the configured DerivedData path unless `TERMEX_XCODE_DERIVED_DATA_PATH` is explicitly set.
 
+Run the build, test, install and release commands in this runbook through Clean Development (`clean-development run --session session-only -- <command>`), with the machine environment from `~/dev/env.zsh` left intact. Scripts under `scripts/` keep caches, derived data and fixtures under the routed variables (`XCODE_DERIVED_DATA_PATH`, `SWIFTPM_SHARED_CACHE`, `DEVDRIVE`) and never default into `~`. Run `dev-env-check` and `dev-audit` before finishing.
+
 For iOS 27 verification, use Xcode 27 and set `TERMEX_UI_TEST_DESTINATION` to an installed iOS 27 simulator UUID (`platform=iOS Simulator,id=UUID`). Pass the same destination to manual `xcodebuild` commands; a device name alone can select an older installed runtime.
 
 Use the shared schemes in `Termex.xcodeproj/xcshareddata/xcschemes/`:
@@ -82,12 +84,12 @@ TERMEX_UI_TEST_SET=full bash scripts/run_live_ui_tests.sh
 For local QEMU VM coverage, run preflight before live matrix or full gate:
 
 ```bash
-TERMEX_VM_ROOT=/Users/bolyki/dev/test/termex-vms \
+TERMEX_VM_ROOT="${DEVDRIVE:-/Volumes/4TB/dev}/lab/termex-vms" \
 TERMEX_VM_LIST="debian fedora alma opensuse" \
 scripts/bootstrap_vm_fixtures.sh
 ```
 
-Use `scripts/preflight_vm_fixtures.sh` when you only want validation without starting VMs.
+Use `scripts/preflight_vm_fixtures.sh` when you only want validation without starting VMs. `TERMEX_VM_ROOT` defaults to `$DEVDRIVE/lab/termex-vms` (`/Volumes/4TB/dev/lab/termex-vms` when `DEVDRIVE` is unset); set it explicitly to reuse fixtures created elsewhere. The Colima and Docker state for these fixtures stays under the routed `COLIMA_HOME` and `DOCKER_CONFIG`.
 
 Live SFTP coverage:
 
@@ -109,7 +111,7 @@ The full dispatch check archives and exports locally without uploading or changi
 
 The release script normalizes the embedded Mosh framework metadata before export signing and uses Apple’s system `rsync` during export. It validates bundle ID, marketing version, and build number before upload; manual packaging from the re-signed export payload is a fallback if Xcode export fails.
 
-App Store text metadata for the current release lives in `marketing/app-store/v5.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through the legacy `asc-cli` command interface before upload. The installed rorkai `asc` 5.4 CLI uses a different interface: use `--skip-metadata-sync` with the release script and sync metadata with its `localizations update` and `review details-update` commands after checking their help. Do not run the legacy metadata helper against that CLI.
+App Store text metadata for the current release lives in `marketing/app-store/v5.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through the legacy `asc-cli` command interface before upload. The installed rorkai `asc` 5.4 CLI uses a different interface: use `--skip-metadata-sync` with the release script and sync metadata with its `localizations update` and `review details-update` commands after checking their help. Do not run the legacy metadata helper against that CLI. `scripts/sync_app_store_metadata.sh` no longer looks for `~/.local/bin/asc`: set `TERMEX_ASC_BIN` to a legacy `asc-cli` binary, or keep a checkout at `TERMEX_ASC_CLI_ROOT` (default `../asc-cli`).
 
 ## Guardrails
 

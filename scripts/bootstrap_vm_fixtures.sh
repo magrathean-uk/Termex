@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-/Users/bolyki/dev/test/termex-vms}"
+TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-${DEVDRIVE:-/Volumes/4TB/dev}/lab/termex-vms}"
 VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 START_VMS="${TERMEX_BOOTSTRAP_START_VMS:-1}"
 VERIFY_PORTS="${TERMEX_BOOTSTRAP_VERIFY_PORTS:-1}"

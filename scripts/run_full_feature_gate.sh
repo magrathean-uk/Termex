@@ -21,7 +21,7 @@ if [[ "$DESTINATION" =~ ^id= ]]; then
 fi
 VM_LIST="${TERMEX_VM_LIST:-debian fedora alma opensuse}"
 ARTIFACTS_DIR="${TERMEX_FEATURE_GATE_ARTIFACTS_DIR:-$ROOT/artifacts/full-feature-gate/$(date +%Y%m%d-%H%M%S)}"
-TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-/Users/bolyki/dev/test/termex-vms}"
+TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-${DEVDRIVE:-/Volumes/4TB/dev}/lab/termex-vms}"
 LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-$TERMEX_VM_ROOT/login.json}"
 XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$XCODE_DERIVED_DATA_PATH}"
 TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"

@@ -16,8 +16,8 @@ source "$build_env_path"
 : "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
 umask 077
 
-LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-/Users/bolyki/dev/test/termex-vms/login.json}"
-TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-/Users/bolyki/dev/test/termex-vms}"
+TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-${DEVDRIVE:-/Volumes/4TB/dev}/lab/termex-vms}"
+LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-$TERMEX_VM_ROOT/login.json}"
 DESTINATION="${TERMEX_UI_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
 if [[ "$DESTINATION" =~ ^id= ]]; then
   DESTINATION="platform=iOS Simulator,$DESTINATION"

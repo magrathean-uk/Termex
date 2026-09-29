@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import List, Optional
 
 
-DEFAULT_ROOT = Path("/Users/bolyki/dev/test/termex-vms")
+DEFAULT_ROOT = Path(os.environ.get("DEVDRIVE") or "/Volumes/4TB/dev") / "lab" / "termex-vms"
 DEFAULT_VM_LIST = "debian fedora alma opensuse"
 
 

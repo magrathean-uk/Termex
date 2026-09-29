@@ -39,7 +39,7 @@ if [[ ! -x "$python_bin" ]]; then
 fi
 
 asc_cli_root="${TERMEX_ASC_CLI_ROOT:-$repo_root/../asc-cli}"
-asc_bin_path="${TERMEX_ASC_BIN:-/Users/bolyki/.local/bin/asc}"
+asc_bin_path="${TERMEX_ASC_BIN:-}"
 app_id="${TERMEX_ASC_APP_ID:-6759266993}"
 app_name="${TERMEX_APP_NAME:-Termex}"
 platform="${TERMEX_ASC_PLATFORM:-ios}"
