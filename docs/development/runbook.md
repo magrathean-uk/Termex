@@ -14,7 +14,7 @@ The workstation-local file must provide `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_S
 
 For a different existing environment file, export `TERMEX_BUILD_ENV=/absolute/path/to/build-env.sh` before running scripts. `TERMEX_BUILD_ENV_PATH` remains a supported alias. Scripts require both cache paths and preserve the configured DerivedData path unless `TERMEX_XCODE_DERIVED_DATA_PATH` is explicitly set.
 
-Run the build, test, install and release commands in this runbook through Clean Development (`clean-development run --session session-only -- <command>`), with the machine environment from `~/dev/env.zsh` left intact. Scripts under `scripts/` keep caches, derived data and fixtures under the routed variables (`XCODE_DERIVED_DATA_PATH`, `SWIFTPM_SHARED_CACHE`, `DEVDRIVE`) and never default into `~`. Run `dev-env-check` and `dev-audit` before finishing.
+Run the build, test, install and release commands in this runbook through Clean Development (`clean-development run --session session-only -- <command>`), with the machine environment from `~/dev/env.zsh` left intact. Scripts under `scripts/` keep caches, derived data and fixtures under the routed variables (`XCODE_DERIVED_DATA_PATH`, `SWIFTPM_SHARED_CACHE`, `DEVDRIVE`) and never default into `~`. The MCP servers in `.vscode/mcp.json` start through `clean-development run` for the same reason. Run `dev-env-check` and `dev-audit` before finishing.
 
 For iOS 27 verification, use Xcode 27 and set `TERMEX_UI_TEST_DESTINATION` to an installed iOS 27 simulator UUID (`platform=iOS Simulator,id=UUID`). Pass the same destination to manual `xcodebuild` commands; a device name alone can select an older installed runtime.
 
@@ -54,7 +54,7 @@ cd Packages/TerminalKit && swift test
 
 There is no repo-level SwiftLint, SwiftFormat, or standalone typecheck command in this checkout. Use the build and test lanes as the compile/typecheck gate.
 
-The full feature gate accepts `TERMEX_SWIFTPM_BUILD_ROOT` and `TERMEX_SWIFTPM_CACHE_PATH` for package build and cache locations, plus `TERMEX_SWIFTPM_JOBS` (default `4`).
+The full feature gate passes `--scratch-path` and `--cache-path` to every package `swift test`. They default to `$BOLYKI_DEV_LIBS/swiftpm-build/Termex/<package>` and `$BOLYKI_DEV_LIBS/swiftpm-cache` (the parent of `SWIFTPM_SHARED_CACHE` when `BOLYKI_DEV_LIBS` is unset); set `TERMEX_SWIFTPM_BUILD_ROOT` or `TERMEX_SWIFTPM_CACHE_PATH` to use other locations, and `TERMEX_SWIFTPM_JOBS` to change the job count (default `4`). The direct `swift test` commands above are routed by `tools.swift` in `.clean-development.json` when they run through Clean Development, which sends the SwiftPM shared cache to its managed cache root.
 
 Set `TERMEX_UI_TEST_BATCH=1` to run non-live UI checks together and each VM's live checks together. Each test still resets app state, and UI tests run serially on the selected simulator. `TERMEX_UI_TEST_TIMEOUT_SECONDS` applies to the entire batch in this mode; use `3600` for the full matrix. The default keeps separate runner invocations per test.
 
@@ -89,7 +89,7 @@ TERMEX_VM_LIST="debian fedora alma opensuse" \
 scripts/bootstrap_vm_fixtures.sh
 ```
 
-Use `scripts/preflight_vm_fixtures.sh` when you only want validation without starting VMs. `TERMEX_VM_ROOT` defaults to `$DEVDRIVE/lab/termex-vms` (`/Volumes/4TB/dev/lab/termex-vms` when `DEVDRIVE` is unset); set it explicitly to reuse fixtures created elsewhere. The Colima and Docker state for these fixtures stays under the routed `COLIMA_HOME` and `DOCKER_CONFIG`.
+Use `scripts/preflight_vm_fixtures.sh` when you only want validation without starting VMs. `TERMEX_VM_ROOT` defaults to `$DEVDRIVE/lab/termex-vms` (`/Volumes/4TB/dev/lab/termex-vms` when `DEVDRIVE` is unset); set it explicitly to reuse fixtures created elsewhere. The Colima and Docker state for these fixtures stays under the routed `COLIMA_HOME` and `DOCKER_CONFIG`: the generated `bin/start_vm.sh` exports both explicitly, reloads `~/dev/env.zsh` when a scrubbed environment dropped them, and stops instead of falling back to `~/.colima` or `~/.docker`. A fixture root created earlier keeps its old `start_vm.sh` until `scripts/create_colima_vm_fixtures.py --generate-only --root <root>` is run against it again.
 
 Live SFTP coverage:
 

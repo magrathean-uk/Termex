@@ -24,6 +24,11 @@ ARTIFACTS_DIR="${TERMEX_FEATURE_GATE_ARTIFACTS_DIR:-$ROOT/artifacts/full-feature
 TERMEX_VM_ROOT="${TERMEX_VM_ROOT:-${DEVDRIVE:-/Volumes/4TB/dev}/lab/termex-vms}"
 LOGIN_JSON="${TERMEX_VM_LOGIN_JSON:-$TERMEX_VM_ROOT/login.json}"
 XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$XCODE_DERIVED_DATA_PATH}"
+# Package tests keep SwiftPM scratch and cache under the routed library root (BOLYKI_DEV_LIBS, the parent of
+# SWIFTPM_SHARED_CACHE), never in ~/Library/Caches or the package .build folders. TERMEX_SWIFTPM_* override both.
+SWIFTPM_LIBRARY_ROOT="${BOLYKI_DEV_LIBS:-$(dirname "$SWIFTPM_SHARED_CACHE")}"
+TERMEX_SWIFTPM_BUILD_ROOT="${TERMEX_SWIFTPM_BUILD_ROOT:-$SWIFTPM_LIBRARY_ROOT/swiftpm-build/$(basename "$ROOT")}"
+TERMEX_SWIFTPM_CACHE_PATH="${TERMEX_SWIFTPM_CACHE_PATH:-$SWIFTPM_LIBRARY_ROOT/swiftpm-cache}"
 TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"
 XCODEBUILD_FLAGS=()
 if [[ "${TERMEX_XCODEBUILD_QUIET:-0}" == "1" ]]; then
@@ -153,15 +158,10 @@ TERMEX_UI_TESTING=1 TERMEX_UI_TEST_RESET=1 \
 run_package_tests() {
   local package="$1"
   shift
-  local paths=()
-  if [[ -n "${TERMEX_SWIFTPM_BUILD_ROOT:-}" ]]; then
-    paths+=(--scratch-path "$TERMEX_SWIFTPM_BUILD_ROOT/$package")
-  fi
-  if [[ -n "${TERMEX_SWIFTPM_CACHE_PATH:-}" ]]; then
-    paths+=(--cache-path "$TERMEX_SWIFTPM_CACHE_PATH")
-  fi
   swift test --package-path "$ROOT/Packages/$package" \
-    --jobs "${TERMEX_SWIFTPM_JOBS:-4}" "${paths[@]}" "$@"
+    --jobs "${TERMEX_SWIFTPM_JOBS:-4}" \
+    --scratch-path "$TERMEX_SWIFTPM_BUILD_ROOT/$package" \
+    --cache-path "$TERMEX_SWIFTPM_CACHE_PATH" "$@"
 }
 
 run_package_tests ConfigKit

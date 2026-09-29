@@ -135,6 +135,17 @@ exec /usr/sbin/sshd -D -e
 
 START_VM = """#!/usr/bin/env bash
 set -euo pipefail
+
+# Colima and Docker keep their state under the routed COLIMA_HOME and DOCKER_CONFIG, never ~/.colima or ~/.docker.
+# Reload the machine routing when a scrubbed environment dropped them, then export both explicitly for every child process.
+if [[ -z "${COLIMA_HOME:-}" || -z "${DOCKER_CONFIG:-}" ]] && [[ -r "$HOME/dev/env.zsh" ]]; then
+  # shellcheck disable=SC1091
+  source "$HOME/dev/env.zsh"
+fi
+: "${COLIMA_HOME:?COLIMA_HOME is not set: load ~/dev/env.zsh (refusing to fall back to ~/.colima)}"
+: "${DOCKER_CONFIG:?DOCKER_CONFIG is not set: load ~/dev/env.zsh (refusing to fall back to ~/.docker)}"
+export COLIMA_HOME DOCKER_CONFIG
+
 VM="${1:-debian}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOGIN_JSON="$ROOT/login.json"

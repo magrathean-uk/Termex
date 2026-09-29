@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -64,6 +65,73 @@ class VMFixtureGenerationTests(unittest.TestCase):
                 "TERMEX_VM_PREFLIGHT_REQUIRE_PORTS": "0",
             }
             subprocess.run([str(PREFLIGHT)], cwd=REPO_ROOT, env=env, check=True)
+
+    def test_start_vm_exports_routed_colima_and_docker_state(self):
+        with tempfile.TemporaryDirectory(prefix="termex-vm-fixtures-") as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "fixtures"
+            subprocess.run(
+                [str(GENERATOR), "--root", str(root), "--vm-list", "debian", "--generate-only"],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+            start_vm = root / "bin" / "start_vm.sh"
+
+            record = tmp_path / "docker-env.txt"
+            stub = tmp_path / "docker-stub.sh"
+            stub.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "%s|%s\\n" "${COLIMA_HOME-unset}" "${DOCKER_CONFIG-unset}" >> "$STUB_RECORD"\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+
+            fake_home = tmp_path / "home"
+            fake_home.mkdir()
+            routed_colima = str(tmp_path / "routed-colima")
+            routed_docker = str(tmp_path / "routed-docker")
+            base_env = {
+                "PATH": os.environ["PATH"],
+                "HOME": str(fake_home),
+                "TERMEX_DOCKER_CMD": str(stub),
+                "STUB_RECORD": str(record),
+            }
+
+            def run_start(env: dict) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [str(start_vm), "debian"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+
+            # Inherited routing reaches the docker and colima children unchanged.
+            result = run_start({**base_env, "COLIMA_HOME": routed_colima, "DOCKER_CONFIG": routed_docker})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = record.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(lines)
+            self.assertEqual(set(lines), {f"{routed_colima}|{routed_docker}"})
+
+            # A scrubbed environment without the machine routing fails instead of writing ~/.colima or ~/.docker.
+            record.unlink()
+            result = run_start(base_env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("COLIMA_HOME", result.stderr)
+            self.assertFalse(record.exists())
+            self.assertEqual(list(fake_home.iterdir()), [])
+
+            # A scrubbed environment recovers the routing from ~/dev/env.zsh and exports it explicitly.
+            (fake_home / "dev").mkdir()
+            (fake_home / "dev" / "env.zsh").write_text(
+                f"export COLIMA_HOME={shlex.quote(routed_colima)}\nexport DOCKER_CONFIG={shlex.quote(routed_docker)}\n",
+                encoding="utf-8",
+            )
+            result = run_start(base_env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = record.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(lines)
+            self.assertEqual(set(lines), {f"{routed_colima}|{routed_docker}"})
 
 
 if __name__ == "__main__":
