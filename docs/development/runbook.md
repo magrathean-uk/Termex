@@ -1,6 +1,6 @@
 # Runbook
 
-Current release: `5.0` (`20`). Confirm both from Release build settings before archive or upload.
+Release target: `6.0` (`21`). Confirm both from Release build settings before archive or upload.
 
 ## Prerequisites
 
@@ -58,6 +58,66 @@ The full feature gate passes `--scratch-path` and `--cache-path` to every packag
 
 Set `TERMEX_UI_TEST_BATCH=1` to run non-live UI checks together and each VM's live checks together. Each test still resets app state, and UI tests run serially on the selected simulator. `TERMEX_UI_TEST_TIMEOUT_SECONDS` applies to the entire batch in this mode; use `3600` for the full matrix. The default keeps separate runner invocations per test.
 
+## Purchase verification
+
+The paywall sells the existing non-consumable `06` (Termex Full Access, US $9.99)
+and the free non-consumable `com.magrathean.TermexApp.trial7days` (7-day Trial).
+App Store Connect records: Full Access `6759594297` (metadata version 2) and
+7-day Trial `6817857437` (metadata version 1), with en-GB/en-US localizations
+and review screenshots. New trial and changed Full Access metadata require
+Apple review before release.
+
+The trial starts at the verified original StoreKit purchase date and expires after
+seven days. Restore does not restart it. Both unlock every premium feature; the
+free tier remains available after trial expiry. Legacy `03`/`04` subscriptions
+are recognised while active and are not offered for new purchases.
+
+Trial eligibility belongs to the purchasing Apple Account. Reinstalling or
+clearing local app data does not erase the non-consumable transaction, and
+restoring uses its original purchase date. This is not a one-trial-per-person
+guarantee across different Apple Accounts. Expiry currently uses the device
+clock; changing that clock can affect access. Do not describe the client-only
+trial as tamper-proof or claim device/account abuse prevention. Stronger
+enforcement requires a separate account and trusted server-time design.
+
+Use `Products.storekit` for local purchase, cancellation, pending approval,
+restore, refund and trial-expiry checks. Dev normally grants Pro locally; launch
+with `-TERMEX_UI_TEST_FORCE_FREE` to exercise actual entitlements and
+`-TERMEX_UI_TEST_OPEN_PAYWALL` to open the paywall. `PurchaseEntitlementTests`
+covers date boundaries, restore dates, entitlement priority and revocation.
+`StoreKitPurchaseTests` exercises the actual local StoreKit catalog, verified
+purchases, refunds and trial refreshes, including an expired trial after the
+local purchase cache and trial flag are deleted. `PaywallPurchaseUITests` checks the
+displayed price, trial option, pinned purchase controls and dismissal. It also
+taps both purchase buttons, checks access after relaunch with the local
+entitlement cache cleared, and verifies that restore keeps the trial expiry.
+If concurrent projects need different
+package versions, pass `-clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE/Termex"`
+to manual Xcode checks to isolate checkouts within the routed cache. Use
+`-derivedDataPath "$XCODE_DERIVED_DATA_PATH/TermexPurchaseVerification"` for an
+isolated verification build when other Xcode projects are running concurrently.
+
+A fresh iOS 27 simulator may load the local catalog without binding StoreKit 2
+entitlement/restore calls to the local test environment. If restore asks for an
+Apple account or a test purchase has no entitlement, launch Termex once from
+Xcode with `Products.storekit` selected in the Dev scheme's Run options, stop
+the app, then rerun the CLI tests on that same simulator. Start the IDE through
+Clean Development with the external verification path:
+
+```bash
+clean-development run --session session-only -- /Applications/Xcode.app/Contents/MacOS/Xcode -IDECustomDerivedDataLocation "$XCODE_DERIVED_DATA_PATH/TermexPurchaseVerification"
+```
+
+The StoreKit purchase tests assert the Xcode transaction environment and finish
+their fixture transactions before checking restore. The local test flow does
+not need an Apple-account sign-in. See the related
+[Apple StoreKit test-runner discussion](https://developer.apple.com/forums/thread/826971).
+
+Before release, verify both products in Apple sandbox on a device and attach
+the trial and updated Full Access metadata to App Review with a build containing
+this flow. Keep the annual product available until the replacement build and
+trial are approved; existing subscribers can manage it from Settings.
+
 ## Live SSH UI
 
 Prepare one or two real VMs before running live UI coverage:
@@ -98,7 +158,7 @@ Live SFTP coverage:
 
 ## Release
 
-Use local credentials only. Set `TERMEX_ASC_KEY_PATH` to the local App Store Connect key under `~/dev/creds/` when it is not at the script’s default `~/dev/creds/apple/` location. Never commit the key.
+The release script reads the App Store Connect key and its IDs from 1Password item `Personal / Apple App Store Connect Recovery Admin`. It writes a private temporary `AuthKey_<ID>.p8` for Xcode and altool, and removes that copy on exit. Unlock 1Password and enable its CLI integration before running. Set `TERMEX_ASC_1PASSWORD_ITEM` to another `op://vault/item` reference when needed. An explicit local-key override requires all three of `TERMEX_ASC_KEY_PATH`, `TERMEX_ASC_KEY_ID`, and `TERMEX_ASC_ISSUER_ID`. Never commit a key. Use the recovery signing identities and active profiles installed on this workstation; an archive created before certificate rotation must be rebuilt.
 
 ```bash
 ./scripts/test_release_dispatch.sh
@@ -111,7 +171,7 @@ The full dispatch check archives and exports locally without uploading or changi
 
 The release script normalizes the embedded Mosh framework metadata before export signing and uses Apple’s system `rsync` during export. It validates bundle ID, marketing version, and build number before upload; manual packaging from the re-signed export payload is a fallback if Xcode export fails.
 
-App Store text metadata for the current release lives in `marketing/app-store/v5.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through the legacy `asc-cli` command interface before upload. The installed rorkai `asc` 5.4 CLI uses a different interface: use `--skip-metadata-sync` with the release script and sync metadata with its `localizations update` and `review details-update` commands after checking their help. Do not run the legacy metadata helper against that CLI. `scripts/sync_app_store_metadata.sh` no longer looks for `~/.local/bin/asc`: set `TERMEX_ASC_BIN` to a legacy `asc-cli` binary, or keep a checkout at `TERMEX_ASC_CLI_ROOT` (default `../asc-cli`).
+App Store text metadata for the current release lives in `marketing/app-store/v6.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through the legacy `asc-cli` command interface before upload. The installed rorkai `asc` 5.4 CLI uses a different interface: use `--skip-metadata-sync` with the release script and sync metadata with its `localizations update` and `review details-update` commands after checking their help. Do not run the legacy metadata helper against that CLI. `scripts/sync_app_store_metadata.sh` no longer looks for `~/.local/bin/asc`: set `TERMEX_ASC_BIN` to a legacy `asc-cli` binary, or keep a checkout at `TERMEX_ASC_CLI_ROOT` (default `../asc-cli`).
 
 ## Guardrails
 

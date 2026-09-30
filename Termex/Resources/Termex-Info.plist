@@ -59,8 +59,6 @@
     <string>Termex uses your local network to connect to nearby SSH hosts.</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
-    <key>TERMEX_SUBSCRIPTION_PRODUCT_ID</key>
-    <string>03</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

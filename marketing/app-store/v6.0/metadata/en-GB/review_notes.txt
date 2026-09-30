@@ -1,0 +1,13 @@
+Termex 6.0 replaces new subscription offers with a one-time Full Access purchase and an optional seven-day full-app trial.
+
+Products:
+- 06: Termex Full Access, an existing non-consumable, US $9.99. Previous owners retain access.
+- com.magrathean.TermexApp.trial7days: 7-day Trial, a free non-consumable. Access lasts exactly seven days from the verified original StoreKit purchase date. The trial never renews or charges automatically. Restore or reinstall does not start a new trial for the same Apple Account.
+
+The trial and permanent purchase include all premium app features. After trial expiry, basic SSH with up to two saved servers remains free; saved data is retained. Existing subscriptions 03 and 04 remain supported until their expiration, but are not offered to new customers.
+
+Open Settings > Full Access > Unlock Full Access to view the purchase page. It offers Unlock Full Access, Start 7-day Free Trial when eligible, and Restore Purchases. Settings shows purchase status and trial end date.
+
+No special reviewer account is required. Demo mode is available from onboarding and the purchase page without connecting to a live server. Demo mode disables real SSH connections.
+
+SSH credentials and server secrets remain local in Keychain-backed storage. Termex provides SSH terminal sessions, native SFTP, known-host validation, tmux resume, local diagnostics and on-device command assistance on supported devices.

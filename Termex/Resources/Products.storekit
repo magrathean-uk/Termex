@@ -1,157 +1,60 @@
 {
-  "identifier" : "A1B2C3D4-E5F6-G7H8-I9J0-K1L2M3N4O5P6",
-  "type" : "Default",
-  "name" : "Products",
-  "products" : [
+  "identifier": "A1B2C3D4-E5F6-47A8-89B0-C1D2E3F4A5B6",
+  "type": "Default",
+  "name": "Products",
+  "products": [
     {
-      "displayPrice" : "9.99",
-      "familyShareable" : true,
-      "internalID" : "6759267002",
-      "introductoryOffer" : {
-        "internalID" : "TRIAL7DAY",
-        "paymentMode" : "free",
-        "subscriptionPeriod" : "P1W"
-      },
-      "localizations" : [
+      "displayPrice": "9.99",
+      "familyShareable": false,
+      "internalID": "6759594297",
+      "localizations": [
         {
-          "description" : "Unlimited access to all Termex features for one year. Start with a 7-day free trial.",
-          "displayName" : "Termex Yearly",
-          "locale" : "en_US"
+          "description": "Unlock every Termex feature permanently with one purchase. No subscription.",
+          "displayName": "Termex Full Access",
+          "locale": "en_US"
         },
         {
-          "description" : "Unlimited access to all Termex features for one year. Start with a 7-day free trial.",
-          "displayName" : "Termex Yearly",
-          "locale" : "en_GB"
-        },
-        {
-          "description" : "Accès illimité à toutes les fonctionnalités Termex pendant un an. Commencez par un essai gratuit de 7 jours.",
-          "displayName" : "Termex Annuel",
-          "locale" : "fr_FR"
-        },
-        {
-          "description" : "Unbegrenzter Zugriff auf alle Termex-Funktionen für ein Jahr. Starten Sie mit einer 7-tägigen kostenlosen Testversion.",
-          "displayName" : "Termex Jährlich",
-          "locale" : "de_DE"
-        },
-        {
-          "description" : "Acceso ilimitado a todas las funciones de Termex durante un año. Empieza con una prueba gratuita de 7 días.",
-          "displayName" : "Termex Anual",
-          "locale" : "es_ES"
-        },
-        {
-          "description" : "1年間、Termexのすべての機能を無制限に使用できます。7日間の無料トライアルから始められます。",
-          "displayName" : "Termex 年間",
-          "locale" : "ja_JP"
-        },
-        {
-          "description" : "全年无限使用 Termex 的所有功能。从 7 天免费试用开始。",
-          "displayName" : "Termex 年度订阅",
-          "locale" : "zh_CN"
+          "description": "Unlock every Termex feature permanently with one purchase. No subscription.",
+          "displayName": "Termex Full Access",
+          "locale": "en_GB"
         }
       ],
-      "productID" : "03",
-      "recurringSubscriptionPeriod" : "P1Y",
-      "referenceName" : "Yearly",
-      "subscriptionGroupID" : "21936906",
-      "type" : "RecurringSubscription"
+      "productID": "06",
+      "referenceName": "Termex Full Access",
+      "type": "NonConsumable"
     },
     {
-      "displayPrice" : "1.99",
-      "familyShareable" : true,
-      "internalID" : "6759267003",
-      "localizations" : [
+      "displayPrice": "0.00",
+      "familyShareable": false,
+      "internalID": "6817857437",
+      "localizations": [
         {
-          "description" : "Unlimited access to all Termex Pro features, billed monthly.",
-          "displayName" : "Termex Monthly",
-          "locale" : "en_US"
+          "description": "Try every Termex feature for seven days. No automatic charges.",
+          "displayName": "7-day Trial",
+          "locale": "en_US"
         },
         {
-          "description" : "Unlimited access to all Termex Pro features, billed monthly.",
-          "displayName" : "Termex Monthly",
-          "locale" : "en_GB"
-        },
-        {
-          "description" : "Accès illimité à toutes les fonctionnalités Termex Pro, facturé mensuellement.",
-          "displayName" : "Termex Mensuel",
-          "locale" : "fr_FR"
-        },
-        {
-          "description" : "Unbegrenzter Zugriff auf alle Termex Pro-Funktionen, monatliche Abrechnung.",
-          "displayName" : "Termex Monatlich",
-          "locale" : "de_DE"
-        },
-        {
-          "description" : "Acceso ilimitado a todas las funciones de Termex Pro, facturado mensualmente.",
-          "displayName" : "Termex Mensual",
-          "locale" : "es_ES"
-        },
-        {
-          "description" : "Termex Proのすべての機能を無制限に使用できます。毎月請求されます。",
-          "displayName" : "Termex 月額",
-          "locale" : "ja_JP"
-        },
-        {
-          "description" : "无限使用 Termex Pro 的所有功能，按月计费。",
-          "displayName" : "Termex 月度订阅",
-          "locale" : "zh_CN"
+          "description": "Try every Termex feature for seven days. No automatic charges.",
+          "displayName": "7-day Trial",
+          "locale": "en_GB"
         }
       ],
-      "productID" : "04",
-      "recurringSubscriptionPeriod" : "P1M",
-      "referenceName" : "Monthly",
-      "subscriptionGroupID" : "21936906",
-      "type" : "RecurringSubscription"
+      "productID": "com.magrathean.TermexApp.trial7days",
+      "referenceName": "7-day Trial",
+      "type": "NonConsumable"
     }
   ],
-  "subscriptionGroups" : [
-    {
-      "id" : "21936906",
-      "localizations" : [
-        {
-          "description" : "Termex subscription options",
-          "displayName" : "Yearly Subscription",
-          "locale" : "en_US"
-        },
-        {
-          "description" : "Termex subscription options",
-          "displayName" : "Yearly Subscription",
-          "locale" : "en_GB"
-        },
-        {
-          "description" : "Options d'abonnement Termex",
-          "displayName" : "Abonnement Termex",
-          "locale" : "fr_FR"
-        },
-        {
-          "description" : "Termex-Abonnementoptionen",
-          "displayName" : "Termex-Abonnement",
-          "locale" : "de_DE"
-        },
-        {
-          "description" : "Opciones de suscripción de Termex",
-          "displayName" : "Suscripción Termex",
-          "locale" : "es_ES"
-        },
-        {
-          "description" : "Termex サブスクリプションオプション",
-          "displayName" : "Termex サブスクリプション",
-          "locale" : "ja_JP"
-        },
-        {
-          "description" : "Termex 订阅选项",
-          "displayName" : "Termex 订阅",
-          "locale" : "zh_CN"
-        }
-      ],
-      "name" : "Yearly",
-      "subscriptions" : [
-        "03",
-        "04"
-      ]
-    }
-  ],
-  "version" : {
-    "major" : 3,
-    "minor" : 0
-  }
+  "subscriptionGroups": [],
+  "version": {
+    "major": 3,
+    "minor": 0
+  },
+  "settings": {
+    "_applicationInternalID": "6759266993",
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_failTransactionsEnabled": false,
+    "_developerTeamID": "NPSQV9WYS5"
+  },
+  "nonRenewingSubscriptions": []
 }

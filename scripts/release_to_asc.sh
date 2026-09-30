@@ -27,7 +27,6 @@ fi
 source "$build_env_path"
 : "${XCODE_DERIVED_DATA_PATH:?build-env.sh must define XCODE_DERIVED_DATA_PATH}"
 : "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
-: "${BOLYKI_CREDS_DIR:=$HOME/dev/creds}"
 XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$XCODE_DERIVED_DATA_PATH}"
 SWIFTPM_SHARED_CACHE="${TERMEX_SWIFTPM_SHARED_CACHE:-$SWIFTPM_SHARED_CACHE}"
 mkdir -p "$XCODE_DERIVED_DATA_PATH" "$SWIFTPM_SHARED_CACHE"
@@ -36,9 +35,14 @@ if [[ ! -x "$rg_bin" ]]; then
   rg_bin="$(command -v rg)"
 fi
 
-api_key_path="${TERMEX_ASC_KEY_PATH:-$BOLYKI_CREDS_DIR/apple/app-store-connect-api-96SRQR4URV.p8}"
-api_key_id="${TERMEX_ASC_KEY_ID:-96SRQR4URV}"
-api_issuer_id="${TERMEX_ASC_ISSUER_ID:-68675105-ed73-42b2-82dc-2110ada5ee03}"
+api_key_path="${TERMEX_ASC_KEY_PATH:-}"
+api_key_id="${TERMEX_ASC_KEY_ID:-}"
+api_issuer_id="${TERMEX_ASC_ISSUER_ID:-}"
+api_key_temp_dir=""
+cleanup_api_key() {
+  [[ -z "$api_key_temp_dir" ]] || rm -rf "$api_key_temp_dir"
+}
+trap cleanup_api_key EXIT INT TERM HUP
 
 skip_upload=0
 skip_metadata_sync=0
@@ -86,6 +90,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -z "$api_key_path" ]]; then
+  vault_item="${TERMEX_ASC_1PASSWORD_ITEM:-op://Personal/Apple App Store Connect Recovery Admin}"
+  api_key_id="${api_key_id:-$(op read "$vault_item/key_id" --no-newline)}"
+  api_issuer_id="${api_issuer_id:-$(op read "$vault_item/issuer_id" --no-newline)}"
+  api_key_temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/termex-asc-key.XXXXXX")"
+  chmod 700 "$api_key_temp_dir"
+  api_key_path="$api_key_temp_dir/AuthKey_${api_key_id}.p8"
+  op read "$vault_item/credential" --out-file "$api_key_path" --file-mode 0600 --no-newline
+fi
+[[ -n "$api_key_id" && -n "$api_issuer_id" ]] || {
+  echo "Explicit key files require TERMEX_ASC_KEY_ID and TERMEX_ASC_ISSUER_ID" >&2
+  exit 1
+}
 [[ -f "$api_key_path" ]] || {
   echo "missing App Store Connect key: $api_key_path" >&2
   exit 1
@@ -136,6 +153,7 @@ export_log="$(mktemp -t termex-release-export-log)"
 export_marker="$(mktemp -t termex-release-export-marker)"
 
 cleanup_temp_artifacts() {
+  cleanup_api_key
   rm -f "$export_options_path" "$export_log" "$export_marker"
   [[ $archive_path_owned -eq 1 ]] && rm -rf "$archive_path"
   [[ $export_path_owned -eq 1 ]] && rm -rf "$export_path"

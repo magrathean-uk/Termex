@@ -97,6 +97,7 @@ struct ContentGate: View {
             case .active:
                 appLock.applicationDidBecomeActive()
                 runStartupMaintenance()
+                Task { await subscriptionManager.updateSubscriptionStatus() }
             case .inactive:
                 break
             @unknown default:

@@ -2,117 +2,82 @@ import Foundation
 import Observation
 import StoreKit
 
-/// Manages StoreKit 2 subscription lifecycle for Termex
+/// StoreKit 2 full access manager. Keeps its historical name at environment injection sites.
 @MainActor
 @Observable
 final class SubscriptionManager {
     static let shared = SubscriptionManager()
     nonisolated static let demoModeDefaultsKey = "com.magrathean.TermexApp.demoMode"
     nonisolated static let legacyDemoModeDefaultsKey = "com.magrathean.Termex.demoMode"
+    nonisolated static let entitlementCacheKey = "com.magrathean.TermexApp.fullAccessEntitlement"
+    nonisolated static let trialClaimedKey = "com.magrathean.TermexApp.trialClaimed"
 
-    enum Status: Equatable {
-        case active(renewalDate: Date?)
-        case trial(endDate: Date)
-        case inactive
-    }
-
-    // MARK: - Published State
-
-    /// Whether the user currently has an active subscription
-    private(set) var isSubscribed = false
-
-    /// Current subscription status used by onboarding/paywall decisions
+    typealias Status = PurchaseEntitlement
     private(set) var status: Status = .inactive
+    private(set) var hasClaimedTrial = false
+    private(set) var hasLegacySubscription = false
+    private(set) var products: [Product] = []
+    private(set) var isLoading = false
+    private(set) var didLoadProducts = false
+    var errorMessage: String?
 
-    /// Whether the user is in Demo Mode (hidden App Store review bypass)
     var isDemoMode = false {
         didSet {
-            UserDefaults.standard.set(isDemoMode, forKey: demoModeKey)
+            UserDefaults.standard.set(isDemoMode, forKey: Self.demoModeDefaultsKey)
             syncSSHConnectionPolicy()
         }
     }
 
-    /// Available products for purchase
-    private(set) var products: [Product] = []
-
-    /// Loading state for UI
-    private(set) var isLoading = false
-
-    /// Error message for display
-    var errorMessage: String?
-
-    // MARK: - Private Properties
-
-    private let cachedStatusKey = "com.magrathean.TermexApp.subscriptionStatus"
-    private let demoModeKey = "com.magrathean.TermexApp.demoMode"
-    private let legacyCachedStatusKey = "com.magrathean.Termex.subscriptionStatus"
     @ObservationIgnored private var transactionListener: Task<Void, Never>?
+    @ObservationIgnored private var expirationTask: Task<Void, Never>?
+    @ObservationIgnored private var entitlementRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var needsEntitlementRefresh = false
 
-    /// Monthly companion to the yearly subscription, same subscription group.
-    nonisolated static let monthlyProductID = "04"
-
-    private var productID: String {
-        let configuredID = Bundle.main.object(forInfoDictionaryKey: "TERMEX_SUBSCRIPTION_PRODUCT_ID") as? String
-        let trimmed = configuredID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "03" : trimmed
+    var fullAccessProduct: Product? {
+        products.first { $0.id == TermexPurchaseCatalog.fullAccessProductID }
     }
 
-    /// Every product ID that grants Pro (yearly + monthly).
-    private var entitlingProductIDs: Set<String> {
-        [productID, Self.monthlyProductID]
+    var trialProduct: Product? {
+        products.first { $0.id == TermexPurchaseCatalog.trialProductID }
     }
 
-    // MARK: - Computed Properties
+    /// Compatibility for existing callers; includes a valid trial.
+    var isSubscribed: Bool { status.hasAccess(at: Date()) }
+    var canStartTrial: Bool { !hasClaimedTrial && !isSubscribed }
 
-    /// Whether the user has the Termex Pro entitlement (active/trial subscriber
-    /// or demo mode). The free tier remains usable without this.
     var isPro: Bool {
         #if DEBUG
-        // Test/screenshot hook: let a launch arg exercise the free-tier paywall
-        // in debug builds, which otherwise always report Pro.
-        if ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FORCE_FREE") {
-            return isDemoMode || isSubscribed
+        if !ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FORCE_FREE") {
+            return true
         }
-        return true
-        #else
-        if isDemoMode { return true }
-        return isSubscribed
         #endif
+        return isDemoMode || isSubscribed
     }
 
-    /// Back-compat alias retained for existing call sites.
     var hasAccess: Bool { isPro }
 
-    /// Whether a premium feature is unlocked.
     func isEntitled(to feature: PremiumFeature) -> Bool {
         FreemiumPolicy.isEntitled(to: feature, isPro: isPro)
     }
 
-    /// Whether another server may be saved under the free-tier limit.
     func canAddServer(currentServerCount: Int) -> Bool {
         FreemiumPolicy.canAddServer(isPro: isPro, currentServerCount: currentServerCount)
     }
 
-    // MARK: - Initialization
-
-    private init() {
+    init() {
         isDemoMode = Self.isDemoModeEnabled()
-
-        // Read cached subscription status synchronously so ContentGate
-        // never briefly shows the paywall on launch.
-        if let cachedActive = Self.readCachedStatus(
-            primaryKey: "com.magrathean.TermexApp.subscriptionStatus",
-            legacyKey: "com.magrathean.Termex.subscriptionStatus"
-        ) {
-            isSubscribed = cachedActive
-            status = cachedActive ? .active(renewalDate: nil) : .inactive
+        hasClaimedTrial = UserDefaults.standard.bool(forKey: Self.trialClaimedKey)
+        // Date-aware cache prevents an expired trial/subscription unlocking at launch.
+        // The historical Boolean cache cannot establish a permanent purchase.
+        if let data = UserDefaults.standard.data(forKey: Self.entitlementCacheKey),
+           let cached = try? JSONDecoder().decode(Status.self, from: data),
+           cached.hasAccess(at: Date()) {
+            status = cached
+            if case .active = cached { hasLegacySubscription = true }
         }
-
+        scheduleExpiration()
         syncSSHConnectionPolicy()
-
-        // Start listening for transactions immediately
         transactionListener = listenForTransactions()
-
         Task { [weak self] in
             guard let self else { return }
             await self.updateSubscriptionStatus()
@@ -122,63 +87,61 @@ final class SubscriptionManager {
 
     deinit {
         transactionListener?.cancel()
+        expirationTask?.cancel()
+        entitlementRefreshTask?.cancel()
     }
 
-    // MARK: - Public Methods
-
-    /// Fetches available products from the App Store
     func loadProducts() async {
+        guard !isLoading else { return }
         isLoading = true
-        defer { isLoading = false }
-
+        errorMessage = nil
+        defer { isLoading = false; didLoadProducts = true }
         do {
-            let loaded = try await Product.products(for: Array(entitlingProductIDs))
-            // Yearly first, then monthly — stable order for the paywall.
-            products = loaded.sorted { lhs, rhs in
-                (lhs.subscription?.subscriptionPeriod.unit == .year ? 0 : 1)
-                    < (rhs.subscription?.subscriptionPeriod.unit == .year ? 0 : 1)
-            }
-            if products.isEmpty {
-                errorMessage = "No subscriptions are currently available."
+            products = try await Product.products(for: [
+                TermexPurchaseCatalog.fullAccessProductID,
+                TermexPurchaseCatalog.trialProductID
+            ]).filter { $0.type == .nonConsumable }
+            if fullAccessProduct == nil {
+                errorMessage = "Full Access is currently unavailable. Please try again."
             }
         } catch {
-            errorMessage = "Failed to load products: \(error.localizedDescription)"
+            errorMessage = "Failed to load purchases: \(error.localizedDescription)"
         }
     }
 
-    /// Purchases the default (yearly) product.
     func purchase() async -> Bool {
-        guard let product = products.first else {
-            errorMessage = "Product not available"
+        guard let product = fullAccessProduct else {
+            errorMessage = "Full Access is currently unavailable. Please try again."
             return false
         }
         return await purchase(product)
     }
 
-    /// Initiates a purchase of a specific product (yearly or monthly).
-    func purchase(_ product: Product) async -> Bool {
+    func startTrial() async -> Bool {
+        guard canStartTrial, let product = trialProduct else {
+            errorMessage = "The seven-day trial is unavailable or has already been used."
+            return false
+        }
+        return await purchase(product)
+    }
+
+    private func purchase(_ product: Product) async -> Bool {
+        guard !isLoading else { return false }
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
-
         do {
-            let result = try await product.purchase()
-
-            switch result {
+            switch try await product.purchase() {
             case .success(let verification):
                 let transaction = try checkVerified(verification)
                 await updateSubscriptionStatus()
                 await transaction.finish()
-                return true
-
-            case .userCancelled:
-                return false
-
+                return isSubscribed
+            case .userCancelled: return false
             case .pending:
                 errorMessage = "Purchase pending approval"
                 return false
-
-            @unknown default:
-                return false
+            @unknown default: return false
             }
         } catch {
             errorMessage = "Purchase failed: \(error.localizedDescription)"
@@ -186,30 +149,30 @@ final class SubscriptionManager {
         }
     }
 
-    /// Restores previous purchases
     func restorePurchases() async {
+        guard !isLoading else { return }
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
-
         do {
             try await AppStore.sync()
             await updateSubscriptionStatus()
             if !isSubscribed {
-                errorMessage = "No active subscription was found for this Apple Account."
+                errorMessage = hasClaimedTrial
+                    ? "Your seven-day trial has ended. No Full Access purchase or active subscription was found."
+                    : "No Full Access purchase or active trial was found for this Apple Account."
             }
         } catch {
             errorMessage = "Restore failed: \(error.localizedDescription)"
         }
     }
 
-    // MARK: - Private Methods
-
-    /// Listens for transaction updates in real-time
     private func listenForTransactions() -> Task<Void, Never> {
         Task { [weak self] in
             for await result in Transaction.updates {
-                guard let self else { continue }
-                if case .verified(let transaction) = result {
+                guard let self else { return }
+                if case .verified(let transaction) = result,
+                   Self.isRecognizedProduct(transaction.productID) {
                     await self.updateSubscriptionStatus()
                     await transaction.finish()
                 }
@@ -217,80 +180,93 @@ final class SubscriptionManager {
         }
     }
 
-    /// Checks current entitlements and updates subscription status
     func updateSubscriptionStatus() async {
+        if let task = entitlementRefreshTask {
+            needsEntitlementRefresh = true
+            await task.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.needsEntitlementRefresh = false
+                await self.refreshEntitlements()
+            } while self.needsEntitlementRefresh && !Task.isCancelled
+        }
+        entitlementRefreshTask = task
+        await task.value
+        entitlementRefreshTask = nil
+    }
+
+    private func refreshEntitlements() async {
         var nextStatus: Status = .inactive
-
+        var claimedTrial = hasClaimedTrial
+        var legacySubscription = false
         for await result in Transaction.currentEntitlements {
-            do {
-                let transaction = try checkVerified(result)
-                guard entitlingProductIDs.contains(transaction.productID) else { continue }
-                guard transaction.revocationDate == nil else { continue }
-
-                // Auto-renewable subscriptions should have an expiration date.
-                guard let expirationDate = transaction.expirationDate,
-                      expirationDate > Date()
-                else {
-                    continue
+            guard case .verified(let transaction) = result else { continue }
+            if transaction.productID == TermexPurchaseCatalog.trialProductID { claimedTrial = true }
+            let candidate = Status.resolve(
+                productID: transaction.productID,
+                originalPurchaseDate: transaction.originalPurchaseDate,
+                expirationDate: transaction.expirationDate,
+                isRevoked: transaction.revocationDate != nil,
+                isUpgraded: transaction.isUpgraded,
+                isIntroductoryOffer: transaction.offer?.type == .introductory,
+                now: Date()
+            )
+            if TermexPurchaseCatalog.legacySubscriptionProductIDs.contains(transaction.productID),
+               candidate.hasAccess(at: Date()) { legacySubscription = true }
+            nextStatus = candidate.preferred(over: nextStatus)
+        }
+        // Trial history counts as used after revocation, reinstall or restore.
+        if !claimedTrial {
+            for await result in Transaction.all {
+                if case .verified(let transaction) = result,
+                   transaction.productID == TermexPurchaseCatalog.trialProductID {
+                    claimedTrial = true
+                    break
                 }
-
-                if let offer = transaction.offer, offer.type == .introductory {
-                    if case .inactive = nextStatus {
-                        nextStatus = .trial(endDate: expirationDate)
-                    }
-                } else {
-                    nextStatus = .active(renewalDate: expirationDate)
-                }
-            } catch {
-                // Transaction failed verification
             }
         }
-
-        status = nextStatus
-        switch nextStatus {
-        case .active, .trial:
-            isSubscribed = true
-        case .inactive:
-            isSubscribed = false
+        status = nextStatus.hasAccess(at: Date()) ? nextStatus : .inactive
+        hasClaimedTrial = claimedTrial
+        hasLegacySubscription = legacySubscription
+        UserDefaults.standard.set(claimedTrial, forKey: Self.trialClaimedKey)
+        if let data = try? JSONEncoder().encode(status) {
+            UserDefaults.standard.set(data, forKey: Self.entitlementCacheKey)
         }
-        cacheStatus(isSubscribed)
+        scheduleExpiration()
     }
 
-    /// Verifies a transaction result
+    private func scheduleExpiration() {
+        expirationTask?.cancel()
+        guard let endDate = status.expirationDate else { return }
+        expirationTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, endDate.timeIntervalSinceNow))) }
+            catch { return }
+            guard let self else { return }
+            // Revoke expired access before awaiting StoreKit in a long-open app.
+            if !self.status.hasAccess(at: Date()) { self.status = .inactive }
+            await self.updateSubscriptionStatus()
+        }
+    }
+
+    private static func isRecognizedProduct(_ id: String) -> Bool {
+        id == TermexPurchaseCatalog.fullAccessProductID
+            || id == TermexPurchaseCatalog.trialProductID
+            || TermexPurchaseCatalog.legacySubscriptionProductIDs.contains(id)
+    }
+
     private func checkVerified<T>(_ result: VerificationResult<T>) throws -> T {
         switch result {
-        case .unverified:
-            throw StoreError.verificationFailed
-        case .verified(let safe):
-            return safe
+        case .unverified: throw StoreError.verificationFailed
+        case .verified(let safe): return safe
         }
-    }
-
-    // MARK: - UserDefaults Caching
-
-    /// Caches subscription status in UserDefaults for faster app launch
-    private func cacheStatus(_ isActive: Bool) {
-        UserDefaults.standard.set(isActive, forKey: cachedStatusKey)
-    }
-
-    /// Loads cached subscription status from UserDefaults
-    nonisolated private static func readCachedStatus(primaryKey: String, legacyKey: String) -> Bool?
-    {
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: primaryKey) != nil {
-            return defaults.bool(forKey: primaryKey)
-        }
-        if defaults.object(forKey: legacyKey) != nil {
-            return defaults.bool(forKey: legacyKey)
-        }
-        return nil
     }
 
     private func syncSSHConnectionPolicy() {
         let allowsConnections = !isDemoMode
-        Task {
-            await SSHTransportAdapter.live.setNetworkPolicy(allowsConnections)
-        }
+        Task { await SSHTransportAdapter.live.setNetworkPolicy(allowsConnections) }
     }
 
     nonisolated static func isDemoModeEnabled(in defaults: UserDefaults = .standard) -> Bool {
@@ -301,18 +277,14 @@ final class SubscriptionManager {
     }
 }
 
-// MARK: - Errors
-
 enum StoreError: LocalizedError {
     case verificationFailed
     case productNotFound
 
     var errorDescription: String? {
         switch self {
-        case .verificationFailed:
-            return "Transaction verification failed"
-        case .productNotFound:
-            return "Product not found"
+        case .verificationFailed: return "Transaction verification failed"
+        case .productNotFound: return "Product not found"
         }
     }
 }

@@ -65,6 +65,8 @@ enum UITestBootstrap {
             defaults.removeObject(forKey: "termex.lastRootRoute")
             defaults.removeObject(forKey: SubscriptionManager.demoModeDefaultsKey)
             defaults.removeObject(forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
+            defaults.removeObject(forKey: SubscriptionManager.entitlementCacheKey)
+            defaults.removeObject(forKey: SubscriptionManager.trialClaimedKey)
             defaults.removeObject(forKey: "com.magrathean.TermexApp.subscriptionStatus")
             defaults.removeObject(forKey: "com.magrathean.Termex.subscriptionStatus")
             defaults.removeObject(forKey: TerminalRenderingBackend.userDefaultsKey)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Premium capabilities unlocked by a Termex Pro subscription. The free tier
+/// Premium capabilities unlocked by Full Access or the seven-day trial. The free tier
 /// gets the terminal and a small number of saved hosts so users reach the
 /// "works on my real server" moment before paying.
 enum PremiumFeature: String, CaseIterable, Sendable {
@@ -28,15 +28,15 @@ enum PremiumFeature: String, CaseIterable, Sendable {
         case .unlimitedServers:
             return "You've reached the free limit of \(FreemiumPolicy.freeServerLimit) saved servers. Upgrade to add more."
         case .sftp:
-            return "Upload and download files over SFTP with Termex Pro."
+            return "Upload and download files over SFTP with Full Access."
         case .portForwarding:
-            return "Local, remote, and dynamic port forwarding are part of Termex Pro."
+            return "Local, remote, and dynamic port forwarding are part of Full Access."
         case .jumpHost:
-            return "Connect through jump hosts with Termex Pro."
+            return "Connect through jump hosts with Full Access."
         case .snippets:
-            return "Save and run command snippets with Termex Pro."
+            return "Save and run command snippets with Full Access."
         case .iCloudSync:
-            return "Sync your servers across devices with Termex Pro."
+            return "Sync your servers across devices with Full Access."
         }
     }
 }

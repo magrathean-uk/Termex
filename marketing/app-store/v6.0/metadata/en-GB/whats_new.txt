@@ -1,0 +1,8 @@
+Termex 6.0 introduces Full Access with one simple purchase.
+
+- Unlock every feature permanently for $9.99 (US price; local prices vary).
+- Try the entire app free for seven days, with no automatic charge or renewal.
+- Enjoy unlimited servers, terminal workspaces, SFTP, port forwarding, jump hosts, snippets and iCloud sync during the trial or with Full Access.
+- A redesigned purchase screen clearly shows the price, trial and restore options.
+- Restore your purchase or the remaining original trial period after reinstalling. Existing Full Access purchases and active subscriptions are honoured.
+- Basic SSH with up to two saved servers remains free after the trial, and your saved data stays on your device.

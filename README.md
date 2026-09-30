@@ -15,20 +15,27 @@
 ## Overview
 
 Termex's core promise is tmux-backed continuity: connect, disconnect, relaunch, and
-reattach without losing the session. Current App Store release: version `5.0`, build `20`.
+reattach without losing the session. Release target: version `6.0`, build `21`. The published App Store version is `5.0` (`20`).
 The Xcode project is the version/build source of truth; `scripts/release_to_asc.sh`
 resolves both values from Release build settings, and
-[`marketing/app-store/v5.0/metadata/`](marketing/app-store/v5.0/metadata/) has the current
+[`marketing/app-store/v6.0/metadata/`](marketing/app-store/v6.0/metadata/) has the release
 listing text.
 
 ## Features
 
 - Native terminal sessions with tmux attach and resume.
-- Native SFTP file transfer (Termex Pro). See the [file transfer guide](docs/guides/file-transfer.md).
+- Native SFTP file transfer (Full Access). See the [file transfer guide](docs/guides/file-transfer.md).
 - Jump hosts, port forwarding, SOCKS5 proxying, and agent forwarding.
 - Tailnet import and known-host trust with explicit prompts for unknown or changed keys.
 - Local secrets in Keychain-backed storage, with an optional Apple/iCloud sync mode for
   non-secret metadata.
+
+## Full Access
+
+Termex offers a seven-day trial of every app feature, followed by an optional
+$9.99 one-time Full Access purchase (US price; local prices vary). The trial has
+no automatic charge. Basic SSH with two saved servers remains free after expiry.
+Existing active subscriptions and previous Full Access purchases are honoured.
 
 ## Getting started
 

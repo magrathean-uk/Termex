@@ -724,33 +724,42 @@ struct SettingsView: View {
                 Text("Changing iCloud sync takes effect the next time Termex launches.")
             }
 
-            Section("Subscription") {
+            Section("Full Access") {
                 switch subscriptionManager.status {
+                case .unlocked:
+                    LabeledContent("Status") { Text("Purchased — Full Access") }
+                        .accessibilityIdentifier("settings.purchaseStatus")
+
                 case .active:
-                    LabeledContent("Status") { Text("Active") }
+                    LabeledContent("Status") { Text("Legacy Subscription") }
+                        .accessibilityIdentifier("settings.purchaseStatus")
 
                 case .trial(let endDate):
                     LabeledContent("Status") { Text("Trial") }
+                        .accessibilityIdentifier("settings.purchaseStatus")
                     LabeledContent("Ends On") {
                         Text(endDate, format: .dateTime.month().day().year())
                             .foregroundStyle(.secondary)
                     }
+                    .accessibilityIdentifier("settings.trialEndDate")
 
                 case .inactive:
                     LabeledContent("Status") { Text(subscriptionManager.isDemoMode ? "Demo Mode" : "Free") }
+                        .accessibilityIdentifier("settings.purchaseStatus")
                 }
 
-                if !subscriptionManager.isPro {
+                if !subscriptionManager.isPro || subscriptionManager.status.isTrial {
                     Button {
                         PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
                     } label: {
-                        Label("Upgrade to Termex Pro", systemImage: "sparkles")
+                        Label("Unlock Full Access", systemImage: "sparkles")
                     }
                     .accessibilityIdentifier("settings.upgrade")
                 }
 
-                if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
-                    Link("Manage Subscription", destination: url)
+                if subscriptionManager.hasLegacySubscription,
+                   let url = URL(string: "https://apps.apple.com/account/subscriptions") {
+                    Link("Manage Legacy Subscription", destination: url)
                 }
 
                 Button("Restore Purchases") {
@@ -758,6 +767,7 @@ struct SettingsView: View {
                         await subscriptionManager.restorePurchases()
                     }
                 }
+                .accessibilityIdentifier("settings.restore")
             }
 
             Section("Diagnostics") {
