@@ -4,10 +4,10 @@ HOW TO REVIEW ALL FEATURES (DEMO MODE)
 1. Launch Termex and tap "Try Demo" on the first screen. The app opens with sample servers, a workspace and snippets. Demo mode unlocks every Full Access feature.
    (If onboarding was already completed: Settings > Full Access > Unlock Full Access > Enter Demo Mode.)
 2. Terminal: tap "Demo Server". A shell opens on a simulated Linux server that runs on the device. Try: ls -la, cat README.md, tail logs/app.log, grep ERROR logs/app.log, ./scripts/deploy.sh staging, echo hello > hello.txt, help.
-3. Files (SFTP): tap the download icon at the bottom right of the terminal. Browse folders, open and edit notes/todo.md, rename, change permissions, create folders and delete files. Swipe right on backups/site-backup-2026-09-30.tar.gz and tap Download.
-4. Uploads and transfers: tap the upload icon at the bottom of the terminal to upload a photo or file. Progress appears above the keyboard bar; tap it to open the Transfers list.
-5. Port forwarding: tap the forward icon at the top of the terminal. The 127.0.0.1:8080 -> localhost:3000 forward is active; tap Preview to open the forwarded web page. New forwards can be added on the same screen.
-6. Snippets: open Snippets from the home screen, or run them from the terminal actions menu. "Deploy" shows placeholder filling.
+3. Files (SFTP): tap the Actions button (three sliders, top right of the terminal) > Remote Files. Browse folders, open and edit notes/todo.md, rename, change permissions, create folders and delete files. In backups, swipe right on site-backup-2026-09-30.tar.gz and tap Download; the screen confirms the download.
+4. Transfers: after closing Files, a green progress bar appears above the terminal toolbar; tap it to open Transfers, where the download finishes as "verified". Upload a photo or file with the upload button in Files.
+5. Port forwarding: Actions > Port Forwards. The 127.0.0.1:8080 -> localhost:3000 forward is already active; tap Preview to open the forwarded web page. New forwards can be added on the same screen.
+6. Snippets: Actions > Snippets, then tap "System info" or "Deploy" (shows placeholder filling). Snippets are also on the home screen.
 7. Workspaces and split panes: open "Demo Workspace" on the home screen. "Staging (via Demo Server)" shows a jump-host server with persistent tmux enabled.
 8. Settings > Full Access > Exit Demo Mode returns to the normal app.
 
