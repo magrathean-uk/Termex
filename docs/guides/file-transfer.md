@@ -24,6 +24,10 @@ Use **Uninstall** in the same sheet to remove the managed block, or remove the b
 
 In a tmux session, check that the displayed directory follows your shell after changing folders. If it does not, choose the destination in the remote browser instead of relying on automatic current-directory tracking.
 
+## Existing destinations
+
+When an upload or download would replace a file that already exists, Termex asks before the transfer starts, on top of Files, Transfers, or the terminal. **Overwrite** replaces the file, **Rename** keeps both by adding a number such as `report (1).txt`, and **Cancel** or swiping the prompt away cancels that transfer only; the rest of the queue continues. For a batch, **Apply to all** reuses the choice for the remaining files.
+
 ## Resume and temporary files
 
 Individual file transfers can retain progress after a connection interruption or a background pause. Resumption depends on the saved progress and the corresponding remote or local temporary file. Queued transfers that have not started can run from the beginning later. User-cancelled transfers do not resume.

@@ -470,6 +470,10 @@ final class TransferEngine {
                     batchID: record.batchID,
                     batchSize: record.batchSize
                 )
+                // The prompt can outlive the record: Cancel All, background
+                // expiry, or cancelling its row in Transfers while it waits.
+                try Task.checkCancellation()
+                guard record.state != .cancelled else { return }
                 switch decision {
                 case .overwrite:
                     break

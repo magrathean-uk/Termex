@@ -847,6 +847,89 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    func testDemoDownloadOfExistingFileAsksBeforeReplacing() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        let demoButton = app.buttons["onboarding.demoMode"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
+        demoButton.tap()
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
+
+        let promptTitle = app.staticTexts["transfers.overwrite.title"]
+        let archiveName = "site-backup-2026-09-30.tar.gz"
+        let verified = app.staticTexts.matching(NSPredicate(format: "label == 'verified'"))
+
+        // Queue the same file twice; the second finds the first's copy in
+        // Downloads and prompts over Files. Swiping it away cancels only that one.
+        openDemoBackups(in: app)
+        downloadDemoFile(archiveName, in: app)
+        downloadDemoFile(archiveName, in: app)
+        XCTAssertTrue(promptTitle.waitForExistence(timeout: 20))
+        attachScreenshot(of: app, named: "demo-overwrite-over-files")
+        // swipeDown() on the short title barely moves; drag the sheet off screen.
+        let dragStart = promptTitle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        dragStart.press(
+            forDuration: 0.05,
+            thenDragTo: dragStart.withOffset(CGVector(dx: 0, dy: 600)),
+            withVelocity: .fast,
+            thenHoldForDuration: 0
+        )
+        XCTAssertTrue(waitForVisibility(of: promptTitle, visible: false))
+        XCTAssertTrue(app.staticTexts["/home/demo/backups"].waitForExistence(timeout: 5))
+
+        // The queue is still alive: the next conflict prompts, Rename keeps both.
+        downloadDemoFile(archiveName, in: app)
+        XCTAssertTrue(promptTitle.waitForExistence(timeout: 10))
+        app.buttons["transfers.overwrite.rename"].tap()
+        XCTAssertTrue(waitForVisibility(of: promptTitle, visible: false))
+        app.buttons["Done"].firstMatch.tap()
+        let progress = app.descendants(matching: .any).matching(identifier: "terminal.transfer.progress").firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        openTransferProgress(progress, in: app)
+        XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["cancelled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForCount(of: verified, toEqual: 2, timeout: 20))
+
+        // Retrying the cancelled download prompts over Transfers; Overwrite runs it.
+        app.buttons["Retry"].firstMatch.tap()
+        XCTAssertTrue(promptTitle.waitForExistence(timeout: 10))
+        attachScreenshot(of: app, named: "demo-overwrite-over-transfers")
+        app.buttons["transfers.overwrite.overwrite"].tap()
+        XCTAssertTrue(waitForVisibility(of: promptTitle, visible: false))
+        XCTAssertTrue(waitForCount(of: verified, toEqual: 3, timeout: 20))
+        attachScreenshot(of: app, named: "demo-overwrite-transfers")
+    }
+
+    @MainActor
+    private func openDemoBackups(in app: XCUIApplication) {
+        let files = app.buttons["terminal.transfer.download"]
+        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        files.tap()
+        let backups = app.staticTexts["backups"]
+        XCTAssertTrue(backups.waitForExistence(timeout: 10))
+        backups.tap()
+    }
+
+    @MainActor
+    private func downloadDemoFile(_ name: String, in app: XCUIApplication) {
+        let file = app.staticTexts[name]
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        file.swipeRight()
+        // Scope to the Files list: the terminal behind the sheet also has a Download button.
+        let download = app.collectionViews.buttons["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 5))
+        download.tap()
+    }
+
+    @MainActor
+    private func waitForCount(of query: XCUIElementQuery, toEqual count: Int, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "count == %d", count)
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: query)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    @MainActor
     private func attachScreenshot(of app: XCUIApplication, named name: String) {
         let screenshot = app.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)

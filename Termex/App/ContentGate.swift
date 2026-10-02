@@ -64,6 +64,9 @@ struct ContentGate: View {
                 blocksInput: appLock.isLocked && scenePhase == .active
             )
         }
+        .background {
+            OverwritePromptPresenter(registry: .shared)
+        }
         .animation(TermexDesign.Motion.emphasis, value: hasCompletedOnboarding)
         .overlay(KnownHostsPromptPresenter(coordinator: .shared))
         .alert(item: $startupMaintenanceAlert) { alert in

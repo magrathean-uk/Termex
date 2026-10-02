@@ -1,6 +1,6 @@
 # Runbook
 
-Release target: `6.0` (`21`). Confirm both from Release build settings before archive or upload.
+Release target: `6.0` (`23`). Confirm both from Release build settings before archive or upload.
 
 ## Prerequisites
 

@@ -6,10 +6,10 @@ import SwiftUI
 
 @MainActor
 struct OverwritePrompt: Identifiable {
-    let id = UUID()
+    let id: UUID
     let path: String
     let batchSize: Int
-    let resolve: (OverwritePolicy.UIDecision) -> Void
+    fileprivate let resume: (OverwritePolicy.UIDecision) -> Void
 }
 
 @MainActor
@@ -18,7 +18,10 @@ final class TransferEngineRegistry {
     static let shared = TransferEngineRegistry()
 
     @ObservationIgnored let livenessGuard = LivenessGuard()
-    var overwritePrompt: OverwritePrompt?
+    /// The conflict on screen. `OverwritePromptPresenter` shows it over
+    /// whatever is presented; resolve it with `resolveOverwritePrompt`.
+    private(set) var overwritePrompt: OverwritePrompt?
+    @ObservationIgnored private var queuedOverwritePrompts: [OverwritePrompt] = []
     private var engines: [String: TransferEngine] = [:]
 
     init() {
@@ -47,9 +50,10 @@ final class TransferEngineRegistry {
             return engine
         }
         let overwritePolicy = OverwritePolicy()
-        // No view presents `overwritePrompt` yet, so waiting on it stalled the
-        // queue for good. Keep both files (numbered copy) until the sheet is wired.
-        overwritePolicy.uiPresenter = { _, _ in .rename(applyToAll: true) }
+        overwritePolicy.uiPresenter = { [weak self] path, batchSize in
+            guard let self else { return .cancel }
+            return await self.presentOverwritePrompt(path: path, batchSize: batchSize)
+        }
         let engine = TransferEngine(
             serverID: id,
             host: host,
@@ -109,12 +113,47 @@ final class TransferEngineRegistry {
         }
     }
 
-    private func presentOverwritePrompt(path: String, batchSize: Int) async -> OverwritePolicy.UIDecision {
-        await withCheckedContinuation { continuation in
-            overwritePrompt = OverwritePrompt(path: path, batchSize: batchSize) { [weak self] decision in
-                continuation.resume(returning: decision)
-                self?.overwritePrompt = nil
+    /// Waits for the user to resolve an overwrite conflict. Engines for
+    /// different servers can conflict at once, so prompts queue; a cancelled
+    /// transfer task resolves its prompt as `.cancel`.
+    func presentOverwritePrompt(path: String, batchSize: Int) async -> OverwritePolicy.UIDecision {
+        let promptID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let prompt = OverwritePrompt(id: promptID, path: path, batchSize: batchSize) { decision in
+                    continuation.resume(returning: decision)
+                }
+                guard !Task.isCancelled else {
+                    prompt.resume(.cancel)
+                    return
+                }
+                queuedOverwritePrompts.append(prompt)
+                showNextOverwritePromptIfNeeded()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.resolveOverwritePrompt(id: promptID, with: .cancel)
             }
         }
+    }
+
+    /// Resumes the waiting transfer once; later calls for the same prompt are ignored.
+    func resolveOverwritePrompt(id: UUID, with decision: OverwritePolicy.UIDecision) {
+        let prompt: OverwritePrompt
+        if overwritePrompt?.id == id, let current = overwritePrompt {
+            prompt = current
+            overwritePrompt = nil
+        } else if let index = queuedOverwritePrompts.firstIndex(where: { $0.id == id }) {
+            prompt = queuedOverwritePrompts.remove(at: index)
+        } else {
+            return
+        }
+        prompt.resume(decision)
+        showNextOverwritePromptIfNeeded()
+    }
+
+    private func showNextOverwritePromptIfNeeded() {
+        guard overwritePrompt == nil, !queuedOverwritePrompts.isEmpty else { return }
+        overwritePrompt = queuedOverwritePrompts.removeFirst()
     }
 }

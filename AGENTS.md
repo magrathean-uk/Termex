@@ -2,7 +2,7 @@
 
 Start here for every Termex task. Keep this file short and practical; move deep feature notes to README, RUNBOOK, or docs.
 
-Release target: `6.0` (`22`). The Xcode project is the version source of truth; App Store text lives under `marketing/app-store/v6.0/metadata/`.
+Release target: `6.0` (`23`). The Xcode project is the version source of truth; App Store text lives under `marketing/app-store/v6.0/metadata/`.
 
 ## Read First
 

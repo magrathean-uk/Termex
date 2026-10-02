@@ -1,0 +1,117 @@
+import SSHCore
+import SwiftData
+import XCTest
+@testable import Termex
+
+@MainActor
+final class OverwritePromptQueueTests: XCTestCase {
+    func testPromptsQueueAndResolveOnce() async throws {
+        let registry = TransferEngineRegistry()
+        let first = Task { await registry.presentOverwritePrompt(path: "/a", batchSize: 1) }
+        let second = Task { await registry.presentOverwritePrompt(path: "/b", batchSize: 1) }
+        try await waitUntil { registry.overwritePrompt?.path == "/a" }
+
+        let firstID = try XCTUnwrap(registry.overwritePrompt?.id)
+        registry.resolveOverwritePrompt(id: firstID, with: .overwrite(applyToAll: false))
+        // A late swipe-dismiss for the same prompt must not touch the next one.
+        registry.resolveOverwritePrompt(id: firstID, with: .cancel)
+
+        XCTAssertEqual(registry.overwritePrompt?.path, "/b")
+        let secondID = try XCTUnwrap(registry.overwritePrompt?.id)
+        registry.resolveOverwritePrompt(id: secondID, with: .rename(applyToAll: true))
+
+        let firstDecision = await first.value
+        let secondDecision = await second.value
+        XCTAssertEqual(firstDecision, .overwrite(applyToAll: false))
+        XCTAssertEqual(secondDecision, .rename(applyToAll: true))
+        XCTAssertNil(registry.overwritePrompt)
+    }
+
+    func testCancelledTaskResolvesPromptAsCancel() async throws {
+        let registry = TransferEngineRegistry()
+        let waiting = Task { await registry.presentOverwritePrompt(path: "/a", batchSize: 1) }
+        try await waitUntil { registry.overwritePrompt != nil }
+
+        waiting.cancel()
+
+        let decision = await waiting.value
+        XCTAssertEqual(decision, .cancel)
+        try await waitUntil { registry.overwritePrompt == nil }
+    }
+
+    func testRegistryDownloadWaitsForPromptThenKeepsBothFiles() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: SubscriptionManager.demoModeDefaultsKey)
+        defaults.set(true, forKey: SubscriptionManager.demoModeDefaultsKey)
+        defer { defaults.set(previous, forKey: SubscriptionManager.demoModeDefaultsKey) }
+
+        let container = try ModelContainer(
+            for: TransferRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let registry = TransferEngineRegistry()
+        let engine = registry.engine(
+            forServerID: UUID().uuidString,
+            host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
+            auth: .none,
+            modelContext: container.mainContext
+        )
+        defer { engine.testTearDown() }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("overwrite-prompt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("todo.md")
+        try Data("keep".utf8).write(to: destination)
+
+        engine.enqueueDownload(remotePath: "/home/demo/notes/todo.md", to: destination)
+        try await waitUntil { registry.overwritePrompt != nil }
+        let prompt = try XCTUnwrap(registry.overwritePrompt)
+        XCTAssertEqual(prompt.path, destination.path)
+        registry.resolveOverwritePrompt(id: prompt.id, with: .rename(applyToAll: false))
+
+        try await waitUntil { !engine.recent.isEmpty }
+        let record = try XCTUnwrap(engine.recent.first)
+        XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
+        XCTAssertEqual(record.localPath, directory.appendingPathComponent("todo (1).md").path)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "keep")
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 10,
+        _ condition: () -> Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            guard Date() < deadline else {
+                XCTFail("Timed out waiting for condition", file: file, line: line)
+                return
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+}
+
+@MainActor
+final class OverwriteSheetDisplayPathTests: XCTestCase {
+    func testLocalPathIsShownFromAppContainer() {
+        let container = "/private/var/mobile/Containers/Data/Application/ABC"
+        XCTAssertEqual(
+            OverwriteSheet.displayPath("\(container)/Downloads/report.txt", containerPath: container),
+            "Downloads/report.txt"
+        )
+    }
+
+    func testRemotePathIsUnchanged() {
+        XCTAssertEqual(
+            OverwriteSheet.displayPath("/home/demo/report.txt", containerPath: "/private/var/mobile/Containers/Data/Application/ABC"),
+            "/home/demo/report.txt"
+        )
+    }
+
+    func testContainerItselfIsUnchanged() {
+        XCTAssertEqual(OverwriteSheet.displayPath("/tmp/app", containerPath: "/tmp/app"), "/tmp/app")
+    }
+}

@@ -100,6 +100,14 @@ enum UITestBootstrap {
         SessionResumeStore.clear()
         KeyUnlockCache.shared.clearAll()
         DiagnosticsLogStore.shared.clearAll()
+
+        // Downloads outlive launches; a leftover copy would turn a test's
+        // first download into an overwrite prompt.
+        let fileManager = FileManager.default
+        if let downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first,
+           let items = try? fileManager.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil) {
+            items.forEach { try? fileManager.removeItem(at: $0) }
+        }
     }
 
     private static func fixture(nameKey: String, textKey: String) -> IdentityFixture? {
