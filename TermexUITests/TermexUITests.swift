@@ -663,14 +663,8 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
         demoButton.tap()
 
-        XCTAssertEqual(demoButton.label, "Demo Enabled")
-
-        let addLaterButton = app.buttons["onboarding.addLater"]
-        XCTAssertTrue(addLaterButton.exists)
-        addLaterButton.tap()
-
         XCTAssertTrue(app.staticTexts["Demo Mode"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Sample data, live SSH disabled."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Open Demo Server to try the terminal, Files, transfers and forwards. Live SSH is off."].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Demo Server"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Demo Workspace"].waitForExistence(timeout: 5))
 
@@ -769,7 +763,7 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    func testTerminalShowsTransferChromeForDemoServer() throws {
+    func testDemoServerEnablesTransferChrome() throws {
         let app = configuredApp(directImport: false)
         app.launch()
 
@@ -777,21 +771,92 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
         demoButton.tap()
 
-        let addLaterButton = app.buttons["onboarding.addLater"]
-        XCTAssertTrue(addLaterButton.waitForExistence(timeout: 10))
-        addLaterButton.tap()
-
         let demoServerRow = app.buttons["root.server.Demo Server"]
         XCTAssertTrue(demoServerRow.waitForExistence(timeout: 5))
         demoServerRow.tap()
 
-        XCTAssertTrue(app.staticTexts["~/"].waitForExistence(timeout: 5))
+        // Demo mode runs against the on-device demo server, so transfers work.
         let upload = app.buttons["terminal.transfer.upload"]
         let download = app.buttons["terminal.transfer.download"]
         XCTAssertTrue(upload.waitForExistence(timeout: 5))
         XCTAssertTrue(download.waitForExistence(timeout: 5))
-        XCTAssertFalse(upload.isEnabled)
-        XCTAssertFalse(download.isEnabled)
+        XCTAssertTrue(upload.isEnabled)
+        XCTAssertTrue(download.isEnabled)
+    }
+
+    @MainActor
+    func testDemoServerRunsTerminalFilesTransfersAndForwards() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        let demoButton = app.buttons["onboarding.demoMode"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
+        demoButton.tap()
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
+        attachScreenshot(of: app, named: "demo-terminal")
+
+        // Terminal writes into the demo server filesystem.
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch
+        terminal.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app))
+        app.typeText("echo from demo > hello.txt\n")
+
+        // Files (SFTP) shows the seeded files and the one the shell just wrote.
+        let files = app.buttons["terminal.transfer.download"]
+        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        XCTAssertTrue(files.isEnabled)
+        files.tap()
+        XCTAssertTrue(app.staticTexts["README.md"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["hello.txt"].waitForExistence(timeout: 5))
+        attachScreenshot(of: app, named: "demo-files")
+
+        // Download a file through the transfer engine.
+        app.staticTexts["backups"].tap()
+        let archive = app.staticTexts["site-backup-2026-09-30.tar.gz"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        archive.swipeRight()
+        // Scope to the Files list: the terminal behind the sheet also has a Download button.
+        let download = app.collectionViews.buttons["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 5))
+        download.tap()
+        XCTAssertTrue(app.staticTexts["remoteFiles.transferNotice"].waitForExistence(timeout: 5))
+        attachScreenshot(of: app, named: "demo-download-queued")
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        let progress = app.descendants(matching: .any).matching(identifier: "terminal.transfer.progress").firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        openTransferProgress(progress, in: app)
+        XCTAssertTrue(app.staticTexts["site-backup-2026-09-30.tar.gz"].waitForExistence(timeout: 10))
+        attachScreenshot(of: app, named: "demo-transfers")
+        XCTAssertTrue(app.staticTexts["verified"].waitForExistence(timeout: 15))
+        app.buttons["transfers.done"].tap()
+
+        // The configured 8080 forward is active and its web preview loads.
+        let forwards = app.buttons["terminal.portForwards"]
+        XCTAssertTrue(forwards.waitForExistence(timeout: 5))
+        forwards.tap()
+        let preview = app.buttons["Preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        attachScreenshot(of: app, named: "demo-forwards")
+        preview.tap()
+        let page = app.webViews.firstMatch.staticTexts["Demo API"]
+        let loaded = page.waitForExistence(timeout: 15)
+        attachScreenshot(of: app, named: "demo-forward-preview")
+        XCTAssertTrue(loaded)
+    }
+
+    @MainActor
+    private func attachScreenshot(of app: XCUIApplication, named name: String) {
+        let screenshot = app.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        // TEST_RUNNER_TERMEX_SCREENSHOT_DIR on xcodebuild also saves a PNG copy.
+        if let directory = ProcessInfo.processInfo.environment["TERMEX_SCREENSHOT_DIR"], !directory.isEmpty {
+            try? screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
+        }
     }
 
     @MainActor

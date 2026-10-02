@@ -277,29 +277,55 @@ struct LocalTerminalTransportDriver: TerminalTransportDriver {
     }
 }
 
+enum LocalTerminalCommandResult {
+    case output(String)
+    /// Prints the output, then ends the session like `exit` in a real shell.
+    case exit(String)
+}
+
 final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
     let output: AsyncStream<[UInt8]>
     var bannerMessage: String? { nil }
 
     private let continuation: AsyncStream<[UInt8]>.Continuation
     private let shell: LocalTerminalSession
+    private let promptBuilder: (LocalTerminalSession) -> String
+    private let commandHandler: (LocalTerminalSession, String) -> LocalTerminalCommandResult
     private let lock = NSLock()
     private let inputDecoder = UTF8StreamDecoder()
     private var commandBuffer = ""
     private var escapeSequenceBuffer: [UInt8] = []
     private var isClosed = false
 
-    init(
+    convenience init(
         rootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
         username: String = NSUserName()
+    ) {
+        self.init(
+            shell: LocalTerminalSession(rootURL: rootURL, username: username),
+            banner: "Termex local terminal\r\n",
+            prompt: { "\($0.currentDirectoryPath)$ " },
+            commandHandler: { .output($0.execute($1)) }
+        )
+    }
+
+    /// Runs a line-oriented shell over `shell`. The demo server uses this
+    /// with its own banner, prompt and extra commands.
+    init(
+        shell: LocalTerminalSession,
+        banner: String,
+        prompt: @escaping (LocalTerminalSession) -> String,
+        commandHandler: @escaping (LocalTerminalSession, String) -> LocalTerminalCommandResult
     ) {
         var continuation: AsyncStream<[UInt8]>.Continuation!
         output = AsyncStream { streamContinuation in
             continuation = streamContinuation
         }
         self.continuation = continuation
-        shell = LocalTerminalSession(rootURL: rootURL, username: username)
-        emit("Termex local terminal\r\n\(prompt())")
+        self.shell = shell
+        self.promptBuilder = prompt
+        self.commandHandler = commandHandler
+        emit(banner + prompt(shell))
     }
 
     func send(_ data: Data) async throws {
@@ -344,9 +370,18 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
             let command = commandBuffer
             commandBuffer = ""
             emit("\r\n")
-            let output = shell.execute(command)
-            emit(output.replacingOccurrences(of: "\n", with: "\r\n"))
-            emit(prompt())
+            switch commandHandler(shell, command) {
+            case .output(let output):
+                emit(output.replacingOccurrences(of: "\n", with: "\r\n"))
+                emit(prompt())
+            case .exit(let output):
+                emit(output.replacingOccurrences(of: "\n", with: "\r\n"))
+                isClosed = true
+                continuation.finish()
+            }
+        case 0x03:
+            commandBuffer = ""
+            emit("^C\r\n\(prompt())")
         case 0x7F, 0x08:
             if !commandBuffer.isEmpty {
                 commandBuffer.removeLast()
@@ -383,7 +418,7 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
     }
 
     private func prompt() -> String {
-        "\(shell.currentDirectoryPath)$ "
+        promptBuilder(shell)
     }
 
     private func emit(_ text: String) {

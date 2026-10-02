@@ -15,7 +15,7 @@
 ## Overview
 
 Termex's core promise is tmux-backed continuity: connect, disconnect, relaunch, and
-reattach without losing the session. Release target: version `6.0`, build `21`. The published App Store version is `5.0` (`20`).
+reattach without losing the session. Release target: version `6.0`, build `22`. The published App Store version is `5.0` (`20`).
 The Xcode project is the version/build source of truth; `scripts/release_to_asc.sh`
 resolves both values from Release build settings, and
 [`marketing/app-store/v6.0/metadata/`](marketing/app-store/v6.0/metadata/) has the release

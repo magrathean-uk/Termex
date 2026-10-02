@@ -25,6 +25,7 @@ struct TerminalScreen: View {
     @State private var uploadWarningPrompt: UploadPickerCoordinator.WarningPrompt?
     @State private var exportURL: URL?
     @State private var webPreviewRequest: WebPreviewRequest?
+    @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
     private let closeNavigation: (() -> Void)?
     private var theme: TerminalColorScheme {
@@ -125,6 +126,9 @@ struct TerminalScreen: View {
                         viewModel.requestReconnectWithoutTmux(using: modelContext)
                     }, onClose: {
                         disconnectAndClose()
+                    }, onShowForwards: {
+                        // The screen's Forwards sheet can open the web preview.
+                        showingForwards = true
                     }, onShowSearch: {
                         showingSearch = true
                     }, onShowActions: {
@@ -163,9 +167,17 @@ struct TerminalScreen: View {
         .terminalAlerts(viewModel, onReconnect: {
             viewModel.requestReconnect(using: modelContext)
         })
-        .sheet(isPresented: $showingForwards) {
-            ForwardsView(viewModel: viewModel) { url in
+        .sheet(isPresented: $showingForwards, onDismiss: {
+            // A sheet cannot present over another one, so the preview opens
+            // once the Forwards sheet has gone.
+            if let url = pendingWebPreviewURL {
+                pendingWebPreviewURL = nil
                 webPreviewRequest = WebPreviewRequest(url: url)
+            }
+        }) {
+            ForwardsView(viewModel: viewModel) { url in
+                pendingWebPreviewURL = url
+                showingForwards = false
             }
         }
         .sheet(isPresented: $showingSnippets) {
@@ -415,7 +427,9 @@ struct TerminalScreen: View {
         return RemoteFileBrowserViewModel(
             serverID: viewModel.server.id,
             initialPath: resolvedRemoteCWD,
-            backend: LiveRemoteFileBrowserBackend(context: context),
+            backend: viewModel.isDemoSession
+                ? DemoRemoteFileBrowserBackend()
+                : LiveRemoteFileBrowserBackend(context: context),
             transferEngine: transferEngine(for: context),
             defaultLocalDir: downloadsDirectory
         )

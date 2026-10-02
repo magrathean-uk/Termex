@@ -67,7 +67,7 @@ struct RootView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("Demo Mode")
                                         .font(TermexDesign.Typography.rowTitle)
-                                    Text("Sample data, live SSH disabled.")
+                                    Text("Open Demo Server to try the terminal, Files, transfers and forwards. Live SSH is off.")
                                         .font(TermexDesign.Typography.helper)
                                         .foregroundStyle(.secondary)
                                 }

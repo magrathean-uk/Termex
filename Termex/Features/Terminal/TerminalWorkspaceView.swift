@@ -209,7 +209,7 @@ struct TerminalWorkspaceView: View {
             Image(systemName: "sparkles")
                 .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
                 .foregroundStyle(.yellow)
-            Text("Demo mode active. Live SSH connections are disabled.")
+            Text("Demo mode: every server opens the simulated demo server on this device.")
                 .font(TermexDesign.Typography.badge)
                 .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
                 .lineLimit(2)

@@ -171,7 +171,11 @@ final class TransferEngine {
         keepAliveInterval: TimeInterval? = nil,
         modelContext: ModelContext,
         backendFactory: @escaping TransferBackendFactory = { context in
-            LiveTransferBackend(
+            // Demo mode has no network; transfers run against the demo server sandbox.
+            if SubscriptionManager.isDemoModeEnabled() {
+                return DemoTransferBackend()
+            }
+            return LiveTransferBackend(
                 host: context.host,
                 auth: context.auth,
                 proxyHops: context.proxyHops,

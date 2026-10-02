@@ -6,12 +6,11 @@ struct DemoTerminalView: View {
     private var settings = AppSettings.shared
     @State private var terminalController = TerminalController()
     @State private var modifierState = TerminalInputModifierState()
-    @State private var didSeed = false
-    @State private var currentCommand = ""
-    @State private var ignoreNextLineFeed = false
+    @State private var session: LocalTerminalTransportSession?
+    @State private var outputTask: Task<Void, Never>?
+    @State private var inputTask: Task<Void, Never>?
+    @State private var input: AsyncStream<Data>.Continuation?
 
-    private let prompt = "$ "
-    private let supportedCommands: Set<String> = ["help", "status", "version"]
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
     var body: some View {
@@ -58,9 +57,19 @@ struct DemoTerminalView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
-            seedDemoOutputIfNeeded()
+            startSessionIfNeeded()
         }
         .onDisappear {
+            outputTask?.cancel()
+            outputTask = nil
+            input?.finish()
+            input = nil
+            inputTask?.cancel()
+            inputTask = nil
+            if let session {
+                Task { await session.close() }
+            }
+            session = nil
             terminalController.reset()
         }
     }
@@ -86,7 +95,7 @@ struct DemoTerminalView: View {
                     .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                     .lineLimit(1)
                     .accessibilityIdentifier("demoTerminal.title")
-                Text("Demo mode, no live connection")
+                Text("Simulated demo server, no live connection")
                     .font(TermexDesign.Typography.chromeMeta)
                     .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
                     .lineLimit(1)
@@ -103,56 +112,42 @@ struct DemoTerminalView: View {
         }
     }
 
-    private func seedDemoOutputIfNeeded() {
-        guard !didSeed else { return }
-        didSeed = true
-
-        let demoLines = [
-            "Termex Demo Mode",
-            "-----------------",
-            "This terminal is simulated and does not connect to live hosts.",
-            "Try: help, status, version",
-            "",
-            prompt
-        ]
-
-        feed(demoLines.joined(separator: "\r\n"))
+    private func startSessionIfNeeded() {
+        guard session == nil else { return }
+        let demoSession = DemoServer.makeTerminalSession()
+        session = demoSession
+        // One FIFO writer keeps keystrokes in order.
+        let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
+        input = continuation
+        inputTask = Task {
+            for await payload in stream {
+                try? await demoSession.send(payload)
+            }
+        }
+        outputTask = Task { @MainActor in
+            for await chunk in demoSession.output {
+                guard !Task.isCancelled else { break }
+                terminalController.feed(bytes: chunk[chunk.startIndex...])
+            }
+            guard !Task.isCancelled else { return }
+            dismiss()
+        }
     }
 
     private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
         let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState)
-        handleInput(transformed)
+        send(transformed)
     }
 
-    private func handleInput(_ data: ArraySlice<UInt8>) {
-        for byte in data {
-            switch byte {
-            case 13:
-                ignoreNextLineFeed = true
-                submitCommand()
-            case 10:
-                if ignoreNextLineFeed {
-                    ignoreNextLineFeed = false
-                    continue
-                }
-                submitCommand()
-            case 8, 127:
-                guard !currentCommand.isEmpty else { continue }
-                currentCommand.removeLast()
-                terminalController.feed(bytes: [0x08, 0x20, 0x08][0...])
-            case 32...126:
-                currentCommand.append(Character(UnicodeScalar(byte)))
-                terminalController.feed(bytes: [byte][0...])
-            default:
-                continue
-            }
-        }
+    private func send(_ data: ArraySlice<UInt8>) {
+        guard !data.isEmpty else { return }
+        input?.yield(Data(data))
     }
 
     private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
         guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState),
               !bytes.isEmpty else { return }
-        terminalController.feed(bytes: bytes)
+        send(bytes)
     }
 
     private func focusTerminalKeyboard() {
@@ -161,26 +156,6 @@ struct DemoTerminalView: View {
         } else {
             terminalController.becomeFirstResponder()
         }
-    }
-
-    private func feed(_ text: String) {
-        let bytes = Array(text.utf8)
-        terminalController.feed(bytes: bytes[bytes.startIndex...])
-    }
-
-    private func submitCommand() {
-        feed("\r\n")
-
-        let trimmed = currentCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        currentCommand = ""
-
-        if let token = trimmed.split(whereSeparator: \.isWhitespace).first,
-           supportedCommands.contains(token.lowercased())
-        {
-            feed("DEMO MODE\r\n")
-        }
-
-        feed(prompt)
     }
 }
 

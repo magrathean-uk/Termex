@@ -748,7 +748,17 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.purchaseStatus")
                 }
 
-                if !subscriptionManager.isPro || subscriptionManager.status.isTrial {
+                if subscriptionManager.isDemoMode {
+                    Button("Exit Demo Mode") {
+                        SessionStore.shared.removeAll()
+                        subscriptionManager.isDemoMode = false
+                    }
+                    .accessibilityIdentifier("settings.exitDemoMode")
+                }
+
+                // Demo mode unlocks features but is not a purchase, so the
+                // purchase page stays reachable from here.
+                if !subscriptionManager.isSubscribed || subscriptionManager.status.isTrial {
                     Button {
                         PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
                     } label: {

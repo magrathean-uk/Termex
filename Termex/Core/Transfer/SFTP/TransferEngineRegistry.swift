@@ -47,10 +47,9 @@ final class TransferEngineRegistry {
             return engine
         }
         let overwritePolicy = OverwritePolicy()
-        overwritePolicy.uiPresenter = { [weak self] path, batchSize in
-            guard let self else { return .cancel }
-            return await self.presentOverwritePrompt(path: path, batchSize: batchSize)
-        }
+        // No view presents `overwritePrompt` yet, so waiting on it stalled the
+        // queue for good. Keep both files (numbered copy) until the sheet is wired.
+        overwritePolicy.uiPresenter = { _, _ in .rename(applyToAll: true) }
         let engine = TransferEngine(
             serverID: id,
             host: host,

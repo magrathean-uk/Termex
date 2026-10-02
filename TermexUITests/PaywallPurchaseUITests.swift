@@ -11,6 +11,8 @@ final class PaywallPurchaseUITests: XCTestCase {
         XCTAssertEqual(price.label, "$9.99")
         let trial = app.buttons["paywall.startTrial"]
         XCTAssertTrue(trial.isHittable)
+        // The trial terms must be readable without scrolling (App Review screenshot).
+        XCTAssertTrue(app.staticTexts["paywall.trialTerms"].isHittable)
         XCTAssertTrue(app.staticTexts["paywall.title"].isHittable)
         XCTAssertTrue(app.buttons["paywall.close"].isHittable)
         XCTAssertFalse(app.buttons["Subscribe Now"].exists)

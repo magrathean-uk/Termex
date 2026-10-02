@@ -59,6 +59,8 @@ final class RemoteFileBrowserViewModel {
     private(set) var entries: [SFTPClient.DirectoryEntry] = []
     private(set) var isLoading = false
     var errorMessage: String?
+    /// Confirms queued uploads and downloads; progress lives in Transfers.
+    private(set) var transferNotice: String?
 
     init(
         serverID: UUID,
@@ -189,12 +191,16 @@ final class RemoteFileBrowserViewModel {
     func enqueueUpload(_ urls: [URL]) {
         guard let transferEngine = requireTransferEngine(action: "Upload") else { return }
         transferEngine.enqueueUpload(localFiles: urls, to: currentPath)
+        transferNotice = urls.count == 1
+            ? "Uploading \(urls[0].lastPathComponent). Track it in Transfers."
+            : "Uploading \(urls.count) files. Track them in Transfers."
     }
 
     func enqueueDownload(_ entry: SFTPClient.DirectoryEntry) {
         guard let transferEngine = requireTransferEngine(action: "Download") else { return }
         let destination = defaultLocalDir.appendingPathComponent(entry.filename)
         transferEngine.enqueueDownload(remotePath: entry.path, to: destination)
+        transferNotice = "Downloading \(entry.filename). Track it in Transfers."
     }
 
     func enqueueDownloads(_ entries: [SFTPClient.DirectoryEntry]) {
@@ -206,6 +212,7 @@ final class RemoteFileBrowserViewModel {
             )
         }
         transferEngine.enqueueDownloads(downloads)
+        transferNotice = "Downloading \(downloads.count) files. Track them in Transfers."
     }
 
     func downloadableEntries(matching paths: Set<String>) -> [SFTPClient.DirectoryEntry] {
@@ -527,6 +534,15 @@ struct RemoteFileBrowserSheet: View {
                         Label("Parent Folder", systemImage: "arrow.up")
                     }
                     .disabled(viewModel.currentPath == "/")
+                }
+
+                if let notice = viewModel.transferNotice {
+                    Section {
+                        Label(notice, systemImage: "arrow.up.arrow.down.circle")
+                            .font(TermexDesign.Typography.helper)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("remoteFiles.transferNotice")
+                    }
                 }
 
                 Section(viewModel.currentPath) {

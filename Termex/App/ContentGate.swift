@@ -30,7 +30,9 @@ struct ContentGate: View {
                         finishOnboarding()
                     },
                     onDemoMode: {
-                        enableDemoModeForOnboarding()
+                        // Go straight to the seeded demo servers; reviewers
+                        // should not have to find a second step.
+                        enterDemoMode()
                     }
                 )
             } else {
@@ -147,8 +149,10 @@ struct ContentGate: View {
     }
 
     private func seedDemoData() {
+        DemoServer.prepareSandbox()
+        let demoHostname = DemoServer.hostname
         let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate { $0.hostname == "demo.termex.app" }
+            predicate: #Predicate { $0.hostname == demoHostname }
         )
         if let existing = try? modelContext.fetch(descriptor), !existing.isEmpty {
             return
@@ -156,9 +160,9 @@ struct ContentGate: View {
 
         let demoServer = ServerProfile(
             name: "Demo Server",
-            hostname: "demo.termex.app",
+            hostname: DemoServer.hostname,
             port: 22,
-            username: "demo_user",
+            username: DemoServer.username,
             isFavorite: true
         )
         demoServer.portForwards = [
@@ -172,15 +176,29 @@ struct ContentGate: View {
         ]
         modelContext.insert(demoServer)
 
+        let stagingServer = ServerProfile(
+            name: "Staging (via Demo Server)",
+            hostname: "staging.demo.termex.app",
+            port: 22,
+            username: DemoServer.username,
+            jumpHostID: demoServer.id,
+            usePersistentTmux: true
+        )
+        modelContext.insert(stagingServer)
+
         let demoWorkplace = Workplace(name: "Demo Workspace")
-        demoWorkplace.serverIDs = [demoServer.id]
+        demoWorkplace.serverIDs = [demoServer.id, stagingServer.id]
         modelContext.insert(demoWorkplace)
 
-        let demoSnippet = Snippet(
-            name: "Status",
-            command: "status"
-        )
-        modelContext.insert(demoSnippet)
+        let snippets = [
+            ("System info", "uname -a && uptime"),
+            ("Disk usage", "df -h"),
+            ("Tail app log", "tail -n 20 logs/app.log"),
+            ("Deploy", "./scripts/deploy.sh {{target}}"),
+        ]
+        for (index, snippet) in snippets.enumerated() {
+            modelContext.insert(Snippet(name: snippet.0, command: snippet.1, sortOrder: index))
+        }
 
         do {
             try modelContext.save()
@@ -201,12 +219,6 @@ struct ContentGate: View {
             onboardingTerminalServerID = serverID
             hasCompletedOnboarding = true
         }
-    }
-
-    private func enableDemoModeForOnboarding() {
-        subscriptionManager.isDemoMode = true
-        seedDemoData()
-        showPaywall = false
     }
 
     private func enterDemoMode() {

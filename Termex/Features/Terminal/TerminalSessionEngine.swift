@@ -206,11 +206,7 @@ final class TerminalSessionEngine {
             keepAliveInterval: keepAliveInterval
         )
     }
-    private var didSeedDemoOutput = false
-    private var demoCommandBuffer = ""
-    private var demoIgnoreNextLineFeed = false
-    private let demoPrompt = "$ "
-    private let demoSupportedCommands: Set<String> = ["help", "status", "version"]
+    private var demoForwardServers: [UUID: DemoForwardServer] = [:]
     private let isDemoModeEnabledProvider: () -> Bool
     private let transport: SSHTransportAdapter
     private let transportRegistry: TerminalTransportRegistry
@@ -344,10 +340,7 @@ final class TerminalSessionEngine {
         guard !isConnected else { return }
 
         if isDemoModeEnabled {
-            lifecycleState = .connected
-            connectionPhase = .connected
-            statusText = nil
-            seedDemoOutputIfNeeded()
+            startDemoSession()
             return
         }
 
@@ -714,6 +707,10 @@ final class TerminalSessionEngine {
         activeConnectionTransport = nil
         
         if isDemoModeEnabled {
+            stopDemoForwardServers()
+            Task {
+                await currentSession?.close()
+            }
             clearCachedAuthMaterial()
             return
         }
@@ -841,10 +838,6 @@ final class TerminalSessionEngine {
     func send(_ data: ArraySlice<UInt8>) {
         guard !data.isEmpty else { return }
         recordActivity()
-        if isDemoModeEnabled {
-            handleDemoInput(data)
-            return
-        }
         guard let session else { return }
         // One FIFO writer keeps keystroke order — independent detached tasks
         // carry no ordering guarantee, so rapid input (or a split paste) could
@@ -908,6 +901,33 @@ final class TerminalSessionEngine {
     }
 
     private func startLocalSession() {
+        startLineSession(
+            localSessionFactory(server.username.isEmpty ? "local" : server.username),
+            status: "Connected locally",
+            event: "Started local terminal."
+        )
+    }
+
+    /// Demo mode runs every server against the simulated demo server, so the
+    /// terminal, Files, transfers and forwards work without a network.
+    private func startDemoSession() {
+        cachedHost = SSHHost(
+            hostname: server.hostname.isEmpty ? DemoServer.hostname : server.hostname,
+            port: server.port,
+            username: server.username.isEmpty ? DemoServer.username : server.username
+        )
+        cachedAuth = SSHAuthentication.none
+        startLineSession(
+            DemoServer.makeTerminalSession(),
+            status: "Connected to demo server",
+            event: "Started demo server session."
+        )
+        Task { @MainActor [weak self] in
+            await self?.startDemoConfiguredForwards()
+        }
+    }
+
+    private func startLineSession(_ localSession: any TerminalTransportSession, status: String, event: String) {
         guard session == nil else { return }
         userInitiatedDisconnect = false
         connectionError = nil
@@ -921,11 +941,10 @@ final class TerminalSessionEngine {
         connectionPhase = .connected
         statusText = nil
         isConnected = true
-        let localSession = localSessionFactory(server.username.isEmpty ? "local" : server.username)
         session = localSession
         activeConnectionTransport = .local
-        connectionReport.lastStatus = "Connected locally"
-        recordEvent(kind: "local.start", message: "Started local terminal.")
+        connectionReport.lastStatus = status
+        recordEvent(kind: "local.start", message: event)
         outputTask = Task { [weak self, localSession] in
             for await chunk in localSession.output {
                 guard !Task.isCancelled else { break }
@@ -1192,8 +1211,7 @@ final class TerminalSessionEngine {
     @discardableResult
     func startForward(_ forward: SSHForward, source: ForwardSource) async -> ForwardSession? {
         if isDemoModeEnabled {
-            forwardError = "Demo mode does not support live forwarding."
-            return nil
+            return startDemoForward(forward, source: source)
         }
         guard let host = cachedHost, let auth = cachedAuth else {
             forwardError = "No active connection."
@@ -1255,7 +1273,7 @@ final class TerminalSessionEngine {
 
     @MainActor
     func updateForwardStatus() async {
-        guard let host = cachedHost else { return }
+        guard !isDemoModeEnabled, let host = cachedHost else { return }
         
         for i in 0..<activeForwards.count {
             let session = activeForwards[i]
@@ -1288,6 +1306,12 @@ final class TerminalSessionEngine {
             forwardError = remainingForwardIssueMessage(activeForwards: activeForwards)
             return
         }
+        if isDemoModeEnabled {
+            demoForwardServers.removeValue(forKey: session.handle.id)?.stop()
+            activeForwards.removeAll { $0.id == session.id }
+            forwardError = remainingForwardIssueMessage(activeForwards: activeForwards)
+            return
+        }
         let host =
             cachedHost
             ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
@@ -1298,6 +1322,7 @@ final class TerminalSessionEngine {
 
     private func stopAllForwards() async {
         if isDemoModeEnabled {
+            stopDemoForwardServers()
             activeForwards = []
             forwardError = nil
             return
@@ -1668,95 +1693,29 @@ final class TerminalSessionEngine {
         isDemoModeEnabledProvider()
     }
 
-    private func seedDemoOutputIfNeeded() {
-        guard !didSeedDemoOutput else { return }
-        didSeedDemoOutput = true
-
-        feedDemoLines(
-            [
-                "\u{1b}[36mTermex Demo\u{1b}[0m",
-                "\u{1b}[90mSimulated session. No network connection is made.\u{1b}[0m",
-                "",
-                "Host: \u{1b}[1mdemo.termex.app\u{1b}[0m",
-                "User: \u{1b}[1mdemo-user\u{1b}[0m",
-                "",
-                "Try: \u{1b}[32mhelp\u{1b}[0m, \u{1b}[32mstatus\u{1b}[0m, \u{1b}[32mversion\u{1b}[0m, \u{1b}[32mls\u{1b}[0m, \u{1b}[32muptime\u{1b}[0m, \u{1b}[32mwhoami\u{1b}[0m, \u{1b}[32mclear\u{1b}[0m",
-                ""
-            ]
-        )
-        feedDemoText(demoPrompt)
+    private func startDemoForward(_ forward: SSHForward, source: ForwardSource) -> ForwardSession {
+        let handle = SSHForwardHandle(boundAddress: forward.bindAddress, boundPort: forward.bindPort)
+        if forward.kind == .local, let server = DemoForwardServer(port: forward.bindPort) {
+            demoForwardServers[handle.id] = server
+        }
+        let session = ForwardSession(handle: handle, forward: forward, source: source)
+        activeForwards.append(session)
+        forwardError = nil
+        recordEvent(kind: "forward.start", message: "Started simulated \(describeForward(forward)) from \(source.rawValue) configuration.")
+        return session
     }
 
-    private func handleDemoInput(_ data: ArraySlice<UInt8>) {
-        for byte in data {
-            switch byte {
-            case 13:
-                demoIgnoreNextLineFeed = true
-                submitDemoCommand()
-            case 10:
-                if demoIgnoreNextLineFeed {
-                    demoIgnoreNextLineFeed = false
-                    continue
-                }
-                submitDemoCommand()
-            case 8, 127:
-                guard !demoCommandBuffer.isEmpty else { continue }
-                demoCommandBuffer.removeLast()
-                terminalController.feed(bytes: [0x08, 0x20, 0x08][0...])
-            case 32...126:
-                demoCommandBuffer.append(Character(UnicodeScalar(byte)))
-                terminalController.feed(bytes: [byte][0...])
-            default:
-                continue
-            }
+    private func startDemoConfiguredForwards() async {
+        let forwards = ForwardingCoordinator.configuredForwards(config: nil, server: ServerSnapshot(server: server))
+        configuredForwards = forwards
+        for forward in forwards where !activeForwards.contains(where: { $0.forward.bindPort == forward.bindPort }) {
+            _ = startDemoForward(forward, source: .config)
         }
     }
 
-    private func submitDemoCommand() {
-        feedDemoText("\r\n")
-
-        let trimmed = demoCommandBuffer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        demoCommandBuffer = ""
-
-        if trimmed.isEmpty {
-            feedDemoText(demoPrompt)
-            return
-        }
-
-        switch trimmed {
-        case "help":
-            feedDemoText("Available commands: help, status, version, ls, uptime, whoami, clear\r\n")
-        case "status":
-            feedDemoText("\u{1b}[32m●\u{1b}[0m System status: Nominal\r\n")
-            feedDemoText("CPU: 12% | RAM: 2.4GB / 8GB | Net: 120ms\r\n")
-        case "version":
-            feedDemoText("Termex SSH Client v3.0.0 (Demo Mode Simulator)\r\n")
-        case "ls":
-            feedDemoText("total 24\r\n")
-            feedDemoText("drwxr-xr-x  4 user  staff   128 Apr  3 10:00 .\r\n")
-            feedDemoText("drwxr-xr-x 40 user  staff  1280 Apr  3 10:00 ..\r\n")
-            feedDemoText("-rw-r--r--  1 user  staff   456 Apr  3 09:45 README.md\r\n")
-            feedDemoText("-rwxr-xr-x  1 user  staff  8192 Apr  3 08:30 app.sh\r\n")
-        case "uptime":
-            feedDemoText(" 10:24:12 up 14 days, 22:45,  1 user,  load average: 0.12, 0.08, 0.05\r\n")
-        case "whoami":
-            feedDemoText("demo-user\r\n")
-        case "clear":
-            terminalController.reset()
-        default:
-            feedDemoText("-bash: \(trimmed): command not found\r\n")
-        }
-
-        feedDemoText(demoPrompt)
-    }
-
-    private func feedDemoText(_ text: String) {
-        let bytes = Array(text.utf8)
-        terminalController.feed(bytes: bytes[bytes.startIndex...])
-    }
-
-    private func feedDemoLines(_ lines: [String]) {
-        feedDemoText(lines.joined(separator: "\r\n") + "\r\n")
+    private func stopDemoForwardServers() {
+        demoForwardServers.values.forEach { $0.stop() }
+        demoForwardServers.removeAll()
     }
 
     // MARK: - Status

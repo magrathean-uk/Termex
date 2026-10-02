@@ -177,7 +177,7 @@ App Store text metadata for the current release lives in `marketing/app-store/v6
 
 - Keep Keychain-backed secrets out of SwiftData and docs.
 - Keep known-host validation on by default.
-- Keep demo mode transport-free.
+- Keep demo mode transport-free. Demo sessions run against the on-device demo server in `Termex/Features/Demo/` (sandbox filesystem under Application Support, simulated shell, SFTP and transfer backends, loopback-only forward preview). App Review relies on it to reach every feature, so extend it when a new feature needs a server.
 - If you change archive transfer, diagnostics, port forwarding, or tmux attach behavior, treat it as a cross-cutting change and verify the related package and UI lanes.
 - Do not commit `/tmp/termex-ui-test-config.plist`, VM login material, App Store Connect keys, `.derived-data/`, `DerivedData/`, `.build/`, `.swiftpm/`, `artifacts/`, archives, or generated screenshots.
 - Treat vendored `Packages/SwiftTerm` and `Packages/swift-nio-ssh` as source in this repo. Update them only when the task explicitly needs vendored code changes.

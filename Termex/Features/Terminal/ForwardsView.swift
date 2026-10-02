@@ -40,34 +40,39 @@ struct ForwardsView: View {
                                     }
                                 }
                                 Spacer()
-                                if let previewURL = ForwardWebPreviewPlanner.previewURL(for: session) {
-                                    Button("Preview") {
-                                        onPreview?(previewURL)
-                                    }
-                                }
-                                if session.requiresRemoteStop {
-                                    Button(session.actionTitle) {
-                                        Task {
-                                            await viewModel.stopForward(session)
+                                // Several buttons share this Form row; borderless
+                                // styles keep a tap from firing all of them.
+                                Group {
+                                    if let previewURL = ForwardWebPreviewPlanner.previewURL(for: session) {
+                                        Button("Preview") {
+                                            onPreview?(previewURL)
                                         }
                                     }
-                                } else {
-                                    Button("Retry") {
-                                        Task {
-                                            let restarted = await viewModel.retryForward(session)
-                                            if session.source == .preview,
-                                               let restarted,
-                                               let previewURL = ForwardWebPreviewPlanner.previewURL(for: restarted) {
-                                                onPreview?(previewURL)
+                                    if session.requiresRemoteStop {
+                                        Button(session.actionTitle) {
+                                            Task {
+                                                await viewModel.stopForward(session)
+                                            }
+                                        }
+                                    } else {
+                                        Button("Retry") {
+                                            Task {
+                                                let restarted = await viewModel.retryForward(session)
+                                                if session.source == .preview,
+                                                   let restarted,
+                                                   let previewURL = ForwardWebPreviewPlanner.previewURL(for: restarted) {
+                                                    onPreview?(previewURL)
+                                                }
+                                            }
+                                        }
+                                        Button(session.actionTitle) {
+                                            Task {
+                                                await viewModel.stopForward(session)
                                             }
                                         }
                                     }
-                                    Button(session.actionTitle) {
-                                        Task {
-                                            await viewModel.stopForward(session)
-                                        }
-                                    }
                                 }
+                                .buttonStyle(.borderless)
                             }
                         }
                     }

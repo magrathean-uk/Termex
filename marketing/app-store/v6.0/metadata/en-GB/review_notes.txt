@@ -1,13 +1,21 @@
-Termex 6.0 replaces new subscription offers with a one-time Full Access purchase and an optional seven-day full-app trial.
+Termex is an SSH client for the user's own servers. There is no Termex account or sign-in. Every feature can be reviewed in the built-in demo mode, which needs no server or network.
 
-Products:
+HOW TO REVIEW ALL FEATURES (DEMO MODE)
+1. Launch Termex and tap "Try Demo" on the first screen. The app opens with sample servers, a workspace and snippets. Demo mode unlocks every Full Access feature.
+   (If onboarding was already completed: Settings > Full Access > Unlock Full Access > Enter Demo Mode.)
+2. Terminal: tap "Demo Server". A shell opens on a simulated Linux server that runs on the device. Try: ls -la, cat README.md, tail logs/app.log, grep ERROR logs/app.log, ./scripts/deploy.sh staging, echo hello > hello.txt, help.
+3. Files (SFTP): tap the download icon at the bottom right of the terminal. Browse folders, open and edit notes/todo.md, rename, change permissions, create folders and delete files. Swipe right on backups/site-backup-2026-09-30.tar.gz and tap Download.
+4. Uploads and transfers: tap the upload icon at the bottom of the terminal to upload a photo or file. Progress appears above the keyboard bar; tap it to open the Transfers list.
+5. Port forwarding: tap the forward icon at the top of the terminal. The 127.0.0.1:8080 -> localhost:3000 forward is active; tap Preview to open the forwarded web page. New forwards can be added on the same screen.
+6. Snippets: open Snippets from the home screen, or run them from the terminal actions menu. "Deploy" shows placeholder filling.
+7. Workspaces and split panes: open "Demo Workspace" on the home screen. "Staging (via Demo Server)" shows a jump-host server with persistent tmux enabled.
+8. Settings > Full Access > Exit Demo Mode returns to the normal app.
+
+PURCHASES
+Termex 6.0 replaces new subscription offers with a one-time Full Access purchase and an optional seven-day full-app trial. Settings > Full Access > Unlock Full Access opens the purchase page, also while demo mode is on. It offers Unlock Full Access, Start 7-day Free Trial when eligible, and Restore Purchases. Settings shows purchase status and the trial end date.
 - 06: Termex Full Access, an existing non-consumable, US $9.99. Previous owners retain access.
-- com.magrathean.TermexApp.trial7days: 7-day Trial, a free non-consumable. Access lasts exactly seven days from the verified original StoreKit purchase date. The trial never renews or charges automatically. Restore or reinstall does not start a new trial for the same Apple Account.
+- com.magrathean.TermexApp.trial7days: 7-day Trial, a free non-consumable. Access lasts exactly seven days from the verified original StoreKit purchase date. It never renews or charges. Restore or reinstall does not start a new trial for the same Apple Account.
+After the trial, basic SSH with up to two saved servers stays free and saved data is kept. Existing subscriptions 03 and 04 remain supported until they expire but are not offered to new customers.
 
-The trial and permanent purchase include all premium app features. After trial expiry, basic SSH with up to two saved servers remains free; saved data is retained. Existing subscriptions 03 and 04 remain supported until their expiration, but are not offered to new customers.
-
-Open Settings > Full Access > Unlock Full Access to view the purchase page. It offers Unlock Full Access, Start 7-day Free Trial when eligible, and Restore Purchases. Settings shows purchase status and trial end date.
-
-No special reviewer account is required. Demo mode is available from onboarding and the purchase page without connecting to a live server. Demo mode disables real SSH connections.
-
-SSH credentials and server secrets remain local in Keychain-backed storage. Termex provides SSH terminal sessions, native SFTP, known-host validation, tmux resume, local diagnostics and on-device command assistance on supported devices.
+LIVE SSH
+Live SSH needs a server the user controls; the reviewer can add any SSH host they have with Add Server. Credentials and keys stay on the device in the Keychain. Demo mode turns live connections off so nothing leaves the device.

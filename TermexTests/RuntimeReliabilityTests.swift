@@ -73,6 +73,9 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(engine.lifecycleState, .connected)
         XCTAssertEqual(engine.connectionPhase, .connected)
         XCTAssertNil(engine.statusText)
+        // Demo forwards and Files run against the simulated server.
+        XCTAssertEqual(engine.activeForwards.map(\.status), [.active])
+        XCTAssertNotNil(engine.transferConnectionContext)
 
         engine.disconnect()
 

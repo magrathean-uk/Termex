@@ -3,24 +3,33 @@ import Foundation
 final class LocalTerminalSession {
     private let fileManager: FileManager
     private let rootURL: URL
-    private let username: String
-    private var currentDirectoryURL: URL
+    private let homeURL: URL
+    private let shellName: String
+    let username: String
+    private(set) var currentDirectoryURL: URL
     private let environment: [String: String]
 
+    /// `homeURL` defaults to `rootURL`. When it is a folder inside the root,
+    /// `~` maps to it and absolute paths map onto the root, so the sandbox
+    /// can look like a whole filesystem.
     init(
         rootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+        homeURL: URL? = nil,
         username: String = NSUserName(),
+        shellName: String = "termex-local",
         fileManager: FileManager = .default
     ) {
         self.fileManager = fileManager
         self.rootURL = rootURL.standardizedFileURL
-        self.currentDirectoryURL = rootURL.standardizedFileURL
+        self.homeURL = (homeURL ?? rootURL).standardizedFileURL
+        self.currentDirectoryURL = (homeURL ?? rootURL).standardizedFileURL
         self.username = username.isEmpty ? "local" : username
+        self.shellName = shellName
         self.environment = [
             "HOME": "~",
             "TERM": "xterm-256color",
             "USER": username.isEmpty ? "local" : username,
-            "SHELL": "termex-local",
+            "SHELL": shellName,
         ]
     }
 
@@ -62,10 +71,10 @@ final class LocalTerminalSession {
             case "rm":
                 return try rm(args)
             default:
-                return "termex-local: \(command): command not found\n"
+                return "\(shellName): \(command): command not found\n"
             }
         } catch {
-            return "termex-local: \(error.localizedDescription)\n"
+            return "\(shellName): \(error.localizedDescription)\n"
         }
     }
 
@@ -149,11 +158,11 @@ final class LocalTerminalSession {
         return ""
     }
 
-    private func resolve(_ rawPath: String) throws -> URL {
+    func resolve(_ rawPath: String) throws -> URL {
         let expanded: URL
         if rawPath == "~" || rawPath.hasPrefix("~/") {
             let suffix = rawPath == "~" ? "" : String(rawPath.dropFirst(2))
-            expanded = rootURL.appendingPathComponent(suffix)
+            expanded = homeURL.appendingPathComponent(suffix)
         } else if rawPath.hasPrefix("/") {
             expanded = rootURL.appendingPathComponent(String(rawPath.drop { $0 == "/" }))
         } else {
@@ -173,14 +182,19 @@ final class LocalTerminalSession {
         return path == rootPath || path.hasPrefix(rootPath + "/")
     }
 
-    private func displayPath(for url: URL) -> String {
+    func displayPath(for url: URL) -> String {
+        let homePath = homeURL.path
+        let path = url.standardizedFileURL.path
+        if path == homePath { return "~" }
+        if path.hasPrefix(homePath + "/") {
+            return "~/" + path.dropFirst(homePath.count + 1)
+        }
         let rootPath = rootURL.path
-        let path = url.path
-        guard path != rootPath else { return "~" }
-        return "~/" + path.dropFirst(rootPath.count + 1)
+        guard path.hasPrefix(rootPath + "/") else { return "/" }
+        return "/" + path.dropFirst(rootPath.count + 1)
     }
 
-    private func splitCommand(_ line: String) -> [String] {
+    func splitCommand(_ line: String) -> [String] {
         var tokens: [String] = []
         var current = ""
         var quote: Character?

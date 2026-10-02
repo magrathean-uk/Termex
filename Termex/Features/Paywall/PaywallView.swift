@@ -121,7 +121,7 @@ struct PaywallView: View {
     }
 
     private var capabilitiesCard: some View {
-        VStack(alignment: .leading, spacing: TermexDesign.Spacing.s) {
+        VStack(alignment: .leading, spacing: TermexDesign.Spacing.xs) {
             PaywallFeature(systemImage: "terminal.fill", tint: .blue,
                            text: "Unlimited SSH servers and sessions")
             PaywallFeature(systemImage: "folder.fill", tint: .cyan,
@@ -138,7 +138,8 @@ struct PaywallView: View {
                            text: "Every app feature and future updates")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(TermexDesign.Spacing.m)
+        .padding(.horizontal, TermexDesign.Spacing.m)
+        .padding(.vertical, TermexDesign.Spacing.s)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
     }
@@ -153,16 +154,6 @@ struct PaywallView: View {
                 .font(TermexDesign.Typography.body)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("paywall.trialStatus")
-        }
-        if offersTrial {
-            VStack(alignment: .leading, spacing: TermexDesign.Spacing.xs) {
-                Text("Try the entire app free for 7 days")
-                    .font(TermexDesign.Typography.rowTitle)
-                Text("The trial ends automatically. You can then keep using basic SSH with two saved servers. SFTP, port forwarding, jump hosts, snippets, iCloud sync and unlimited servers require Full Access. Your saved data stays on your device.")
-                    .font(TermexDesign.Typography.helper)
-                    .foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -198,12 +189,13 @@ struct PaywallView: View {
                 .buttonStyle(TermexSecondaryButtonStyle())
                 .disabled(subscriptionManager.isLoading)
                 .accessibilityIdentifier("paywall.startTrial")
+                Text("Free for 7 days with no automatic charge. Afterwards basic SSH with two servers stays free.")
+                    .font(TermexDesign.Typography.helper)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("paywall.trialTerms")
             }
-            Text("The free trial never charges you automatically.")
-                .font(TermexDesign.Typography.helper)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
             legalAndRestoreRow
         }
     }
@@ -223,7 +215,8 @@ struct PaywallView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(TermexDesign.Spacing.m)
+            .padding(.horizontal, TermexDesign.Spacing.m)
+            .padding(.vertical, TermexDesign.Spacing.s)
             .background(TermexDesign.Brand.accent.opacity(0.08),
                         in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
             .overlay {
