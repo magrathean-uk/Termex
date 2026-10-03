@@ -12,6 +12,10 @@ updates:
       time: "19:00"
       timezone: "Europe/London"
     open-pull-requests-limit: 100
+    ignore:
+      # swift-nio-ssh (vendored under Packages/) requires swift-crypto 1.0.0..<4.0.0; 5.x makes the package graph unresolvable.
+      - dependency-name: "github.com/apple/swift-crypto"
+        update-types: ["version-update:semver-major"]
     cooldown:
       default-days: 7
     labels:
@@ -39,6 +43,10 @@ updates:
       time: "19:00"
       timezone: "Europe/London"
     open-pull-requests-limit: 100
+    ignore:
+      # swift-nio-ssh (vendored under Packages/) requires swift-crypto 1.0.0..<4.0.0; 5.x makes the package graph unresolvable.
+      - dependency-name: "github.com/apple/swift-crypto"
+        update-types: ["version-update:semver-major"]
     cooldown:
       default-days: 7
     labels:
