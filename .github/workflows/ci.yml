@@ -23,7 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode 26
-        run: sudo xcode-select -s /Applications/Xcode_26.app
+        # The image ships versioned bundles (Xcode_26.x.app), not a bare Xcode_26.app.
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
       - name: swift test (${{ matrix.package }})
         working-directory: Packages/${{ matrix.package }}
         # Live SFTP/UI suites self-skip without fixture env vars, so the
@@ -35,7 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode 26
-        run: sudo xcode-select -s /Applications/Xcode_26.app
+        # The image ships versioned bundles (Xcode_26.x.app), not a bare Xcode_26.app.
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
       - name: Build Termex (Dev)
         run: |
           xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
