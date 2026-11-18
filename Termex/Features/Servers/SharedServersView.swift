@@ -24,7 +24,7 @@ struct SharedServersView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .onAppear {
             discovery.start()
         }

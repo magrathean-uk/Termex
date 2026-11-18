@@ -86,9 +86,9 @@ struct TerminalSurfaceView: View {
                 )
                 .background(Color(settings.terminalColorScheme.backgroundColor))
                 .gesture(
-                    MagnificationGesture()
-                        .onChanged { scale in
-                            handleMagnification(scale)
+                    MagnifyGesture()
+                        .onChanged { value in
+                            handleMagnification(value.magnification)
                         }
                         .onEnded { _ in
                             pinchBaseFontSize = nil

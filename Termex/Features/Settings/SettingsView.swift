@@ -853,7 +853,7 @@ struct SettingsView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .alert(
             "Wipe All App Data?",
             isPresented: $showingWipeConfirmation

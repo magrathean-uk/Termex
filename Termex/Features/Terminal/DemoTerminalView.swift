@@ -55,7 +55,7 @@ struct DemoTerminalView: View {
         .background(Color(settings.terminalColorScheme.backgroundColor).ignoresSafeArea())
         .statusBarHidden(true)
         .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .onAppear {
             startSessionIfNeeded()
         }

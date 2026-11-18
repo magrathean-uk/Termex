@@ -55,6 +55,8 @@
     <array>
         <string>_ssh._tcp</string>
     </array>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Termex uses Face ID to unlock the app.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Termex uses your local network to connect to nearby SSH hosts.</string>
     <key>NSSupportsLiveActivities</key>

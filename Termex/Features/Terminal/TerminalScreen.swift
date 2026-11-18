@@ -154,7 +154,7 @@ struct TerminalScreen: View {
         .navigationTitle(viewModel.title)
         .navigationBarTitleDisplayMode(.inline)
         .statusBarHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .onAppear {
             Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
             RootRoutePersistence.save(.server(viewModel.server.id))

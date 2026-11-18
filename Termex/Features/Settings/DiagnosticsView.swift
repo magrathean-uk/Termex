@@ -58,7 +58,7 @@ struct DiagnosticsView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .sheet(
             isPresented: Binding(
                 get: { exportURL != nil },

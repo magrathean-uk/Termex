@@ -73,7 +73,7 @@ struct TerminalWorkspaceView: View {
         }
         .background(Color(uiColor: theme.backgroundColor).ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .sheet(isPresented: $showingPicker) {
             WorkspaceServerPicker(
                 servers: servers,

@@ -170,7 +170,6 @@ struct EditServerView: View {
                         .textContentType(.none)
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)  // Legacy modifier sometimes helps
                         .focused($focusedField, equals: .name)
                         .submitLabel(.next)
                         .onSubmit { focusedField = .hostname }
@@ -333,7 +332,6 @@ struct EditServerView: View {
                             .textContentType(.none)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
-                            .disableAutocorrection(true)
                             .focused($focusedField, equals: .tmuxWorkingDirectory)
                             .submitLabel(.done)
                             .onSubmit { focusedField = nil }
