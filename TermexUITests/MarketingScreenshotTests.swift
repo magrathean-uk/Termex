@@ -24,7 +24,6 @@ final class MarketingScreenshotTests: XCTestCase {
         waitFor(app.buttons["onboarding.startSetup"], timeout: 10)
         try saveScreenshot(named: "01-onboarding-welcome", to: outputDirectory)
 
-        tap(app.buttons["onboarding.demoMode"])
         tap(app.buttons["onboarding.startSetup"])
 
         fillConnectionFields(in: app)
@@ -55,6 +54,8 @@ final class MarketingScreenshotTests: XCTestCase {
             rootApp.navigationBars["Termex"].waitForExistence(timeout: 10)
                 || rootApp.buttons["root.addMenu"].waitForExistence(timeout: 10)
         )
+        waitFor(rootApp.buttons["root.server.Demo Server"], timeout: 10)
+        try saveScreenshot(named: "10-server-list", to: outputDirectory)
 
         openRootButton(label: "Demo Terminal", in: rootApp)
         waitForAny(
@@ -102,11 +103,20 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "08-diagnostics", to: outputDirectory)
 
         dismissTopScreen(in: rootApp)
-        dismissTopScreen(in: rootApp)
+        tap(rootApp.buttons["settings.back"])
         tap(rootApp.buttons["transfers.toolbarBadge"])
         waitFor(rootApp.staticTexts["upload-demo.bin"], timeout: 10)
         try saveScreenshot(named: "09-transfers", to: outputDirectory)
 
+        tap(rootApp.buttons["transfers.done"])
+        openRootElement(identifier: "root.server.Demo Server", in: rootApp)
+        tap(rootApp.buttons["terminal.more"])
+        waitFor(rootApp.staticTexts["Terminal Actions"], timeout: 10)
+        try saveScreenshot(named: "11-terminal-actions", to: outputDirectory)
+
+        tap(rootApp.buttons["Command Palette"])
+        waitFor(rootApp.navigationBars["Command Palette"], timeout: 10)
+        try saveScreenshot(named: "12-command-palette", to: outputDirectory)
     }
 
     private func configuredApp() -> XCUIApplication {
@@ -193,14 +203,15 @@ final class MarketingScreenshotTests: XCTestCase {
     }
 
     private func openRootButton(label: String, in app: XCUIApplication) {
-        scrollToButton(label: label, in: app)
-        tap(app.buttons[label])
+        let button = app.buttons[label]
+        scrollToRootRow(button, in: app)
+        tap(button)
     }
 
     private func openRootElement(identifier: String, in app: XCUIApplication) {
         let target = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         // Lazy list rows can be absent from the accessibility tree until scrolled in.
-        scrollToElement(target, in: app)
+        scrollToRootRow(target, in: app)
         tap(target)
     }
 
@@ -269,13 +280,18 @@ final class MarketingScreenshotTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.06)).tap()
     }
 
-    private func scrollToButton(label: String, in app: XCUIApplication) {
-        let button = app.buttons[label]
-        if button.isHittable {
-            return
+    private func scrollToRootRow(_ row: XCUIElement, in app: XCUIApplication) {
+        scrollToElement(row, in: app)
+        // A list row can report itself hittable under the pinned navigation bar.
+        let list = app.collectionViews.firstMatch
+        let viewport = app.frame
+        for _ in 0..<8 {
+            let frame = row.frame
+            if row.isHittable, frame.minY >= viewport.minY + 120, frame.maxY <= viewport.maxY - 90 {
+                return
+            }
+            scroll(list.exists ? list : app, upward: frame.midY > viewport.midY)
         }
-
-        scrollToElement(button, in: app)
     }
 
     private func scrollToElement(_ element: XCUIElement, in app: XCUIApplication) {
