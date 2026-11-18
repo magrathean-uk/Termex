@@ -148,6 +148,14 @@ final class TermexUITests: XCTestCase {
     @MainActor
     func testAddServerPasswordSaveAndEditFlow() throws {
         let app = configuredApp(directImport: false)
+        addUIInterruptionMonitor(withDescription: "Password AutoFill save prompt") { interruption in
+            let decline = interruption.buttons.matching(
+                NSPredicate(format: "label IN %@", ["Not Now", "Don't Save"])
+            ).firstMatch
+            guard decline.exists else { return false }
+            decline.tap()
+            return true
+        }
         app.launch()
 
         openAddServerSheet(in: app)
@@ -162,14 +170,14 @@ final class TermexUITests: XCTestCase {
         app.typeText("secret")
         dismissEditServerKeyboard(in: app)
         app.buttons["editServer.save"].tap()
-        dismissSystemPasswordSavePromptIfNeeded(in: app)
+        dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 5)
 
         let savedRow = app.descendants(matching: .any).matching(identifier: "root.server.Saved Local Server").firstMatch
         XCTAssertTrue(savedRow.waitForExistence(timeout: 5))
 
         let editButton = app.buttons["root.server.Saved Local Server.edit"].firstMatch
         XCTAssertTrue(editButton.waitForExistence(timeout: 5))
-        XCTAssertTrue(tapWhenHittable(editButton, in: app, timeout: 5))
+        editButton.tap()
 
         let nameField = app.textFields["editServer.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
@@ -1267,12 +1275,17 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    private func dismissSystemPasswordSavePromptIfNeeded(in app: XCUIApplication) {
+    private func dismissSystemPasswordSavePromptIfNeeded(in app: XCUIApplication, timeout: TimeInterval = 2) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let deadline = Date().addingTimeInterval(2)
+        let authenticationServices = XCUIApplication(bundleIdentifier: "com.apple.AuthenticationServicesUI")
+        let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
+            var containers = [app, springboard]
+            if authenticationServices.state != .notRunning {
+                containers.append(authenticationServices)
+            }
             for title in ["Not Now", "Don't Save"] {
-                for container in [app, springboard] {
+                for container in containers {
                     let button = container.buttons[title].firstMatch
                     if button.exists {
                         button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
