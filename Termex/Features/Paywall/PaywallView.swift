@@ -264,12 +264,12 @@ struct PaywallView: View {
             .disabled(subscriptionManager.isLoading)
             .accessibilityIdentifier("paywall.restore")
             HStack(spacing: TermexDesign.Spacing.m) {
-                if let url = URL(string: "https://termexapp.eu/terms/") {
+                if let url = URL(string: "https://magrathean.uk/solutions/termex/terms/") {
                     Link("Terms of Use (EULA)", destination: url)
                         .frame(minHeight: TermexDesign.Control.minTapSize)
                 }
                 Text("·").foregroundStyle(.tertiary)
-                if let url = URL(string: "https://termexapp.eu/privacy/") {
+                if let url = URL(string: "https://magrathean.uk/solutions/termex/privacy/") {
                     Link("Privacy Policy", destination: url)
                         .frame(minHeight: TermexDesign.Control.minTapSize)
                 }

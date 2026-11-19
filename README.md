@@ -7,23 +7,25 @@
 <p align="center">An iOS SSH client built around reliable terminal work on real servers, with tmux-backed session continuity.</p>
 
 <p align="center">
-  <a href="https://termexapp.eu">Website</a> ·
+  <a href="https://magrathean.uk/solutions/termex/">Website</a> ·
   <a href="docs/index.md">Documentation</a> ·
-  <a href="https://termexapp.eu/privacy/">Privacy</a>
+  <a href="https://magrathean.uk/solutions/termex/privacy/">Privacy</a>
 </p>
 
 ## Overview
 
 Termex's core promise is tmux-backed continuity: connect, disconnect, relaunch, and
-reattach without losing the session. Release target: version `6.0`, build `23`. The published App Store version is `5.0` (`20`).
+reattach without losing the session. The release target is version `6.1`, build `24`.
+The published App Store version is `6.0` (build `23`).
 The Xcode project is the version/build source of truth; `scripts/release_to_asc.sh`
 resolves both values from Release build settings, and
-[`marketing/app-store/v6.0/metadata/`](marketing/app-store/v6.0/metadata/) has the release
-listing text.
+[`marketing/app-store/v6.1/metadata/`](marketing/app-store/v6.1/metadata/) has the release
+listing text. See the [release notes](docs/release-notes.md) for the changes in 6.1.
 
 ## Features
 
 - Native terminal sessions with tmux attach and resume.
+- iOS 27 support with native Liquid Glass terminal sheets and Face ID for App Lock.
 - Native SFTP file transfer (Full Access). See the [file transfer guide](docs/guides/file-transfer.md).
 - Jump hosts, port forwarding, SOCKS5 proxying, and agent forwarding.
 - Tailnet import and known-host trust with explicit prompts for unknown or changed keys.
@@ -80,7 +82,7 @@ workflow.
 - [.github/SECURITY.md](.github/SECURITY.md) — vulnerability reporting.
 
 Only connect to systems you own or are explicitly authorised to access. See the
-[terms of use](https://termexapp.eu/terms/) for the full conditions, including port
+[terms of use](https://magrathean.uk/solutions/termex/terms/) for the full conditions, including port
 forwarding and proxying.
 
 ## Licence

@@ -1,6 +1,6 @@
 # Termex project context
 
-Remote: `magrathean-uk/Termex` (private). Release target: `6.0` (`23`). The Xcode project records the version; App Store text is under `marketing/app-store/v6.0/metadata/`.
+Remote: `magrathean-uk/Termex` (private). Release target: `6.1` (`24`). The Xcode project records the version; App Store text is under `marketing/app-store/v6.1/metadata/`.
 
 ## Repository and references
 
@@ -29,7 +29,5 @@ There is no repo-level SwiftLint, SwiftFormat, or standalone type-check command.
 Local/generated state includes `DerivedData/`, `.build/`, `.swiftpm/`, `artifacts/`, `.xcuserdatad/`, local plists, screenshots, and `/tmp/termex-ui-test-config.plist`.
 
 The workstation environment is loaded from `~/dev/machine/env.zsh`. Its routed locations include `$TMPDIR` for session scratch, `$CLEAN_DEV_BUILDS` for throwaway build output, and tool-specific cache variables. `.clean-development.json` describes this project's build and dependency directories.
-
-## URL migration reference
 
 `NEXT-RELEASE-URLS.md` records the release URL migration.

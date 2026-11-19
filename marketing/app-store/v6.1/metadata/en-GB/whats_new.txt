@@ -1,0 +1,5 @@
+Termex now supports iOS 27. App Lock works with Face ID on supported devices.
+
+- Terminal Actions and Command Palette use the native glass design, and Terminal Actions can scroll so the heading and controls stay visible.
+- An empty Workspace now shows how to add a session or a server.
+- Welcome text is easier to read in light mode. This update also includes reliability fixes.

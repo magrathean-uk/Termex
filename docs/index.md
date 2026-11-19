@@ -1,5 +1,7 @@
 # Termex documentation
 
+- [Release notes](release-notes.md)
+
 - [Runbook](development/runbook.md) — build, test and release workflow.
 - [File transfer](guides/file-transfer.md) — SFTP upload, download and remote browsing.
 - [Licensing guidance](legal/licensing.md) — the release review boundary for third-party
