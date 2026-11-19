@@ -140,10 +140,7 @@ for required_file in description.txt keywords.txt promotional_text.txt review_no
     exit 1
   }
 done
-"$rg_bin" -q "Terms of Use \\(EULA\\): https://termexapp\\.eu/terms/" "$metadata_root/description.txt" || {
-  echo "release description is missing the Termex EULA link" >&2
-  exit 1
-}
+TERMEX_METADATA_LOCALES=en-GB "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" --validate-only
 
 if [[ $full_check -eq 1 ]]; then
   ipa_path="/tmp/termex-release-preflight-${marketing_version}-${build_number}.ipa"

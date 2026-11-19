@@ -20,10 +20,10 @@ SSH Terminal
 A clean iOS terminal built for repeated server work, with reconnect handling, diagnostics, snippets, extra keys, search, terminal themes, and Liquid Glass terminal chrome tuned for keyboard-heavy work.
 
 SFTP File Transfer
-Upload local files to the current remote folder, download remote files by path, watch progress, cancel active work, and review recent transfers. Existing destination files can be overwritten, renamed, or skipped.
+Upload local files to the current remote folder, download remote files by path or use Download on a folder to download its contents recursively. Watch progress, cancel active work and review recent transfers. Existing destination files can be overwritten, renamed or skipped.
 
 SHA-256 Verification
-After a transfer, Termex asks the remote server to hash the result when sha256sum or shasum is available. Verified transfers are marked clearly. If the server lacks the tool, Termex reports the transfer as completed but unverified.
+For single-file transfers, Termex asks the remote server to hash the result when sha256sum or shasum is available. Verified transfers are marked clearly. If the server lacks the tool, Termex reports the transfer as completed but unverified.
 
 Shell Integration
 Install an optional zsh, bash, or fish snippet so the remote shell reports the current directory. The installer is idempotent and can remove the Termex block again.
@@ -42,7 +42,7 @@ Try the terminal experience without a live server.
 
 IMPORTANT DETAILS
 
-Transfers keep resumable progress for network drops or app pauses. Keep Termex open for best speed. Directory transfer is not built in; create an archive on the server first, then transfer that file.
+Single-file transfers can resume after network drops or app pauses. Keep Termex open for best speed.
 
 Termex is not affiliated with OpenSSH, tmux, Apple, or any server provider.
 

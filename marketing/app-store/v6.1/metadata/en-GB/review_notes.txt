@@ -1,6 +1,9 @@
-Termex is an SSH client for the user's own servers. There is no Termex account or sign-in. Every feature can be reviewed in the built-in demo mode, which needs no server or network.
+Termex is an SSH client for the user's own servers. There is no Termex account or sign-in. The built-in demo simulates an SSH server locally.
 
-HOW TO REVIEW ALL FEATURES (DEMO MODE)
+WHAT CHANGED IN 6.1
+Run the demo on iOS 27 to see the updated interface. On a device with Face ID set up, open Settings > App Lock, enable Require Face ID / Touch ID on return, then leave and reopen Termex. In Demo Server, tap Actions to see the glass Terminal Actions sheet, then tap Command Palette in that sheet. Go back to the server list and open Multi-Terminal under Sessions to see the empty Workspace with Add Session and Add Server.
+
+HOW TO REVIEW FEATURES (DEMO MODE)
 1. Launch Termex and tap "Try Demo" on the first screen. The app opens with sample servers, a workspace and snippets. Demo mode unlocks every Full Access feature.
    (If onboarding was already completed: Settings > Full Access > Unlock Full Access > Enter Demo Mode.)
 2. Terminal: tap "Demo Server". A shell opens on a simulated Linux server that runs on the device. Try: ls -la, cat README.md, tail logs/app.log, grep ERROR logs/app.log, ./scripts/deploy.sh staging, echo hello > hello.txt, help.
@@ -18,4 +21,4 @@ Termex offers a one-time Full Access purchase and an optional seven-day full-app
 After the trial, basic SSH with up to two saved servers stays free and saved data is kept. Existing subscriptions 03 and 04 remain supported until they expire but are not offered to new customers.
 
 LIVE SSH
-Live SSH needs a server the user controls; the reviewer can add any SSH host they have with Add Server. Credentials and keys stay on the device in the Keychain. Demo mode turns live connections off so nothing leaves the device.
+Live SSH needs a server the user controls. The reviewer can add their own SSH host with Add Server. SSH credentials and keys are stored in the device Keychain. Demo mode disables live SSH. If the reviewer opens Import Tailnet and taps Fetch Devices, Termex sends an authenticated request to Tailscale.

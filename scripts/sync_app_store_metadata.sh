@@ -3,11 +3,12 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/sync_app_store_metadata.sh [--marketing-version VERSION] [--skip-review-notes]
+Usage: scripts/sync_app_store_metadata.sh [--marketing-version VERSION] [--skip-review-notes] [--validate-only]
 
 Creates or updates the App Store version for the given Termex marketing
 version, then syncs metadata from marketing/app-store/v<VERSION>/metadata/
-through asc-cli.
+through asc-cli. --validate-only checks the local metadata without contacting
+App Store Connect.
 EOF
 }
 
@@ -51,6 +52,7 @@ metadata_locales="${TERMEX_METADATA_LOCALES:-en-GB}"
 
 marketing_version=""
 skip_review_notes=0
+validate_only=0
 app_info_warning_emitted=0
 
 while [[ $# -gt 0 ]]; do
@@ -61,6 +63,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-review-notes)
       skip_review_notes=1
+      shift
+      ;;
+    --validate-only)
+      validate_only=1
       shift
       ;;
     --help|-h)
@@ -90,6 +96,26 @@ metadata_root="$repo_root/marketing/app-store/v${marketing_version}/metadata"
   echo "missing metadata directory: $metadata_root" >&2
   exit 1
 }
+
+for locale_dir in "$metadata_root"/*(/N); do
+  locale="${locale_dir:t}"
+  [[ ",$metadata_locales," == *",$locale,"* ]] || continue
+  for required_file in description.txt keywords.txt promotional_text.txt subtitle.txt whats_new.txt; do
+    [[ -f "$locale_dir/$required_file" ]] || {
+      echo "missing metadata file: $locale_dir/$required_file" >&2
+      exit 1
+    }
+  done
+  "$rg_bin" -Fqx 'Terms of Use (EULA): https://magrathean.uk/solutions/termex/terms/' "$locale_dir/description.txt" || {
+    echo "description is missing the Termex EULA link: $locale_dir/description.txt" >&2
+    exit 1
+  }
+done
+
+if [[ $validate_only -eq 1 ]]; then
+  echo "validated local App Store metadata for ${marketing_version}"
+  exit 0
+fi
 
 if [[ ! -x "$asc_bin_path" && -x "$asc_cli_root/.build/debug/asc" ]]; then
   asc_bin_path="$asc_cli_root/.build/debug/asc"
@@ -150,14 +176,6 @@ print(Path(sys.argv[1]).read_text().strip())
 PY
 }
 
-validate_description() {
-  local path="$1"
-  "$rg_bin" -q 'Terms of Use \(EULA\): https://termexapp\.eu/terms/' "$path" || {
-    echo "description is missing the Termex EULA link: $path" >&2
-    exit 1
-  }
-}
-
 run_asc auth check >/dev/null
 
 versions_json="$(run_asc versions list --app-id "$app_id" --output json)"
@@ -184,15 +202,6 @@ for locale_dir in "$metadata_root"/*(/N); do
   subtitle_file="$locale_dir/subtitle.txt"
   whats_new_file="$locale_dir/whats_new.txt"
   name_file="$locale_dir/name.txt"
-
-  for required_file in "$description_file" "$keywords_file" "$promotional_text_file" "$subtitle_file" "$whats_new_file"; do
-    [[ -f "$required_file" ]] || {
-      echo "missing metadata file: $required_file" >&2
-      exit 1
-    }
-  done
-
-  validate_description "$description_file"
 
   app_info_localizations_json="$(run_asc app-info-localizations list --app-info-id "$app_info_id" --output json)"
   app_info_localization_id="$(json_find_id "$app_info_localizations_json" locale "$locale")"
