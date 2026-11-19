@@ -40,10 +40,10 @@ struct TerminalSearchView: View {
                     if hasQuery {
                         if controller.currentSearchResults.isEmpty && hasSearched {
                             Text("No matches")
-                                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                                .foregroundStyle(.secondary)
                         } else if !controller.currentSearchResults.isEmpty {
                             Text("Match \(controller.currentSearchIndex + 1) of \(controller.currentSearchResults.count)")
-                                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -75,7 +75,7 @@ struct TerminalSearchView: View {
                                 HStack {
                                     Text("Line \(match.lineIndex + 1)")
                                         .font(TermexDesign.Typography.badge)
-                                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                                        .foregroundStyle(.secondary)
                                     if controller.lastVisibleRange.contains(match.lineIndex) {
                                         Text("Visible")
                                             .font(TermexDesign.Typography.badge)
@@ -113,7 +113,6 @@ struct TerminalSearchView: View {
         }
         .navigationTitle("Find")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color(uiColor: theme.chromeBackgroundColor), for: .navigationBar)
         .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
         .preferredColorScheme(theme.preferredChromeColorScheme)
         .toolbar {
@@ -155,9 +154,13 @@ struct TerminalSearchView: View {
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                .foregroundStyle(.secondary)
 
-            TextField("Search transcript", text: $query)
+            TextField(
+                "Search transcript",
+                text: $query,
+                prompt: Text("Search transcript").foregroundStyle(Color.secondary)
+            )
                 .focused($isQueryFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

@@ -117,6 +117,11 @@ final class MarketingScreenshotTests: XCTestCase {
         tap(rootApp.buttons["Command Palette"])
         waitFor(rootApp.navigationBars["Command Palette"], timeout: 10)
         try saveScreenshot(named: "12-command-palette", to: outputDirectory)
+
+        tap(rootApp.navigationBars["Command Palette"].buttons["Done"])
+        tap(rootApp.buttons["terminal.search"])
+        waitFor(rootApp.navigationBars["Find"], timeout: 10)
+        try saveScreenshot(named: "13-transcript-search", to: outputDirectory)
     }
 
     private func configuredApp() -> XCUIApplication {

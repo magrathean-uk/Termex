@@ -351,9 +351,6 @@ struct TerminalScreen: View {
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-            .presentationCornerRadius(30)
-            .presentationBackground(Color(uiColor: theme.chromeBackgroundColor).opacity(0.94))
-            .preferredColorScheme(theme.preferredChromeColorScheme)
         }
         .sheet(isPresented: $showingPalette) {
             CommandPaletteSheet(
@@ -366,7 +363,6 @@ struct TerminalScreen: View {
                 onForwards: { showingForwards = true },
                 onTransfers: { showingTransfersSheet = true }
             )
-            .preferredColorScheme(theme.preferredChromeColorScheme)
         }
         .sheet(
             isPresented: Binding(
@@ -592,8 +588,6 @@ private struct WebPreviewRequest: Identifiable {
 }
 
 private struct TerminalActionsSheet: View {
-    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
-
     let onPalette: () -> Void
     let onConnectionReport: () -> Void
     let onForwards: () -> Void
@@ -608,7 +602,7 @@ private struct TerminalActionsSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Terminal Actions")
                     .font(TermexDesign.Typography.sheetTitle)
-                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                    .foregroundStyle(.primary)
 
                 VStack(spacing: 8) {
                     actionButton("Command Palette", systemName: "command", action: onPalette)
@@ -638,12 +632,12 @@ private struct TerminalActionsSheet: View {
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(TermexDesign.Typography.helper.weight(.bold))
-                    .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
+                    .foregroundStyle(.secondary)
             }
-            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+            .foregroundStyle(.primary)
             .padding(.horizontal, 14)
             .frame(height: 44)
-            .termexGlassSurface(cornerRadius: 14, tint: Color(uiColor: theme.chromeElevatedColor), interactive: true)
+            .termexGlassSurface(cornerRadius: 14, interactive: true)
         }
         .buttonStyle(.plain)
     }
@@ -662,8 +656,6 @@ private struct CommandPaletteSheet: View {
     let onTransfers: () -> Void
     @State private var query = ""
 
-    private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
-
     var body: some View {
         NavigationStack {
             List {
@@ -679,10 +671,11 @@ private struct CommandPaletteSheet: View {
                                     .lineLimit(1)
                                 Text(item.subtitle)
                                     .font(TermexDesign.Typography.helper)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.primary.opacity(0.76))
                                     .lineLimit(1)
                             }
                         }
+                        .foregroundStyle(Color.primary)
                     }
                 }
             }
@@ -697,7 +690,6 @@ private struct CommandPaletteSheet: View {
             }
         }
         .presentationDetents([.large])
-        .presentationBackground(Color(uiColor: theme.chromeBackgroundColor))
     }
 
     private var rankedItems: [CommandPaletteItem] {
