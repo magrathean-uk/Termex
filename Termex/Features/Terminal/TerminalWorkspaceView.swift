@@ -42,6 +42,10 @@ struct TerminalWorkspaceView: View {
         return activeServers.map { $0.displayName }.joined(separator: " + ")
     }
 
+    private var headerForeground: Color {
+        activeServers.isEmpty ? .primary : Color(uiColor: theme.chromeForegroundColor)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             workspaceHeader
@@ -54,9 +58,7 @@ struct TerminalWorkspaceView: View {
                 )
 
                 ZStack {
-                    if servers.isEmpty {
-                        noServersState
-                    } else if activeServers.isEmpty {
+                    if activeServers.isEmpty {
                         emptyWorkspaceState
                     } else {
                         VStack(spacing: 8) {
@@ -71,7 +73,10 @@ struct TerminalWorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Color(uiColor: theme.backgroundColor).ignoresSafeArea())
+        .background {
+            Color(uiColor: activeServers.isEmpty ? .systemBackground : theme.backgroundColor)
+                .ignoresSafeArea()
+        }
         .navigationBarBackButtonHidden(true)
         .toolbarVisibility(.hidden, for: .navigationBar)
         .sheet(isPresented: $showingPicker) {
@@ -156,7 +161,7 @@ struct TerminalWorkspaceView: View {
 
             Text(workspaceTitle)
                 .font(TermexDesign.Typography.display)
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                .foregroundStyle(headerForeground)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -180,10 +185,10 @@ struct TerminalWorkspaceView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color(uiColor: theme.chromeBackgroundColor))
+        .background(Color(uiColor: activeServers.isEmpty ? .systemBackground : theme.chromeBackgroundColor))
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color(uiColor: theme.chromeBorderColor))
+                .fill(Color(uiColor: activeServers.isEmpty ? .separator : theme.chromeBorderColor))
                 .frame(height: 1)
         }
     }
@@ -192,7 +197,7 @@ struct TerminalWorkspaceView: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                .foregroundStyle(headerForeground)
                 .frame(width: 40, height: 40)
                 .contentShape(Rectangle())
         }
@@ -279,92 +284,44 @@ struct TerminalWorkspaceView: View {
         }
     }
 
-    private var noServersState: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: "rectangle.split.2x2")
-                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
-                .foregroundStyle(TermexDesign.Brand.accent)
-            Text("No servers yet")
-                .font(TermexDesign.Typography.rowTitle)
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-            Text("Add a server to start a workspace.")
-                .font(TermexDesign.Typography.rowSubtitle)
-                .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
-            workspaceActionButton("Add Server", systemName: "server.rack", filled: true) {
-                showingAddServer = true
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
     private var emptyWorkspaceState: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "rectangle.split.2x2")
-                    .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
-                    .foregroundStyle(TermexDesign.Brand.accent)
-                    .frame(width: 24, height: 24)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("No sessions open")
-                        .font(TermexDesign.Typography.rowTitle)
-                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                    Text("Choose a saved server to start a workspace.")
-                        .font(TermexDesign.Typography.rowSubtitle)
-                        .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
-                }
+        ContentUnavailableView {
+            Label("No sessions open", systemImage: "terminal")
+        } description: {
+            if servers.isEmpty {
+                Text("Add a server to start a workspace.")
+            } else {
+                Text("Choose a saved server to start a workspace.")
             }
-
-            workspaceActions
-
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private func workspaceActionButton(
-        _ title: String,
-        systemName: String,
-        filled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label {
-                Text(title)
-                    .font(TermexDesign.Typography.action)
-            } icon: {
-                Image(systemName: systemName)
-                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity, minHeight: TermexDesign.Control.fullButtonMinHeight)
-            .foregroundStyle(filled ? Color(uiColor: theme.backgroundColor) : Color(uiColor: theme.chromeForegroundColor))
-            .background(filled ? TermexDesign.Brand.accent : Color(uiColor: theme.chromeElevatedColor))
-            .overlay {
-                Rectangle()
-                    .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: filled ? 0 : 1)
+        } actions: {
+            if servers.isEmpty {
+                addServerButton.buttonStyle(.borderedProminent)
+            } else {
+                workspaceActions
             }
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
     private var workspaceActions: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            ? AnyLayout(VStackLayout(spacing: 8))
             : AnyLayout(HStackLayout(spacing: 8))
 
         layout {
-            workspaceActionButton("Add Session", systemName: "plus", filled: true) {
+            Button("Add Session", systemImage: "plus") {
                 showingPicker = true
             }
+            .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("workspace.addSession")
 
-            workspaceActionButton("Add Server", systemName: "server.rack", filled: false) {
-                showingAddServer = true
-            }
+            addServerButton.buttonStyle(.bordered)
+        }
+    }
+
+    private var addServerButton: some View {
+        Button("Add Server", systemImage: "server.rack") {
+            showingAddServer = true
         }
     }
 }
