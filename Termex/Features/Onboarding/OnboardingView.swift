@@ -2006,6 +2006,7 @@ private struct OnboardingInlineNotice: View {
 }
 
 private struct IntroFactRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     let icon: String
     let tint: Color
     let title: String
@@ -2024,7 +2025,7 @@ private struct IntroFactRow: View {
                     .font(TermexDesign.Typography.rowTitle)
                 Text(text)
                     .font(TermexDesign.Typography.rowSubtitle)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(colorScheme == .light ? Color.primary.opacity(0.78) : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
