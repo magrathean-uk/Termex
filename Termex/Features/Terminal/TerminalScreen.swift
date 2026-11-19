@@ -349,7 +349,7 @@ struct TerminalScreen: View {
                     prepareTranscriptExport()
                 }
             )
-            .presentationDetents([.height(410)])
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Color(uiColor: theme.chromeBackgroundColor).opacity(0.94))
@@ -604,25 +604,27 @@ private struct TerminalActionsSheet: View {
     let onExportTranscript: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Terminal Actions")
-                .font(TermexDesign.Typography.sheetTitle)
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Terminal Actions")
+                    .font(TermexDesign.Typography.sheetTitle)
+                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
 
-            VStack(spacing: 8) {
-                actionButton("Command Palette", systemName: "command", action: onPalette)
-                actionButton("Connection Report", systemName: "waveform.path.ecg", action: onConnectionReport)
-                actionButton("Port Forwards", systemName: "arrow.triangle.branch", action: onForwards)
-                actionButton("Remote Files", systemName: "folder", action: onFiles)
-                actionButton("Snippets", systemName: "text.badge.plus", action: onSnippets)
-                actionButton("Install Public Key", systemName: "key", action: onInstallKey)
-                actionButton("Share Diagnostics", systemName: "square.and.arrow.up", action: onShareDiagnostics)
-                actionButton("Export Transcript", systemName: "doc.text", action: onExportTranscript)
+                VStack(spacing: 8) {
+                    actionButton("Command Palette", systemName: "command", action: onPalette)
+                    actionButton("Connection Report", systemName: "waveform.path.ecg", action: onConnectionReport)
+                    actionButton("Port Forwards", systemName: "arrow.triangle.branch", action: onForwards)
+                    actionButton("Remote Files", systemName: "folder", action: onFiles)
+                    actionButton("Snippets", systemName: "text.badge.plus", action: onSnippets)
+                    actionButton("Install Public Key", systemName: "key", action: onInstallKey)
+                    actionButton("Share Diagnostics", systemName: "square.and.arrow.up", action: onShareDiagnostics)
+                    actionButton("Export Transcript", systemName: "doc.text", action: onExportTranscript)
+                }
             }
+            .padding(.horizontal, 18)
+            .padding(.top, 20)
+            .padding(.bottom, 24)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 20)
-        .padding(.bottom, 24)
     }
 
     private func actionButton(_ title: String, systemName: String, action: @escaping () -> Void) -> some View {
