@@ -43,3 +43,15 @@ Screenshots: `~/dev/machine/records/termex/ios27-screens/{light,dark}/iPhone17Pr
 | Workspace | Opens on an almost entirely black empty state even in light mode. | Show a short hint and use the system background when no session is open. |
 | Onboarding welcome (light) | Pale grey descriptions on a light card, low contrast. | Darken secondary text one step. |
 | Server list, Settings, Diagnostics, Transfers, Shared Servers | Look native and current on iOS 27. | No change. |
+
+## Follow-up (19 Nov 2026): glass and tidy-ups done
+
+Approved as reversible UI details. Each is its own commit, so any one can be reverted alone (`git revert <hash>`):
+
+| Commit | Change |
+|---|---|
+| `4de9e4e` | Terminal Actions, Command Palette and transcript search use the native iOS 27 glass style. |
+| `de0959b` | Empty Workspace uses the system background with a centred hint and Add Session / Add Server buttons. |
+| `930fe37` | Onboarding feature descriptions darker in light mode. |
+
+Before: `~/dev/machine/records/termex/ios27-screens/{light,dark}/`. After: `~/dev/machine/records/termex/ios27-screens/after/{light,dark}/`. Text stays readable over glass in both modes. Still open: a long port-forward entry truncates in Command Palette (cosmetic).
