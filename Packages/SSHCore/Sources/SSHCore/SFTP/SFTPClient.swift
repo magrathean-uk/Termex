@@ -401,7 +401,11 @@ public struct SFTPClient: Sendable {
         var closedHandle = false
 
         do {
-            try file.seekToEnd()
+            // Drop anything past the resume point so a fresh start (offset 0)
+            // over a stale temp file, e.g. one left by a cancelled transfer,
+            // does not append the whole file after the old partial bytes.
+            try file.truncate(atOffset: resumeOffset)
+            try file.seek(toOffset: resumeOffset)
             try await readChunks(
                 handle: handle,
                 startOffset: resumeOffset,
