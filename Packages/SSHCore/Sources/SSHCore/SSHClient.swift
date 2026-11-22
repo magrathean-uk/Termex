@@ -1922,12 +1922,29 @@ private final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sen
     }
 }
 
+/// Accumulates SFTP channel bytes and yields complete packets. Consumed bytes
+/// are discarded after every pass, so the buffer only ever holds the frame
+/// that is still arriving instead of every byte received on the channel.
+struct SFTPInboundFramer {
+    private(set) var buffer = ByteBufferAllocator().buffer(capacity: 0)
+
+    mutating func append(_ incoming: inout ByteBuffer) throws -> [SFTPPacket] {
+        buffer.writeBuffer(&incoming)
+        var packets: [SFTPPacket] = []
+        while let packet = try SFTPPacket.decode(framed: &buffer) {
+            packets.append(packet)
+        }
+        buffer.discardReadBytes()
+        return packets
+    }
+}
+
 private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
 
     private let session: SFTPSession
     private let completion: @Sendable (Result<SFTPSession, Error>) -> Void
-    private var buffer = ByteBufferAllocator().buffer(capacity: 0)
+    private var framer = SFTPInboundFramer()
     private var startedSubsystem = false
     private var completed = false
     private var initializeTask: Task<Void, Never>?
@@ -1974,12 +1991,8 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
             return
         }
 
-        buffer.writeBuffer(&incoming)
         do {
-            var packets: [SFTPPacket] = []
-            while let packet = try SFTPPacket.decode(framed: &buffer) {
-                packets.append(packet)
-            }
+            let packets = try framer.append(&incoming)
             if !packets.isEmpty {
                 Task {
                     for packet in packets {
