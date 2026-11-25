@@ -174,7 +174,7 @@ public enum TmuxSessionPlan {
         return "Remote prerequisites: tmux. New sessions start in \(directorySummary).\(startupSummary)"
     }
 
-    private static func workingDirectorySetup(
+    static func workingDirectorySetup(
         for requestedWorkingDirectory: String?,
         failureResult: TmuxAttachResult? = nil
     ) -> String {
@@ -200,8 +200,8 @@ public enum TmuxSessionPlan {
                 \"~\")
                     session_dir=\"$HOME\"
                     ;;
-                \"~/*\")
-                    session_dir=\"$HOME/${requested_dir#~/}\"
+                \"~/\"*)
+                    session_dir=\"$HOME/${requested_dir#\"~/\"}\"
                     ;;
                 *)
                     session_dir=\"$requested_dir\"

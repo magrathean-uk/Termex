@@ -1,5 +1,5 @@
 import XCTest
-import SSHCore
+@testable import SSHCore
 
 final class TmuxSessionPlanTests: XCTestCase {
     func testSessionNameIgnoresDisplayNameAndUsesStableEndpointSlug() {
@@ -106,7 +106,48 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertTrue(tildeScript.contains("case \"$requested_dir\" in"))
         XCTAssertTrue(tildeScript.contains("\"~\")"))
         XCTAssertTrue(tildeScript.contains("session_dir=\"$HOME\""))
-        XCTAssertTrue(tildeScript.contains("\"~/*\")"))
+        XCTAssertTrue(tildeScript.contains("\"~/\"*)"))
+    }
+
+    func testWorkingDirectoryScriptResolvesHomeRelativePathsInRealShell() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-tmux-home-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: home.appendingPathComponent("proj/sub", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+
+        func resolve(_ requested: String) throws -> (status: Int32, output: String) {
+            let script = TmuxSessionPlan.workingDirectorySetup(for: requested)
+                + "\nprintf '%s' \"$session_dir\"\n"
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", script]
+            process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            process.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        }
+
+        let nested = try resolve("~/proj/sub")
+        XCTAssertEqual(nested.status, 0)
+        XCTAssertEqual(nested.output, home.path + "/proj/sub")
+
+        let homeOnly = try resolve("~")
+        XCTAssertEqual(homeOnly.status, 0)
+        XCTAssertEqual(homeOnly.output, home.path)
+
+        let absolute = try resolve(home.path + "/proj")
+        XCTAssertEqual(absolute.status, 0)
+        XCTAssertEqual(absolute.output, home.path + "/proj")
+
+        let missing = try resolve("~/does-not-exist")
+        XCTAssertEqual(missing.status, 1)
+        XCTAssertTrue(missing.output.contains("Working directory does not exist"))
     }
 
     func testAttachCommandPrintsFailureMarkerWhenTmuxAttachFails() {
