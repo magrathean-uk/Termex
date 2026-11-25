@@ -411,7 +411,10 @@ final class SFTPClientTests: XCTestCase {
         guard case .readdir(let readdirID, _) = try await writer.nextPacket() else {
             return XCTFail("Expected READDIR")
         }
-        let names = [".", "..", "", "../../Library/x", "a/b", "nul\u{0}name", "ok.txt", "..hidden"]
+        let names = [
+            ".", "..", "", "../../Library/x", "a/b", "nul\u{0}name",
+            "..\u{0}\u{301}x", "../\u{301}x", "a/\u{301}b", "ok.txt", "..hidden"
+        ]
         await session.receive(.name(requestID: readdirID, items: names.map {
             SFTPNameItem(filename: $0, longname: $0, attrs: .empty)
         }))

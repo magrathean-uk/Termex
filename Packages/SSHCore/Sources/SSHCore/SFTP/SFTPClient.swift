@@ -635,12 +635,16 @@ public struct SFTPClient: Sendable {
     /// READDIR never yields an empty name or one containing `/` or NUL, so
     /// such entries, along with `.` and `..`, are dropped instead of being
     /// allowed to escape the local destination folder.
-    static func isSafeEntryName(_ name: String) -> Bool {
+    ///
+    /// Separators are searched as Unicode scalars: a `Character` search treats
+    /// `/` followed by a combining mark as one grapheme cluster that is not
+    /// equal to `/`, while the file system still sees the separator.
+    public static func isSafeEntryName(_ name: String) -> Bool {
         !name.isEmpty
             && name != "."
             && name != ".."
-            && !name.contains("/")
-            && !name.contains("\u{0}")
+            && !name.unicodeScalars.contains("/")
+            && !name.unicodeScalars.contains("\u{0}")
     }
 
     public func createDirectory(path: String) async throws {

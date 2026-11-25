@@ -378,7 +378,8 @@ final class RemoteFileBrowserViewModel {
             return false
         }
         currentPath = snapshot.remotePath
-        entries = snapshot.entries.map { cached in
+        // Snapshots saved before names were validated may hold unsafe entries.
+        entries = snapshot.entries.filter { SFTPClient.isSafeEntryName($0.filename) }.map { cached in
             SFTPClient.DirectoryEntry(
                 filename: cached.filename,
                 path: cached.path,
