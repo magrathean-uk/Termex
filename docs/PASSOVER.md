@@ -27,7 +27,7 @@ Release 6.2 (hardening, D12) in progress. Worktrees `$CLEAN_DEV_WORK/worktrees/T
 | 1 | sshcore | #29 #32 | claude-2 sonnet high | stopped for load (D13), partial uncommitted work kept; queued, one Mac lane at a time |
 | 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 sonnet high | stopped for load (D13), partial uncommitted work kept; queued, one Mac lane at a time |
 | 1 | security-small | #24 #31 #44 | claude-3 sonnet high | stopped for load (D13), partial uncommitted work kept; queued, one Mac lane at a time |
-| 1 | release-script | #46 | codex terra high | 0b2293e; Opus review BLOCK (default paths, untested exit status); fix round on codex |
+| 1 | release-script | #46 | codex terra high | merged 852a27b after Opus BLOCK then PASS; #46 closed |
 | 2 | import-preview UI + known_hosts/ssh_config on ImportPlan | #25b #41 #45 | after archive-import | queued |
 | 2 | session-engine | #26 #38 | | queued |
 | 2 | data-maintenance | #40 #27b | | queued |
