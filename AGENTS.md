@@ -14,10 +14,10 @@ Remote: `magrathean-uk/Termex` (private). Release target: `6.1` (`24`). The Xcod
 
 ## Command reference
 
-The workstation-local `build-env.sh` provides `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. Scripts also accept `TERMEX_BUILD_ENV` and fall back to `../build-env.sh`.
+The shared `~/dev/machine/bin/build-env.sh` provides `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. Scripts read `TERMEX_BUILD_ENV` (else `./build-env.sh`, then `../build-env.sh`, neither of which exists here), so run them with `export TERMEX_BUILD_ENV=~/dev/machine/bin/build-env.sh`.
 
 ```bash
-source ./build-env.sh
+source ~/dev/machine/bin/build-env.sh; export TERMEX_BUILD_ENV=~/dev/machine/bin/build-env.sh
 xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build   # or test
 cd Packages/SSHCore && swift test      # and TerminalKit, ConfigKit, AgentKit
 ./scripts/run_full_feature_gate.sh

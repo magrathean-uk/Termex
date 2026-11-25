@@ -17,7 +17,7 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 
 PRs #34-#37 squash-merged 25 Nov 2026 (#37 tmux `~/` directory, #36 SFTP receive buffer, #35 download temp truncate with restart-from-0 guard, #34 unsafe SFTP entry names by Unicode scalar). No open PRs; main is the only branch. Each had a Codex Tier A review (#35 and #34 BLOCK then fixed, re-check PASS), full SSHCore suite green (88 tests), `Termex (Dev)` simulator build succeeded.
 Running jobs: none. Uncommitted work: none.
-Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`): `marketing/site-capture-fixtures-20261116` (website screenshot capture fixes), `security-review` (2026-10-11 review doc).
+Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`, mirrored in `~/dev/records/Termex/bundles/`): `marketing/site-capture-fixtures-20261116` (website screenshot capture fixes), `security-review` (2026-10-11 review doc).
 
 ## 4. Open backlog
 - App Store submission and review outcome for 6.1 (build 24).
