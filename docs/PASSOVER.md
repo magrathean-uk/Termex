@@ -13,30 +13,50 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 ## 3. State
 | Branch | Merged | Pushed | Notes |
 |---|---|---|---|
-| main | n/a | yes | 6.1 (24), cce58c1 is tag v6.1 |
-| ai-review/tmux-home-dir | no | yes | draft PR #37, tmux `~/` working directory fix |
-| ai-review/sftp-buffer-compact | no | yes | draft PR #36 |
-| ai-review/download-temp-truncate | no | yes | draft PR #35 |
-| ai-review/sftp-entry-names | no | yes | draft PR #34 |
+| main | n/a | yes | d10bc55: 6.1 (24) plus the four reviewed `ai-review/*` fixes |
 
+PRs #34-#37 squash-merged 25 Nov 2026 (#37 tmux `~/` directory, #36 SFTP receive buffer, #35 download temp truncate with restart-from-0 guard, #34 unsafe SFTP entry names by Unicode scalar). No open PRs; main is the only branch. Each had a Codex Tier A review (#35 and #34 BLOCK then fixed, re-check PASS), full SSHCore suite green (88 tests), `Termex (Dev)` simulator build succeeded.
 Running jobs: none. Uncommitted work: none.
 Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`): `marketing/site-capture-fixtures-20261116` (website screenshot capture fixes), `security-review` (2026-10-11 review doc).
 
 ## 4. Open backlog
-- Review and merge or close the four draft `ai-review/*` PRs (SFTP and tmux robustness fixes).
 - App Store submission and review outcome for 6.1 (build 24).
 - Release URL migration noted in commit 38d5b3d (next release).
 - Restore the marketing capture-fixture branch from the bundle if website screenshots are needed again.
+- Follow-up from #34: a download queued before the fix with an unsafe name keeps its persisted destination (`TransferEngine` restores records as stored).
+- Follow-up from #35: retrying a resumable download does not check that the remote file is unchanged since the partial was written (`downloadResumeOffset`; predates the PRs).
+- Open GitHub issues, all valid on main d10bc55, none implemented (label `ai-review`):
+  - #21 terminal paste: bracketed paste can be ended by pasted text; key sequences treated as pastes (high)
+  - #23 archive import deletes existing Keychain secrets when the archive has none
+  - #24 `LocalSecureStore.save` deletes the old secret before adding the new one
+  - #25 archive and known_hosts imports silently replace trusted host keys
+  - #26 `updateForwardStatus` can crash when a forward is removed during a status check
+  - #27 duplicate model ids crash `Dictionary(uniqueKeysWithValues:)` in import and startup maintenance
+  - #29 SFTP overwrite and editor save use a v3 RENAME that fails when the target exists
+  - #30 free two-server limit bypassed via Tailnet import and Shared Servers
+  - #31 diagnostics redaction misses common secret formats in exported transcripts
+  - #32 `SSHClient` connection pool: concurrent connects and invalidation orphan or close the wrong connection
+  - #33 agent forwarding toggle and default ignored unless ssh_config sets `ForwardAgent`
+  - #38 terminal reconnect: stale connection task cleanup overwrites the new session's state
+  - #39 `TransferEngine.runQueue` ignores cancellation, so pausing does not stop the queue
+  - #40 `repairDanglingReferences` can clear references whose CloudKit records have not synced yet
+  - #41 ProxyJump import can link to the wrong saved profile (user and port never narrow the match)
+  - #42 remote file browser: swipe delete and Delete Selected have no confirmation
+  - #43 remote file browser: rename and new folder accept names with `/` or `..`
+  - #44 `ShellIntegrationInstaller` runs `eval` on the user-typed rc path
+  - #45 ssh_config `Include` glob matches dotfiles and directories; a missing directory fails the import
+  - #46 `release_to_asc.sh` deletes caller-supplied paths and exits 1 after success with `--ipa-path`
+  - #47 low-severity review backlog (checklist)
 
 ## 5. Next 3 actions
-1. Triage the four draft PRs.
-2. Check the 6.1 App Store review status.
-3. Plan the next release scope with G.
+1. Check the 6.1 App Store review status.
+2. Plan the next release scope with G; the open issues above are the candidate fixes (#21, #23, #24, #25 first).
+3. Verify every fix locally before pushing (SSHCore `swift test`, `Termex (Dev)` build); hosted CI is off.
 
 ## 6. Hard rules
-- Push policy: main pushes run GitHub CI only; no auto-deploy.
+- Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; gates run locally (package `swift test`, `Termex (Dev)` build).
 - Release policy: no GitHub Releases (G, 25 Nov 2026); releases go through `scripts/release_to_asc.sh`; tags are annotated `vX.Y.Z` on the shipping commit. Production autopilot: none.
 - External systems: App Store Connect.
 
 ## 7. Known issues
-- None recorded.
+- The open issues in section 4.
