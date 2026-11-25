@@ -612,7 +612,7 @@ public struct SFTPClient: Sendable {
         let resolvedPath = try await session.realpath(path)
         let items = try await session.listDirectory(path: resolvedPath)
         return items
-            .filter { $0.filename != "." && $0.filename != ".." }
+            .filter { Self.isSafeEntryName($0.filename) }
             .map { item in
                 DirectoryEntry(
                     filename: item.filename,
@@ -628,6 +628,23 @@ public struct SFTPClient: Sendable {
                 }
                 return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
             }
+    }
+
+    /// Directory entry names come from the server and are later used as local
+    /// path components (directory downloads, the file browser). A POSIX
+    /// READDIR never yields an empty name or one containing `/` or NUL, so
+    /// such entries, along with `.` and `..`, are dropped instead of being
+    /// allowed to escape the local destination folder.
+    ///
+    /// Separators are searched as Unicode scalars: a `Character` search treats
+    /// `/` followed by a combining mark as one grapheme cluster that is not
+    /// equal to `/`, while the file system still sees the separator.
+    public static func isSafeEntryName(_ name: String) -> Bool {
+        !name.isEmpty
+            && name != "."
+            && name != ".."
+            && !name.unicodeScalars.contains("/")
+            && !name.unicodeScalars.contains("\u{0}")
     }
 
     public func createDirectory(path: String) async throws {

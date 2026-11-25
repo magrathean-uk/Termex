@@ -390,6 +390,47 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2, 3]))
     }
 
+    func testListDirectoryDropsServerNamesThatCouldEscapeLocalFolder() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.listDirectory("/remote") }
+
+        guard case .realpath(let realpathID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected REALPATH")
+        }
+        await session.receive(.name(requestID: realpathID, items: [
+            SFTPNameItem(filename: "/remote", longname: "", attrs: .empty)
+        ]))
+        guard case .opendir(let opendirID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected OPENDIR")
+        }
+        await session.receive(.handle(requestID: opendirID, handle: Data([9])))
+        guard case .readdir(let readdirID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READDIR")
+        }
+        let names = [
+            ".", "..", "", "../../Library/x", "a/b", "nul\u{0}name",
+            "..\u{0}\u{301}x", "../\u{301}x", "a/\u{301}b", "ok.txt", "..hidden"
+        ]
+        await session.receive(.name(requestID: readdirID, items: names.map {
+            SFTPNameItem(filename: $0, longname: $0, attrs: .empty)
+        }))
+        guard case .readdir(let eofID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected second READDIR")
+        }
+        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        let entries = try await task.value
+        XCTAssertEqual(Set(entries.map(\.filename)), ["ok.txt", "..hidden"])
+    }
+
     private func makePayload(size: Int) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("termex-sftp-test-\(UUID().uuidString).bin")
