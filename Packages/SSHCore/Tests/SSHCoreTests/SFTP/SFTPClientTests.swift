@@ -299,6 +299,97 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertEqual(hash, SHA256.hash(data: try Data(contentsOf: destination)).hexString)
     }
 
+    func testDownloadFromOffsetZeroReplacesStaleTemporaryFile() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("download.bin")
+        let temporary = directory.appendingPathComponent(".download.bin.tmp")
+        // Partial bytes left behind by a cancelled earlier attempt.
+        try Data([9, 9, 9]).write(to: temporary)
+
+        let task = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 0,
+                chunkSize: 4
+            )
+        }
+
+        guard case .stat(let statID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected STAT")
+        }
+        await session.receive(.attrs(requestID: statID, attrs: .init(size: 4)))
+        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected OPEN")
+        }
+        await session.receive(.handle(requestID: openID, handle: Data([3])))
+        guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        XCTAssertEqual(offset, 0)
+        await session.receive(.data(requestID: readID, data: Data([0, 1, 2, 3])))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        _ = try await task.value
+        XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2, 3]))
+    }
+
+    func testDownloadRestartsFromZeroWhenTemporaryFileIsShorterThanResumeOffset() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("download.bin")
+        // No temporary file exists, but the caller asks to resume at offset 4.
+        let temporary = directory.appendingPathComponent(".download.bin.tmp")
+
+        let task = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 4,
+                chunkSize: 4
+            )
+        }
+
+        guard case .stat(let statID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected STAT")
+        }
+        await session.receive(.attrs(requestID: statID, attrs: .init(size: 4)))
+        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected OPEN")
+        }
+        await session.receive(.handle(requestID: openID, handle: Data([3])))
+        guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        XCTAssertEqual(offset, 0)
+        await session.receive(.data(requestID: readID, data: Data([0, 1, 2, 3])))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        _ = try await task.value
+        XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2, 3]))
+    }
+
     private func makePayload(size: Int) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("termex-sftp-test-\(UUID().uuidString).bin")
