@@ -30,4 +30,4 @@ Local/generated state includes `DerivedData/`, `.build/`, `.swiftpm/`, `artifact
 
 The workstation environment is loaded from `~/dev/machine/env.zsh`. Its routed locations include `$TMPDIR` for session scratch, `$CLEAN_DEV_BUILDS` for throwaway build output, and tool-specific cache variables. `.clean-development.json` describes this project's build and dependency directories.
 
-`NEXT-RELEASE-URLS.md` records the release URL migration.
+<!-- clean-development-policy:v6 -->
