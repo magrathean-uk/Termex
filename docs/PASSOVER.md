@@ -15,12 +15,13 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 |---|---|---|---|
 | main | n/a | yes | df02877: 6.1 (24) plus the four reviewed `ai-review/*` fixes (d10bc55) and docs; GitHub Release v6.1 deleted, tag kept (D11) |
 
+App Store: 6.1 is `READY_FOR_DISTRIBUTION` and downloadable (checked 25 Nov 2026 with `asc versions list --app 6759266993 --profile magrathean-recovery`; that keychain profile is the read route, the default `asc` profile points at a missing .p8). 6.1 has passed review and is released.
+
 PRs #34-#37 squash-merged 25 Nov 2026 (#37 tmux `~/` directory, #36 SFTP receive buffer, #35 download temp truncate with restart-from-0 guard, #34 unsafe SFTP entry names by Unicode scalar). No open PRs; main is the only branch. Each had a Codex Tier A review (#35 and #34 BLOCK then fixed, re-check PASS), full SSHCore suite green (88 tests), `Termex (Dev)` simulator build succeeded.
 Running jobs: none. Uncommitted work: none.
 Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`, mirrored in `~/dev/records/Termex/bundles/`): `marketing/site-capture-fixtures-20261116` (website screenshot capture fixes), `security-review` (2026-10-11 review doc).
 
 ## 4. Open backlog
-- App Store submission and review outcome for 6.1 (build 24).
 - Release URL migration noted in commit 38d5b3d (next release).
 - Restore the marketing capture-fixture branch from the bundle if website screenshots are needed again.
 - Follow-up from #34: a download queued before the fix with an unsafe name keeps its persisted destination (`TransferEngine` restores records as stored).
@@ -49,8 +50,8 @@ Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`,
   - #47 low-severity review backlog (checklist)
 
 ## 5. Next 3 actions
-1. Check the 6.1 App Store review status.
-2. Plan the next release scope with G; the open issues above are the candidate fixes (#21, #23, #24, #25 first).
+1. Get G's word on 6.2 as a hardening release built from the open issues (#21, #23, #24, #25, #44 first; idea: one preview-then-apply import covering #23, #25, #27, #41).
+2. Run `dev-autopilot disable termex` before starting work; fix branches one module each, about 500 changed lines, three Sonnet lens checks then Tier A review on the other provider.
 3. Verify every fix locally before pushing (SSHCore `swift test`, `Termex (Dev)` build); hosted CI is off.
 
 ## 6. Hard rules
