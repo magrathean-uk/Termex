@@ -404,11 +404,16 @@ public struct SFTPClient: Sendable {
             // Drop anything past the resume point so a fresh start (offset 0)
             // over a stale temp file, e.g. one left by a cancelled transfer,
             // does not append the whole file after the old partial bytes.
-            try file.truncate(atOffset: resumeOffset)
-            try file.seek(toOffset: resumeOffset)
+            // A temp file shorter than the requested offset (removed or
+            // truncated since the offset was measured) cannot be resumed
+            // without a zero-filled gap, so the download restarts from 0.
+            let existingSize = try file.seekToEnd()
+            let startOffset = resumeOffset <= existingSize ? resumeOffset : 0
+            try file.truncate(atOffset: startOffset)
+            try file.seek(toOffset: startOffset)
             try await readChunks(
                 handle: handle,
-                startOffset: resumeOffset,
+                startOffset: startOffset,
                 statSize: attrs.size,
                 chunkSize: chunkSize,
                 window: inFlightWindow,
