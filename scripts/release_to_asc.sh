@@ -49,9 +49,9 @@ skip_metadata_sync=0
 archive_path=""
 export_path=""
 ipa_path=""
-archive_path_provided=0
-export_path_provided=0
-ipa_path_provided=0
+archive_path_owned=1
+export_path_owned=1
+ipa_path_owned=1
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -65,17 +65,17 @@ while [[ $# -gt 0 ]]; do
       ;;
     --archive-path)
       archive_path="${2:?missing value for --archive-path}"
-      archive_path_provided=1
+      archive_path_owned=0
       shift 2
       ;;
     --export-path)
       export_path="${2:?missing value for --export-path}"
-      export_path_provided=1
+      export_path_owned=0
       shift 2
       ;;
     --ipa-path)
       ipa_path="${2:?missing value for --ipa-path}"
-      ipa_path_provided=1
+      ipa_path_owned=0
       shift 2
       ;;
     --help|-h)
@@ -88,6 +88,14 @@ while [[ $# -gt 0 ]]; do
       exit 1
       ;;
   esac
+done
+
+# Refuse caller-owned outputs before credential access or metadata changes.
+for output_path in "$archive_path" "$export_path" "$ipa_path"; do
+  if [[ -n "$output_path" && ( -e "$output_path" || -L "$output_path" ) ]]; then
+    echo "release output already exists: $output_path" >&2
+    exit 1
+  fi
 done
 
 if [[ -z "$api_key_path" ]]; then
@@ -136,37 +144,39 @@ team_identifier="$(build_setting_value DEVELOPMENT_TEAM)"
   exit 1
 }
 
+base_name="Termex-${marketing_version}-${build_number}"
+archive_path="${archive_path:-/tmp/${base_name}.xcarchive}"
+export_path="${export_path:-/tmp/${base_name}-export}"
+ipa_path="${ipa_path:-/tmp/${base_name}.ipa}"
+
+cleanup_owned_outputs() {
+  if [[ $archive_path_owned -eq 1 ]]; then rm -rf "$archive_path"; fi
+  if [[ $export_path_owned -eq 1 ]]; then rm -rf "$export_path"; fi
+  if [[ $ipa_path_owned -eq 1 ]]; then rm -rf "$ipa_path"; fi
+  return 0
+}
+cleanup_release() {
+  cleanup_api_key
+  cleanup_owned_outputs
+}
+trap cleanup_release EXIT INT TERM HUP
+cleanup_owned_outputs
+
 if [[ $skip_metadata_sync -eq 0 ]]; then
   echo "==> Syncing App Store metadata for ${marketing_version}"
   "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version"
 fi
 
-base_name="Termex-${marketing_version}-${build_number}"
-archive_path="${archive_path:-/tmp/${base_name}.xcarchive}"
-export_path="${export_path:-/tmp/${base_name}-export}"
-ipa_path="${ipa_path:-/tmp/${base_name}.ipa}"
-archive_path_owned=$(( archive_path_provided == 0 ))
-export_path_owned=$(( export_path_provided == 0 ))
-ipa_path_owned=$(( ipa_path_provided == 0 ))
 export_options_path="$(mktemp -t termex-release-export-options)"
 export_log="$(mktemp -t termex-release-export-log)"
 export_marker="$(mktemp -t termex-release-export-marker)"
 
 cleanup_temp_artifacts() {
-  cleanup_api_key
+  cleanup_release
   rm -f "$export_options_path" "$export_log" "$export_marker"
-  [[ $archive_path_owned -eq 1 ]] && rm -rf "$archive_path"
-  [[ $export_path_owned -eq 1 ]] && rm -rf "$export_path"
-}
-
-cleanup_generated_ipa() {
-  [[ $ipa_path_owned -eq 1 ]] && rm -f "$ipa_path"
 }
 
 trap cleanup_temp_artifacts EXIT INT TERM HUP
-
-rm -rf "$archive_path" "$export_path"
-rm -f "$ipa_path" "$export_options_path"
 
 cat >"$export_options_path" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -303,7 +313,6 @@ package_manual_ipa() {
     echo "manual package root has no Payload: $root_path" >&2
     return 1
   }
-  rm -f "$ipa_path"
   (
     cd "$root_path"
     if [[ -d SwiftSupport ]]; then
@@ -492,7 +501,11 @@ validate_ipa_metadata "$ipa_path" "$bundle_identifier" "$marketing_version" "$bu
 validate_ipa_app_review_hardware_metadata "$ipa_path"
 validate_ipa_signing "$ipa_path" "$team_identifier" "$bundle_identifier"
 
-echo "==> IPA ready: $ipa_path"
+if [[ $ipa_path_owned -eq 1 ]]; then
+  echo "==> Temporary IPA ready (removed on exit): $ipa_path"
+else
+  echo "==> IPA ready: $ipa_path"
+fi
 
 if [[ $skip_upload -eq 1 ]]; then
   echo "==> Skipping upload"
@@ -508,5 +521,3 @@ xcrun altool \
   --api-issuer "$api_issuer_id" \
   --output-format json \
   --show-progress
-
-cleanup_generated_ipa

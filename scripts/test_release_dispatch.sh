@@ -39,6 +39,7 @@ done
 
 zsh -n "$repo_root/scripts/release_to_asc.sh"
 zsh -n "$repo_root/scripts/sync_app_store_metadata.sh"
+"$repo_root/scripts/test_release_paths.sh"
 
 test -x "$repo_root/scripts/release_to_asc.sh" || {
   echo "missing executable release_to_asc.sh" >&2
@@ -143,13 +144,14 @@ done
 TERMEX_METADATA_LOCALES=en-GB "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" --validate-only
 
 if [[ $full_check -eq 1 ]]; then
-  ipa_path="/tmp/termex-release-preflight-${marketing_version}-${build_number}.ipa"
+  preflight_dir="$(mktemp -d "${TMPDIR:-/tmp}/termex-release-preflight.XXXXXX")"
+  trap 'rm -rf "$preflight_dir"' EXIT
+  ipa_path="$preflight_dir/Termex.ipa"
   "$repo_root/scripts/release_to_asc.sh" --skip-upload --skip-metadata-sync --ipa-path "$ipa_path"
   [[ -f "$ipa_path" ]] || {
     echo "full preflight did not create ipa: $ipa_path" >&2
     exit 1
   }
-  rm -f "$ipa_path"
 fi
 
 echo "release dispatch config looks ready"
