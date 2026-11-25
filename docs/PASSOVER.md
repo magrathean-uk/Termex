@@ -18,7 +18,23 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 App Store: 6.1 is `READY_FOR_DISTRIBUTION` and downloadable (checked 25 Nov 2026 with `asc versions list --app 6759266993 --profile magrathean-recovery`; that keychain profile is the read route, the default `asc` profile points at a missing .p8). 6.1 has passed review and is released.
 
 PRs #34-#37 squash-merged 25 Nov 2026 (#37 tmux `~/` directory, #36 SFTP receive buffer, #35 download temp truncate with restart-from-0 guard, #34 unsafe SFTP entry names by Unicode scalar). No open PRs; main is the only branch. Each had a Codex Tier A review (#35 and #34 BLOCK then fixed, re-check PASS), full SSHCore suite green (88 tests), `Termex (Dev)` simulator build succeeded.
-Running jobs: none. Uncommitted work: none.
+Release 6.2 (hardening, D12) in progress. Worktrees `$CLEAN_DEV_WORK/worktrees/Termex/62-<task>` on `fix/62-<task>` from 9ebc184; jobs `$CLEAN_DEV_WORK/jobs/Termex/62-<task>/run` (run-job outdir; brief.md, result.md); briefs mirrored in `~/dev/records/Termex/6.2/briefs/`; ledger `~/dev/records/Termex/6.2/runs.tsv`. Integrator: this lead chat.
+
+| Wave | Task | Issues | Account / model | Status |
+|---|---|---|---|---|
+| 1 | archive-import (ImportPlan core) | #23 #25a #27a | claude-1 opus high | running 25 Nov 16:30 |
+| 1 | terminal-paste | #21 | claude-5 sonnet high | running |
+| 1 | sshcore | #29 #32 | claude-2 sonnet high | running |
+| 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 sonnet high | running |
+| 1 | security-small | #24 #31 #44 | claude-3 sonnet high | running |
+| 1 | release-script | #46 | codex terra high | running |
+| 2 | import-preview UI + known_hosts/ssh_config on ImportPlan | #25b #41 #45 | after archive-import | queued |
+| 2 | session-engine | #26 #38 | | queued |
+| 2 | data-maintenance | #40 #27b | | queued |
+| 2 | connection + paywall + file browser | #33, #30, #42 #43 | | queued |
+
+Each branch: three Sonnet lens checks by its author, then a Codex Sol xhigh review on the frozen commit (Claude Opus xhigh for codex-authored), then serial merge here. Then: version 6.2 (25), full gate, archive; ASC upload and submission wait for G's word to this chat (no Production autopilot section).
+Uncommitted work in the main checkout: none.
 Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`, mirrored in `~/dev/records/Termex/bundles/`): `marketing/site-capture-fixtures-20261116` (website screenshot capture fixes), `security-review` (2026-10-11 review doc).
 
 ## 4. Open backlog
