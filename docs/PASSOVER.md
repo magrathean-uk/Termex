@@ -18,15 +18,15 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 App Store: 6.1 is `READY_FOR_DISTRIBUTION` and downloadable (checked 25 Nov 2026 with `asc versions list --app 6759266993 --profile magrathean-recovery`; that keychain profile is the read route, the default `asc` profile points at a missing .p8). 6.1 has passed review and is released.
 
 PRs #34-#37 squash-merged 25 Nov 2026 (#37 tmux `~/` directory, #36 SFTP receive buffer, #35 download temp truncate with restart-from-0 guard, #34 unsafe SFTP entry names by Unicode scalar). No open PRs; main is the only branch. Each had a Codex Tier A review (#35 and #34 BLOCK then fixed, re-check PASS), full SSHCore suite green (88 tests), `Termex (Dev)` simulator build succeeded.
-Release 6.2 (hardening, D12) in progress. Worktrees `$CLEAN_DEV_WORK/worktrees/Termex/62-<task>` on `fix/62-<task>` from 9ebc184; jobs `$CLEAN_DEV_WORK/jobs/Termex/62-<task>/run` (run-job outdir; brief.md, result.md); briefs mirrored in `~/dev/records/Termex/6.2/briefs/`; ledger `~/dev/records/Termex/6.2/runs.tsv`. Integrator: this lead chat.
+Release 6.2 (hardening, D12) PAUSED by G 25 Nov ~17:15 GMT ("Pause down some development as Mac is not answering much"); resume only when herd says. Resume order: archive-import, then one lane at a time, -jobs 4, no Mac builds while herd holds them. Worktrees `$CLEAN_DEV_WORK/worktrees/Termex/62-<task>` on `fix/62-<task>` from 9ebc184; jobs `$CLEAN_DEV_WORK/jobs/Termex/62-<task>/run` (run-job outdir; brief.md, result.md); briefs mirrored in `~/dev/records/Termex/6.2/briefs/`; ledger `~/dev/records/Termex/6.2/runs.tsv`. Integrator: this lead chat.
 
 | Wave | Task | Issues | Account / model | Status |
 |---|---|---|---|---|
-| 1 | archive-import (ImportPlan core) | #23 #25a #27a | claude-1 opus high | running 25 Nov 16:30 |
-| 1 | terminal-paste | #21 | claude-5 sonnet high | stopped for load (D13), partial uncommitted work kept; queued, one Mac lane at a time |
-| 1 | sshcore | #29 #32 | claude-2 sonnet high | stopped for load (D13), partial uncommitted work kept; queued, one Mac lane at a time |
-| 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 sonnet high | stopped for load (D13), partial uncommitted work kept; queued, one Mac lane at a time |
-| 1 | security-small | #24 #31 #44 | claude-3 sonnet high | stopped for load (D13), partial uncommitted work kept; queued, one Mac lane at a time |
+| 1 | archive-import (ImportPlan core) | #23 #25a #27a | claude-1 opus high | paused (G, 25 Nov: Mac out of memory); WIP committed unverified; resume with brief-r2.md |
+| 1 | terminal-paste | #21 | claude-5 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP committed unverified; resume with brief-r2.md |
+| 1 | sshcore | #29 #32 | claude-2 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP committed unverified; resume with brief-r2.md |
+| 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP committed unverified; resume with brief-r2.md |
+| 1 | security-small | #24 #31 #44 | claude-3 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP left uncommitted (gitleaks flags fake test secrets); resume with brief-r2.md |
 | 1 | release-script | #46 | codex terra high | merged 852a27b after Opus BLOCK then PASS; #46 closed |
 | 2 | import-preview UI + known_hosts/ssh_config on ImportPlan | #25b #41 #45 | after archive-import | queued |
 | 2 | session-engine | #26 #38 | | queued |
