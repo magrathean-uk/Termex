@@ -13,7 +13,7 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 ## 3. State
 | Branch | Merged | Pushed | Notes |
 |---|---|---|---|
-| main | n/a | yes | d10bc55: 6.1 (24) plus the four reviewed `ai-review/*` fixes |
+| main | n/a | yes | df02877: 6.1 (24) plus the four reviewed `ai-review/*` fixes (d10bc55) and docs; GitHub Release v6.1 deleted, tag kept (D11) |
 
 PRs #34-#37 squash-merged 25 Nov 2026 (#37 tmux `~/` directory, #36 SFTP receive buffer, #35 download temp truncate with restart-from-0 guard, #34 unsafe SFTP entry names by Unicode scalar). No open PRs; main is the only branch. Each had a Codex Tier A review (#35 and #34 BLOCK then fixed, re-check PASS), full SSHCore suite green (88 tests), `Termex (Dev)` simulator build succeeded.
 Running jobs: none. Uncommitted work: none.
@@ -54,7 +54,8 @@ Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`,
 3. Verify every fix locally before pushing (SSHCore `swift test`, `Termex (Dev)` build); hosted CI is off.
 
 ## 6. Hard rules
-- Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; gates run locally (package `swift test`, `Termex (Dev)` build).
+- Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; nothing on GitHub that needs billing (bolyki-dev DEC-030). Gates run locally (package `swift test`, `Termex (Dev)` build).
+- Review (until 9 Dec 2026, `~/.agents/ROUTING.md` DEC-033): a substantive change gets three read-only Sonnet lens checks on its diff (caller breakage, failure paths, consistency) before the formal review; fan out reading and checking, not writing; one fix branch per module, about 500 changed lines. Tier A (auth, secrets, crypto, network) review on the other provider.
 - Release policy: no GitHub Releases (G, 25 Nov 2026); releases go through `scripts/release_to_asc.sh`; tags are annotated `vX.Y.Z` on the shipping commit. Production autopilot: none.
 - External systems: App Store Connect.
 
