@@ -15,7 +15,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
             ("hostname", { ArchiveImportFixture.server(id: $0, name: "Local", hostname: "other.example") }),
             ("port", { ArchiveImportFixture.server(id: $0, name: "Local", port: 2222) }),
             ("username", { ArchiveImportFixture.server(id: $0, name: "Local", username: "root") }),
-            ("name (ssh_config alias)", { ArchiveImportFixture.server(id: $0, name: "Elsewhere") })
+            ("name", { ArchiveImportFixture.server(id: $0, name: "Elsewhere") })
         ]
         for variant in variants {
             let serverID = UUID()
@@ -39,7 +39,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
             XCTAssertNil(loadPassword(from: ServerSnapshot(server: server), secureStore: store.adapter), variant.label)
             XCTAssertNil(store.value("local-password"), "unreferenced password is removed (\(variant.label))")
             XCTAssertEqual(store.deletedIDs, ["local-password"], variant.label)
-            XCTAssertTrue(summary.summaryText.contains("Removed the saved password from 1 server"), summary.summaryText)
+            XCTAssertTrue(summary.summaryText.contains("Cleared the saved password for 1 server"), summary.summaryText)
             XCTAssertEqual(summary.plan.entries.first?.secrets, [.init(kind: .password, action: .unbind)], variant.label)
             XCTAssertEqual(summary.unboundServerPasswords, 1, variant.label)
         }

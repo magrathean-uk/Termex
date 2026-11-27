@@ -37,7 +37,7 @@ struct TermexImportSummary {
             text += " Skipped \(countText(conflicts, noun: "conflicting host key")); the keys this device already trusts were kept."
         }
         if unboundServerPasswords > 0 {
-            text += " Removed the saved password from \(countText(unboundServerPasswords, noun: "server")) whose name, host, port or username changed; you will be asked for it on next connect."
+            text += " Cleared the saved password for \(countText(unboundServerPasswords, noun: "server")) whose name, host, port or username changed; you will be asked for it on next connect."
         }
         let repeated = plan.duplicates.filter { $0.source == .incoming }.count
         if repeated > 0 {
@@ -398,11 +398,12 @@ typealias TermexArchiveSecureStore = SecureStoreAdapter
 private struct SecureStoreTransaction {
     /// An archive without a secret leaves the device's own secret in place. The only
     /// delete is a server password detached from a changed login target that no other
-    /// record references; rollback restores it like any other backed-up item.
+    /// record references; it runs after the records are saved (`commitDeletes`), so a
+    /// failed or interrupted import can leave an orphaned item but never a record
+    /// pointing at a deleted secret.
     private enum Mutation {
         case save(Data)
         case saveSensitive(Data)
-        case delete
     }
 
     private struct Backup {
@@ -414,6 +415,7 @@ private struct SecureStoreTransaction {
     private var orderedIDs: [String] = []
     private var mutations: [String: Mutation] = [:]
     private var backups: [String: Backup] = [:]
+    private var deletes: [String] = []
 
     init(store: SecureStoreAdapter) {
         self.store = store
@@ -423,9 +425,15 @@ private struct SecureStoreTransaction {
         stage(id: id, mutation: sensitive ? .saveSensitive(data) : .save(data))
     }
 
-    /// Only for server passwords, which are stored with plain `save`; rollback restores them so.
     mutating func stageDelete(id: String) {
-        stage(id: id, mutation: .delete)
+        deletes.append(id)
+    }
+
+    /// Call only after the records that stopped referencing these items are saved.
+    func commitDeletes() {
+        for id in deletes {
+            store.delete(id)
+        }
     }
 
     mutating func commit() throws {
@@ -488,8 +496,6 @@ private struct SecureStoreTransaction {
             try store.save(id, data)
         case .saveSensitive(let data):
             try store.saveSensitive(id, data)
-        case .delete:
-            store.delete(id)
         }
     }
 }
@@ -847,7 +853,8 @@ enum TermexArchiveTransfer {
         }
 
         var writes: [ImportPlan.ItemKind: Set<UUID>] = [:]
-        for entry in plan.entries where entry.action == .add || entry.action == .update {
+        // Known hosts are applied from their own plan actions below.
+        for entry in plan.entries where entry.kind != .knownHost && (entry.action == .add || entry.action == .update) {
             writes[entry.kind, default: []].insert(entry.id)
         }
         var secureTransaction = SecureStoreTransaction(store: secureStore)
@@ -937,6 +944,7 @@ enum TermexArchiveTransfer {
                         username: server.username
                     )
                 }
+                var unboundThisServer = false
                 for record in records {
                     let loginTargetChanged = !hasSameLoginTarget(record, as: server)
                     record.name = server.name
@@ -964,8 +972,11 @@ enum TermexArchiveTransfer {
                         // Never offer this device's password to a different destination.
                         record.passwordKeychainID = nil
                         unboundPasswordIDs.append(passwordKeychainID)
-                        summary.unboundServerPasswords += 1
+                        unboundThisServer = true
                     }
+                }
+                if unboundThisServer {
+                    summary.unboundServerPasswords += 1
                 }
             }
             if !unboundPasswordIDs.isEmpty {
@@ -1028,6 +1039,7 @@ enum TermexArchiveTransfer {
 
             try secureTransaction.commit()
             try context.save()
+            secureTransaction.commitDeletes()
             return summary
         } catch {
             secureTransaction.rollback()

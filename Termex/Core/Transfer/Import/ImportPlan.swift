@@ -44,6 +44,8 @@ struct ImportPlan: Equatable, Sendable {
         /// The import carries no password and changes where the record connects (name,
         /// host, port or username). The device's password is detached so it is never
         /// offered to the new destination; the user is asked for it on next connect.
+        /// With several stored copies of the id, only copies whose target changes lose
+        /// their password.
         case unbind
     }
 

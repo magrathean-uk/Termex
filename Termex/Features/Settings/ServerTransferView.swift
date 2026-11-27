@@ -48,7 +48,7 @@ struct ServerTransferView: View {
                     showingImporter = true
                 }
 
-                Text("Import updates records with the same IDs and saves the archive's secrets to this device. Host keys this device already trusts are kept, and a server whose address changes without a password asks for it again.")
+                Text("Import updates records with the same IDs and saves the archive's secrets to this device. Host keys this device already trusts are kept, and a server whose name, host, port or username changes without a password asks for it again.")
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
 
