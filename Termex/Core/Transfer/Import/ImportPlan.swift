@@ -96,14 +96,16 @@ struct ImportPlan: Equatable, Sendable {
     /// Copies of an id that `sameItem` treats as one item collapse to the copy with the
     /// highest `secretCount` (the earliest on a tie), so a copy carrying a secret is never
     /// dropped for one that does not. Copies that are different items are all kept: the
-    /// preferred one (most secrets, then earliest) keeps the id and every other one is
-    /// returned through `reassign`, which gives it a new id, right after it.
+    /// preferred one keeps the id (the one `matchesExisting` says this device already holds
+    /// under that id, else the one with most secrets, then the earliest) and every other one
+    /// is returned through `reassign`, which gives it a new id, right after it.
     mutating func uniqueIncoming<Item>(
         _ items: [Item],
         kind: ItemKind,
         id: (Item) -> UUID,
         secretCount: (Item) -> Int = { _ in 0 },
         sameItem: (Item, Item) -> Bool = { _, _ in true },
+        matchesExisting: (Item) -> Bool = { _ in false },
         reassign: (Item) -> Item = { $0 }
     ) -> [Item] {
         var order: [UUID] = []
@@ -128,7 +130,8 @@ struct ImportPlan: Equatable, Sendable {
                 }
             }
             let representatives = clusters.compactMap { Self.mostSecrets($0, secretCount: secretCount) }
-            guard let preferred = Self.mostSecrets(Array(representatives.indices), secretCount: { secretCount(representatives[$0]) }) else {
+            guard let preferred = clusters.firstIndex(where: { $0.contains(where: matchesExisting) })
+                ?? Self.mostSecrets(Array(representatives.indices), secretCount: { secretCount(representatives[$0]) }) else {
                 continue
             }
             unique.append(representatives[preferred])
@@ -168,7 +171,11 @@ struct ImportPlan: Equatable, Sendable {
         let grouped = Dictionary(grouping: records, by: id)
         var seen = Set<UUID>()
         let ids = records.map(id).filter { seen.insert($0).inserted }
-        recordDuplicates(ids, counts: grouped.mapValues(\.count), kind: kind, source: .existing)
+        for recordID in ids {
+            if let count = grouped[recordID]?.count, count > 1 {
+                duplicates.append(Duplicate(kind: kind, id: recordID, source: .existing, count: count))
+            }
+        }
         return grouped
     }
 
@@ -181,13 +188,5 @@ struct ImportPlan: Equatable, Sendable {
             trustedFingerprint: trustedFingerprint,
             incomingFingerprint: incomingFingerprint
         ))
-    }
-
-    private mutating func recordDuplicates(_ orderedIDs: [UUID], counts: [UUID: Int], kind: ItemKind, source: Duplicate.Source) {
-        for itemID in orderedIDs {
-            if let count = counts[itemID], count > 1 {
-                duplicates.append(Duplicate(kind: kind, id: itemID, source: source, count: count))
-            }
-        }
     }
 }

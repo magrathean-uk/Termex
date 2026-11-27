@@ -194,11 +194,25 @@ private extension ArchivedKey {
             && agree(privateKeyData, other.privateKeyData)
     }
 
-    /// The same key under an id derived from its original id and key material, so
-    /// importing the same archive again updates this copy instead of adding another.
+    /// Whether this is the key a stored record holds: a fingerprint or public key both carry
+    /// is equal (the private key itself stays in the Keychain and is not compared).
+    func matches(_ record: KeyRecord) -> Bool {
+        if let fingerprint, let stored = record.fingerprint, fingerprint == stored { return true }
+        if let publicKeyData, let stored = record.publicKeyData, publicKeyData == stored { return true }
+        return false
+    }
+
+    /// The same key under an id derived from its original id and all its key material, so
+    /// importing the same archive again updates this copy instead of adding another, and
+    /// copies that differ in any material (even only the private key) get different ids.
     func reassigned() -> ArchivedKey {
-        let material = fingerprint.map { Data($0.utf8) } ?? publicKeyData ?? privateKeyData ?? Data(name.utf8)
-        var digest = Array(SHA256.hash(data: Data(id.uuidString.utf8) + material))
+        var input = Data(id.uuidString.utf8)
+        for part in [fingerprint.map { Data($0.utf8) }, publicKeyData, privateKeyData] {
+            // Length-prefixed so adjacent fields cannot run into each other.
+            let bytes = part ?? Data()
+            input += withUnsafeBytes(of: UInt64(part == nil ? 0 : bytes.count + 1).bigEndian) { Data($0) } + bytes
+        }
+        var digest = Array(SHA256.hash(data: input))
         digest[6] = (digest[6] & 0x0F) | 0x50
         digest[8] = (digest[8] & 0x3F) | 0x80
         var copy = self
@@ -844,16 +858,20 @@ enum TermexArchiveTransfer {
         var plan = ImportPlan()
         var payload = payload
         payload.certificates = plan.uniqueIncoming(payload.certificates, kind: .certificate, id: \.id)
+        let storedKeys = try context.fetch(FetchDescriptor<KeyRecord>())
+        let storedKeysByID = Dictionary(grouping: storedKeys, by: \.id)
         payload.keys = plan.uniqueIncoming(
             payload.keys, kind: .key, id: \.id, secretCount: \.secretCount,
-            sameItem: { $0.isSameKey(as: $1) }, reassign: { $0.reassigned() }
+            sameItem: { $0.isSameKey(as: $1) },
+            matchesExisting: { key in storedKeysByID[key.id]?.contains { key.matches($0) } == true },
+            reassign: { $0.reassigned() }
         )
         payload.servers = plan.uniqueIncoming(payload.servers, kind: .server, id: \.id, secretCount: \.secretCount)
         payload.knownHosts = plan.uniqueIncoming(payload.knownHosts, kind: .knownHost, id: \.id)
         payload.workplaces = plan.uniqueIncoming(payload.workplaces, kind: .workplace, id: \.id)
 
         let certificates = plan.groupExisting(try context.fetch(FetchDescriptor<CertificateRecord>()), kind: .certificate, id: \.id)
-        let keys = plan.groupExisting(try context.fetch(FetchDescriptor<KeyRecord>()), kind: .key, id: \.id)
+        let keys = plan.groupExisting(storedKeys, kind: .key, id: \.id)
         let servers = plan.groupExisting(try context.fetch(FetchDescriptor<ServerProfile>()), kind: .server, id: \.id)
         let workplaces = plan.groupExisting(try context.fetch(FetchDescriptor<Workplace>()), kind: .workplace, id: \.id)
 
