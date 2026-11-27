@@ -219,7 +219,7 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             ],
             keys: [
                 ArchiveImportFixture.key(id: keyID, name: "First key", privateKeyData: Data("one".utf8)),
-                // Same key material, so the copies collapse (distinct material is kept, see ArchiveImportSafetyTests).
+                // Same key material, so the copies collapse (different material is skipped, see ArchiveImportSafetyTests).
                 ArchiveImportFixture.key(id: keyID, name: "Second key", privateKeyData: Data("one".utf8))
             ]
         )
