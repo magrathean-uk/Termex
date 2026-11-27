@@ -11,13 +11,12 @@ struct TermexImportSummary {
     var updatedKeys = 0
     var insertedCertificates = 0
     var updatedCertificates = 0
-    /// A trusted key is never replaced by an import; a matching key only takes the
-    /// archive's hostname spelling (an update).
+    /// Known hosts are only ever added: a trusted key is never updated by an import.
+    /// Hostname spelling does not matter, connect-time lookup is case-insensitive.
     var insertedKnownHosts = 0
-    var updatedKnownHosts = 0
     var insertedWorkplaces = 0
     var updatedWorkplaces = 0
-    /// Servers whose login target changed without a password in the archive; their
+    /// Servers whose login target (see `LoginTargets`) changed without a password in the archive; their
     /// device password was detached and will be asked for on next connect.
     var unboundServerPasswords = 0
     /// The plan this import applied; conflicts in it were left unapplied.
@@ -28,7 +27,7 @@ struct TermexImportSummary {
             countText(insertedServers + updatedServers, noun: "server"),
             countText(insertedKeys + updatedKeys, noun: "key"),
             countText(insertedCertificates + updatedCertificates, noun: "certificate"),
-            countText(insertedKnownHosts + updatedKnownHosts, noun: "known host"),
+            countText(insertedKnownHosts, noun: "known host"),
             countText(insertedWorkplaces + updatedWorkplaces, noun: "workplace")
         ].filter { !$0.hasPrefix("0 ") }
 
@@ -38,7 +37,11 @@ struct TermexImportSummary {
             text += " Skipped \(countText(conflicts, noun: "conflicting host key")); the keys this device already trusts were kept."
         }
         if unboundServerPasswords > 0 {
-            text += " Cleared the saved password for \(countText(unboundServerPasswords, noun: "server")) whose name, host, port or username changed; you will be asked for it on next connect."
+            text += " Cleared the saved password for \(countText(unboundServerPasswords, noun: "server")) whose destination (host, port, username, jump host or ssh_config alias) changed; you will be asked for it on next connect."
+        }
+        let restoredKeys = plan.duplicates.filter { $0.kind == .key }.reduce(0) { $0 + $1.reassignedIDs.count }
+        if restoredKeys > 0 {
+            text += " Restored \(countText(restoredKeys, noun: "key")) that shared an id with another key under a new id."
         }
         let repeated = plan.duplicates.filter { $0.source == .incoming }.count
         if repeated > 0 {
@@ -178,6 +181,33 @@ private struct ArchivedKey: Codable {
 private extension ArchivedKey {
     /// A private key outweighs a passphrase: a passphrase alone cannot sign anything.
     var secretCount: Int { (privateKeyData == nil ? 0 : 2) + (passphraseData == nil ? 0 : 1) }
+
+    /// Copies are the same key unless some key material both carry differs. A copy
+    /// without a private key (or fingerprint) is compatible with one that has it.
+    func isSameKey(as other: ArchivedKey) -> Bool {
+        func agree<Value: Equatable>(_ lhs: Value?, _ rhs: Value?) -> Bool {
+            guard let lhs, let rhs else { return true }
+            return lhs == rhs
+        }
+        return agree(fingerprint, other.fingerprint)
+            && agree(publicKeyData, other.publicKeyData)
+            && agree(privateKeyData, other.privateKeyData)
+    }
+
+    /// The same key under an id derived from its original id and key material, so
+    /// importing the same archive again updates this copy instead of adding another.
+    func reassigned() -> ArchivedKey {
+        let material = fingerprint.map { Data($0.utf8) } ?? publicKeyData ?? privateKeyData ?? Data(name.utf8)
+        var digest = Array(SHA256.hash(data: Data(id.uuidString.utf8) + material))
+        digest[6] = (digest[6] & 0x0F) | 0x50
+        digest[8] = (digest[8] & 0x3F) | 0x80
+        var copy = self
+        copy.id = UUID(uuid: (
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]
+        ))
+        return copy
+    }
 }
 
 private struct ArchivedCertificate: Codable {
@@ -287,28 +317,23 @@ struct TermexArchiveManifestPolicy {
 struct TermexArchiveKnownHostRestorePlan {
     var state: TermexArchiveKnownHostRestoreState
     var duplicatesToDelete: [KnownHostRecord]
-    /// The record kept for each endpoint, the one `state` describes.
-    var keptByEndpoint: [KnownHostEndpointKey: KnownHostRecord] = [:]
 }
 
 /// A trusted host key as the restore rule sees it: a plain value, so a plan can be
 /// computed without touching the stored records.
 struct TermexArchiveTrustedHost: Equatable, Sendable {
     var id: UUID
-    /// The stored spelling; connect-time lookup matches it exactly.
-    var hostname: String
     var endpointKey: KnownHostEndpointKey
     var keyFingerprint: String
 
-    init(id: UUID, hostname: String, port: Int, keyFingerprint: String) {
+    init(id: UUID, endpointKey: KnownHostEndpointKey, keyFingerprint: String) {
         self.id = id
-        self.hostname = hostname
-        self.endpointKey = KnownHostRecord.endpointKey(hostname: hostname, port: port)
+        self.endpointKey = endpointKey
         self.keyFingerprint = keyFingerprint
     }
 
     init(_ record: KnownHostRecord) {
-        self.init(id: record.id, hostname: record.hostname, port: record.port, keyFingerprint: record.keyFingerprint)
+        self.init(id: record.id, endpointKey: record.endpointKey, keyFingerprint: record.keyFingerprint)
     }
 }
 
@@ -325,9 +350,6 @@ struct TermexArchiveKnownHostRestoreState {
 enum TermexArchiveKnownHostRestoreDecision {
     case insert
     case unchanged(TermexArchiveTrustedHost)
-    /// Same key, other hostname spelling: the trusted record takes the archive's spelling
-    /// so the exact-match connect lookup finds it. The fingerprint is kept.
-    case updateSpelling(TermexArchiveTrustedHost)
     case skipConflict(TermexArchiveTrustedHost)
 }
 
@@ -357,7 +379,6 @@ struct TermexArchiveRestorePolicy {
     func prepareKnownHosts(_ records: [KnownHostRecord]) -> TermexArchiveKnownHostRestorePlan {
         var state = TermexArchiveKnownHostRestoreState(byID: [:], byEndpoint: [:])
         var duplicatesToDelete: [KnownHostRecord] = []
-        var keptByEndpoint: [KnownHostEndpointKey: KnownHostRecord] = [:]
 
         for records in Dictionary(grouping: records, by: \.endpointKey).values {
             let sortedRecords = records.sorted {
@@ -368,20 +389,15 @@ struct TermexArchiveRestorePolicy {
             }
             guard let keep = sortedRecords.first else { continue }
             state.recordTrusted(TermexArchiveTrustedHost(keep))
-            keptByEndpoint[keep.endpointKey] = keep
             duplicatesToDelete.append(contentsOf: sortedRecords.dropFirst())
         }
 
-        return TermexArchiveKnownHostRestorePlan(
-            state: state,
-            duplicatesToDelete: duplicatesToDelete,
-            keptByEndpoint: keptByEndpoint
-        )
+        return TermexArchiveKnownHostRestorePlan(state: state, duplicatesToDelete: duplicatesToDelete)
     }
 
-    /// A trusted key is never replaced or moved: the same key for its endpoint is
-    /// unchanged (or takes the archive's hostname spelling), and a different key, or the
-    /// same id for another endpoint, is a conflict.
+    /// A trusted key is never replaced or moved: the same key for its endpoint (in any
+    /// hostname spelling) is unchanged, and a different key, or the same id for another
+    /// endpoint, is a conflict.
     func resolveKnownHost(
         _ knownHost: ArchivedKnownHost,
         state: TermexArchiveKnownHostRestoreState
@@ -397,8 +413,7 @@ struct TermexArchiveRestorePolicy {
             trustedFingerprint: trusted.keyFingerprint,
             incomingFingerprint: knownHost.keyFingerprint
         )
-        guard action == .unchanged else { return .skipConflict(trusted) }
-        return trusted.hostname == knownHost.hostname ? .unchanged(trusted) : .updateSpelling(trusted)
+        return action == .unchanged ? .unchanged(trusted) : .skipConflict(trusted)
     }
 
     func importKnownHosts(_ knownHosts: [ArchivedKnownHost]) -> [ArchivedKnownHost] {
@@ -600,17 +615,17 @@ private struct TermexArchivePayloadBuilder {
             ArchivedWorkplace(id: workplace.id, name: workplace.name, serverIDs: workplace.serverIDs)
         }
 
-        // Synced stores can hold several records with one id; the archive carries one per
-        // id, the copy with secrets on this device where there is a choice.
+        // Every record is exported, including several records that share an id (synced
+        // stores can hold them); import decides which copies are the same item.
         return TermexArchivePayload(
             version: manifestPolicy.payloadVersion,
             createdAt: Date(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
-            servers: ImportPlan.preferredUnique(archivedServers, id: \.id, secretCount: \.secretCount).items,
-            keys: ImportPlan.preferredUnique(archivedKeys, id: \.id, secretCount: \.secretCount).items,
-            certificates: ImportPlan.preferredUnique(archivedCertificates, id: \.id, secretCount: { _ in 0 }).items,
-            knownHosts: ImportPlan.preferredUnique(archivedKnownHosts, id: \.id, secretCount: { _ in 0 }).items,
-            workplaces: ImportPlan.preferredUnique(archivedWorkplaces, id: \.id, secretCount: { _ in 0 }).items
+            servers: archivedServers,
+            keys: archivedKeys,
+            certificates: archivedCertificates,
+            knownHosts: archivedKnownHosts,
+            workplaces: archivedWorkplaces
         )
     }
 
@@ -626,6 +641,76 @@ private struct TermexArchivePayloadBuilder {
         case .present, .unavailable:
             throw TermexArchiveTransferError.inaccessibleSecret(label)
         }
+    }
+}
+
+/// Decides whether an archive update keeps a server's login target, the destination its
+/// saved password is offered to. The target is what the connection resolver uses:
+/// hostname, port, username and jump host, with ssh_config (looked up by the trimmed name
+/// first, then the hostname, as `resolveConfig(for:)` does) overriding HostName, Port, User
+/// and ProxyJump. A rename therefore matters only when this device resolves a name through
+/// ssh_config to a different destination.
+@MainActor
+private final class LoginTargets {
+    private struct Target: Equatable {
+        var hostname: String
+        var port: Int
+        var username: String
+        var proxyJump: [String]
+    }
+
+    private let lookup: (String) throws -> ResolvedHostConfig?
+    private var cache: [String: Result<ResolvedHostConfig?, Error>] = [:]
+
+    init(lookup: @escaping (String) throws -> ResolvedHostConfig?) {
+        self.lookup = lookup
+    }
+
+    func isSame(_ record: ServerProfile, as server: ArchivedServer) -> Bool {
+        guard record.hostname == server.hostname,
+              record.port == server.port,
+              record.username == server.username,
+              record.jumpHostID == server.jumpHostID else {
+            return false
+        }
+        let trim = { (value: String) in value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard trim(record.name) != trim(server.name) else { return true }
+        // Unknown (an unreadable ssh_config) counts as changed.
+        guard let old = target(name: record.name, hostname: record.hostname, port: record.port, username: record.username),
+              let new = target(name: server.name, hostname: server.hostname, port: server.port, username: server.username) else {
+            return false
+        }
+        return old == new
+    }
+
+    private func target(name: String, hostname: String, port: Int, username: String) -> Target? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            var config: ResolvedHostConfig?
+            if !trimmedName.isEmpty {
+                config = try resolve(trimmedName)
+            }
+            if config == nil {
+                config = try resolve(hostname)
+            }
+            return Target(
+                hostname: config?.hostName ?? hostname,
+                port: config?.port ?? port,
+                username: config?.user ?? username,
+                proxyJump: config?.proxyJump ?? []
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    private func resolve(_ host: String) throws -> ResolvedHostConfig? {
+        if let cached = cache[host] {
+            return try cached.get()
+        }
+        let result = Result { try lookup(host) }
+        cache[host] = result
+        return try result.get()
     }
 }
 
@@ -748,8 +833,9 @@ enum TermexArchiveTransfer {
         return payload
     }
 
-    /// Builds the import plan and the payload it describes, with repeated ids reduced
-    /// to one copy each (the one carrying secrets, else the first).
+    /// Builds the import plan and the payload it describes. Repeated ids are reduced to one
+    /// copy each (the one carrying secrets, else the first), except keys with different key
+    /// material, which are all kept, the extra ones under new ids.
     private static func makePlan(
         for payload: TermexArchivePayload,
         in context: ModelContext,
@@ -758,7 +844,10 @@ enum TermexArchiveTransfer {
         var plan = ImportPlan()
         var payload = payload
         payload.certificates = plan.uniqueIncoming(payload.certificates, kind: .certificate, id: \.id)
-        payload.keys = plan.uniqueIncoming(payload.keys, kind: .key, id: \.id, secretCount: \.secretCount)
+        payload.keys = plan.uniqueIncoming(
+            payload.keys, kind: .key, id: \.id, secretCount: \.secretCount,
+            sameItem: { $0.isSameKey(as: $1) }, reassign: { $0.reassigned() }
+        )
         payload.servers = plan.uniqueIncoming(payload.servers, kind: .server, id: \.id, secretCount: \.secretCount)
         payload.knownHosts = plan.uniqueIncoming(payload.knownHosts, kind: .knownHost, id: \.id)
         payload.workplaces = plan.uniqueIncoming(payload.workplaces, kind: .workplace, id: \.id)
@@ -787,11 +876,12 @@ enum TermexArchiveTransfer {
             ))
         }
 
+        let loginTargets = LoginTargets(lookup: options.configLookup)
         for server in payload.servers {
             let existing = servers[server.id] ?? []
             let withPassword = existing.filter { $0.passwordKeychainID != nil }
             var password = secretChange(.password, incoming: server.passwordData, hasExisting: !withPassword.isEmpty)
-            if password?.action == .keepExisting, withPassword.contains(where: { !hasSameLoginTarget($0, as: server) }) {
+            if password?.action == .keepExisting, withPassword.contains(where: { !loginTargets.isSame($0, as: server) }) {
                 password = ImportPlan.SecretChange(kind: .password, action: .unbind)
             }
             plan.entries.append(ImportPlan.Entry(
@@ -809,15 +899,10 @@ enum TermexArchiveTransfer {
             case .insert:
                 action = .add
                 knownHostState.recordTrusted(TermexArchiveTrustedHost(
-                    id: knownHost.id, hostname: knownHost.hostname, port: knownHost.port,
-                    keyFingerprint: knownHost.keyFingerprint
+                    id: knownHost.id, endpointKey: endpointKey, keyFingerprint: knownHost.keyFingerprint
                 ))
             case .unchanged:
                 action = .unchanged
-            case .updateSpelling(var trusted):
-                action = .update
-                trusted.hostname = knownHost.hostname
-                knownHostState.recordTrusted(trusted)
             case .skipConflict(let trusted):
                 action = trusted.endpointKey == endpointKey
                     ? .conflict(.hostKeyChanged(trustedFingerprint: trusted.keyFingerprint, incomingFingerprint: knownHost.keyFingerprint))
@@ -836,18 +921,6 @@ enum TermexArchiveTransfer {
         }
 
         return (plan, payload)
-    }
-
-    /// The fields that pick where a server's password is sent: the name (looked up as an
-    /// ssh_config alias first by the connection resolver), hostname, port and username.
-    /// A jump host is not one: it only carries the connection, and the destination's own
-    /// host key is still verified at the end of the chain.
-    private static func hasSameLoginTarget(_ record: ServerProfile, as server: ArchivedServer) -> Bool {
-        let trimmed = { (value: String) in value.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return trimmed(record.name) == trimmed(server.name)
-            && record.hostname == server.hostname
-            && record.port == server.port
-            && record.username == server.username
     }
 
     private static func secretChange(
@@ -879,8 +952,7 @@ enum TermexArchiveTransfer {
         }
 
         var writes: [ImportPlan.ItemKind: Set<UUID>] = [:]
-        // Known hosts are applied from their own plan actions below.
-        for entry in plan.entries where entry.kind != .knownHost && (entry.action == .add || entry.action == .update) {
+        for entry in plan.entries where entry.action == .add || entry.action == .update {
             writes[entry.kind, default: []].insert(entry.id)
         }
         var secureTransaction = SecureStoreTransaction(store: secureStore)
@@ -891,11 +963,9 @@ enum TermexArchiveTransfer {
             let existingCertificates = Dictionary(grouping: try context.fetch(FetchDescriptor<CertificateRecord>()), by: \.id)
             let existingWorkplaces = Dictionary(grouping: try context.fetch(FetchDescriptor<Workplace>()), by: \.id)
 
-            let knownHostRestore = restorePolicy.prepareKnownHosts(try context.fetch(FetchDescriptor<KnownHostRecord>()))
-            for duplicate in knownHostRestore.duplicatesToDelete {
+            for duplicate in restorePolicy.prepareKnownHosts(try context.fetch(FetchDescriptor<KnownHostRecord>())).duplicatesToDelete {
                 context.delete(duplicate)
             }
-            var knownHostsByEndpoint = knownHostRestore.keptByEndpoint
 
             var keychainIDsByKeyRecordID: [UUID: String] = [:]
 
@@ -957,6 +1027,7 @@ enum TermexArchiveTransfer {
             }
 
             var unboundPasswordIDs: [String] = []
+            let loginTargets = LoginTargets(lookup: options.configLookup)
             for server in payload.servers where writes[.server]?.contains(server.id) == true {
                 let records = upsert(
                     existingServers[server.id], into: context,
@@ -972,7 +1043,7 @@ enum TermexArchiveTransfer {
                 }
                 var unboundThisServer = false
                 for record in records {
-                    let loginTargetChanged = !hasSameLoginTarget(record, as: server)
+                    let loginTargetChanged = !loginTargets.isSame(record, as: server)
                     record.name = server.name
                     record.hostname = server.hostname
                     record.port = server.port
@@ -1017,34 +1088,16 @@ enum TermexArchiveTransfer {
                 }
             }
 
-            let knownHostActions = Dictionary(
-                plan.entries.filter { $0.kind == .knownHost }.map { ($0.id, $0.action) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            // Same order as the plan, so a spelling update can follow an insert of its endpoint.
-            for knownHost in restorePolicy.importKnownHosts(payload.knownHosts) {
-                let endpointKey = KnownHostRecord.endpointKey(hostname: knownHost.hostname, port: knownHost.port)
-                switch knownHostActions[knownHost.id] {
-                case .add:
-                    let record = KnownHostRecord(
-                        id: knownHost.id,
-                        hostname: knownHost.hostname,
-                        port: knownHost.port,
-                        keyFingerprint: knownHost.keyFingerprint,
-                        keyType: knownHost.keyType,
-                        createdAt: knownHost.createdAt
-                    )
-                    context.insert(record)
-                    knownHostsByEndpoint[endpointKey] = record
-                    summary.insertedKnownHosts += 1
-                case .update:
-                    // Only the spelling changes; the trusted fingerprint stays.
-                    guard let record = knownHostsByEndpoint[endpointKey] else { continue }
-                    record.hostname = knownHost.hostname
-                    summary.updatedKnownHosts += 1
-                default:
-                    continue
-                }
+            for knownHost in payload.knownHosts where writes[.knownHost]?.contains(knownHost.id) == true {
+                context.insert(KnownHostRecord(
+                    id: knownHost.id,
+                    hostname: knownHost.hostname,
+                    port: knownHost.port,
+                    keyFingerprint: knownHost.keyFingerprint,
+                    keyType: knownHost.keyType,
+                    createdAt: knownHost.createdAt
+                ))
+                summary.insertedKnownHosts += 1
             }
             for conflict in plan.conflicts where conflict.kind == .knownHost {
                 Log.diagnosticsError("Skipped conflicting archive known host \(conflict.label): \(conflict.action). The trusted key was kept.")

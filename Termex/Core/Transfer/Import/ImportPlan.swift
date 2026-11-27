@@ -41,8 +41,9 @@ struct ImportPlan: Equatable, Sendable {
         /// The import carries no secret; the record's existing secret reference, and
         /// whatever this device holds for it, is kept.
         case keepExisting
-        /// The import carries no password and changes where the record connects (name,
-        /// host, port or username). The device's password is detached so it is never
+        /// The import carries no password and changes where the record connects (host,
+        /// port, username, jump host, or a name this device resolves through ssh_config
+        /// to another destination). The device's password is detached so it is never
         /// offered to the new destination; the user is asked for it on next connect.
         /// With several stored copies of the id, only copies whose target changes lose
         /// their password.
@@ -79,6 +80,8 @@ struct ImportPlan: Equatable, Sendable {
         var id: UUID
         var source: Source
         var count: Int
+        /// For `distinctIncoming`: the new ids the other distinct copies were restored under.
+        var reassignedIDs: [UUID] = []
     }
 
     var entries: [Entry] = []
@@ -88,43 +91,75 @@ struct ImportPlan: Equatable, Sendable {
         entries.filter { if case .conflict = $0.action { return true } else { return false } }
     }
 
-    /// Keeps one item per id, in first-occurrence order, and records the others as duplicates.
+    /// Keeps one item per id, in first-occurrence order, and records the repeats as duplicates.
+    ///
+    /// Copies of an id that `sameItem` treats as one item collapse to the copy with the
+    /// highest `secretCount` (the earliest on a tie), so a copy carrying a secret is never
+    /// dropped for one that does not. Copies that are different items are all kept: the
+    /// preferred one (most secrets, then earliest) keeps the id and every other one is
+    /// returned through `reassign`, which gives it a new id, right after it.
     mutating func uniqueIncoming<Item>(
         _ items: [Item],
         kind: ItemKind,
         id: (Item) -> UUID,
-        secretCount: (Item) -> Int = { _ in 0 }
+        secretCount: (Item) -> Int = { _ in 0 },
+        sameItem: (Item, Item) -> Bool = { _, _ in true },
+        reassign: (Item) -> Item = { $0 }
     ) -> [Item] {
-        let result = Self.preferredUnique(items, id: id, secretCount: secretCount)
-        recordDuplicates(result.items.map(id), counts: result.counts, kind: kind, source: .incoming)
-        return result.items
-    }
-
-    /// One item per id, in first-occurrence order. Among copies of an id the one with the
-    /// highest `secretCount` wins, the earliest on a tie, so a copy that carries a secret is
-    /// never dropped for one that does not. Order-independent apart from that tie-break.
-    static func preferredUnique<Item>(
-        _ items: [Item],
-        id: (Item) -> UUID,
-        secretCount: (Item) -> Int
-    ) -> (items: [Item], counts: [UUID: Int]) {
         var order: [UUID] = []
-        var chosen: [UUID: (item: Item, secrets: Int)] = [:]
-        var counts: [UUID: Int] = [:]
+        var groups: [UUID: [Item]] = [:]
         for item in items {
             let itemID = id(item)
-            let secrets = secretCount(item)
-            counts[itemID, default: 0] += 1
-            if let current = chosen[itemID] {
-                if secrets > current.secrets {
-                    chosen[itemID] = (item, secrets)
-                }
-            } else {
+            if groups[itemID] == nil {
                 order.append(itemID)
-                chosen[itemID] = (item, secrets)
+            }
+            groups[itemID, default: []].append(item)
+        }
+
+        var unique: [Item] = []
+        for itemID in order {
+            let copies = groups[itemID] ?? []
+            var clusters: [[Item]] = []
+            for copy in copies {
+                if let index = clusters.firstIndex(where: { $0.allSatisfy { sameItem($0, copy) } }) {
+                    clusters[index].append(copy)
+                } else {
+                    clusters.append([copy])
+                }
+            }
+            let representatives = clusters.compactMap { Self.mostSecrets($0, secretCount: secretCount) }
+            guard let preferred = Self.mostSecrets(Array(representatives.indices), secretCount: { secretCount(representatives[$0]) }) else {
+                continue
+            }
+            unique.append(representatives[preferred])
+            var reassigned: [UUID] = []
+            for (index, representative) in representatives.enumerated() where index != preferred {
+                let moved = reassign(representative)
+                reassigned.append(id(moved))
+                unique.append(moved)
+            }
+            if copies.count > 1 {
+                duplicates.append(Duplicate(
+                    kind: kind, id: itemID,
+                    source: reassigned.isEmpty ? .incoming : .distinctIncoming,
+                    count: copies.count, reassignedIDs: reassigned
+                ))
             }
         }
-        return (order.compactMap { chosen[$0]?.item }, counts)
+        return unique
+    }
+
+    /// The element with the highest `secretCount`, the earliest on a tie.
+    private static func mostSecrets<Element>(_ elements: [Element], secretCount: (Element) -> Int) -> Element? {
+        var best: (element: Element, secrets: Int)?
+        for element in elements {
+            let secrets = secretCount(element)
+            if let current = best, secrets <= current.secrets {
+                continue
+            }
+            best = (element, secrets)
+        }
+        return best?.element
     }
 
     /// Groups existing records by id without trapping on duplicates, which synced
