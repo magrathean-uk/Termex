@@ -203,13 +203,14 @@ struct PendingLine: Equatable {
 /// lone-ESC rule.
 enum LineModeEscape {
     enum Kind: Equatable {
-        /// Cursor, editing or function key: dropped in line mode.
+        /// Cursor, editing or function key, or a kitty Enter repeat: dropped in line mode.
         case key
         /// An Enter key press sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` /
         /// `CSI 57414 u` with no event type or event type 1): in line mode it sends the pending line,
         /// then its own bytes.
         case enter
-        /// Any other complete sequence, mostly terminal replies: forwarded unchanged.
+        /// Any other complete sequence, mostly terminal replies (also a kitty Enter release): forwarded
+        /// unchanged.
         case reply
         case pasteStart
         case pasteEnd
@@ -369,7 +370,6 @@ enum LineModeEscape {
         }
     }
 
-    /// The first parameter, before any `;` or `:`; nil when it is empty.
     /// Kitty event type: the second sub-parameter of the modifiers field (`CSI code ; mods : event u`);
     /// nil when absent, which means a press.
     private static func kittyEventType(_ parameters: ArraySlice<UInt8>) -> Int? {
@@ -380,6 +380,7 @@ enum LineModeEscape {
         return Int(String(decoding: modifiers[1], as: UTF8.self))
     }
 
+    /// The first parameter, before any `;` or `:`; nil when it is empty.
     private static func leadingNumber(_ parameters: ArraySlice<UInt8>) -> Int? {
         let digits = parameters.prefix { $0 != 0x3B && $0 != 0x3A }
         return Int(String(decoding: digits, as: UTF8.self))
