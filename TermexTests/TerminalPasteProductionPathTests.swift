@@ -4,20 +4,17 @@ import UIKit
 @testable import TerminalKit
 @testable import Termex
 
-/// Drives the real production chain: the view `TerminalController` builds, its `paste(_:)`, the
-/// `TerminalEmulatorView` coordinator, and the app's `TerminalInputRouter`. A standalone encoder or
+/// Drives the production chain: the view `TerminalController` builds, its `paste(_:)`, the
+/// `TerminalEmulatorView` coordinator, and the app's `TerminalInputRouter` (the sink applies it exactly as
+/// the session screen's `handleTerminalInput` does; `shouldForwardInput` and `makeUIView` are not used). A standalone encoder or
 /// forwarder cannot catch the app wiring the original SwiftTerm view or rewriting bytes.
 @MainActor
 final class TerminalPasteProductionPathTests: XCTestCase {
     private let esc: UInt8 = 0x1B
-    private var savedPasteboard: String?
-
-    override func setUp() async throws {
-        savedPasteboard = UIPasteboard.general.string
-    }
-
+    // The pasteboard is only written, never read, outside paste(_:) so another app's clipboard
+    // cannot raise the iOS "Allow Paste" prompt.
     override func tearDown() async throws {
-        UIPasteboard.general.string = savedPasteboard
+        UIPasteboard.general.string = ""
     }
 
     private final class Sink {

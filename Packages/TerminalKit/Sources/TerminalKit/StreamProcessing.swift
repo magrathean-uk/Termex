@@ -87,8 +87,10 @@ public final class UTF8StreamDecoder {
 ///   swallows the rest of the input.
 /// - Everything else: `ESC` + intermediates (0x20-0x2F) + one final (0x30-0x7E), for example the
 ///   `ESC ( B` charset designator in xterm's `sgr0`, `ESC # 8`, `ESC 7`, `ESC c`.
-/// An ESC followed by anything else (a control byte, another ESC, a non-ASCII byte) is dropped on its own,
-/// so the following byte is handled as if it stood alone and never leaks a half-consumed sequence.
+/// An ESC with no intermediates followed by anything else (a control byte, another ESC, a non-ASCII byte)
+/// is dropped on its own, so that byte is handled as if it stood alone. Intermediates and CSI
+/// parameters are consumed with their sequence even when the final byte is invalid; nothing is emitted
+/// from a half-parsed sequence, and no ESC byte ever reaches the output.
 public enum ANSITextSanitizer {
     public static func stripEscapeSequences(from bytes: ArraySlice<UInt8>) -> [UInt8] {
         var output: [UInt8] = []

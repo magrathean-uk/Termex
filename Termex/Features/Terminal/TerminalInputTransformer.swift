@@ -44,7 +44,8 @@ struct TerminalInputModifierState: Equatable {
     ///   a paste happened; in this mode every line is sent as typed.
     /// - Any other CSI (`ESC [ ... final`) or SS3 (`ESC O final`) sequence is a cursor, function or
     ///   editing key. A locally buffered line has no remote cursor to move, so these are dropped and the
-    ///   pending line is kept (the behaviour before the paste fix, when the view layer dropped them).
+    ///   pending line is kept (before the paste fix they were stripped by the view layer's paste
+    ///   sanitiser, or corrupted by bracketing, depending on bracketed-paste mode).
     /// - A lone ESC (the Esc key), or ESC followed by anything else (Alt+key arrives as ESC plus the
     ///   key, never as a 3-byte sequence), keeps the old rule: clear the buffer and pass the ESC through.
     mutating func appendLineMode(_ bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
@@ -53,8 +54,9 @@ struct TerminalInputModifierState: Equatable {
         let end = bytes.endIndex
         while i < end {
             let byte = bytes[i]
-            if byte == 0x1B, i + 2 < end, bytes[i + 1] == 0x5B || bytes[i + 1] == 0x4F {
-                i = Self.indexAfterKeySequence(in: bytes, from: i)
+            if byte == 0x1B, i + 2 < end, bytes[i + 1] == 0x5B || bytes[i + 1] == 0x4F,
+               let next = Self.indexAfterKeySequence(in: bytes, from: i) {
+                i = next
                 continue
             }
             i += 1
@@ -77,19 +79,21 @@ struct TerminalInputModifierState: Equatable {
         return output[output.startIndex...]
     }
 
-    /// Index just past the CSI/SS3 sequence starting at `start` (an ESC followed by `[` or `O`).
-    /// A truncated sequence consumes the rest of the chunk.
-    private static func indexAfterKeySequence(in bytes: ArraySlice<UInt8>, from start: Int) -> Int {
+    /// Index just past the well-formed CSI/SS3 sequence starting at `start` (an ESC followed by `[` or
+    /// `O`, with at least one more byte). Nil when it is not complete and well-formed, for example Alt
+    /// plus text (`ESC O CR`, `ESC [ l s` with no valid shape), which then takes the lone-ESC path.
+    private static func indexAfterKeySequence(in bytes: ArraySlice<UInt8>, from start: Int) -> Int? {
         let end = bytes.endIndex
         var i = start + 1
-        if bytes[i] == 0x4F { // SS3: one final byte, guaranteed present by the caller
-            return i + 2
+        let isSS3 = bytes[i] == 0x4F
+        i += 1
+        if isSS3 { // SS3: one final byte
+            return bytes[i] >= 0x40 && bytes[i] <= 0x7E ? i + 1 : nil
         }
-        i += 1 // CSI
         while i < end && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
         while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
-        if i < end && bytes[i] >= 0x40 && bytes[i] <= 0x7E { i += 1 }
-        return i
+        guard i < end, bytes[i] >= 0x40 && bytes[i] <= 0x7E else { return nil }
+        return i + 1
     }
 }
 

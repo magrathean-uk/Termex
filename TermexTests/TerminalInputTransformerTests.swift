@@ -213,6 +213,16 @@ final class TerminalInputTransformerTests: XCTestCase {
         }
     }
 
+    func testLineModeMalformedEscapePrefixIsNotSwallowedAsKeySequence() {
+        // Alt armed plus text can look like ESC O ... / ESC [ ...; Enter must still flush the line.
+        var state = TerminalInputModifierState()
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+
+        let out = TerminalInputRouter.applyTypedInput([0x1B, 0x4F, 0x0D][0...], state: &state, settings: settings)
+
+        XCTAssertEqual(Array(out), [0x1B, 0x4F, 0x0D], "CR must not be eaten as an SS3 final byte")
+    }
+
     func testLineModePassesControlCImmediatelyAndClearsBufferedLine() {
         var state = TerminalInputModifierState()
         let settings = TerminalRuntimeSettings(forceLineMode: true)

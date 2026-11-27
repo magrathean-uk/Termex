@@ -38,8 +38,9 @@ software developed by Niels Provos. Those notices stay with that source.
 ## Modified SwiftTerm
 
 `Packages/SwiftTerm` is a modified copy of SwiftTerm 1.20.0 (commit `5d14406`,
-https://github.com/migueldeicaza/SwiftTerm). Seven files under `Sources/SwiftTerm` differ
-from that release: `Terminal.swift`, `Apple/TerminalViewDelegate.swift`,
+https://github.com/migueldeicaza/SwiftTerm). Eight files under `Sources/SwiftTerm` differ
+from that release: `Terminal.swift`, `Apple/AppleTerminalView.swift`,
+`Apple/TerminalViewDelegate.swift`,
 `Apple/Metal/MetalBufferingMode.swift`, `Apple/Metal/MetalTerminalRenderer.swift`,
 `Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift` and
 `iOS/iOSTerminalView.swift`. The package manifest, the sample app and the README also
