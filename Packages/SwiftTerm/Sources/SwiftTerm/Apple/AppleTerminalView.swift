@@ -2519,7 +2519,8 @@ extension TerminalView {
     // the update for a 1/600th of a second.
     //
     // It is also cheap, so should be called when new data has been posted or received.
-    func queuePendingDisplay ()
+    // Termex patch: public so PasteSafeTerminalView can keep this side effect of SwiftTerm paste.
+    public func queuePendingDisplay ()
     {
         if terminal.synchronizedOutputActive {
             return

@@ -33,9 +33,12 @@ private func resolveMonospaceFont(name: String, size: CGFloat) -> UIFont {
 @MainActor
 final class PasteSafeTerminalView: TerminalView {
     override func paste(_ sender: Any?) {
+        // Same side effects as SwiftTerm's own paste (both are public via a vendored patch).
+        disableSelectionPanGesture()
         guard let text = UIPasteboard.general.string else { return }
         let bracketed = getTerminal().bracketedPasteMode
         send(data: BracketedPaste.encodePaste(text, bracketed: bracketed)[...])
+        queuePendingDisplay()
     }
 }
 
@@ -332,7 +335,7 @@ public final class TerminalController {
         refreshSurfaceMetrics()
     }
 
-    fileprivate func makeOrReuseView(
+    func makeOrReuseView(
         delegate: TerminalViewDelegate,
         fontName: String,
         fontSize: CGFloat,

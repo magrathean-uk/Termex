@@ -1330,7 +1330,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         self.panSelectionGesture = gesture
     }
     
-    func disableSelectionPanGesture() {
+    // Termex patch: public so PasteSafeTerminalView can keep this side effect of SwiftTerm paste.
+    public func disableSelectionPanGesture() {
         guard let gesture = panSelectionGesture else {
             return
         }
