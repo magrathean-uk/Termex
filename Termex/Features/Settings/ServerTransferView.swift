@@ -48,7 +48,7 @@ struct ServerTransferView: View {
                     showingImporter = true
                 }
 
-                Text("Import updates records with the same IDs and saves the archive's secrets to this device. Host keys and keys this device already holds are never replaced by different ones, and a server whose route (host, port, username, jump host chain or ssh_config alias) changes without a password has its saved password binding cleared and asks for it on next connect.")
+                Text("Import updates records with the same IDs and saves the archive's secrets to this device. Host keys and keys this device already holds are never replaced by different ones, and a server whose route (host, port, username, jump host chain or ssh_config alias) changes without a password has its saved password binding cleared; add the password again in the server's settings.")
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
 

@@ -44,7 +44,7 @@ struct ImportPlan: Equatable, Sendable {
         /// The import carries no password and changes where the record connects (host,
         /// port, username, jump host, or a name this device resolves through ssh_config
         /// to another destination). The record's password binding is cleared so the password
-        /// is never offered to the new destination; the user is asked for it on next connect.
+        /// is never offered to the new destination; the user adds it again in the server's settings.
         /// The Keychain item itself is never deleted.
         /// With several stored copies of the id, only copies whose target changes lose
         /// their password.

@@ -37,15 +37,15 @@ struct TermexImportSummary {
             text += " Skipped \(countText(conflicts, noun: "conflicting host key")); the keys this device already trusts were kept."
         }
         if unboundServerPasswords > 0 {
-            text += " Cleared the saved password binding for \(countText(unboundServerPasswords, noun: "server")) whose route (host, port, username, jump host chain or ssh_config) changed; you will be asked for it on next connect."
+            text += " Cleared the saved password binding for \(countText(unboundServerPasswords, noun: "server")) whose route (host, port, username, jump host chain or ssh_config) changed; add the password again in the server's settings before connecting."
         }
         let skippedKeys = plan.duplicates.filter { $0.kind == .key }.flatMap(\.skipped)
         if !skippedKeys.isEmpty {
             let list = skippedKeys
                 .map { "\($0.label) (\($0.fingerprint ?? "no fingerprint"))" }
                 .joined(separator: ", ")
-            let verb = skippedKeys.count == 1 ? "shares" : "share"
-            text += " Skipped \(countText(skippedKeys.count, noun: "key")) that \(verb) an id with a different key: \(list)."
+            let verb = skippedKeys.count == 1 ? "shares its" : "share their"
+            text += " Skipped \(countText(skippedKeys.count, noun: "key")) that \(verb) id with another key copy: \(list)."
         }
         let repeated = plan.duplicates.filter { $0.source == .incoming }.reduce(0) { $0 + $1.count - 1 }
         if repeated > 0 {

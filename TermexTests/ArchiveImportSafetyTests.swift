@@ -364,7 +364,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(server.preferredKeyIDs, ["key-a"], "the server points at the kept copy")
         XCTAssertTrue(
-            summary.summaryText.contains("Skipped 1 key that shares an id with a different key: B (SHA256:b)"),
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: B (SHA256:b)"),
             summary.summaryText
         )
         XCTAssertEqual(summary.plan.duplicates.filter { $0.source == .differentKey }, [
@@ -404,7 +404,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(server.preferredKeyIDs, ["local-key"])
         XCTAssertTrue(
-            summary.summaryText.contains("Skipped 2 keys that share an id with a different key: Other 1 (SHA256:one), Other 2 (SHA256:two)"),
+            summary.summaryText.contains("Skipped 2 keys that share their id with another key copy: Other 1 (SHA256:one), Other 2 (SHA256:two)"),
             summary.summaryText
         )
         XCTAssertTrue(summary.plan.entries.filter { $0.kind == .key }.isEmpty, "no copy is written")
@@ -435,7 +435,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(server.preferredKeyIDs, [kept.keychainID])
         XCTAssertTrue(
-            summary.summaryText.contains("Skipped 1 key that shares an id with a different key: Public only (SHA256:a)"),
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: Public only (SHA256:a)"),
             summary.summaryText
         )
         XCTAssertEqual(summary.plan.duplicates, [
@@ -477,7 +477,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
             kept.fingerprint == "SHA256:a" ? "PRIVATE A" : "PRIVATE B",
             "the restored record holds its own private key"
         )
-        XCTAssertTrue(summary.summaryText.contains("Skipped 1 key that shares an id with a different key"), summary.summaryText)
+        XCTAssertTrue(summary.summaryText.contains("Skipped 1 key that shares its id with another key copy"), summary.summaryText)
     }
 
     func testCopiesSharingAFingerprintWithDifferentPrivateKeysKeepOnlyOne() throws {
@@ -497,7 +497,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())
         XCTAssertEqual(keys.map(\.name), ["One"])
         XCTAssertEqual(store.value(try XCTUnwrap(keys.first?.keychainID)), "1")
-        XCTAssertTrue(summary.summaryText.contains("Skipped 2 keys that share an id with a different key"), summary.summaryText)
+        XCTAssertTrue(summary.summaryText.contains("Skipped 2 keys that share their id with another key copy"), summary.summaryText)
     }
 
     func testDeviceCopyWinsOverAnIDTwinWithMoreSecrets() throws {
@@ -551,7 +551,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())
         XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:y"])
         XCTAssertEqual(keys.map(\.name), ["C"])
-        XCTAssertTrue(summary.summaryText.contains("Skipped 2 keys that share an id with a different key"), summary.summaryText)
+        XCTAssertTrue(summary.summaryText.contains("Skipped 2 keys that share their id with another key copy"), summary.summaryText)
     }
 
     func testIncomingCopyMatchingTwoDifferentDeviceKeysIsSkipped() throws {
@@ -580,7 +580,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(store.value("key-y"), "PRIVATE Y")
         XCTAssertEqual(Set(try context.fetch(FetchDescriptor<KeyRecord>()).map(\.name)), ["X", "Y"])
         XCTAssertTrue(
-            summary.summaryText.contains("Skipped 1 key that shares an id with a different key: Unknown (no fingerprint)"),
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: Unknown (no fingerprint)"),
             summary.summaryText
         )
     }
@@ -820,7 +820,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(key.fingerprint, "SHA256:a")
         XCTAssertNil(store.value(key.keychainID), "the unidentified copy's private key is not attached to A")
         XCTAssertTrue(
-            summary.summaryText.contains("Skipped 1 key that shares an id with a different key: Mystery (no fingerprint)"),
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: Mystery (no fingerprint)"),
             summary.summaryText
         )
     }
