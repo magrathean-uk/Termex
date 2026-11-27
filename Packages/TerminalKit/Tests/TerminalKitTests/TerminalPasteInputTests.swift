@@ -1,0 +1,85 @@
+import XCTest
+@testable import TerminalKit
+
+final class TerminalPasteInputTests: XCTestCase {
+    private let esc: UInt8 = 0x1B
+
+    // MARK: Paste encoding
+
+    func testBracketedPasteCannotBeTerminatedByPastedEndMarker() {
+        let text = "ls\u{1B}[201~\nrm -rf ~\n"
+        let out = BracketedPaste.encodePaste(text, bracketed: true)
+
+        XCTAssertEqual(Array(out.prefix(6)), BracketedPaste.startSequence)
+        XCTAssertEqual(Array(out.suffix(6)), BracketedPaste.endSequence)
+        let inner = Array(out.dropFirst(6).dropLast(6))
+        XCTAssertFalse(inner.contains(esc), "no ESC may survive inside the bracket")
+        // The only end marker in the whole stream is the real one, at the very end.
+        XCTAssertEqual(occurrences(of: BracketedPaste.endSequence, in: out), 1)
+    }
+
+    func testBracketedPasteStripsNestedAndSplitMarkers() {
+        let hostile = [
+            "a\u{1B}[200~b",
+            "a\u{1B}\u{1B}[201~b",
+            "a\u{1B}[\u{1B}[201~b",
+            "a\u{1B}]0;title\u{07}b\u{1B}[201~c",
+            "a\u{1B}",
+        ]
+        for text in hostile {
+            let out = BracketedPaste.encodePaste(text, bracketed: true)
+            let inner = Array(out.dropFirst(6).dropLast(6))
+            XCTAssertFalse(inner.contains(esc), "ESC survived in \(text.debugDescription)")
+            XCTAssertEqual(occurrences(of: BracketedPaste.endSequence, in: out), 1, text.debugDescription)
+        }
+    }
+
+    func testBracketedPasteKeepsOrdinaryTextNewlinesAndUnicode() {
+        let text = "echo héllo\n\ttab 日本語\n"
+        let out = BracketedPaste.encodePaste(text, bracketed: true)
+        XCTAssertEqual(Array(out.dropFirst(6).dropLast(6)), Array(text.utf8))
+    }
+
+    func testUnbracketedPasteIsSanitisedWithoutMarkers() {
+        let out = BracketedPaste.encodePaste("ls\u{1B}[201~\n", bracketed: false)
+        XCTAssertEqual(out, Array("ls\n".utf8))
+    }
+
+    func testWrapSanitisesByDefault() {
+        let payload = Array("x\u{1B}[201~y".utf8)
+        let wrapped = BracketedPaste.wrap(payload[...])
+        XCTAssertEqual(Array(wrapped.dropFirst(6).dropLast(6)), Array("xy".utf8))
+    }
+
+    // MARK: Non-paste passthrough
+
+    func testKeySequencesAndRepliesReachSessionUnchanged() {
+        let sequences: [[UInt8]] = [
+            [esc, 0x5B, 0x41],                 // up (normal)
+            [esc, 0x4F, 0x42],                 // down (application)
+            [esc, 0x5B, 0x31, 0x35, 0x7E],     // F5
+            [esc, 0x5B, 0x32, 0x30, 0x30, 0x7E], // a literal start marker is still not rewritten
+            [esc, 0x5B, 0x3F, 0x31, 0x3B, 0x32, 0x63], // DA reply
+            [esc, 0x5B, 0x32, 0x34, 0x3B, 0x38, 0x30, 0x52], // CPR reply
+            Array("é".utf8),                   // multi-byte typed character
+            [0x03],                            // ctrl-c
+        ]
+        var received: [[UInt8]] = []
+        let forwarder = TerminalInputForwarder(shouldForward: nil) { received.append(Array($0)) }
+        for sequence in sequences { forwarder.send(sequence[...]) }
+        XCTAssertEqual(received, sequences)
+    }
+
+    func testForwarderHonoursShouldForward() {
+        var received: [[UInt8]] = []
+        let forwarder = TerminalInputForwarder(shouldForward: { $0.count == 1 }) { received.append(Array($0)) }
+        forwarder.send([0x41][...])
+        forwarder.send([esc, 0x5B, 0x41][...])
+        XCTAssertEqual(received, [[0x41]])
+    }
+
+    private func occurrences(of needle: [UInt8], in haystack: [UInt8]) -> Int {
+        guard haystack.count >= needle.count else { return 0 }
+        return (0...(haystack.count - needle.count)).filter { Array(haystack[$0..<($0 + needle.count)]) == needle }.count
+    }
+}

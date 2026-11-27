@@ -134,7 +134,15 @@ public enum BracketedPaste {
     public static let startSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x30, 0x7E] // ESC [ 200 ~
     public static let endSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x31, 0x7E]   // ESC [ 201 ~
 
-    public static func wrap(_ bytes: ArraySlice<UInt8>, sanitize: Bool = false) -> [UInt8] {
+    /// Encodes pasted text for the session. Escape sequences are always stripped, so the paste can
+    /// neither end the bracket early (`ESC[201~`) nor inject control sequences, bracketed or not.
+    /// Pass `bracketed` from the terminal's current bracketed-paste mode.
+    public static func encodePaste(_ text: String, bracketed: Bool) -> [UInt8] {
+        let bytes = Array(text.utf8)
+        return bracketed ? wrap(bytes[...]) : PasteSanitizer.sanitize(bytes[...])
+    }
+
+    public static func wrap(_ bytes: ArraySlice<UInt8>, sanitize: Bool = true) -> [UInt8] {
         let payload = sanitize ? PasteSanitizer.sanitize(bytes) : Array(bytes)
         var wrapped: [UInt8] = []
         wrapped.reserveCapacity(startSequence.count + payload.count + endSequence.count)
@@ -142,5 +150,28 @@ public enum BracketedPaste {
         wrapped.append(contentsOf: payload)
         wrapped.append(contentsOf: endSequence)
         return wrapped
+    }
+}
+
+/// Forwards bytes from the terminal view to the session unchanged.
+///
+/// SwiftTerm routes everything through its delegate's `send`: typed text, arrow and function keys,
+/// shortcuts, and terminal replies (DA/CPR). None of that is a paste, so nothing here wraps or strips.
+/// Pastes are encoded separately by `BracketedPaste.encodePaste` before they reach this point.
+public struct TerminalInputForwarder {
+    private let shouldForward: ((ArraySlice<UInt8>) -> Bool)?
+    private let onInput: (ArraySlice<UInt8>) -> Void
+
+    public init(
+        shouldForward: ((ArraySlice<UInt8>) -> Bool)?,
+        onInput: @escaping (ArraySlice<UInt8>) -> Void
+    ) {
+        self.shouldForward = shouldForward
+        self.onInput = onInput
+    }
+
+    public func send(_ data: ArraySlice<UInt8>) {
+        guard shouldForward?(data) ?? true else { return }
+        onInput(data)
     }
 }
