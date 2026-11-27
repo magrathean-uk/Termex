@@ -22,7 +22,7 @@ Full stop of 27 Nov 15:03 lifted 22:15 GMT: the herd sequences Termex again (DEC
 
 | Wave | Task | Issues | Account / model | Status |
 |---|---|---|---|---|
-| 1 | archive-import (ImportPlan core) | #23 #25a #27a | claude-4 opus high | 2 Codex BLOCKs; round 3 (brief-r5.md, D18) stopped 14:52 (Mac load 458, herd stopped its sim run) at a5fb882 (red tests only); resume FIRST with `claude-4 --resume aebc0215-ec28-4065-8398-984085f7734e -p ...` < brief-r5.md when the xcode gate admits and no TTS/porn job waits |
+| 1 | archive-import (ImportPlan core) | #23 #25a #27a | claude-4 opus high | MERGED #49 a657e57 (27 Nov 23:50; five Codex rounds, PASS at dda9503; D16-D21); #23 closed, #25/#27 remainder in 6.3 |
 | 1 | terminal-paste | #21 | claude-1 opus high | 3 Codex BLOCKs (Force Line Mode); round 4 (brief-r6.md, D17) stopped for host load at WIP ef8f0c0; resume with `claude-1 --resume d8ace2a8-69cb-4638-8e74-929f301e8aa6 -p ...` < brief-r6.md |
 | 1 | sshcore | #29 #32 | claude-2 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP committed unverified; queued; resume with brief-r3.md (account by quota) |
 | 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP committed unverified; queued; resume with brief-r3.md (account by quota) |
