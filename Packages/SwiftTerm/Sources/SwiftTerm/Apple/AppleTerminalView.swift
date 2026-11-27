@@ -2895,8 +2895,12 @@ extension TerminalView {
     // Termex patch: public entry point for the side effects above, for a host that delivers user input
     // to the session itself (TerminalKit's paste). It opens the immediate-display window, returns the
     // viewport to the caret, and runs the OSC 133 submission heuristic on `data`, the bytes the host
-    // sent now; pass nil when nothing was sent yet (input held back locally).
+    // sent now; pass nil when nothing was sent yet (input held back locally). Same thread contract as
+    // send(data:).
     public func noteUserInput(sent data: ArraySlice<UInt8>?) {
+        #if DEBUG
+        assert(Thread.isMainThread, "TerminalView.noteUserInput(sent:) must be called on the main thread")
+        #endif
         recordUserInput()
         ensureCaretIsVisible ()
         if let data {

@@ -476,4 +476,24 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(Array(up), [0x1B, 0x1B, 0x5B, 0x41])
         XCTAssertEqual(state.altMode, .inactive)
     }
+
+    func testLineModeBackspaceDeletesWholeUTF8Character() {
+        var state = TerminalInputModifierState()
+        _ = typed("a\u{E9}", &state)   // é is C3 A9
+        _ = typed([0x7F], &state)
+        XCTAssertEqual(typed([0x0D], &state), Array("a\r".utf8), "half a character reached the remote")
+
+        _ = TerminalInputRouter.applyPaste(TerminalPaste(text: "x\u{1F600}", bracketed: true), state: &state, settings: lineMode)
+        _ = typed([0x7F], &state)
+        XCTAssertEqual(typed([0x0D], &state), bracket("x") + [0x0D])
+    }
+
+    func testLineModeEightBitStringReplyKeepsUTF8PayloadWhole() {
+        // 0x9C is also a UTF-8 continuation byte (U+011C is C4 9C): it must not end a C1 OSC early.
+        let reply: [UInt8] = [0x9D] + Array("2;\u{011C}".utf8) + [0x07]
+        var state = TerminalInputModifierState()
+        _ = typed("hello", &state)
+        XCTAssertEqual(typed(reply, &state), reply)
+        XCTAssertEqual(typed([0x0D], &state), Array("hello\r".utf8))
+    }
 }

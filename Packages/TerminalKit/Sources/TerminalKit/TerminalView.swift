@@ -52,7 +52,8 @@ final class PasteSafeTerminalView: TerminalView {
         if let receiver = terminalDelegate as? TerminalPasteReceiving {
             let sentNow = receiver.receivePaste(paste)
             // What SwiftTerm's send(data:) does for pasted bytes: caret back into view (also when the
-            // paste is held), and OSC 133 submission tracking for bytes that went out now. A paste held
+            // paste is held), and OSC 133 submission tracking for a paste that went out now (its encoded
+            // bytes; an armed Alt's ESC prefix does not change what ends a line). A paste held
             // in Force Line Mode is registered on Enter, which goes through send(data:).
             noteUserInput(sent: sentNow ? paste.encoded[...] : nil)
         } else {

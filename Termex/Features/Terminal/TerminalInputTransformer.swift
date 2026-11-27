@@ -48,7 +48,7 @@ struct TerminalInputModifierState: Equatable {
     ///   Esc key, and the ESC that starts Alt+printable) clears the pending line and is sent at once.
     /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
     ///   leading ESC from the armed toolbar Alt key, in 7-bit or 8-bit (C1) form. A byte 0x80-0x9F that
-    ///   continues a UTF-8 character is text, never C1. Cursor, editing and function keys are dropped and
+    ///   continues a UTF-8 character in the same chunk is text, never C1. Cursor, editing and function keys are dropped and
     ///   the pending line is kept: a local line has no remote cursor to move. Every other complete
     ///   sequence (terminal replies such as CPR, DA, DSR, OSC and DCS answers) is sent unchanged at once
     ///   and the pending line is kept. `ESC [ 200 ~` ... `ESC [ 201 ~` in the bytes (a paste delivered
@@ -146,10 +146,19 @@ struct PendingLine: Equatable {
         }
     }
 
-    /// Deletes the last byte, typed or pasted; a run left empty goes too, so it sends no empty bracket.
+    /// Deletes the last character, typed or pasted: a whole UTF-8 sequence (continuation bytes and their
+    /// lead byte), so the remote never gets half a character. A run left empty goes too, so it sends no
+    /// empty bracket.
     mutating func deleteLast() {
         guard let last = runs.indices.last else { return }
-        runs[last].bytes.removeLast()
+        var continuations = 0
+        while continuations < 3, let byte = runs[last].bytes.last, byte & 0xC0 == 0x80 {
+            runs[last].bytes.removeLast()
+            continuations += 1
+        }
+        if let byte = runs[last].bytes.last, continuations == 0 || byte >= 0xC0 {
+            runs[last].bytes.removeLast()
+        }
         if runs[last].bytes.isEmpty {
             runs.removeLast()
         }
@@ -206,7 +215,8 @@ enum LineModeEscape {
     private static let kittyEnterCodes: Set<Int> = [13, 57414]
 
     /// True when `byte` can start a sequence: ESC, or a C1 control (0x80-0x9F). Callers must not pass a
-    /// UTF-8 continuation byte, which shares that range.
+    /// UTF-8 continuation byte, which shares that range; this is tracked within one input chunk only,
+    /// which holds because SwiftTerm sends whole characters.
     static func isIntroducer(_ byte: UInt8) -> Bool {
         byte == 0x1B || (byte >= 0x80 && byte <= 0x9F)
     }
@@ -222,8 +232,9 @@ enum LineModeEscape {
         return sequence(in: bytes, at: start)
     }
 
-    /// True when `bytes` is nothing but complete non-key sequences (terminal replies), which is how the
-    /// terminal's own answers (CPR, DA, DSR, OSC and DCS replies) reach the input path.
+    /// True when `bytes` is nothing but complete `.reply` units (not keys, Enter keys or paste markers;
+    /// an Alt-prefixed reply counts), which is how the terminal's own answers (CPR, DA, DSR, OSC and DCS
+    /// replies) reach the input path.
     static func isReplyOnly(_ bytes: ArraySlice<UInt8>) -> Bool {
         var i = bytes.startIndex
         guard i < bytes.endIndex else { return false }
@@ -266,11 +277,22 @@ enum LineModeEscape {
             }
             return (body + 1, ss3KeyFinals.contains(final) ? .key : .reply)
         case 0x5D, 0x50, 0x58, 0x5E, 0x5F:
-            // OSC also ends at BEL. A C1-introduced string also ends at C1 ST (0x9C); a 7-bit one only
-            // at ESC \, since 0x9C inside it can be part of UTF-8 text.
+            // OSC also ends at BEL. A C1-introduced string also ends at C1 ST (0x9C) outside a UTF-8
+            // character; a 7-bit one only at ESC \.
             let acceptsBEL = introducer == 0x5D
             var i = body
             while i < end {
+                if bytes[i] >= 0xC0 {
+                    // A UTF-8 character in the payload: its continuation bytes (0x9C among them) are text.
+                    let length = bytes[i] >= 0xF0 ? 4 : bytes[i] >= 0xE0 ? 3 : 2
+                    i += 1
+                    var remaining = length - 1
+                    while remaining > 0, i < end, bytes[i] & 0xC0 == 0x80 {
+                        i += 1
+                        remaining -= 1
+                    }
+                    continue
+                }
                 if acceptsBEL && bytes[i] == 0x07 {
                     return (i + 1, .reply)
                 }
