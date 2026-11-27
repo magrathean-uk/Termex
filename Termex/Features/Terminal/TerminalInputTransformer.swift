@@ -36,9 +36,28 @@ struct TerminalInputModifierState: Equatable {
         return current.isActive ? .inactive : .armed
     }
 
+    /// Force Line Mode: hold typed text locally until Enter.
+    ///
+    /// Escape sequences are parsed whole so they can never be split by the per-byte rules below:
+    /// - `ESC [ 200 ~` / `ESC [ 201 ~` (bracketed paste markers) are dropped. The pasted text between
+    ///   them is handled like any other typed text, so it joins the pending line. The remote is not told
+    ///   a paste happened; in this mode every line is sent as typed.
+    /// - Any other CSI (`ESC [ ... final`) or SS3 (`ESC O final`) sequence is a cursor, function or
+    ///   editing key. A locally buffered line has no remote cursor to move, so these are dropped and the
+    ///   pending line is kept (the behaviour before the paste fix, when the view layer dropped them).
+    /// - A lone ESC (the Esc key), or ESC followed by anything else (Alt+key arrives as ESC plus the
+    ///   key, never as a 3-byte sequence), keeps the old rule: clear the buffer and pass the ESC through.
     mutating func appendLineMode(_ bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
         var output: [UInt8] = []
-        for byte in bytes {
+        var i = bytes.startIndex
+        let end = bytes.endIndex
+        while i < end {
+            let byte = bytes[i]
+            if byte == 0x1B, i + 2 < end, bytes[i + 1] == 0x5B || bytes[i + 1] == 0x4F {
+                i = Self.indexAfterKeySequence(in: bytes, from: i)
+                continue
+            }
+            i += 1
             switch byte {
             case 0x0D, 0x0A:
                 output.append(contentsOf: lineModeBuffer)
@@ -56,6 +75,21 @@ struct TerminalInputModifierState: Equatable {
             }
         }
         return output[output.startIndex...]
+    }
+
+    /// Index just past the CSI/SS3 sequence starting at `start` (an ESC followed by `[` or `O`).
+    /// A truncated sequence consumes the rest of the chunk.
+    private static func indexAfterKeySequence(in bytes: ArraySlice<UInt8>, from start: Int) -> Int {
+        let end = bytes.endIndex
+        var i = start + 1
+        if bytes[i] == 0x4F { // SS3: one final byte, guaranteed present by the caller
+            return i + 2
+        }
+        i += 1 // CSI
+        while i < end && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
+        while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
+        if i < end && bytes[i] >= 0x40 && bytes[i] <= 0x7E { i += 1 }
+        return i
     }
 }
 

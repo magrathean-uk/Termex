@@ -146,6 +146,73 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(Array(output), Array("a\nb\n".utf8))
     }
 
+    func testLineModeBracketedPasteIsAppendedToPendingLineAsText() {
+        var state = TerminalInputModifierState()
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+        let paste = [UInt8(0x1B)] + Array("[200~hello".utf8) + [0x1B] + Array("[201~".utf8)
+
+        let typed = TerminalInputRouter.applyTypedInput(ArraySlice(Array("ab".utf8)), state: &state, settings: settings)
+        let pasted = TerminalInputRouter.applyTypedInput(paste[...], state: &state, settings: settings)
+        let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertTrue(pasted.isEmpty, "paste must stay in the line buffer, not emit ESC bytes")
+        XCTAssertEqual(Array(enter), Array("abhello\r".utf8), "no bracket markers, no lost text")
+    }
+
+    func testLineModeBracketedPasteAloneSurvivesUntilEnter() {
+        var state = TerminalInputModifierState()
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+        let paste = [UInt8(0x1B)] + Array("[200~hello".utf8) + [0x1B] + Array("[201~".utf8)
+
+        let pasted = TerminalInputRouter.applyTypedInput(paste[...], state: &state, settings: settings)
+        let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+
+        XCTAssertTrue(pasted.isEmpty)
+        XCTAssertEqual(Array(enter), Array("hello\r".utf8))
+    }
+
+    func testLineModeKeySequencesNeverClearOrCorruptPendingLine() {
+        let sequences: [[UInt8]] = [
+            [0x1B, 0x5B, 0x41],                   // Up
+            [0x1B, 0x4F, 0x42],                   // Down (application cursor)
+            [0x1B, 0x5B, 0x31, 0x35, 0x7E],       // F5
+            [0x1B, 0x5B, 0x31, 0x3B, 0x35, 0x43], // Ctrl-Right
+        ]
+        for sequence in sequences {
+            var state = TerminalInputModifierState()
+            let settings = TerminalRuntimeSettings(forceLineMode: true)
+
+            _ = TerminalInputRouter.applyTypedInput(ArraySlice(Array("hello".utf8)), state: &state, settings: settings)
+            let key = TerminalInputRouter.applyTypedInput(sequence[...], state: &state, settings: settings)
+            let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+
+            XCTAssertTrue(key.isEmpty, "\(sequence) must not reach the session in line mode")
+            XCTAssertEqual(Array(enter), Array("hello\r".utf8), "\(sequence) corrupted the pending line")
+        }
+    }
+
+    func testLineModeBareEscapeStillPassesThroughAndClearsLine() {
+        var state = TerminalInputModifierState()
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+
+        _ = TerminalInputRouter.applyTypedInput(ArraySlice(Array("hello".utf8)), state: &state, settings: settings)
+        let esc = TerminalInputRouter.applyTypedInput([0x1B][0...], state: &state, settings: settings)
+        let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+
+        XCTAssertEqual(Array(esc), [0x1B])
+        XCTAssertEqual(Array(enter), [0x0D])
+    }
+
+    func testLineModeAltBracketAndAltOStillBehaveAsEscPlusKey() {
+        for key in [UInt8(ascii: "["), UInt8(ascii: "O")] {
+            var state = TerminalInputModifierState()
+            let settings = TerminalRuntimeSettings(forceLineMode: true)
+            let out = TerminalInputRouter.applyTypedInput([0x1B, key][0...], state: &state, settings: settings)
+            XCTAssertEqual(Array(out), [0x1B], "Alt+key is not a key sequence")
+        }
+    }
+
     func testLineModePassesControlCImmediatelyAndClearsBufferedLine() {
         var state = TerminalInputModifierState()
         let settings = TerminalRuntimeSettings(forceLineMode: true)
