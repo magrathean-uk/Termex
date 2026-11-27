@@ -69,12 +69,14 @@ struct ImportPlan: Equatable, Sendable {
             /// The import itself repeats the id; the copy carrying the most secrets is
             /// used, the first such copy on a tie.
             case incoming
-            /// Several records on this device share the id; all of them are updated.
+            /// Several records on this device share the id; all of them are updated (for keys,
+            /// all that hold the incoming key).
             case existing
-            /// The import's copies of the id are different keys. The copy matching this
-            /// device's copy is used (else the one with most secrets, else the first); every
-            /// other copy is skipped and listed in `skipped`. When this device already holds
-            /// the id and no copy matches it, every copy is skipped.
+            /// The import's copies of the id are different keys, or none is the key this device
+            /// holds under the id. The copy matching this device's copy is used (else the one
+            /// with most secrets, else the first); every other copy is skipped and listed in
+            /// `skipped`. When this device holds the id and no copy matches it (even a single
+            /// copy), every copy is skipped.
             case differentKey
         }
 
@@ -103,8 +105,10 @@ struct ImportPlan: Equatable, Sendable {
     /// Keeps at most one item per id, in first-occurrence order, and records the repeats.
     ///
     /// Copies of an id that `sameItem` treats as one item collapse to the copy with the
-    /// highest `secretCount` (the earliest on a tie), so a copy carrying a secret is never
-    /// dropped for one that does not. When copies are different items, one is kept: the one
+    /// highest `secretCount` (the earliest on a tie), with `merge` folding in what the other
+    /// copies of that item add (counted in `count`, not listed as skipped: nothing is lost).
+    /// So a copy carrying a secret is never dropped for one that does not, and a copy missing
+    /// identifying fields is judged with them. When copies are different items, one is kept: the one
     /// `matchesExisting` accepts (it returns nil when this device holds nothing under the id),
     /// else the one with most secrets, then the earliest. If this device holds the id and no
     /// copy matches, none is kept. Every copy not kept is listed through `describe`, never
@@ -115,6 +119,7 @@ struct ImportPlan: Equatable, Sendable {
         id: (Item) -> UUID,
         secretCount: (Item) -> Int = { _ in 0 },
         sameItem: (Item, Item) -> Bool = { _, _ in true },
+        merge: (Item, Item) -> Item = { kept, _ in kept },
         matchesExisting: (Item) -> Bool? = { _ in nil },
         describe: (Item) -> SkippedCopy = { _ in SkippedCopy(label: "", fingerprint: nil) }
     ) -> [Item] {
@@ -139,7 +144,9 @@ struct ImportPlan: Equatable, Sendable {
                     clusters.append([copy])
                 }
             }
-            let representatives = clusters.compactMap { Self.mostSecrets($0, secretCount: secretCount) }
+            let representatives = clusters.compactMap { cluster in
+                Self.mostSecrets(cluster, secretCount: secretCount).map { cluster.reduce($0, merge) }
+            }
             let matches = representatives.map(matchesExisting)
             let candidates: [Int]
             if matches.contains(true) {

@@ -37,7 +37,7 @@ struct TermexImportSummary {
             text += " Skipped \(countText(conflicts, noun: "conflicting host key")); the keys this device already trusts were kept."
         }
         if unboundServerPasswords > 0 {
-            text += " Cleared the saved password for \(countText(unboundServerPasswords, noun: "server")) whose destination (host, port, username, jump host or ssh_config alias) changed; you will be asked for it on next connect."
+            text += " Cleared the saved password for \(countText(unboundServerPasswords, noun: "server")) whose route (host, port, username, jump host chain or ssh_config) changed; you will be asked for it on next connect."
         }
         let skippedKeys = plan.duplicates.filter { $0.kind == .key }.flatMap(\.skipped)
         if !skippedKeys.isEmpty {
@@ -47,7 +47,7 @@ struct TermexImportSummary {
             let verb = skippedKeys.count == 1 ? "shares" : "share"
             text += " Skipped \(countText(skippedKeys.count, noun: "key")) that \(verb) an id with a different key: \(list)."
         }
-        let repeated = plan.duplicates.filter { $0.source == .incoming }.count
+        let repeated = plan.duplicates.filter { $0.source == .incoming }.reduce(0) { $0 + $1.count - 1 }
         if repeated > 0 {
             text += " Ignored \(countText(repeated, noun: "repeated archive item"))."
         }
@@ -207,6 +207,31 @@ private extension ArchivedKey {
             return lhs == rhs
         }
         return agree(fingerprint, record.fingerprint) && agree(publicKeyData, record.publicKeyData)
+    }
+
+    /// The stored copies of this key's id that hold this key, or none when its material
+    /// fits several stored keys that differ from each other (it is ambiguous which one it is).
+    func storedTargets(in stored: [KeyRecord]) -> [KeyRecord] {
+        func agree<Value: Equatable>(_ lhs: Value?, _ rhs: Value?) -> Bool {
+            guard let lhs, let rhs else { return true }
+            return lhs == rhs
+        }
+        let compatible = stored.filter { isCompatible(with: $0) }
+        for (index, first) in compatible.enumerated() {
+            for second in compatible[(index + 1)...]
+            where !agree(first.fingerprint, second.fingerprint) || !agree(first.publicKeyData, second.publicKeyData) {
+                return []
+            }
+        }
+        return compatible
+    }
+
+    /// This copy with the identifying fields another copy of the same key carries.
+    func filledIn(from other: ArchivedKey) -> ArchivedKey {
+        var copy = self
+        copy.fingerprint = fingerprint ?? other.fingerprint
+        copy.publicKeyData = publicKeyData ?? other.publicKeyData
+        return copy
     }
 
     var skippedCopy: ImportPlan.SkippedCopy {
@@ -738,6 +763,14 @@ private final class LoginTargets {
         return route(Profile(record), in: before, visited: []) == route(Profile(server), in: after, visited: [])
     }
 
+    /// For a stored server the archive does not carry: whether the archive changes its route
+    /// through a jump host profile it edits.
+    func routeChanged(_ record: ServerProfile) -> Bool {
+        guard record.jumpHostID != nil else { return false }
+        let profile = Profile(record)
+        return route(profile, in: before, visited: []) != route(profile, in: after, visited: [])
+    }
+
     private func route(_ profile: Profile, in profiles: [UUID: [Profile]], visited: Set<UUID>) -> Route {
         var unreadable: [String] = []
         let config = resolveConfig(name: profile.name, hostname: profile.hostname, unreadable: &unreadable)
@@ -931,7 +964,8 @@ enum TermexArchiveTransfer {
         payload.keys = plan.uniqueIncoming(
             payload.keys, kind: .key, id: \.id, secretCount: \.secretCount,
             sameItem: { $0.isSameKey(as: $1) },
-            matchesExisting: { key in storedKeysByID[key.id].map { $0.contains { key.isCompatible(with: $0) } } },
+            merge: { $0.filledIn(from: $1) },
+            matchesExisting: { key in storedKeysByID[key.id].map { !key.storedTargets(in: $0).isEmpty } },
             describe: \.skippedCopy
         )
         payload.servers = plan.uniqueIncoming(payload.servers, kind: .server, id: \.id, secretCount: \.secretCount)
@@ -953,7 +987,7 @@ enum TermexArchiveTransfer {
 
         for key in payload.keys {
             // Only the stored copies that are this key are written; other keys sharing the id stay untouched.
-            let existing = (keys[key.id] ?? []).filter { key.isCompatible(with: $0) }
+            let existing = key.storedTargets(in: keys[key.id] ?? [])
             plan.entries.append(ImportPlan.Entry(
                 kind: .key, id: key.id, label: key.name,
                 action: existing.isEmpty ? .add : .update,
@@ -976,6 +1010,19 @@ enum TermexArchiveTransfer {
                 kind: .server, id: server.id, label: server.name,
                 action: existing.isEmpty ? .add : .update,
                 secrets: [password].compactMap { $0 }
+            ))
+        }
+
+        // A server the archive leaves out still changes route when the archive edits a jump
+        // host in its chain; its password is unbound the same way.
+        let incomingServerIDs = Set(payload.servers.map(\.id))
+        var routeChecked = Set<UUID>()
+        for record in storedServers where !incomingServerIDs.contains(record.id) && routeChecked.insert(record.id).inserted {
+            let copies = servers[record.id] ?? []
+            guard copies.contains(where: { $0.passwordKeychainID != nil && loginTargets.routeChanged($0) }) else { continue }
+            plan.entries.append(ImportPlan.Entry(
+                kind: .server, id: record.id, label: record.name, action: .update,
+                secrets: [ImportPlan.SecretChange(kind: .password, action: .unbind)]
             ))
         }
 
@@ -1023,8 +1070,10 @@ enum TermexArchiveTransfer {
     }
 
     /// Performs the plan's `add` and `update` entries; every record sharing an id is updated
-    /// alike. Secrets the archive lacks are kept, except a server password whose login target
-    /// changes: it is detached, and its Keychain item deleted when nothing else references it.
+    /// alike (for keys, every record that holds the incoming key). Secrets the archive lacks are
+    /// kept, except a server password whose route changes, including a stored server the archive
+    /// leaves out that sits behind a jump host it edits: the password is detached, and its
+    /// Keychain item deleted when nothing else references it.
     private static func apply(
         _ plan: ImportPlan,
         payload: TermexArchivePayload,
@@ -1089,7 +1138,7 @@ enum TermexArchiveTransfer {
                 // Never write one key's bytes into another key's slot: only stored copies that are
                 // this key are updated. The plan only keeps a key that matches one when the id is stored.
                 let stored = existingKeys[key.id] ?? []
-                let compatible = stored.filter { key.isCompatible(with: $0) }
+                let compatible = key.storedTargets(in: stored)
                 guard stored.isEmpty || !compatible.isEmpty else { continue }
                 let records = upsert(
                     compatible, into: context,
@@ -1100,8 +1149,9 @@ enum TermexArchiveTransfer {
                 for record in records {
                     record.name = key.name
                     record.keyType = key.keyType
-                    record.publicKeyData = key.publicKeyData
-                    record.fingerprint = key.fingerprint
+                    // A copy without these fields says nothing about them; keep what the device knows.
+                    record.publicKeyData = key.publicKeyData ?? record.publicKeyData
+                    record.fingerprint = key.fingerprint ?? record.fingerprint
                     record.comment = key.comment
                     record.certificateIDs = key.certificateIDs
 
@@ -1166,6 +1216,19 @@ enum TermexArchiveTransfer {
                         unboundPasswordIDs.append(passwordKeychainID)
                         unboundThisServer = true
                     }
+                }
+                if unboundThisServer {
+                    summary.unboundServerPasswords += 1
+                }
+            }
+            let incomingServerIDs = Set(payload.servers.map(\.id))
+            for entry in plan.entries where entry.kind == .server && !incomingServerIDs.contains(entry.id) {
+                var unboundThisServer = false
+                for record in existingServers[entry.id] ?? [] where loginTargets.routeChanged(record) {
+                    guard let passwordKeychainID = record.passwordKeychainID else { continue }
+                    record.passwordKeychainID = nil
+                    unboundPasswordIDs.append(passwordKeychainID)
+                    unboundThisServer = true
                 }
                 if unboundThisServer {
                     summary.unboundServerPasswords += 1
