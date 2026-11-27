@@ -366,6 +366,10 @@ final class ArchiveImportSafetyTests: XCTestCase {
             summary.summaryText.contains("Skipped 1 key that shares an id with a different key: B (SHA256:b)"),
             summary.summaryText
         )
+        XCTAssertEqual(summary.plan.duplicates.filter { $0.source == .differentKey }, [
+            .init(kind: .key, id: keyID, source: .differentKey, count: 2, skipped: [.init(label: "B", fingerprint: "SHA256:b")])
+        ])
+        XCTAssertEqual(summary.plan.entries.filter { $0.kind == .key }.map(\.action), [.update])
     }
 
     func testIncomingCopiesThatDoNotMatchTheDeviceKeyCannotShareItsSlot() throws {
@@ -402,6 +406,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
             summary.summaryText.contains("Skipped 2 keys that share an id with a different key: Other 1 (SHA256:one), Other 2 (SHA256:two)"),
             summary.summaryText
         )
+        XCTAssertTrue(summary.plan.entries.filter { $0.kind == .key }.isEmpty, "no copy is written")
     }
 
     func testEmptyStoreRestoresThePreferredCopyAndReportsTheOther() throws {
@@ -432,6 +437,9 @@ final class ArchiveImportSafetyTests: XCTestCase {
             summary.summaryText.contains("Skipped 1 key that shares an id with a different key: Public only (SHA256:a)"),
             summary.summaryText
         )
+        XCTAssertEqual(summary.plan.duplicates, [
+            .init(kind: .key, id: keyID, source: .differentKey, count: 2, skipped: [.init(label: "Public only", fingerprint: "SHA256:a")])
+        ])
     }
 
     func testExportKeepsEveryCopyAndImportKeepsOne() throws {

@@ -39,9 +39,13 @@ struct TermexImportSummary {
         if unboundServerPasswords > 0 {
             text += " Cleared the saved password for \(countText(unboundServerPasswords, noun: "server")) whose destination (host, port, username, jump host or ssh_config alias) changed; you will be asked for it on next connect."
         }
-        let restoredKeys = plan.duplicates.filter { $0.kind == .key }.reduce(0) { $0 + $1.reassignedIDs.count }
-        if restoredKeys > 0 {
-            text += " Restored \(countText(restoredKeys, noun: "key")) that shared an id with another key under a new id."
+        let skippedKeys = plan.duplicates.filter { $0.kind == .key }.flatMap(\.skipped)
+        if !skippedKeys.isEmpty {
+            let list = skippedKeys
+                .map { "\($0.label) (\($0.fingerprint ?? "no fingerprint"))" }
+                .joined(separator: ", ")
+            let verb = skippedKeys.count == 1 ? "shares" : "share"
+            text += " Skipped \(countText(skippedKeys.count, noun: "key")) that \(verb) an id with a different key: \(list)."
         }
         let repeated = plan.duplicates.filter { $0.source == .incoming }.count
         if repeated > 0 {
@@ -194,33 +198,19 @@ private extension ArchivedKey {
             && agree(privateKeyData, other.privateKeyData)
     }
 
-    /// Whether this is the key a stored record holds: a fingerprint or public key both carry
-    /// is equal (the private key itself stays in the Keychain and is not compared).
-    func matches(_ record: KeyRecord) -> Bool {
-        if let fingerprint, let stored = record.fingerprint, fingerprint == stored { return true }
-        if let publicKeyData, let stored = record.publicKeyData, publicKeyData == stored { return true }
-        return false
+    /// Whether this could be the key a stored record holds: a fingerprint or public key both
+    /// carry is equal (a field either lacks is compatible). The private key stays in the
+    /// Keychain and is not compared. Only a compatible incoming copy may write a record's secrets.
+    func isCompatible(with record: KeyRecord) -> Bool {
+        func agree<Value: Equatable>(_ lhs: Value?, _ rhs: Value?) -> Bool {
+            guard let lhs, let rhs else { return true }
+            return lhs == rhs
+        }
+        return agree(fingerprint, record.fingerprint) && agree(publicKeyData, record.publicKeyData)
     }
 
-    /// The same key under an id derived from its original id and all its key material, so
-    /// importing the same archive again updates this copy instead of adding another, and
-    /// copies that differ in any material (even only the private key) get different ids.
-    func reassigned() -> ArchivedKey {
-        var input = Data(id.uuidString.utf8)
-        for part in [fingerprint.map { Data($0.utf8) }, publicKeyData, privateKeyData] {
-            // Length-prefixed so adjacent fields cannot run into each other.
-            let bytes = part ?? Data()
-            input += withUnsafeBytes(of: UInt64(part == nil ? 0 : bytes.count + 1).bigEndian) { Data($0) } + bytes
-        }
-        var digest = Array(SHA256.hash(data: input))
-        digest[6] = (digest[6] & 0x0F) | 0x50
-        digest[8] = (digest[8] & 0x3F) | 0x80
-        var copy = self
-        copy.id = UUID(uuid: (
-            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-            digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]
-        ))
-        return copy
+    var skippedCopy: ImportPlan.SkippedCopy {
+        ImportPlan.SkippedCopy(label: name, fingerprint: fingerprint)
     }
 }
 
@@ -658,73 +648,150 @@ private struct TermexArchivePayloadBuilder {
     }
 }
 
-/// Decides whether an archive update keeps a server's login target, the destination its
-/// saved password is offered to. The target is what the connection resolver uses:
-/// hostname, port, username and jump host, with ssh_config (looked up by the trimmed name
-/// first, then the hostname, as `resolveConfig(for:)` does) overriding HostName, Port, User
-/// and ProxyJump. A rename therefore matters only when this device resolves a name through
-/// ssh_config to a different destination.
+/// Decides whether an archive update keeps a server's login target: the route its saved
+/// password travels and the destination it is offered to, resolved as `resolveConfig(for:)`
+/// and `resolveProxyHops` (SSHConnectionResolution.swift) do. ssh_config, looked up by the
+/// trimmed name first and then the hostname, overrides HostName, Port and User; each
+/// ProxyJump token is resolved through ssh_config; the jump host profile (every stored copy
+/// of its id) is resolved the same way, recursively. The route before the import uses the
+/// stored profiles; the route after uses them as the archive updates them, so a gateway
+/// edited in place under the same id changes the route of every server behind it.
 @MainActor
 private final class LoginTargets {
-    private struct Target: Equatable {
+    fileprivate struct Profile {
+        var id: UUID
+        var name: String
         var hostname: String
         var port: Int
         var username: String
-        var proxyJump: [String]
+        var jumpHostID: UUID?
+
+        init(_ record: ServerProfile) {
+            id = record.id
+            name = record.name
+            hostname = record.hostname
+            port = record.port
+            username = record.username
+            jumpHostID = record.jumpHostID
+        }
+
+        init(_ server: ArchivedServer) {
+            id = server.id
+            name = server.name
+            hostname = server.hostname
+            port = server.port
+            username = server.username
+            jumpHostID = server.jumpHostID
+        }
+    }
+
+    private struct Endpoint: Hashable {
+        var hostname: String
+        var port: Int
+        var username: String
+    }
+
+    private enum JumpHost: Hashable {
+        case none
+        case missing
+        case cycle
+        /// Each stored copy of the jump host's id, resolved.
+        case copies(Set<Route>)
+    }
+
+    private struct Route: Hashable {
+        var destination: Endpoint
+        var proxyJump: [Endpoint]
+        var jumpHost: JumpHost
+        /// Hosts whose ssh_config lookup failed. Part of the route, so the same failure on
+        /// both sides compares equal and a rename with unreadable ssh_config does not.
+        var unreadable: [String]
     }
 
     private let lookup: (String) throws -> ResolvedHostConfig?
     private var cache: [String: Result<ResolvedHostConfig?, Error>] = [:]
+    private let before: [UUID: [Profile]]
+    private let after: [UUID: [Profile]]
 
-    init(lookup: @escaping (String) throws -> ResolvedHostConfig?) {
+    /// `stored` must be captured before the import changes any record.
+    init(lookup: @escaping (String) throws -> ResolvedHostConfig?, stored: [ServerProfile], incoming: [ArchivedServer]) {
         self.lookup = lookup
+        let storedProfiles = Dictionary(grouping: stored.map(Profile.init), by: \.id)
+        var updated = storedProfiles
+        for server in incoming {
+            // The import writes the archive profile onto every stored copy of the id.
+            updated[server.id] = [Profile(server)]
+        }
+        before = storedProfiles
+        after = updated
     }
 
     func isSame(_ record: ServerProfile, as server: ArchivedServer) -> Bool {
+        // The profile's own destination fields must match exactly (stricter than the resolver);
+        // the name matters only through ssh_config.
         guard record.hostname == server.hostname,
               record.port == server.port,
               record.username == server.username,
               record.jumpHostID == server.jumpHostID else {
             return false
         }
-        let trim = { (value: String) in value.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard trim(record.name) != trim(server.name) else { return true }
-        // Unknown (an unreadable ssh_config) counts as changed.
-        guard let old = target(name: record.name, hostname: record.hostname, port: record.port, username: record.username),
-              let new = target(name: server.name, hostname: server.hostname, port: server.port, username: server.username) else {
-            return false
-        }
-        return old == new
+        return route(Profile(record), in: before, visited: []) == route(Profile(server), in: after, visited: [])
     }
 
-    private func target(name: String, hostname: String, port: Int, username: String) -> Target? {
+    private func route(_ profile: Profile, in profiles: [UUID: [Profile]], visited: Set<UUID>) -> Route {
+        var unreadable: [String] = []
+        let config = resolveConfig(name: profile.name, hostname: profile.hostname, unreadable: &unreadable)
+        var proxyJump: [Endpoint] = []
+        for token in config?.proxyJump ?? [] {
+            let parsed = parseProxyJumpToken(token)
+            let hop = resolve(parsed.host, unreadable: &unreadable)
+            proxyJump.append(Endpoint(
+                hostname: hop?.hostName ?? parsed.host,
+                port: parsed.port ?? hop?.port ?? 22,
+                username: parsed.user ?? hop?.user ?? profile.username
+            ))
+        }
+        var jumpHost = JumpHost.none
+        if let jumpHostID = profile.jumpHostID {
+            let visited = visited.union([profile.id])
+            if visited.contains(jumpHostID) {
+                jumpHost = .cycle
+            } else if let copies = profiles[jumpHostID], !copies.isEmpty {
+                jumpHost = .copies(Set(copies.map { route($0, in: profiles, visited: visited) }))
+            } else {
+                jumpHost = .missing
+            }
+        }
+        return Route(
+            destination: Endpoint(
+                hostname: config?.hostName ?? profile.hostname,
+                port: config?.port ?? profile.port,
+                username: config?.user ?? profile.username
+            ),
+            proxyJump: proxyJump,
+            jumpHost: jumpHost,
+            unreadable: unreadable
+        )
+    }
+
+    private func resolveConfig(name: String, hostname: String, unreadable: inout [String]) -> ResolvedHostConfig? {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            var config: ResolvedHostConfig?
-            if !trimmedName.isEmpty {
-                config = try resolve(trimmedName)
-            }
-            if config == nil {
-                config = try resolve(hostname)
-            }
-            return Target(
-                hostname: config?.hostName ?? hostname,
-                port: config?.port ?? port,
-                username: config?.user ?? username,
-                proxyJump: config?.proxyJump ?? []
-            )
-        } catch {
+        if !trimmedName.isEmpty, let config = resolve(trimmedName, unreadable: &unreadable) {
+            return config
+        }
+        return resolve(hostname, unreadable: &unreadable)
+    }
+
+    private func resolve(_ host: String, unreadable: inout [String]) -> ResolvedHostConfig? {
+        let result = cache[host] ?? Result { try lookup(host) }
+        cache[host] = result
+        switch result {
+        case .success(let config):
+            return config
+        case .failure:
+            unreadable.append(host)
             return nil
         }
-    }
-
-    private func resolve(_ host: String) throws -> ResolvedHostConfig? {
-        if let cached = cache[host] {
-            return try cached.get()
-        }
-        let result = Result { try lookup(host) }
-        cache[host] = result
-        return try result.get()
     }
 }
 
@@ -848,8 +915,9 @@ enum TermexArchiveTransfer {
     }
 
     /// Builds the import plan and the payload it describes. Repeated ids are reduced to one
-    /// copy each (the one carrying secrets, else the first), except keys with different key
-    /// material, which are all kept, the extra ones under new ids.
+    /// copy each (the one carrying secrets, else the first). For keys with different material
+    /// under one id, the copy matching this device's copy is kept (else most secrets, else the
+    /// first) and the others are skipped and reported.
     private static func makePlan(
         for payload: TermexArchivePayload,
         in context: ModelContext,
@@ -863,8 +931,8 @@ enum TermexArchiveTransfer {
         payload.keys = plan.uniqueIncoming(
             payload.keys, kind: .key, id: \.id, secretCount: \.secretCount,
             sameItem: { $0.isSameKey(as: $1) },
-            matchesExisting: { key in storedKeysByID[key.id]?.contains { key.matches($0) } == true },
-            reassign: { $0.reassigned() }
+            matchesExisting: { key in storedKeysByID[key.id].map { $0.contains { key.isCompatible(with: $0) } } },
+            describe: \.skippedCopy
         )
         payload.servers = plan.uniqueIncoming(payload.servers, kind: .server, id: \.id, secretCount: \.secretCount)
         payload.knownHosts = plan.uniqueIncoming(payload.knownHosts, kind: .knownHost, id: \.id)
@@ -872,7 +940,8 @@ enum TermexArchiveTransfer {
 
         let certificates = plan.groupExisting(try context.fetch(FetchDescriptor<CertificateRecord>()), kind: .certificate, id: \.id)
         let keys = plan.groupExisting(storedKeys, kind: .key, id: \.id)
-        let servers = plan.groupExisting(try context.fetch(FetchDescriptor<ServerProfile>()), kind: .server, id: \.id)
+        let storedServers = try context.fetch(FetchDescriptor<ServerProfile>())
+        let servers = plan.groupExisting(storedServers, kind: .server, id: \.id)
         let workplaces = plan.groupExisting(try context.fetch(FetchDescriptor<Workplace>()), kind: .workplace, id: \.id)
 
         for certificate in payload.certificates {
@@ -883,7 +952,8 @@ enum TermexArchiveTransfer {
         }
 
         for key in payload.keys {
-            let existing = keys[key.id] ?? []
+            // Only the stored copies that are this key are written; other keys sharing the id stay untouched.
+            let existing = (keys[key.id] ?? []).filter { key.isCompatible(with: $0) }
             plan.entries.append(ImportPlan.Entry(
                 kind: .key, id: key.id, label: key.name,
                 action: existing.isEmpty ? .add : .update,
@@ -894,7 +964,7 @@ enum TermexArchiveTransfer {
             ))
         }
 
-        let loginTargets = LoginTargets(lookup: options.configLookup)
+        let loginTargets = LoginTargets(lookup: options.configLookup, stored: storedServers, incoming: payload.servers)
         for server in payload.servers {
             let existing = servers[server.id] ?? []
             let withPassword = existing.filter { $0.passwordKeychainID != nil }
@@ -985,7 +1055,10 @@ enum TermexArchiveTransfer {
                 context.delete(duplicate)
             }
 
-            var keychainIDsByKeyRecordID: [UUID: String] = [:]
+            // A key the archive leaves out or skips keeps pointing servers at this device's copy.
+            var keychainIDsByKeyRecordID = existingKeys.compactMapValues { records in
+                preferredKeychainID(records.map(\.keychainID), secureStore: secureStore)
+            }
 
             for certificate in payload.certificates where writes[.certificate]?.contains(certificate.id) == true {
                 let records = upsert(
@@ -1013,8 +1086,13 @@ enum TermexArchiveTransfer {
             }
 
             for key in payload.keys where writes[.key]?.contains(key.id) == true {
+                // Never write one key's bytes into another key's slot: only stored copies that are
+                // this key are updated. The plan only keeps a key that matches one when the id is stored.
+                let stored = existingKeys[key.id] ?? []
+                let compatible = stored.filter { key.isCompatible(with: $0) }
+                guard stored.isEmpty || !compatible.isEmpty else { continue }
                 let records = upsert(
-                    existingKeys[key.id], into: context,
+                    compatible, into: context,
                     inserted: &summary.insertedKeys, updated: &summary.updatedKeys
                 ) {
                     KeyRecord(id: key.id, name: key.name, keyType: key.keyType, keychainID: UUID().uuidString)
@@ -1036,16 +1114,15 @@ enum TermexArchiveTransfer {
                         record.passphraseKeychainID = passphraseKeychainID
                     }
                 }
-                // Same-id copies synced from other devices carry their own keychain ids and only
-                // one usually has a secret here: point servers at that one, else the lowest id.
-                let keychainIDs = records.map(\.keychainID).sorted()
                 keychainIDsByKeyRecordID[key.id] = key.privateKeyData != nil
-                    ? keychainIDs.first
-                    : keychainIDs.first { secureStore.presenceStatus($0) == .present } ?? keychainIDs.first
+                    ? records.map(\.keychainID).min()
+                    : preferredKeychainID(records.map(\.keychainID), secureStore: secureStore)
             }
 
             var unboundPasswordIDs: [String] = []
-            let loginTargets = LoginTargets(lookup: options.configLookup)
+            let loginTargets = LoginTargets(
+                lookup: options.configLookup, stored: Array(existingServers.values.joined()), incoming: payload.servers
+            )
             for server in payload.servers where writes[.server]?.contains(server.id) == true {
                 let records = upsert(
                     existingServers[server.id], into: context,
@@ -1145,6 +1222,13 @@ enum TermexArchiveTransfer {
             }
             throw error
         }
+    }
+
+    /// Same-id copies synced from other devices carry their own keychain ids and usually only
+    /// one has a secret here: that one, else the lowest id.
+    private static func preferredKeychainID(_ keychainIDs: [String], secureStore: SecureStoreAdapter) -> String? {
+        let sorted = keychainIDs.sorted()
+        return sorted.first { secureStore.presenceStatus($0) == .present } ?? sorted.first
     }
 
     /// Returns every existing record for an id, or inserts one new record.

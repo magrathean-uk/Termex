@@ -71,17 +71,26 @@ struct ImportPlan: Equatable, Sendable {
             case incoming
             /// Several records on this device share the id; all of them are updated.
             case existing
-            /// The import repeats the id for keys with different key material; the preferred
-            /// copy keeps the id and every other copy is restored under a new id.
-            case distinctIncoming
+            /// The import's copies of the id are different keys. The copy matching this
+            /// device's copy is used (else the one with most secrets, else the first); every
+            /// other copy is skipped and listed in `skipped`. When this device already holds
+            /// the id and no copy matches it, every copy is skipped.
+            case differentKey
         }
 
         var kind: ItemKind
         var id: UUID
         var source: Source
+        /// How many copies of the id the import carries.
         var count: Int
-        /// For `distinctIncoming`: the new ids the other distinct copies were restored under.
-        var reassignedIDs: [UUID] = []
+        /// For `differentKey`: the incoming copies that were not imported.
+        var skipped: [SkippedCopy] = []
+    }
+
+    /// An incoming copy left out because it shares an id with a different item.
+    struct SkippedCopy: Equatable, Sendable {
+        var label: String
+        var fingerprint: String?
     }
 
     var entries: [Entry] = []
@@ -91,22 +100,23 @@ struct ImportPlan: Equatable, Sendable {
         entries.filter { if case .conflict = $0.action { return true } else { return false } }
     }
 
-    /// Keeps one item per id, in first-occurrence order, and records the repeats as duplicates.
+    /// Keeps at most one item per id, in first-occurrence order, and records the repeats.
     ///
     /// Copies of an id that `sameItem` treats as one item collapse to the copy with the
     /// highest `secretCount` (the earliest on a tie), so a copy carrying a secret is never
-    /// dropped for one that does not. Copies that are different items are all kept: the
-    /// preferred one keeps the id (the one `matchesExisting` says this device already holds
-    /// under that id, else the one with most secrets, then the earliest) and every other one
-    /// is returned through `reassign`, which gives it a new id, right after it.
+    /// dropped for one that does not. When copies are different items, one is kept: the one
+    /// `matchesExisting` accepts (it returns nil when this device holds nothing under the id),
+    /// else the one with most secrets, then the earliest. If this device holds the id and no
+    /// copy matches, none is kept. Every copy not kept is listed through `describe`, never
+    /// dropped silently.
     mutating func uniqueIncoming<Item>(
         _ items: [Item],
         kind: ItemKind,
         id: (Item) -> UUID,
         secretCount: (Item) -> Int = { _ in 0 },
         sameItem: (Item, Item) -> Bool = { _, _ in true },
-        matchesExisting: (Item) -> Bool = { _ in false },
-        reassign: (Item) -> Item = { $0 }
+        matchesExisting: (Item) -> Bool? = { _ in nil },
+        describe: (Item) -> SkippedCopy = { _ in SkippedCopy(label: "", fingerprint: nil) }
     ) -> [Item] {
         var order: [UUID] = []
         var groups: [UUID: [Item]] = [:]
@@ -130,22 +140,25 @@ struct ImportPlan: Equatable, Sendable {
                 }
             }
             let representatives = clusters.compactMap { Self.mostSecrets($0, secretCount: secretCount) }
-            guard let preferred = clusters.firstIndex(where: { $0.contains(where: matchesExisting) })
-                ?? Self.mostSecrets(Array(representatives.indices), secretCount: { secretCount(representatives[$0]) }) else {
-                continue
+            let matches = representatives.map(matchesExisting)
+            let candidates: [Int]
+            if matches.contains(true) {
+                candidates = matches.indices.filter { matches[$0] == true }
+            } else if matches.contains(false) {
+                candidates = []
+            } else {
+                candidates = Array(representatives.indices)
             }
-            unique.append(representatives[preferred])
-            var reassigned: [UUID] = []
-            for (index, representative) in representatives.enumerated() where index != preferred {
-                let moved = reassign(representative)
-                reassigned.append(id(moved))
-                unique.append(moved)
+            let preferred = Self.mostSecrets(candidates, secretCount: { secretCount(representatives[$0]) })
+            if let preferred {
+                unique.append(representatives[preferred])
             }
-            if copies.count > 1 {
+            let skipped = clusters.indices.filter { $0 != preferred }.flatMap { clusters[$0] }.map(describe)
+            if copies.count > 1 || !skipped.isEmpty {
                 duplicates.append(Duplicate(
                     kind: kind, id: itemID,
-                    source: reassigned.isEmpty ? .incoming : .distinctIncoming,
-                    count: copies.count, reassignedIDs: reassigned
+                    source: skipped.isEmpty ? .incoming : .differentKey,
+                    count: copies.count, skipped: skipped
                 ))
             }
         }
