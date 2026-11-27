@@ -40,6 +40,8 @@ final class ArchiveImportSafetyTests: XCTestCase {
             XCTAssertNil(store.value("local-password"), "unreferenced password is removed (\(variant.label))")
             XCTAssertEqual(store.deletedIDs, ["local-password"], variant.label)
             XCTAssertTrue(summary.summaryText.contains("Removed the saved password from 1 server"), summary.summaryText)
+            XCTAssertEqual(summary.plan.entries.first?.secrets, [.init(kind: .password, action: .unbind)], variant.label)
+            XCTAssertEqual(summary.unboundServerPasswords, 1, variant.label)
         }
     }
 
@@ -101,6 +103,9 @@ final class ArchiveImportSafetyTests: XCTestCase {
             XCTAssertEqual(pins.map(\.keyFingerprint), ["SHA256:same"], spelling)
             XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 1, spelling)
             XCTAssertTrue(summary.plan.conflicts.isEmpty, spelling)
+            let hostEntry = try XCTUnwrap(summary.plan.entries.first { $0.kind == .knownHost })
+            XCTAssertEqual(hostEntry.action, spelling == "host.example" ? .unchanged : .update, spelling)
+            XCTAssertEqual(summary.updatedKnownHosts, spelling == "host.example" ? 0 : 1, spelling)
         }
     }
 
@@ -198,7 +203,10 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(server.name, "With password")
         XCTAssertEqual(server.preferredKeyIDs, [key.keychainID])
         XCTAssertEqual(store.value(try XCTUnwrap(server.passwordKeychainID)), "pw")
-        XCTAssertEqual(summary.plan.duplicates.map(\.count), [2, 2])
+        XCTAssertEqual(summary.plan.duplicates, [
+            .init(kind: .key, id: keyID, source: .incoming, count: 2),
+            .init(kind: .server, id: serverID, source: .incoming, count: 2)
+        ])
     }
 
     func testExportEmitsOneRecordPerKeyIDCarryingTheSecret() throws {

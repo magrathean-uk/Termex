@@ -110,19 +110,31 @@ struct MissingLocalSecretReference: Hashable, Identifiable {
 enum ServerGraphValidator {
     static func createsCycle(serverID: UUID?, selectedJumpHostID: UUID?, in servers: [ServerProfile]) -> Bool {
         guard let selectedJumpHostID else { return false }
-        let lookup = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
-        var visited: Set<UUID> = serverID.map { [$0] } ?? []
-        var currentID: UUID? = selectedJumpHostID
+        // Synced stores can hold several records with one id, each with its own jump host,
+        // so follow every copy: a cycle through any of them counts. The answer does not
+        // depend on fetch order.
+        var jumpHostIDs: [UUID: Set<UUID>] = [:]
+        for server in servers {
+            jumpHostIDs[server.id, default: []].formUnion(server.jumpHostID.map { [$0] } ?? [])
+        }
+        if let serverID {
+            jumpHostIDs[serverID] = [selectedJumpHostID]
+        }
+        var onPath: Set<UUID> = []
+        var finished: Set<UUID> = []
 
-        while let id = currentID {
-            if visited.contains(id) {
-                return true
+        func reachesCycle(from id: UUID) -> Bool {
+            if onPath.contains(id) { return true }
+            if finished.contains(id) { return false }
+            onPath.insert(id)
+            defer {
+                onPath.remove(id)
+                finished.insert(id)
             }
-            visited.insert(id)
-            currentID = lookup[id]?.jumpHostID
+            return jumpHostIDs[id, default: []].contains { reachesCycle(from: $0) }
         }
 
-        return false
+        return reachesCycle(from: serverID ?? selectedJumpHostID)
     }
 
     static func validationMessage(serverID: UUID?, selectedJumpHostID: UUID?, in servers: [ServerProfile]) -> String? {

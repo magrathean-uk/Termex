@@ -41,6 +41,10 @@ struct ImportPlan: Equatable, Sendable {
         /// The import carries no secret; the record's existing secret reference, and
         /// whatever this device holds for it, is kept.
         case keepExisting
+        /// The import carries no password and changes where the record connects (name,
+        /// host, port or username). The device's password is detached so it is never
+        /// offered to the new destination; the user is asked for it on next connect.
+        case unbind
     }
 
     struct SecretChange: Equatable, Sendable {
@@ -59,7 +63,8 @@ struct ImportPlan: Equatable, Sendable {
 
     struct Duplicate: Equatable, Sendable {
         enum Source: Sendable {
-            /// The import itself repeats the id; the first occurrence is used.
+            /// The import itself repeats the id; the copy carrying the most secrets is
+            /// used, the first such copy on a tie.
             case incoming
             /// Several records on this device share the id; all of them are updated.
             case existing
@@ -78,19 +83,43 @@ struct ImportPlan: Equatable, Sendable {
         entries.filter { if case .conflict = $0.action { return true } else { return false } }
     }
 
-    /// Keeps the first item for each id, in order, and records the others as duplicates.
-    mutating func uniqueIncoming<Item>(_ items: [Item], kind: ItemKind, id: (Item) -> UUID) -> [Item] {
+    /// Keeps one item per id, in first-occurrence order, and records the others as duplicates.
+    mutating func uniqueIncoming<Item>(
+        _ items: [Item],
+        kind: ItemKind,
+        id: (Item) -> UUID,
+        secretCount: (Item) -> Int = { _ in 0 }
+    ) -> [Item] {
+        let result = Self.preferredUnique(items, id: id, secretCount: secretCount)
+        recordDuplicates(result.items.map(id), counts: result.counts, kind: kind, source: .incoming)
+        return result.items
+    }
+
+    /// One item per id, in first-occurrence order. Among copies of an id the one with the
+    /// highest `secretCount` wins, the earliest on a tie, so a copy that carries a secret is
+    /// never dropped for one that does not. Order-independent apart from that tie-break.
+    static func preferredUnique<Item>(
+        _ items: [Item],
+        id: (Item) -> UUID,
+        secretCount: (Item) -> Int
+    ) -> (items: [Item], counts: [UUID: Int]) {
+        var order: [UUID] = []
+        var chosen: [UUID: (item: Item, secrets: Int)] = [:]
         var counts: [UUID: Int] = [:]
-        var unique: [Item] = []
         for item in items {
             let itemID = id(item)
+            let secrets = secretCount(item)
             counts[itemID, default: 0] += 1
-            if counts[itemID] == 1 {
-                unique.append(item)
+            if let current = chosen[itemID] {
+                if secrets > current.secrets {
+                    chosen[itemID] = (item, secrets)
+                }
+            } else {
+                order.append(itemID)
+                chosen[itemID] = (item, secrets)
             }
         }
-        recordDuplicates(unique.map(id), counts: counts, kind: kind, source: .incoming)
-        return unique
+        return (order.compactMap { chosen[$0]?.item }, counts)
     }
 
     /// Groups existing records by id without trapping on duplicates, which synced
