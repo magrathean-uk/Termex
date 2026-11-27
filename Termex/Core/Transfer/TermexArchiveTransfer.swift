@@ -17,7 +17,7 @@ struct TermexImportSummary {
     var insertedWorkplaces = 0
     var updatedWorkplaces = 0
     /// Servers whose login target (see `LoginTargets`) changed without a password in the archive; their
-    /// device password was detached and will be asked for on next connect.
+    /// password binding was cleared (the Keychain item is kept) and the password is asked for on next connect.
     var unboundServerPasswords = 0
     /// The plan this import applied; conflicts in it were left unapplied.
     var plan = ImportPlan()
@@ -234,10 +234,11 @@ private extension ArchivedKey {
         return copy
     }
 
-    /// Carries a fingerprint or public key, so it can be told apart from another key. An
-    /// unidentified copy is only ever matched by its private bytes (D21).
+    /// Carries a fingerprint or public key, so it can be told apart from another key. Present
+    /// means non-nil, as `isSameKey` and `isCompatible` read it. Among incoming copies an
+    /// unidentified copy only clusters with other unidentified ones, by private bytes (D21).
     var isIdentified: Bool {
-        fingerprint?.isEmpty == false || publicKeyData?.isEmpty == false
+        fingerprint != nil || publicKeyData != nil
     }
 
     var skippedCopy: ImportPlan.SkippedCopy {

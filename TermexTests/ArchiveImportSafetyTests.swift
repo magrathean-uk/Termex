@@ -145,7 +145,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(server.hostname, "host.example")
     }
 
-    func testUnboundPasswordStillReferencedElsewhereIsKept() throws {
+    func testUnbindingOneServerLeavesASiblingSharingThePasswordBound() throws {
         let serverID = UUID()
         let context = try ArchiveImportFixture.makeContext()
         context.insert(ServerProfile(
@@ -535,8 +535,8 @@ final class ArchiveImportSafetyTests: XCTestCase {
         let store = ArchiveImportMemoryStore()
         store.seed("local-key", "DEVICE Y")
 
-        // B carries no fingerprint but is the same key as A (fingerprint X), so it must not
-        // be taken for the device's key Y.
+        // B carries no fingerprint or public key while identified copies of the id exist, so it is
+        // skipped (D21) and can never be taken for the device's key Y.
         let url = try ArchiveImportFixture.writeArchive(keys: [
             ArchiveImportFixture.key(id: keyID, name: "A", fingerprint: "SHA256:x"),
             ArchiveImportFixture.key(id: keyID, name: "B", privateKeyData: Data("PRIVATE X".utf8)),
@@ -755,11 +755,16 @@ final class ArchiveImportSafetyTests: XCTestCase {
             ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: "gw.example")
         ])
         defer { try? FileManager.default.removeItem(at: url) }
-        _ = try TermexArchiveTransfer.importArchive(
+        let summary = try TermexArchiveTransfer.importArchive(
             from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
             options: Self.noSSHConfig
         )
 
+        // Conservative by design: the route check compares every stored gateway row, so the stale
+        // row counts as a change and the binding is cleared (one prompt), but nothing is deleted.
+        let inside = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == destinationID })
+        XCTAssertNil(inside.passwordKeychainID)
+        XCTAssertEqual(summary.unboundServerPasswords, 1)
         XCTAssertEqual(store.value("inside-password"), "hunter2")
         XCTAssertEqual(store.deletedIDs, [])
     }
