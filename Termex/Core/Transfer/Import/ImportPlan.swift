@@ -43,8 +43,9 @@ struct ImportPlan: Equatable, Sendable {
         case keepExisting
         /// The import carries no password and changes where the record connects (host,
         /// port, username, jump host, or a name this device resolves through ssh_config
-        /// to another destination). The device's password is detached so it is never
-        /// offered to the new destination; the user is asked for it on next connect.
+        /// to another destination). The record's password binding is cleared so the password
+        /// is never offered to the new destination; the user is asked for it on next connect.
+        /// The Keychain item itself is never deleted.
         /// With several stored copies of the id, only copies whose target changes lose
         /// their password.
         case unbind
@@ -113,6 +114,11 @@ struct ImportPlan: Equatable, Sendable {
     /// else the one with most secrets, then the earliest. If this device holds the id and no
     /// copy matches, none is kept. Every copy not kept is listed through `describe`, never
     /// dropped silently.
+    ///
+    /// Identified and unidentified copies never mix (D21): when any copy of an id is
+    /// `identified`, the unidentified copies of that id are skipped and listed before any
+    /// clustering, so they never join, complete or supply material to an identified copy.
+    /// Only when every copy is unidentified do they cluster among themselves.
     mutating func uniqueIncoming<Item>(
         _ items: [Item],
         kind: ItemKind,
@@ -121,6 +127,7 @@ struct ImportPlan: Equatable, Sendable {
         sameItem: (Item, Item) -> Bool = { _, _ in true },
         merge: (Item, Item) -> Item = { kept, _ in kept },
         matchesExisting: (Item) -> Bool? = { _ in nil },
+        identified: (Item) -> Bool = { _ in true },
         describe: (Item) -> SkippedCopy = { _ in SkippedCopy(label: "", fingerprint: nil) }
     ) -> [Item] {
         var order: [UUID] = []
@@ -135,7 +142,10 @@ struct ImportPlan: Equatable, Sendable {
 
         var unique: [Item] = []
         for itemID in order {
-            let copies = groups[itemID] ?? []
+            let allCopies = groups[itemID] ?? []
+            let hasIdentified = allCopies.contains(where: identified)
+            let copies = hasIdentified ? allCopies.filter(identified) : allCopies
+            let unidentified = hasIdentified ? allCopies.filter { !identified($0) } : []
             var clusters: [[Item]] = []
             for copy in copies {
                 if let index = clusters.firstIndex(where: { $0.allSatisfy { sameItem($0, copy) } }) {
@@ -160,12 +170,13 @@ struct ImportPlan: Equatable, Sendable {
             if let preferred {
                 unique.append(representatives[preferred])
             }
-            let skipped = clusters.indices.filter { $0 != preferred }.flatMap { clusters[$0] }.map(describe)
-            if copies.count > 1 || !skipped.isEmpty {
+            let skipped = (clusters.indices.filter { $0 != preferred }.flatMap { clusters[$0] } + unidentified)
+                .map(describe)
+            if allCopies.count > 1 || !skipped.isEmpty {
                 duplicates.append(Duplicate(
                     kind: kind, id: itemID,
                     source: skipped.isEmpty ? .incoming : .differentKey,
-                    count: copies.count, skipped: skipped
+                    count: allCopies.count, skipped: skipped
                 ))
             }
         }

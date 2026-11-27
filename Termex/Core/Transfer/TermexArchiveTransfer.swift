@@ -37,7 +37,7 @@ struct TermexImportSummary {
             text += " Skipped \(countText(conflicts, noun: "conflicting host key")); the keys this device already trusts were kept."
         }
         if unboundServerPasswords > 0 {
-            text += " Cleared the saved password for \(countText(unboundServerPasswords, noun: "server")) whose route (host, port, username, jump host chain or ssh_config) changed; you will be asked for it on next connect."
+            text += " Cleared the saved password binding for \(countText(unboundServerPasswords, noun: "server")) whose route (host, port, username, jump host chain or ssh_config) changed; you will be asked for it on next connect."
         }
         let skippedKeys = plan.duplicates.filter { $0.kind == .key }.flatMap(\.skipped)
         if !skippedKeys.isEmpty {
@@ -232,6 +232,12 @@ private extension ArchivedKey {
         copy.fingerprint = fingerprint ?? other.fingerprint
         copy.publicKeyData = publicKeyData ?? other.publicKeyData
         return copy
+    }
+
+    /// Carries a fingerprint or public key, so it can be told apart from another key. An
+    /// unidentified copy is only ever matched by its private bytes (D21).
+    var isIdentified: Bool {
+        fingerprint?.isEmpty == false || publicKeyData?.isEmpty == false
     }
 
     var skippedCopy: ImportPlan.SkippedCopy {
@@ -458,11 +464,10 @@ struct TermexArchiveRestorePolicy {
 typealias TermexArchiveSecureStore = SecureStoreAdapter
 
 private struct SecureStoreTransaction {
-    /// An archive without a secret leaves the device's own secret in place. The only
-    /// delete is a server password detached from a changed login target that no other
-    /// record references; it runs after the records are saved (`commitDeletes`), so a
-    /// failed or interrupted import can leave an orphaned item but never a record
-    /// pointing at a deleted secret.
+    /// Imports only ever write secrets. An archive without a secret leaves the device's own
+    /// secret in place, and unbinding a password from a changed route clears the record's
+    /// reference only: the Keychain item is never deleted (D21), so a wrong unbind costs
+    /// one password prompt and never loses data.
     private enum Mutation {
         case save(Data)
         case saveSensitive(Data)
@@ -477,7 +482,6 @@ private struct SecureStoreTransaction {
     private var orderedIDs: [String] = []
     private var mutations: [String: Mutation] = [:]
     private var backups: [String: Backup] = [:]
-    private var deletes: [String] = []
 
     init(store: SecureStoreAdapter) {
         self.store = store
@@ -485,17 +489,6 @@ private struct SecureStoreTransaction {
 
     mutating func stageSave(id: String, data: Data, sensitive: Bool) {
         stage(id: id, mutation: sensitive ? .saveSensitive(data) : .save(data))
-    }
-
-    mutating func stageDelete(id: String) {
-        deletes.append(id)
-    }
-
-    /// Call only after the records that stopped referencing these items are saved.
-    func commitDeletes() {
-        for id in deletes {
-            store.delete(id)
-        }
     }
 
     mutating func commit() throws {
@@ -966,6 +959,7 @@ enum TermexArchiveTransfer {
             sameItem: { $0.isSameKey(as: $1) },
             merge: { $0.filledIn(from: $1) },
             matchesExisting: { key in storedKeysByID[key.id].map { !key.storedTargets(in: $0).isEmpty } },
+            identified: \.isIdentified,
             describe: \.skippedCopy
         )
         payload.servers = plan.uniqueIncoming(payload.servers, kind: .server, id: \.id, secretCount: \.secretCount)
@@ -1072,8 +1066,8 @@ enum TermexArchiveTransfer {
     /// Performs the plan's `add` and `update` entries; every record sharing an id is updated
     /// alike (for keys, every record that holds the incoming key). Secrets the archive lacks are
     /// kept, except a server password whose route changes, including a stored server the archive
-    /// leaves out that sits behind a jump host it edits: the password is detached, and its
-    /// Keychain item deleted when nothing else references it.
+    /// leaves out that sits behind a jump host it edits: only its binding is cleared; the
+    /// Keychain item is never deleted (D21).
     private static func apply(
         _ plan: ImportPlan,
         payload: TermexArchivePayload,
@@ -1169,7 +1163,6 @@ enum TermexArchiveTransfer {
                     : preferredKeychainID(records.map(\.keychainID), secureStore: secureStore)
             }
 
-            var unboundPasswordIDs: [String] = []
             let loginTargets = LoginTargets(
                 lookup: options.configLookup, stored: Array(existingServers.values.joined()), incoming: payload.servers
             )
@@ -1210,10 +1203,10 @@ enum TermexArchiveTransfer {
                         let passwordKeychainID = record.passwordKeychainID ?? UUID().uuidString
                         secureTransaction.stageSave(id: passwordKeychainID, data: passwordData, sensitive: false)
                         record.passwordKeychainID = passwordKeychainID
-                    } else if loginTargetChanged, let passwordKeychainID = record.passwordKeychainID {
-                        // Never offer this device's password to a different destination.
+                    } else if loginTargetChanged, record.passwordKeychainID != nil {
+                        // Never offer this device's password to a different destination. Only the
+                        // binding is cleared; the Keychain item stays (D21).
                         record.passwordKeychainID = nil
-                        unboundPasswordIDs.append(passwordKeychainID)
                         unboundThisServer = true
                     }
                 }
@@ -1224,28 +1217,15 @@ enum TermexArchiveTransfer {
             let incomingServerIDs = Set(payload.servers.map(\.id))
             for entry in plan.entries where entry.kind == .server && !incomingServerIDs.contains(entry.id) {
                 var unboundThisServer = false
-                for record in existingServers[entry.id] ?? [] where loginTargets.routeChanged(record) {
-                    guard let passwordKeychainID = record.passwordKeychainID else { continue }
+                for record in existingServers[entry.id] ?? []
+                where record.passwordKeychainID != nil && loginTargets.routeChanged(record) {
                     record.passwordKeychainID = nil
-                    unboundPasswordIDs.append(passwordKeychainID)
                     unboundThisServer = true
                 }
                 if unboundThisServer {
                     summary.unboundServerPasswords += 1
                 }
             }
-            if !unboundPasswordIDs.isEmpty {
-                // Delete a detached password only when no record still points at it.
-                let allServers = existingServers.values.joined()
-                let allKeys = existingKeys.values.joined()
-                var referenced = Set(allServers.compactMap(\.passwordKeychainID))
-                referenced.formUnion(allKeys.map(\.keychainID))
-                referenced.formUnion(allKeys.compactMap(\.passphraseKeychainID))
-                for passwordKeychainID in Set(unboundPasswordIDs).subtracting(referenced).sorted() {
-                    secureTransaction.stageDelete(id: passwordKeychainID)
-                }
-            }
-
             for knownHost in payload.knownHosts where writes[.knownHost]?.contains(knownHost.id) == true {
                 context.insert(KnownHostRecord(
                     id: knownHost.id,
@@ -1276,7 +1256,6 @@ enum TermexArchiveTransfer {
 
             try secureTransaction.commit()
             try options.saveModel(context)
-            secureTransaction.commitDeletes()
             return summary
         } catch {
             secureTransaction.rollback()
