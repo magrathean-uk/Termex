@@ -386,11 +386,14 @@ actor KnownHostsStore: KnownHostsTrustValidating {
 
     // MARK: - Private Helpers
 
+    /// Every record for the endpoint. Hostnames are case-insensitive (DNS), so the match uses
+    /// the same normalisation as `KnownHostEndpointKey`, not the stored spelling.
     private func fetchRecords(hostname: String, port: Int, context: ModelContext) throws -> [KnownHostRecord] {
         let descriptor = FetchDescriptor<KnownHostRecord>(
-            predicate: #Predicate { $0.hostname == hostname && $0.port == port }
+            predicate: #Predicate { $0.port == port }
         )
-        return try context.fetch(descriptor)
+        let endpointKey = KnownHostRecord.endpointKey(hostname: hostname, port: port)
+        return try context.fetch(descriptor).filter { $0.endpointKey == endpointKey }
     }
 
     private func persistResolvedEndpoint(

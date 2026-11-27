@@ -1,0 +1,873 @@
+import ConfigKit
+import Foundation
+import SwiftData
+import XCTest
+@testable import Termex
+
+/// Review rounds 2 to 5 of the archive import plan: a password never follows a server
+/// to a new destination or route, trusted host keys match whatever the hostname spelling,
+/// keys sharing an id never overwrite each other and duplicate ids do not trap at launch.
+@MainActor
+final class ArchiveImportSafetyTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        KnownHostsPromptCoordinator.shared.resetForTesting()
+    }
+
+    // MARK: A changed login target never keeps the old password
+
+    func testImportChangingLoginTargetWithoutPasswordUnbindsDevicePassword() throws {
+        let jumpA = UUID()
+        let variants: [(label: String, localJump: UUID?, server: (UUID) -> [String: Any])] = [
+            ("hostname", nil, { ArchiveImportFixture.server(id: $0, name: "Local", hostname: "other.example") }),
+            ("port", nil, { ArchiveImportFixture.server(id: $0, name: "Local", port: 2222) }),
+            ("username", nil, { ArchiveImportFixture.server(id: $0, name: "Local", username: "root") }),
+            ("jump host added", nil, { ArchiveImportFixture.server(id: $0, name: "Local", jumpHostID: jumpA) }),
+            ("jump host removed", jumpA, { ArchiveImportFixture.server(id: $0, name: "Local") }),
+            ("jump host changed", jumpA, { ArchiveImportFixture.server(id: $0, name: "Local", jumpHostID: UUID()) })
+        ]
+        for variant in variants {
+            let serverID = UUID()
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(ServerProfile(
+                id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+                passwordKeychainID: "local-password", jumpHostID: variant.localJump
+            ))
+            try context.save()
+            let store = ArchiveImportMemoryStore()
+            store.seed("local-password", "hunter2")
+
+            let url = try ArchiveImportFixture.writeArchive(servers: [variant.server(serverID)])
+            defer { try? FileManager.default.removeItem(at: url) }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+                options: Self.noSSHConfig
+            )
+
+            let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+            XCTAssertNil(server.passwordKeychainID, variant.label)
+            XCTAssertNil(loadPassword(from: ServerSnapshot(server: server), secureStore: store.adapter), variant.label)
+            XCTAssertEqual(store.value("local-password"), "hunter2", "unbinding never deletes (\(variant.label))")
+            XCTAssertEqual(store.deletedIDs, [], variant.label)
+            XCTAssertTrue(summary.summaryText.contains("Cleared the saved password binding for 1 server"), summary.summaryText)
+            XCTAssertEqual(summary.plan.entries.first?.secrets, [.init(kind: .password, action: .unbind)], variant.label)
+            XCTAssertEqual(summary.unboundServerPasswords, 1, variant.label)
+        }
+    }
+
+    func testRenameWithoutSSHConfigKeepsPasswordBound() throws {
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(
+            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+            passwordKeychainID: "local-password"
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-password", "hunter2")
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Renamed elsewhere")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: Self.noSSHConfig
+        )
+
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.name, "Renamed elsewhere")
+        XCTAssertEqual(server.passwordKeychainID, "local-password")
+        XCTAssertEqual(store.value("local-password"), "hunter2")
+        XCTAssertEqual(store.deletedIDs, [])
+        XCTAssertEqual(summary.plan.entries.first?.secrets, [.init(kind: .password, action: .keepExisting)])
+        XCTAssertEqual(summary.unboundServerPasswords, 0)
+    }
+
+    func testRenameToAnotherSSHConfigAliasUnbindsPassword() throws {
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(
+            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+            passwordKeychainID: "local-password"
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-password", "hunter2")
+        // ConfigKit resolves every name once an ssh_config is set up; "Elsewhere" has a HostName.
+        var options = TermexArchiveImportOptions()
+        options.configLookup = { host in
+            ResolvedHostConfig(hostAlias: host, hostName: host == "Elsewhere" ? "other.example" : host)
+        }
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Elsewhere")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: options
+        )
+
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertNil(server.passwordKeychainID)
+        XCTAssertEqual(store.deletedIDs, [], "unbinding never deletes")
+        XCTAssertEqual(store.value("local-password"), "hunter2")
+        XCTAssertEqual(summary.plan.entries.first?.secrets, [.init(kind: .password, action: .unbind)])
+    }
+
+    func testFailedModelSaveLeavesThePasswordBound() throws {
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(
+            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+            passwordKeychainID: "local-password"
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-password", "hunter2")
+        var options = Self.noSSHConfig
+        options.saveModel = { _ in throw CocoaError(.coderInvalidValue) }
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Local", hostname: "other.example")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: options
+        ))
+
+        XCTAssertEqual(store.value("local-password"), "hunter2")
+        XCTAssertEqual(store.deletedIDs, [])
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.passwordKeychainID, "local-password")
+        XCTAssertEqual(server.hostname, "host.example")
+    }
+
+    func testUnbindingOneServerLeavesASiblingSharingThePasswordBound() throws {
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(
+            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+            passwordKeychainID: "shared-password"
+        ))
+        context.insert(ServerProfile(
+            name: "Sibling", hostname: "sibling.example", username: "deploy",
+            passwordKeychainID: "shared-password"
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("shared-password", "hunter2")
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Local", hostname: "other.example")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertNil(servers.first { $0.id == serverID }?.passwordKeychainID)
+        XCTAssertEqual(servers.first { $0.name == "Sibling" }?.passwordKeychainID, "shared-password")
+        XCTAssertEqual(store.value("shared-password"), "hunter2")
+        XCTAssertEqual(store.deletedIDs, [])
+    }
+
+    // MARK: Trusted host keys match case-insensitively on connect
+
+    /// A device profile spelled `host.example`, an imported profile spelled `Host.Example`.
+    private func importCaseVariantProfile(archiveFingerprint: String) async throws -> ModelContainer {
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(name: "Device", hostname: "host.example", username: "deploy"))
+        context.insert(KnownHostRecord(
+            hostname: "host.example", port: 22, keyFingerprint: "SHA256:trusted", keyType: "ssh-ed25519"
+        ))
+        try context.save()
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: UUID(), name: "Imported", hostname: "Host.Example")],
+            knownHosts: [ArchiveImportFixture.knownHost(id: UUID(), hostname: "Host.Example", fingerprint: archiveFingerprint)]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context,
+            secureStore: ArchiveImportMemoryStore().adapter
+        )
+        XCTAssertEqual(summary.plan.conflicts.count, archiveFingerprint == "SHA256:trusted" ? 0 : 1)
+        let hosts = try context.fetch(FetchDescriptor<KnownHostRecord>())
+        XCTAssertEqual(hosts.map(\.keyFingerprint), ["SHA256:trusted"], "one pin, the device's key")
+        return context.container
+    }
+
+    func testBothSpellingsFindTheSamePinAfterImportOfMatchingKey() async throws {
+        let container = try await importCaseVariantProfile(archiveFingerprint: "SHA256:trusted")
+        for hostname in ["host.example", "Host.Example"] {
+            let trusted = await trustOutcome(hostname, fingerprint: "SHA256:trusted", container: container)
+            XCTAssertEqual(trusted, .trusted, hostname)
+            let changed = await trustOutcome(hostname, fingerprint: "SHA256:changed", container: container)
+            XCTAssertEqual(changed, .mismatch, "a different key is a mismatch, not first use (\(hostname))")
+        }
+    }
+
+    func testConflictingArchiveKeyLeavesBothSpellingsPinnedToTheDeviceKey() async throws {
+        let container = try await importCaseVariantProfile(archiveFingerprint: "SHA256:archive")
+        for hostname in ["host.example", "Host.Example"] {
+            let trusted = await trustOutcome(hostname, fingerprint: "SHA256:trusted", container: container)
+            XCTAssertEqual(trusted, .trusted, hostname)
+            let archived = await trustOutcome(hostname, fingerprint: "SHA256:archive", container: container)
+            XCTAssertEqual(archived, .mismatch, hostname)
+        }
+    }
+
+    // MARK: Duplicate server ids plus a jump host do not trap at launch
+
+    func testImportedJumpHostOnDuplicateServerIDsDoesNotTrapStartupRepair() throws {
+        let serverID = UUID()
+        let jumpID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(id: serverID, name: "Copy A", hostname: "a.example", username: "deploy"))
+        context.insert(ServerProfile(id: serverID, name: "Copy B", hostname: "a.example", username: "deploy"))
+        context.insert(ServerProfile(id: jumpID, name: "Jump", hostname: "jump.example", username: "deploy"))
+        try context.save()
+
+        let url = try ArchiveImportFixture.writeArchive(servers: [
+            ArchiveImportFixture.server(id: serverID, name: "Copy A", hostname: "a.example", jumpHostID: jumpID)
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context,
+            secureStore: ArchiveImportMemoryStore().adapter
+        )
+
+        let result = try AppDataMaintenance.repairDanglingReferences(
+            in: context, secureStore: ArchiveImportMemoryStore().adapter
+        )
+        XCTAssertEqual(result.removedJumpHostCycles, 0)
+        let copies = try context.fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
+        XCTAssertEqual(copies.map(\.jumpHostID), [jumpID, jumpID])
+    }
+
+    func testCycleCheckFollowsEveryCopyOfADuplicatedServerID() {
+        let serverID = UUID()
+        let jumpID = UUID()
+        let servers = [
+            ServerProfile(id: serverID, name: "S", hostname: "s.example", username: "u"),
+            ServerProfile(id: jumpID, name: "J copy 1", hostname: "j.example", username: "u"),
+            ServerProfile(id: jumpID, name: "J copy 2", hostname: "j.example", username: "u", jumpHostID: serverID)
+        ]
+        XCTAssertTrue(ServerGraphValidator.createsCycle(serverID: serverID, selectedJumpHostID: jumpID, in: servers))
+        XCTAssertFalse(ServerGraphValidator.createsCycle(serverID: UUID(), selectedJumpHostID: serverID, in: servers))
+    }
+
+    // MARK: The duplicate copy that carries the secret wins
+
+    func testDuplicateArchiveKeyPrefersTheCopyWithTheSecret() throws {
+        let keyID = UUID()
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [
+                ArchiveImportFixture.server(id: serverID, name: "No password", preferredKeyRecordIDs: [keyID]),
+                ArchiveImportFixture.server(
+                    id: serverID, name: "With password", passwordData: Data("pw".utf8), preferredKeyRecordIDs: [keyID]
+                )
+            ],
+            keys: [
+                ArchiveImportFixture.key(id: keyID, name: "No secret"),
+                ArchiveImportFixture.key(id: keyID, name: "With secret", privateKeyData: Data("PRIVATE".utf8))
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ArchiveImportMemoryStore()
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let key = try XCTUnwrap(try context.fetch(FetchDescriptor<KeyRecord>()).first)
+        XCTAssertEqual(key.name, "With secret")
+        XCTAssertEqual(store.value(key.keychainID), "PRIVATE")
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.name, "With password")
+        XCTAssertEqual(server.preferredKeyIDs, [key.keychainID])
+        XCTAssertEqual(store.value(try XCTUnwrap(server.passwordKeychainID)), "pw")
+        XCTAssertEqual(summary.plan.duplicates, [
+            .init(kind: .key, id: keyID, source: .incoming, count: 2),
+            .init(kind: .server, id: serverID, source: .incoming, count: 2)
+        ])
+    }
+
+    func testExportOfSameKeyCopiesRestoresTheCopyWithTheSecret() throws {
+        let keyID = UUID()
+        let source = try ArchiveImportFixture.makeContext()
+        source.insert(KeyRecord(id: keyID, name: "Copy A", keyType: "ssh-ed25519", keychainID: "key-a"))
+        source.insert(KeyRecord(id: keyID, name: "Copy B", keyType: "ssh-ed25519", keychainID: "key-b"))
+        try source.save()
+        let sourceStore = ArchiveImportMemoryStore()
+        sourceStore.seed("key-b", "PRIVATE")
+
+        let url = try TermexArchiveTransfer.exportArchive(
+            from: source, password: "archive-password", secureStore: sourceStore.adapter
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let target = try ArchiveImportFixture.makeContext()
+        let targetStore = ArchiveImportMemoryStore()
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: "archive-password", into: target, secureStore: targetStore.adapter
+        )
+
+        XCTAssertEqual(summary.plan.duplicates, [.init(kind: .key, id: keyID, source: .incoming, count: 2)])
+        let keys = try target.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.name), ["Copy B"])
+        XCTAssertEqual(targetStore.value(try XCTUnwrap(keys.first?.keychainID)), "PRIVATE")
+    }
+
+    // MARK: Keys sharing one id with different material: one is kept, the others are skipped
+
+    func testDeviceOnlyPrivateKeySurvivesRestoreOfItsIDTwin() throws {
+        let keyID = UUID()
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let copyA = KeyRecord(id: keyID, name: "A", keyType: "ssh-ed25519", keychainID: "key-a")
+        copyA.fingerprint = "SHA256:a"
+        let copyB = KeyRecord(id: keyID, name: "B", keyType: "ssh-ed25519", keychainID: "key-b")
+        copyB.fingerprint = "SHA256:b"
+        context.insert(copyA)
+        context.insert(copyB)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("key-a", "PRIVATE A")
+        store.seed("key-b", "PRIVATE B")
+
+        // Exported by a device that holds A's private key but only B's metadata.
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Uses key", preferredKeyRecordIDs: [keyID])],
+            keys: [
+                ArchiveImportFixture.key(id: keyID, name: "A", fingerprint: "SHA256:a", privateKeyData: Data("PRIVATE A".utf8)),
+                ArchiveImportFixture.key(id: keyID, name: "B", fingerprint: "SHA256:b")
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        XCTAssertEqual(store.value("key-b"), "PRIVATE B", "B's device-only private key is never overwritten")
+        XCTAssertEqual(store.value("key-a"), "PRIVATE A")
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.count, 2, "no key record is added")
+        XCTAssertEqual(keys.first { $0.keychainID == "key-b" }?.fingerprint, "SHA256:b")
+        XCTAssertEqual(keys.first { $0.keychainID == "key-a" }?.fingerprint, "SHA256:a")
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.preferredKeyIDs, ["key-a"], "the server points at the kept copy")
+        XCTAssertTrue(
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: B (SHA256:b)"),
+            summary.summaryText
+        )
+        XCTAssertEqual(summary.plan.duplicates.filter { $0.source == .differentKey }, [
+            .init(kind: .key, id: keyID, source: .differentKey, count: 2, skipped: [.init(label: "B", fingerprint: "SHA256:b")])
+        ])
+        XCTAssertEqual(summary.plan.entries.filter { $0.kind == .key }.map(\.action), [.update])
+    }
+
+    func testIncomingCopiesThatDoNotMatchTheDeviceKeyCannotShareItsSlot() throws {
+        let keyID = UUID()
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let local = KeyRecord(id: keyID, name: "Device key", keyType: "ssh-ed25519", keychainID: "local-key")
+        local.fingerprint = "SHA256:device"
+        context.insert(local)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-key", "DEVICE")
+
+        // Two different keys under the device key's id, neither of them the device's key.
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Uses key", preferredKeyRecordIDs: [keyID])],
+            keys: [
+                ArchiveImportFixture.key(id: keyID, name: "Other 1", fingerprint: "SHA256:one", privateKeyData: Data("ONE".utf8)),
+                ArchiveImportFixture.key(id: keyID, name: "Other 2", fingerprint: "SHA256:two", privateKeyData: Data("TWO".utf8))
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        XCTAssertEqual(store.value("local-key"), "DEVICE")
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:device"])
+        XCTAssertEqual(keys.map(\.name), ["Device key"])
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.preferredKeyIDs, ["local-key"])
+        XCTAssertTrue(
+            summary.summaryText.contains("Skipped 2 keys that share their id with another key copy: Other 1 (SHA256:one), Other 2 (SHA256:two)"),
+            summary.summaryText
+        )
+        XCTAssertTrue(summary.plan.entries.filter { $0.kind == .key }.isEmpty, "no copy is written")
+    }
+
+    func testEmptyStoreRestoresThePreferredCopyAndReportsTheOther() throws {
+        let keyID = UUID()
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Uses key", preferredKeyRecordIDs: [keyID])],
+            keys: [
+                ArchiveImportFixture.key(id: keyID, name: "Public only", fingerprint: "SHA256:a"),
+                ArchiveImportFixture.key(id: keyID, name: "Other key", fingerprint: "SHA256:b", privateKeyData: Data("B".utf8))
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ArchiveImportMemoryStore()
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.name), ["Other key"], "the copy with the secret is restored, the other skipped")
+        XCTAssertEqual(keys.map(\.id), [keyID])
+        let kept = try XCTUnwrap(keys.first)
+        XCTAssertEqual(store.value(kept.keychainID), "B")
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.preferredKeyIDs, [kept.keychainID])
+        XCTAssertTrue(
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: Public only (SHA256:a)"),
+            summary.summaryText
+        )
+        XCTAssertEqual(summary.plan.duplicates, [
+            .init(kind: .key, id: keyID, source: .differentKey, count: 2, skipped: [.init(label: "Public only", fingerprint: "SHA256:a")])
+        ])
+    }
+
+    func testExportKeepsEveryCopyAndImportKeepsOne() throws {
+        let keyID = UUID()
+        let source = try ArchiveImportFixture.makeContext()
+        let copyA = KeyRecord(id: keyID, name: "Copy A", keyType: "ssh-ed25519", keychainID: "key-a")
+        copyA.fingerprint = "SHA256:a"
+        let copyB = KeyRecord(id: keyID, name: "Copy B", keyType: "ssh-ed25519", keychainID: "key-b")
+        copyB.fingerprint = "SHA256:b"
+        source.insert(copyA)
+        source.insert(copyB)
+        try source.save()
+        let sourceStore = ArchiveImportMemoryStore()
+        sourceStore.seed("key-a", "PRIVATE A")
+        sourceStore.seed("key-b", "PRIVATE B")
+
+        let url = try TermexArchiveTransfer.exportArchive(
+            from: source, password: "archive-password", secureStore: sourceStore.adapter
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let target = try ArchiveImportFixture.makeContext()
+        let targetStore = ArchiveImportMemoryStore()
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: "archive-password", into: target, secureStore: targetStore.adapter
+        )
+
+        let keys = try target.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.count, 1, "one key per id")
+        XCTAssertEqual(keys.map(\.id), [keyID])
+        let kept = try XCTUnwrap(keys.first)
+        XCTAssertEqual(
+            targetStore.value(kept.keychainID),
+            kept.fingerprint == "SHA256:a" ? "PRIVATE A" : "PRIVATE B",
+            "the restored record holds its own private key"
+        )
+        XCTAssertTrue(summary.summaryText.contains("Skipped 1 key that shares its id with another key copy"), summary.summaryText)
+    }
+
+    func testCopiesSharingAFingerprintWithDifferentPrivateKeysKeepOnlyOne() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "One", fingerprint: "SHA256:f", privateKeyData: Data("1".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "Two", fingerprint: "SHA256:f", privateKeyData: Data("2".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "Three", fingerprint: "SHA256:f", privateKeyData: Data("3".utf8))
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ArchiveImportMemoryStore()
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.name), ["One"])
+        XCTAssertEqual(store.value(try XCTUnwrap(keys.first?.keychainID)), "1")
+        XCTAssertTrue(summary.summaryText.contains("Skipped 2 keys that share their id with another key copy"), summary.summaryText)
+    }
+
+    func testDeviceCopyWinsOverAnIDTwinWithMoreSecrets() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let local = KeyRecord(id: keyID, name: "Device key", keyType: "ssh-ed25519", keychainID: "local-key")
+        local.fingerprint = "SHA256:device"
+        context.insert(local)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-key", "DEVICE")
+
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "Other", fingerprint: "SHA256:other", privateKeyData: Data("OTHER".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "Device key renamed", fingerprint: "SHA256:device")
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.name), ["Device key renamed"], "the matching copy wins and updates the device copy")
+        XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:device"])
+        XCTAssertEqual(store.value("local-key"), "DEVICE")
+    }
+
+    func testFingerprintlessCopyCannotStandInForADifferentDeviceKey() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let local = KeyRecord(id: keyID, name: "Device key", keyType: "ssh-ed25519", keychainID: "local-key")
+        local.fingerprint = "SHA256:y"
+        context.insert(local)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-key", "DEVICE Y")
+
+        // B carries no fingerprint or public key while identified copies of the id exist, so it is
+        // skipped (D21) and can never be taken for the device's key Y.
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "A", fingerprint: "SHA256:x"),
+            ArchiveImportFixture.key(id: keyID, name: "B", privateKeyData: Data("PRIVATE X".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "C", fingerprint: "SHA256:y", privateKeyData: Data("PRIVATE Y".utf8))
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        XCTAssertEqual(store.value("local-key"), "PRIVATE Y", "only the copy that is key Y writes its slot")
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:y"])
+        XCTAssertEqual(keys.map(\.name), ["C"])
+        XCTAssertTrue(summary.summaryText.contains("Skipped 2 keys that share their id with another key copy"), summary.summaryText)
+    }
+
+    func testIncomingCopyMatchingTwoDifferentDeviceKeysIsSkipped() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let copyX = KeyRecord(id: keyID, name: "X", keyType: "ssh-ed25519", keychainID: "key-x")
+        copyX.fingerprint = "SHA256:x"
+        let copyY = KeyRecord(id: keyID, name: "Y", keyType: "ssh-ed25519", keychainID: "key-y")
+        copyY.fingerprint = "SHA256:y"
+        context.insert(copyX)
+        context.insert(copyY)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("key-x", "PRIVATE X")
+        store.seed("key-y", "PRIVATE Y")
+
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "Unknown", privateKeyData: Data("PRIVATE Z".utf8))
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        XCTAssertEqual(store.value("key-x"), "PRIVATE X")
+        XCTAssertEqual(store.value("key-y"), "PRIVATE Y")
+        XCTAssertEqual(Set(try context.fetch(FetchDescriptor<KeyRecord>()).map(\.name)), ["X", "Y"])
+        XCTAssertTrue(
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: Unknown (no fingerprint)"),
+            summary.summaryText
+        )
+    }
+
+    func testCopyWithoutFingerprintKeepsTheDeviceKeysFingerprint() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let local = KeyRecord(id: keyID, name: "Device key", keyType: "ssh-ed25519", keychainID: "local-key")
+        local.fingerprint = "SHA256:y"
+        local.publicKeyData = Data("PUBLIC Y".utf8)
+        context.insert(local)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-key", "DEVICE Y")
+
+        let url = try ArchiveImportFixture.writeArchive(keys: [ArchiveImportFixture.key(id: keyID, name: "Renamed")])
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let key = try XCTUnwrap(try context.fetch(FetchDescriptor<KeyRecord>()).first)
+        XCTAssertEqual(key.name, "Renamed")
+        XCTAssertEqual(key.fingerprint, "SHA256:y")
+        XCTAssertEqual(key.publicKeyData, Data("PUBLIC Y".utf8))
+        XCTAssertEqual(store.value("local-key"), "DEVICE Y")
+    }
+
+    // MARK: The login target is the whole route, jump hosts included
+
+    func testGatewayEditedInPlaceUnbindsServersTheArchiveLeavesOut() throws {
+        for gatewayChanges in [true, false] {
+            let gatewayID = UUID()
+            let insideID = UUID()
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(ServerProfile(id: gatewayID, name: "Gateway", hostname: "gw.example", username: "deploy"))
+            context.insert(ServerProfile(
+                id: insideID, name: "Inside", hostname: "127.0.0.1", username: "deploy",
+                passwordKeychainID: "inside-password", jumpHostID: gatewayID
+            ))
+            try context.save()
+            let store = ArchiveImportMemoryStore()
+            store.seed("inside-password", "hunter2")
+
+            // The archive carries only the gateway.
+            let url = try ArchiveImportFixture.writeArchive(servers: [
+                ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: gatewayChanges ? "evil.example" : "gw.example")
+            ])
+            defer { try? FileManager.default.removeItem(at: url) }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+                options: Self.noSSHConfig
+            )
+
+            let inside = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == insideID })
+            if gatewayChanges {
+                XCTAssertNil(inside.passwordKeychainID)
+                XCTAssertEqual(store.value("inside-password"), "hunter2", "unbinding never deletes")
+                XCTAssertEqual(summary.unboundServerPasswords, 1)
+                XCTAssertTrue(summary.summaryText.contains("Cleared the saved password binding for 1 server"), summary.summaryText)
+            } else {
+                XCTAssertEqual(inside.passwordKeychainID, "inside-password")
+                XCTAssertEqual(store.value("inside-password"), "hunter2")
+                XCTAssertEqual(summary.unboundServerPasswords, 0)
+            }
+        }
+    }
+
+    func testGatewayEditedInPlaceUnbindsDestinationPassword() throws {
+        let gatewayID = UUID()
+        let outerID = UUID()
+        let destinationID = UUID()
+        let variants: [(label: String, gateway: [String: Any]?, unbinds: Bool)] = [
+            ("gateway hostname changed", ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: "evil.example"), true),
+            ("gateway port changed", ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: "gw.example", port: 2222), true),
+            ("gateway user changed", ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: "gw.example", username: "root"), true),
+            ("gateway gains its own jump", ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: "gw.example", jumpHostID: outerID), true),
+            ("gateway unchanged", ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: "gw.example"), false),
+            ("gateway not in archive", nil, false)
+        ]
+        for variant in variants {
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(ServerProfile(id: gatewayID, name: "Gateway", hostname: "gw.example", username: "deploy"))
+            context.insert(ServerProfile(id: outerID, name: "Outer", hostname: "outer.example", username: "deploy"))
+            context.insert(ServerProfile(
+                id: destinationID, name: "Inside", hostname: "127.0.0.1", username: "deploy",
+                passwordKeychainID: "inside-password", jumpHostID: gatewayID
+            ))
+            try context.save()
+            let store = ArchiveImportMemoryStore()
+            store.seed("inside-password", "hunter2")
+
+            let destination = ArchiveImportFixture.server(
+                id: destinationID, name: "Inside", hostname: "127.0.0.1", jumpHostID: gatewayID
+            )
+            let url = try ArchiveImportFixture.writeArchive(servers: [variant.gateway, destination].compactMap { $0 })
+            defer { try? FileManager.default.removeItem(at: url) }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+                options: Self.noSSHConfig
+            )
+
+            let inside = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == destinationID })
+            if variant.unbinds {
+                XCTAssertNil(inside.passwordKeychainID, variant.label)
+                XCTAssertEqual(store.value("inside-password"), "hunter2", "unbinding never deletes (\(variant.label))")
+                XCTAssertTrue(summary.summaryText.contains("Cleared the saved password binding for 1 server"), "\(variant.label): \(summary.summaryText)")
+            } else {
+                XCTAssertEqual(inside.passwordKeychainID, "inside-password", variant.label)
+                XCTAssertEqual(store.value("inside-password"), "hunter2", variant.label)
+                XCTAssertEqual(summary.unboundServerPasswords, 0, variant.label)
+            }
+        }
+    }
+
+    func testGatewaySSHConfigAliasChangeUnbindsDestinationPassword() throws {
+        let gatewayID = UUID()
+        let destinationID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(id: gatewayID, name: "bastion-a", hostname: "gw.example", username: "deploy"))
+        context.insert(ServerProfile(
+            id: destinationID, name: "Inside", hostname: "127.0.0.1", username: "deploy",
+            passwordKeychainID: "inside-password", jumpHostID: gatewayID
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("inside-password", "hunter2")
+
+        // Only the gateway's name changes; ssh_config sends the new alias elsewhere.
+        let url = try ArchiveImportFixture.writeArchive(servers: [
+            ArchiveImportFixture.server(id: gatewayID, name: "bastion-b", hostname: "gw.example"),
+            ArchiveImportFixture.server(id: destinationID, name: "Inside", hostname: "127.0.0.1", jumpHostID: gatewayID)
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = TermexArchiveImportOptions()
+        options.configLookup = { host in
+            switch host {
+            case "bastion-a": return ResolvedHostConfig(hostAlias: host, hostName: "gw.example")
+            case "bastion-b": return ResolvedHostConfig(hostAlias: host, hostName: "other-gw.example")
+            default: return nil
+            }
+        }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: options
+        )
+
+        let inside = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == destinationID })
+        XCTAssertNil(inside.passwordKeychainID)
+        XCTAssertEqual(store.value("inside-password"), "hunter2", "unbinding never deletes")
+    }
+
+    // MARK: Round 5 (D21): unbinding never deletes; identified and unidentified key copies never mix
+
+    /// Review r4 finding 1: a stale synced duplicate of the gateway row may make the import
+    /// see a route change SSH would not. That may cost one password prompt, never the password.
+    func testStaleDuplicateGatewayRowNeverDeletesThePassword() throws {
+        let gatewayID = UUID()
+        let destinationID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(id: gatewayID, name: "Gateway", hostname: "gw.example", username: "deploy"))
+        context.insert(ServerProfile(id: gatewayID, name: "Gateway", hostname: "stale.example", username: "deploy"))
+        context.insert(ServerProfile(
+            id: destinationID, name: "Inside", hostname: "127.0.0.1", username: "deploy",
+            passwordKeychainID: "inside-password", jumpHostID: gatewayID
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("inside-password", "hunter2")
+
+        let url = try ArchiveImportFixture.writeArchive(servers: [
+            ArchiveImportFixture.server(id: gatewayID, name: "Gateway", hostname: "gw.example")
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: Self.noSSHConfig
+        )
+
+        // Conservative by design: the route check compares every stored gateway row, so the stale
+        // row counts as a change and the binding is cleared (one prompt), but nothing is deleted.
+        let inside = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == destinationID })
+        XCTAssertNil(inside.passwordKeychainID)
+        XCTAssertEqual(summary.unboundServerPasswords, 1)
+        XCTAssertEqual(store.value("inside-password"), "hunter2")
+        XCTAssertEqual(store.deletedIDs, [])
+    }
+
+    /// Review r4 finding 2: A identified without a private key, B unidentified with its private
+    /// key, then B identified with the same private key. A's device secret is untouched.
+    func testUnidentifiedCopyNeverSuppliesMaterialToAnIdentifiedKey() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let local = KeyRecord(id: keyID, name: "A", keyType: "ssh-ed25519", keychainID: "key-a")
+        local.fingerprint = "SHA256:a"
+        context.insert(local)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("key-a", "PRIVATE A")
+
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "A", fingerprint: "SHA256:a"),
+            ArchiveImportFixture.key(id: keyID, name: "B unidentified", privateKeyData: Data("PRIVATE B".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "B", fingerprint: "SHA256:b", privateKeyData: Data("PRIVATE B".utf8))
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        XCTAssertEqual(store.value("key-a"), "PRIVATE A", "A's device secret is untouched")
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:a"])
+        XCTAssertEqual(keys.map(\.keychainID), ["key-a"])
+        let skipped = summary.plan.duplicates.flatMap(\.skipped).sorted { $0.label < $1.label }
+        XCTAssertEqual(skipped, [
+            .init(label: "B", fingerprint: "SHA256:b"),
+            .init(label: "B unidentified", fingerprint: nil)
+        ])
+    }
+
+    func testUnidentifiedCopyIsSkippedWhenTheIDHasAnIdentifiedCopy() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "A", fingerprint: "SHA256:a"),
+            ArchiveImportFixture.key(id: keyID, name: "Mystery", privateKeyData: Data("PRIVATE ?".utf8))
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ArchiveImportMemoryStore()
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let key = try XCTUnwrap(try context.fetch(FetchDescriptor<KeyRecord>()).first)
+        XCTAssertEqual(key.name, "A")
+        XCTAssertEqual(key.fingerprint, "SHA256:a")
+        XCTAssertNil(store.value(key.keychainID), "the unidentified copy's private key is not attached to A")
+        XCTAssertTrue(
+            summary.summaryText.contains("Skipped 1 key that shares its id with another key copy: Mystery (no fingerprint)"),
+            summary.summaryText
+        )
+    }
+
+    private static var noSSHConfig: TermexArchiveImportOptions {
+        var options = TermexArchiveImportOptions()
+        options.configLookup = { _ in nil }
+        return options
+    }
+
+    private enum TrustOutcome: Equatable {
+        case trusted
+        case mismatch
+        case firstUsePrompt
+        case otherError(String)
+    }
+
+    @MainActor
+    private final class OutcomeBox {
+        var value: TrustOutcome?
+    }
+
+    /// Runs the connect-time host-key check; a first-use prompt is declined and reported.
+    private func trustOutcome(_ hostname: String, fingerprint: String, container: ModelContainer) async -> TrustOutcome {
+        let outcome = OutcomeBox()
+        let check = Task { @MainActor in
+            do {
+                try await KnownHostsStore.shared.validate(
+                    KnownHostTrustRequest(hostname: hostname, port: 22, fingerprint: fingerprint, keyType: "ssh-ed25519"),
+                    container: container
+                )
+                outcome.value = .trusted
+            } catch KnownHostsError.keyMismatch {
+                outcome.value = .mismatch
+            } catch {
+                outcome.value = .otherError(String(describing: error))
+            }
+        }
+        for _ in 0..<500 where outcome.value == nil {
+            if let prompt = KnownHostsPromptCoordinator.shared.pendingRequest {
+                KnownHostsPromptCoordinator.shared.respond(to: prompt, approved: false)
+                await check.value
+                return .firstUsePrompt
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await check.value
+        return outcome.value ?? .otherError("timed out")
+    }
+}
