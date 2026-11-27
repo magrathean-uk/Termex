@@ -496,4 +496,44 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(typed(reply, &state), reply)
         XCTAssertEqual(typed([0x0D], &state), Array("hello\r".utf8))
     }
+
+    // MARK: Kitty Enter events
+
+    func testLineModeKittyEnterReleaseIsForwardedAndKeepsTextTypedAfterThePress() {
+        for code in ["13", "57414"] {
+            var state = TerminalInputModifierState()
+            _ = typed("ls", &state)
+            let press = Array("\u{1B}[\(code);1:1u".utf8)
+            let release = Array("\u{1B}[\(code);1:3u".utf8)
+            XCTAssertEqual(typed(press, &state), Array("ls".utf8) + press)
+            XCTAssertTrue(state.takeEncodedEnterSubmission(), "a press that sent the line is a submission")
+            XCTAssertTrue(typed("x", &state).isEmpty)
+            XCTAssertEqual(typed(release, &state), release, "release \(code) must go out unchanged, line untouched")
+            XCTAssertFalse(state.takeEncodedEnterSubmission(), "a release is not a submission")
+            XCTAssertEqual(typed([0x0D], &state), Array("x\r".utf8), "release \(code) flushed the pending line")
+        }
+    }
+
+    func testLineModeKittyEnterRepeatIsDroppedAndKeepsPendingLine() {
+        for repeatEvent in ["\u{1B}[13;1:2u", "\u{1B}[57414;5:2u", "\u{1B}\u{1B}[13;1:2u"] {
+            var state = TerminalInputModifierState()
+            _ = typed("x", &state)
+            XCTAssertTrue(typed(Array(repeatEvent.utf8), &state).isEmpty, "\(repeatEvent.debugDescription) leaked")
+            XCTAssertFalse(state.takeEncodedEnterSubmission())
+            XCTAssertEqual(typed([0x0D], &state), Array("x\r".utf8), "\(repeatEvent.debugDescription) flushed the line")
+        }
+    }
+
+    func testLineModeEncodedEnterPressIsReportedAsSubmissionOnce() {
+        for enter in ["\u{1B}OM", "\u{1B}[13u", "\u{1B}[57414u", "\u{1B}[57414;1:1u"] {
+            var state = TerminalInputModifierState()
+            _ = typed("ls", &state)
+            _ = typed(Array(enter.utf8), &state)
+            XCTAssertTrue(state.takeEncodedEnterSubmission(), enter.debugDescription)
+            XCTAssertFalse(state.takeEncodedEnterSubmission(), "taken once: \(enter.debugDescription)")
+        }
+        var plain = TerminalInputModifierState()
+        _ = typed("ls\r", &plain)
+        XCTAssertFalse(plain.takeEncodedEnterSubmission(), "a raw CR is seen by SwiftTerm's own scanner")
+    }
 }

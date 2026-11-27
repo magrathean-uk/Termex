@@ -20,6 +20,7 @@ struct TerminalInputModifierState: Equatable {
     private(set) var ctrlMode: TerminalModifierMode = .inactive
     private(set) var altMode: TerminalModifierMode = .inactive
     private var pendingLine = PendingLine()
+    private var encodedEnterSubmitted = false
 
     mutating func activate(_ modifier: Modifier, lock: Bool = false) {
         switch modifier {
@@ -37,13 +38,23 @@ struct TerminalInputModifierState: Equatable {
         return current.isActive ? .inactive : .armed
     }
 
+    /// True once after Force Line Mode sent the pending line on an Enter key sent as a sequence
+    /// (`SS3 M`, kitty `CSI 13 u` / `CSI 57414 u` press). SwiftTerm's OSC 133 submission scanner sees
+    /// the key's bytes before they reach the router but does not recognise every encoding (kitty keypad
+    /// Enter), so the session reports the submission itself (`TerminalController.noteLineSubmitted`).
+    mutating func takeEncodedEnterSubmission() -> Bool {
+        defer { encodedEnterSubmitted = false }
+        return encodedEnterSubmitted
+    }
+
     /// Force Line Mode: hold what the user types and pastes locally until Enter.
     ///
     /// Typed bytes:
     /// - CR or LF sends the pending line followed by that byte (`PendingLine.take`). So does an Enter key
     ///   sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` with any modifiers, kitty keypad
     ///   Enter): the pending line goes first, then the key's own bytes, so the remote still sees the key
-    ///   it asked for.
+    ///   it asked for. Only a press counts: a kitty Enter release (event 3) is forwarded unchanged
+    ///   without touching the line, and a repeat (event 2) is dropped.
     /// - DEL or BS deletes the last pending byte; any other control byte (including a lone ESC, the
     ///   Esc key, and the ESC that starts Alt+printable) clears the pending line and is sent at once.
     /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
@@ -67,6 +78,7 @@ struct TerminalInputModifierState: Equatable {
                 case .enter:
                     output.append(contentsOf: pendingLine.take())
                     output.append(contentsOf: bytes[i..<unit.end])
+                    encodedEnterSubmitted = true
                     i = unit.end
                 case .reply:
                     output.append(contentsOf: bytes[i..<unit.end])
@@ -193,8 +205,9 @@ enum LineModeEscape {
     enum Kind: Equatable {
         /// Cursor, editing or function key: dropped in line mode.
         case key
-        /// An Enter key sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` / `CSI 57414 u`):
-        /// in line mode it sends the pending line, then its own bytes.
+        /// An Enter key press sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` /
+        /// `CSI 57414 u` with no event type or event type 1): in line mode it sends the pending line,
+        /// then its own bytes.
         case enter
         /// Any other complete sequence, mostly terminal replies: forwarded unchanged.
         case reply
@@ -336,15 +349,37 @@ enum LineModeEscape {
             if parameters.elementsEqual("201".utf8) { return (next, .pasteEnd) }
             return (next, code.map(tildeKeyCodes.contains) == true ? .key : .reply)
         case 0x75:
-            // Kitty key report. Enter acts as Enter; other keys (printable reports in report-all mode)
-            // are forwarded as they are (issue #48).
-            return (next, code.map(kittyEnterCodes.contains) == true ? .enter : .reply)
+            // Kitty key report. An Enter press acts as Enter; other keys (printable reports in
+            // report-all mode) are forwarded as they are (issue #48).
+            guard code.map(kittyEnterCodes.contains) == true else { return (next, .reply) }
+            switch kittyEventType(parameters) {
+            case 3:
+                // Release: the remote turned event reporting on and pairs it with the press, so it is
+                // forwarded, but it is not a new Enter and must not send text typed since the press.
+                return (next, .reply)
+            case 2:
+                // Repeat: an auto-repeated Enter press. Sending it would make the remote see Enter
+                // while the held line stays local, and it must not send the line either, so it is dropped.
+                return (next, .key)
+            default:
+                return (next, .enter)
+            }
         default:
             return (next, csiKeyFinals.contains(final) ? .key : .reply)
         }
     }
 
     /// The first parameter, before any `;` or `:`; nil when it is empty.
+    /// Kitty event type: the second sub-parameter of the modifiers field (`CSI code ; mods : event u`);
+    /// nil when absent, which means a press.
+    private static func kittyEventType(_ parameters: ArraySlice<UInt8>) -> Int? {
+        let fields = parameters.split(separator: 0x3B, omittingEmptySubsequences: false)
+        guard fields.count > 1 else { return nil }
+        let modifiers = fields[1].split(separator: 0x3A, omittingEmptySubsequences: false)
+        guard modifiers.count > 1 else { return nil }
+        return Int(String(decoding: modifiers[1], as: UTF8.self))
+    }
+
     private static func leadingNumber(_ parameters: ArraySlice<UInt8>) -> Int? {
         let digits = parameters.prefix { $0 != 0x3B && $0 != 0x3A }
         return Int(String(decoding: digits, as: UTF8.self))

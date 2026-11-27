@@ -260,6 +260,13 @@ public final class TerminalController {
         return (Int(frame.width), Int(frame.height))
     }
 
+    /// Tells SwiftTerm's OSC 133 prompt tracking that a line was submitted now. For an Enter key whose
+    /// encoding its submission scanner does not recognise (kitty keypad Enter `CSI 57414 u`), sent after
+    /// the key went through `send(data:)`. Moves the prompt toward submitted only, never toward armed.
+    public func noteLineSubmitted() {
+        terminalView?.noteUserInput(sent: [0x0D][...])
+    }
+
     public var isBracketedPasteModeActive: Bool {
         terminalView?.getTerminal().bracketedPasteMode ?? false
     }

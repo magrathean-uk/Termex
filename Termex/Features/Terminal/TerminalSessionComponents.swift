@@ -318,6 +318,9 @@ struct TerminalSurfaceView: View {
     private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
         let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState, settings: runtimeSettings)
         viewModel.send(transformed)
+        if modifierState.takeEncodedEnterSubmission() {
+            viewModel.terminalController.noteLineSubmitted()
+        }
     }
 
     /// Returns true when the paste went to the session now (false in Force Line Mode, which holds it).

@@ -52,9 +52,12 @@ final class TerminalPasteProductionPathTests: XCTestCase {
                 return !out.isEmpty
             },
             onInput: { data in
-                // Same call the session screen makes in handleTerminalInput.
+                // Same calls the session screen makes in handleTerminalInput.
                 let out = TerminalInputRouter.applyTypedInput(data, state: &sink.state, settings: settings)
                 sink.sent.append(contentsOf: out)
+                if sink.state.takeEncodedEnterSubmission() {
+                    controller.noteLineSubmitted()
+                }
             },
             onResize: { _, _ in }
         )
@@ -283,5 +286,46 @@ final class TerminalPasteProductionPathTests: XCTestCase {
 
             XCTAssertEqual(h.view.scrollPosition, 1, "viewport left in scrollback (line mode \(lineMode))")
         }
+    }
+
+    // MARK: Encoded Enter and OSC 133 submission
+
+    func testForceLineModeKittyKeypadEnterLeavesPromptSubmitted() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
+        paste("ls", into: h.view)
+        XCTAssertTrue(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)), "prompt not armed")
+        let enter = Array("\u{1B}[57414u".utf8)
+        h.view.send(data: enter[...]) // the hardware key, through SwiftTerm's own send path
+
+        XCTAssertEqual(h.sink.sent, Array("ls".utf8) + enter)
+        XCTAssertFalse(
+            h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)),
+            "prompt still armed after kitty keypad Enter sent the held line"
+        )
+    }
+
+    func testForceLineModeKeypadEnterLeavesPromptSubmitted() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        h.view.feed(byteArray: Array("\u{1B}=".utf8)[...]) // DECKPAM
+        h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
+        paste("ls", into: h.view)
+        h.view.send(data: [esc, 0x4F, 0x4D][...])
+
+        XCTAssertEqual(h.sink.sent, Array("ls".utf8) + [esc, 0x4F, 0x4D])
+        XCTAssertFalse(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)))
+    }
+
+    func testForceLineModeKittyEnterReleaseKeepsTextTypedAfterPress() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        type(Array("ls".utf8), h)
+        h.view.send(data: Array("\u{1B}[57414;1:1u".utf8)[...])
+        type(Array("x".utf8), h)
+        let release = Array("\u{1B}[57414;1:3u".utf8)
+        h.view.send(data: release[...])
+        XCTAssertEqual(h.sink.sent, Array("ls\u{1B}[57414;1:1u".utf8) + release, "release flushed the line")
+        type([0x0D], h)
+
+        XCTAssertEqual(h.sink.sent.suffix(2), Array("x\r".utf8)[...])
     }
 }
