@@ -144,8 +144,6 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(server.hostname, "host.example")
     }
 
-
-
     func testUnboundPasswordStillReferencedElsewhereIsKept() throws {
         let serverID = UUID()
         let context = try ArchiveImportFixture.makeContext()
@@ -175,7 +173,6 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(store.value("shared-password"), "hunter2")
         XCTAssertEqual(store.deletedIDs, [])
     }
-
 
     // MARK: Trusted host keys match case-insensitively on connect
 
@@ -223,8 +220,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         }
     }
 
-
-    // MARK: Finding 3: duplicate server ids plus a jump host do not trap at launch
+    // MARK: Duplicate server ids plus a jump host do not trap at launch
 
     func testImportedJumpHostOnDuplicateServerIDsDoesNotTrapStartupRepair() throws {
         let serverID = UUID()
@@ -264,7 +260,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertFalse(ServerGraphValidator.createsCycle(serverID: UUID(), selectedJumpHostID: serverID, in: servers))
     }
 
-    // MARK: Finding 4: the duplicate copy that carries the secret wins
+    // MARK: The duplicate copy that carries the secret wins
 
     func testDuplicateArchiveKeyPrefersTheCopyWithTheSecret() throws {
         let keyID = UUID()
@@ -389,6 +385,52 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(server.preferredKeyIDs, [preferred.keychainID])
         XCTAssertEqual(summary.plan.duplicates.map(\.source), [.distinctIncoming])
         XCTAssertEqual(summary.plan.entries.filter { $0.kind == .key }.map(\.action), [.add, .add])
+    }
+
+    func testDistinctPrivateKeysSharingAFingerprintEachGetTheirOwnID() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "One", fingerprint: "SHA256:f", privateKeyData: Data("1".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "Two", fingerprint: "SHA256:f", privateKeyData: Data("2".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "Three", fingerprint: "SHA256:f", privateKeyData: Data("3".utf8))
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ArchiveImportMemoryStore()
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(Set(keys.map(\.id)).count, 3, "no two restored copies share an id")
+        XCTAssertEqual(Set(keys.compactMap { store.value($0.keychainID) }), ["1", "2", "3"])
+    }
+
+    func testDeviceCopyOfADistinctKeyKeepsItsIDOnImport() throws {
+        let keyID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let local = KeyRecord(id: keyID, name: "Device key", keyType: "ssh-ed25519", keychainID: "local-key")
+        local.fingerprint = "SHA256:device"
+        context.insert(local)
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-key", "DEVICE")
+
+        let url = try ArchiveImportFixture.writeArchive(keys: [
+            ArchiveImportFixture.key(id: keyID, name: "Other", fingerprint: "SHA256:other", privateKeyData: Data("OTHER".utf8)),
+            ArchiveImportFixture.key(id: keyID, name: "Device key", fingerprint: "SHA256:device", privateKeyData: Data("DEVICE".utf8))
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        let kept = try XCTUnwrap(keys.first { $0.id == keyID })
+        XCTAssertEqual(kept.fingerprint, "SHA256:device", "the copy this device holds keeps the id")
+        XCTAssertEqual(store.value("local-key"), "DEVICE")
+        XCTAssertEqual(Set(keys.map(\.fingerprint)), ["SHA256:device", "SHA256:other"])
     }
 
     private static var noSSHConfig: TermexArchiveImportOptions {
