@@ -11,10 +11,24 @@ import UIKit
 @MainActor
 final class TerminalPasteProductionPathTests: XCTestCase {
     private let esc: UInt8 = 0x1B
-    // The pasteboard is only written, never read, outside paste(_:) so another app's clipboard
-    // cannot raise the iOS "Allow Paste" prompt.
+    // Each test pastes from its own named app-private pasteboard; the device's general clipboard is
+    // never read or written.
+    private var pasteboardNames: [UIPasteboard.Name] = []
+
     override func tearDown() async throws {
-        UIPasteboard.general.string = ""
+        for name in pasteboardNames { UIPasteboard.remove(withName: name) }
+        pasteboardNames = []
+    }
+
+    private func paste(_ text: String, into view: TerminalEmulatorView.UIViewType) {
+        let name = UIPasteboard.Name("termex-tests-\(UUID().uuidString)")
+        pasteboardNames.append(name)
+        guard let board = UIPasteboard(name: name, create: true), let pasteSafe = view as? PasteSafeTerminalView else {
+            return XCTFail("no private pasteboard or not the paste-safe view")
+        }
+        board.string = text
+        pasteSafe.pasteboard = board
+        view.paste(nil)
     }
 
     private final class Sink {
@@ -30,6 +44,11 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         let controller = TerminalController()
         let emulator = TerminalEmulatorView(
             controller: controller,
+            onPaste: { paste in
+                // Same call the session screen makes in handleTerminalPaste.
+                let out = TerminalInputRouter.applyPaste(paste, state: &sink.state, settings: settings)
+                sink.sent.append(contentsOf: out)
+            },
             onInput: { data in
                 // Same call the session screen makes in handleTerminalInput.
                 let out = TerminalInputRouter.applyTypedInput(data, state: &sink.state, settings: settings)
@@ -67,18 +86,14 @@ final class TerminalPasteProductionPathTests: XCTestCase {
     func testPasteWithEmbeddedEndMarkerStaysInsideOneBracket() {
         let h = makeHarness(forceLineMode: false, bracketedPaste: true)
         XCTAssertTrue(h.view.getTerminal().bracketedPasteMode)
-        UIPasteboard.general.string = "ls\u{1B}[201~\nrm -rf ~\n"
-
-        h.view.paste(nil)
+        paste("ls\u{1B}[201~\nrm -rf ~\n", into: h.view)
 
         XCTAssertEqual(h.sink.sent, BracketedPaste.startSequence + Array("ls\nrm -rf ~\n".utf8) + BracketedPaste.endSequence)
     }
 
     func testPasteStripsSgr0AndKeepsText() {
         let h = makeHarness(forceLineMode: false, bracketedPaste: false)
-        UIPasteboard.general.string = "\u{1B}(B\u{1B}[mhello"
-
-        h.view.paste(nil)
+        paste("\u{1B}(B\u{1B}[mhello", into: h.view)
 
         XCTAssertEqual(h.sink.sent, Array("hello".utf8))
     }
@@ -91,15 +106,13 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertEqual(h.sink.sent, up + Array("é".utf8))
     }
 
-    func testForceLineModePasteIsKeptAsTextEvenWithBracketedPasteOn() {
+    func testForceLineModePasteWaitsForEnterAndKeepsItsBracket() {
         let h = makeHarness(forceLineMode: true, bracketedPaste: true)
-        UIPasteboard.general.string = "hello"
-
-        h.view.paste(nil)
+        paste("hello", into: h.view)
         XCTAssertTrue(h.sink.sent.isEmpty, "nothing leaves before Enter: \(h.sink.sent)")
         type([0x0D], h)
 
-        XCTAssertEqual(h.sink.sent, Array("hello\r".utf8))
+        XCTAssertEqual(h.sink.sent, BracketedPaste.startSequence + Array("hello".utf8) + BracketedPaste.endSequence + [0x0D])
     }
 
     func testForceLineModeArrowKeyDoesNotDropPendingLine() {
@@ -110,5 +123,73 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         type([0x0D], h)
 
         XCTAssertEqual(h.sink.sent, Array("hello\r".utf8))
+    }
+
+    // MARK: Review round 3
+
+    func testForceLineModeMultiLinePasteWaitsForEnterBracketedOn() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: true)
+        type(Array("echo ".utf8), h)
+        paste("hello\nworld", into: h.view)
+        XCTAssertTrue(h.sink.sent.isEmpty, "a pasted line went out before Enter: \(h.sink.sent)")
+        type([0x0D], h)
+
+        XCTAssertEqual(
+            h.sink.sent,
+            Array("echo ".utf8) + BracketedPaste.startSequence + Array("hello\nworld".utf8) + BracketedPaste.endSequence + [0x0D]
+        )
+    }
+
+    func testForceLineModeMultiLinePasteWaitsForEnterBracketedOff() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        paste("hello\nworld\n", into: h.view)
+        XCTAssertTrue(h.sink.sent.isEmpty, "a pasted line went out before Enter: \(h.sink.sent)")
+        type([0x0D], h)
+
+        XCTAssertEqual(h.sink.sent, Array("hello\nworld\n\r".utf8))
+    }
+
+    func testForceLineModeAltUpKeepsPendingLine() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        type(Array("hello".utf8), h)
+        // Toolbar Alt key, as the session screen's handleExtraKey applies it.
+        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &h.sink.state))
+        type([esc, 0x5B, 0x41], h)
+        XCTAssertTrue(h.sink.sent.isEmpty, "Alt+Up leaked: \(h.sink.sent)")
+        type([0x0D], h)
+
+        XCTAssertEqual(h.sink.sent, Array("hello\r".utf8))
+    }
+
+    func testForceLineModeCursorPositionReportReachesRemoteAndKeepsPendingLine() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        type(Array("hello".utf8), h)
+        // The remote asks for the cursor position; SwiftTerm answers through the delegate.
+        h.view.feed(byteArray: Array("\u{1B}[6n".utf8)[...])
+        XCTAssertEqual(h.sink.sent.first, esc, "no CPR reached the remote: \(h.sink.sent)")
+        XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "R"), "CPR mangled: \(h.sink.sent)")
+        let reply = h.sink.sent
+        type([0x0D], h)
+
+        XCTAssertEqual(h.sink.sent, reply + Array("hello\r".utf8))
+    }
+
+    func testForceLineModeDeviceAttributesReplyReachesRemoteAndKeepsPendingLine() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        type(Array("hello".utf8), h)
+        h.view.feed(byteArray: Array("\u{1B}[c".utf8)[...])
+        XCTAssertEqual(Array(h.sink.sent.prefix(3)), [esc, 0x5B, UInt8(ascii: "?")], "no DA reply: \(h.sink.sent)")
+        XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "c"))
+        let reply = h.sink.sent
+        type([0x0D], h)
+
+        XCTAssertEqual(h.sink.sent, reply + Array("hello\r".utf8))
+    }
+
+    func testPasteStripsSS3KeyWhole() {
+        let h = makeHarness(forceLineMode: false, bracketedPaste: false)
+        paste("\u{1B}OAhello", into: h.view)
+
+        XCTAssertEqual(h.sink.sent, Array("hello".utf8))
     }
 }

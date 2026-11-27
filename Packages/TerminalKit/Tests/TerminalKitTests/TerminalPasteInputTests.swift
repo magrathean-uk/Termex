@@ -143,6 +143,45 @@ final class TerminalPasteInputTests: XCTestCase {
         }
     }
 
+    // MARK: Review round 3
+
+    func testSS3KeyInPasteIsStrippedWithItsFinalByte() {
+        // Application-mode Up is SS3 A; SS2/SS3 take exactly one following byte.
+        for text in ["\u{1B}OAhello", "\u{1B}NAhello"] {
+            XCTAssertEqual(BracketedPaste.encodePaste(text, bracketed: false), Array("hello".utf8), text.debugDescription)
+            let bracketed = BracketedPaste.encodePaste(text, bracketed: true)
+            XCTAssertEqual(Array(bracketed.dropFirst(6).dropLast(6)), Array("hello".utf8), text.debugDescription)
+        }
+        // A control byte after ESC O is text, not an SS3 final: only ESC O goes.
+        XCTAssertEqual(PasteSanitizer.sanitize(Array("a\u{1B}O\nb".utf8)[...]), Array("a\nb".utf8))
+    }
+
+    func testForwarderHandsPasteToPasteHandlerWhenPresent() {
+        var pastes: [TerminalPaste] = []
+        var received: [[UInt8]] = []
+        let forwarder = TerminalInputForwarder(
+            shouldForward: nil,
+            onPaste: { pastes.append($0) },
+            onInput: { received.append(Array($0)) }
+        )
+        let paste = TerminalPaste(text: "a\nb", bracketed: true)
+        forwarder.paste(paste)
+        XCTAssertEqual(pastes, [paste])
+        XCTAssertTrue(received.isEmpty, "a paste must not arrive as typed input when a paste handler exists")
+    }
+
+    func testForwarderSendsEncodedPasteWithoutPasteHandler() {
+        var received: [[UInt8]] = []
+        let forwarder = TerminalInputForwarder(shouldForward: nil) { received.append(Array($0)) }
+        forwarder.paste(TerminalPaste(text: "x\u{1B}[201~y", bracketed: true))
+        XCTAssertEqual(received, [BracketedPaste.startSequence + Array("xy".utf8) + BracketedPaste.endSequence])
+    }
+
+    func testPasteSanitisedBytesCarryNoEscape() {
+        let paste = TerminalPaste(text: "a\u{1B}[201~\nb\u{1B}OA", bracketed: true)
+        XCTAssertEqual(paste.sanitizedBytes, Array("a\nb".utf8))
+    }
+
     private func occurrences(of needle: [UInt8], in haystack: [UInt8]) -> Int {
         guard haystack.count >= needle.count else { return 0 }
         return (0...(haystack.count - needle.count)).filter { Array(haystack[$0..<($0 + needle.count)]) == needle }.count

@@ -27,17 +27,32 @@ private func resolveMonospaceFont(name: String, size: CGFloat) -> UIFont {
     return .monospacedSystemFont(ofSize: size, weight: .regular)
 }
 
+/// Receives clipboard pastes separately from typed input, so the session can tell them apart.
+@MainActor
+protocol TerminalPasteReceiving: AnyObject {
+    func receivePaste(_ paste: TerminalPaste)
+}
+
 /// SwiftTerm's own `paste(_:)` sends the clipboard unfiltered, so a clipboard holding `ESC[201~`
 /// ends the bracket early. Paste is the only place input is treated as a paste; everything else
-/// (keys, typed text, terminal replies) reaches the delegate untouched.
+/// (keys, typed text, terminal replies) reaches the delegate untouched. A delegate that implements
+/// `TerminalPasteReceiving` (the `TerminalEmulatorView` coordinator) gets the paste as a paste;
+/// any other delegate gets the sanitised, bracketed-if-needed bytes through `send`.
 @MainActor
 final class PasteSafeTerminalView: TerminalView {
+    /// The pasteboard `paste(_:)` reads; nil means the general pasteboard. Tests set a named private one.
+    var pasteboard: UIPasteboard?
+
     override func paste(_ sender: Any?) {
         // Same side effects as SwiftTerm's own paste (both are public via a vendored patch).
         disableSelectionPanGesture()
-        guard let text = UIPasteboard.general.string else { return }
-        let bracketed = getTerminal().bracketedPasteMode
-        send(data: BracketedPaste.encodePaste(text, bracketed: bracketed)[...])
+        guard let text = (pasteboard ?? .general).string else { return }
+        let paste = TerminalPaste(text: text, bracketed: getTerminal().bracketedPasteMode)
+        if let receiver = terminalDelegate as? TerminalPasteReceiving {
+            receiver.receivePaste(paste)
+        } else {
+            send(data: paste.encoded[...])
+        }
         queuePendingDisplay()
     }
 }
@@ -668,6 +683,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     private let onOpenLink: ((String) -> Void)?
     private let onScroll: ((Double) -> Void)?
     private let shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)?
+    private let onPaste: ((TerminalPaste) -> Void)?
 
     public init(
         controller: TerminalController,
@@ -683,6 +699,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         onOpenLink: ((String) -> Void)? = nil,
         onScroll: ((Double) -> Void)? = nil,
         shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)? = nil,
+        onPaste: ((TerminalPaste) -> Void)? = nil,
         onInput: @escaping (ArraySlice<UInt8>) -> Void,
         onResize: @escaping (Int, Int) -> Void
     ) {
@@ -699,6 +716,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         self.onOpenLink = onOpenLink
         self.onScroll = onScroll
         self.shouldForwardInput = shouldForwardInput
+        self.onPaste = onPaste
         self.onInput = onInput
         self.onResize = onResize
     }
@@ -750,12 +768,13 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             onOpenLink: onOpenLink,
             onScroll: onScroll,
             shouldForwardInput: shouldForwardInput,
+            onPaste: onPaste,
             allowClipboardWriting: allowClipboardWriting
         )
     }
 
     @MainActor
-    public final class Coordinator: NSObject, @preconcurrency TerminalViewDelegate {
+    public final class Coordinator: NSObject, @preconcurrency TerminalViewDelegate, TerminalPasteReceiving {
         private let controller: TerminalController
         private let inputForwarder: TerminalInputForwarder
         private let onResize: (Int, Int) -> Void
@@ -772,10 +791,15 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             onOpenLink: ((String) -> Void)?,
             onScroll: ((Double) -> Void)?,
             shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)?,
+            onPaste: ((TerminalPaste) -> Void)? = nil,
             allowClipboardWriting: Bool
         ) {
             self.controller = controller
-            self.inputForwarder = TerminalInputForwarder(shouldForward: shouldForwardInput, onInput: onInput)
+            self.inputForwarder = TerminalInputForwarder(
+                shouldForward: shouldForwardInput,
+                onPaste: onPaste,
+                onInput: onInput
+            )
             self.onResize = onResize
             self.onBell = onBell
             self.onOpenLink = onOpenLink
@@ -804,6 +828,10 @@ public struct TerminalEmulatorView: UIViewRepresentable {
 
         public func send(source: TerminalView, data: ArraySlice<UInt8>) {
             inputForwarder.send(data)
+        }
+
+        func receivePaste(_ paste: TerminalPaste) {
+            inputForwarder.paste(paste)
         }
 
         public func scrolled(source: TerminalView, position: Double) {

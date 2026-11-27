@@ -85,6 +85,8 @@ public final class UTF8StreamDecoder {
 /// - CSI: `ESC [` parameters (0x30-0x3F), intermediates (0x20-0x2F), final (0x40-0x7E).
 /// - OSC: `ESC ]` ... BEL or ST; DCS/SOS/PM/APC (`ESC P`, `X`, `^`, `_`) ... ST. An unterminated string
 ///   swallows the rest of the input.
+/// - SS2/SS3: `ESC N` / `ESC O` plus exactly one printable character (application-mode keys such as
+///   `ESC O A`); a control byte after them is kept as text.
 /// - Everything else: `ESC` + intermediates (0x20-0x2F) + one final (0x30-0x7E), for example the
 ///   `ESC ( B` charset designator in xterm's `sgr0`, `ESC # 8`, `ESC 7`, `ESC c`.
 /// An ESC with no intermediates followed by anything else (a control byte, another ESC, a non-ASCII byte)
@@ -125,6 +127,9 @@ public enum ANSITextSanitizer {
                     }
                     i += 1
                 }
+            case 0x4E, 0x4F: // SS2, SS3: exactly one following character
+                i += 1
+                if i < end && bytes[i] >= 0x20 && bytes[i] <= 0x7E { i += 1 }
             default:
                 while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
                 if i < end && bytes[i] >= 0x30 && bytes[i] <= 0x7E { i += 1 }
@@ -173,25 +178,63 @@ public enum BracketedPaste {
     }
 }
 
+/// One clipboard paste, as the terminal view hands it to the session.
+///
+/// `bracketed` is the terminal's bracketed-paste mode (2004) at the moment of the paste.
+public struct TerminalPaste: Equatable, Sendable {
+    public let text: String
+    public let bracketed: Bool
+
+    public init(text: String, bracketed: Bool) {
+        self.text = text
+        self.bracketed = bracketed
+    }
+
+    /// The pasted text with every escape sequence stripped (no ESC byte survives).
+    public var sanitizedBytes: [UInt8] {
+        PasteSanitizer.sanitize(Array(text.utf8)[...])
+    }
+
+    /// The bytes to send to the session right away: sanitised, and bracketed when `bracketed`.
+    public var encoded: [UInt8] {
+        BracketedPaste.encodePaste(text, bracketed: bracketed)
+    }
+}
+
 /// Forwards bytes from the terminal view to the session unchanged.
 ///
 /// SwiftTerm routes everything through its delegate's `send`: typed text, arrow and function keys,
 /// shortcuts, and terminal replies (DA/CPR). None of that is a paste, so nothing here wraps or strips.
-/// Pastes are encoded separately by `BracketedPaste.encodePaste` before they reach this point.
+/// Clipboard pastes come in through `paste(_:)` instead.
 public struct TerminalInputForwarder {
     private let shouldForward: ((ArraySlice<UInt8>) -> Bool)?
     private let onInput: (ArraySlice<UInt8>) -> Void
+    private let onPaste: ((TerminalPaste) -> Void)?
 
     public init(
         shouldForward: ((ArraySlice<UInt8>) -> Bool)?,
+        onPaste: ((TerminalPaste) -> Void)? = nil,
         onInput: @escaping (ArraySlice<UInt8>) -> Void
     ) {
         self.shouldForward = shouldForward
+        self.onPaste = onPaste
         self.onInput = onInput
     }
 
     public func send(_ data: ArraySlice<UInt8>) {
         guard shouldForward?(data) ?? true else { return }
         onInput(data)
+    }
+
+    /// Hands a paste to `onPaste` when the session wants pastes separately from typed input (Force
+    /// Line Mode buffers them); otherwise sends its encoded bytes like any other input.
+    public func paste(_ paste: TerminalPaste) {
+        let encoded = paste.encoded
+        guard let onPaste else {
+            send(encoded[...])
+            return
+        }
+        guard shouldForward?(encoded[...]) ?? true else { return }
+        onPaste(paste)
     }
 }

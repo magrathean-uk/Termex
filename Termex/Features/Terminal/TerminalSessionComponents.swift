@@ -81,6 +81,7 @@ struct TerminalSurfaceView: View {
                     onOpenLink: handleOpenLink,
                     onScroll: { _ in },
                     shouldForwardInput: viewModel.shouldForwardTerminalInput,
+                    onPaste: handleTerminalPaste,
                     onInput: handleTerminalInput,
                     onResize: viewModel.resize
                 )
@@ -317,6 +318,12 @@ struct TerminalSurfaceView: View {
     private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
         let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState, settings: runtimeSettings)
         viewModel.send(transformed)
+    }
+
+    private func handleTerminalPaste(_ paste: TerminalPaste) {
+        let bytes = TerminalInputRouter.applyPaste(paste, state: &modifierState, settings: runtimeSettings)
+        guard !bytes.isEmpty else { return }
+        viewModel.send(bytes)
     }
 
     private func focusTerminalKeyboard() {
