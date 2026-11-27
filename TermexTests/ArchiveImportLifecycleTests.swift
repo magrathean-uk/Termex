@@ -270,6 +270,29 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         XCTAssertEqual(summary.updatedKeys, 1)
     }
 
+    func testDuplicateExistingKeysPointServersAtTheCopyWhoseSecretIsPresent() throws {
+        let keyID = UUID()
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(KeyRecord(id: keyID, name: "Key A", keyType: "ssh-ed25519", keychainID: "key-a"))
+        context.insert(KeyRecord(id: keyID, name: "Key B", keyType: "ssh-ed25519", keychainID: "key-b"))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("key-b", "PRIVATE KEY")
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Uses key", preferredKeyRecordIDs: [keyID])],
+            keys: [ArchiveImportFixture.key(id: keyID, name: "Imported key")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.preferredKeyIDs, ["key-b"])
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(TermexModelSchemas.syncedModelTypes + TermexModelSchemas.localModelTypes)
         let configuration = ModelConfiguration(

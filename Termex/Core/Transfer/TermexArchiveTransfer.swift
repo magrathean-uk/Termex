@@ -848,7 +848,12 @@ enum TermexArchiveTransfer {
                         record.passphraseKeychainID = passphraseKeychainID
                     }
                 }
-                keychainIDsByKeyRecordID[key.id] = records.map(\.keychainID).min()
+                // Same-id copies synced from other devices carry their own keychain ids and only
+                // one usually has a secret here: point servers at that one, else the lowest id.
+                let keychainIDs = records.map(\.keychainID).sorted()
+                keychainIDsByKeyRecordID[key.id] = key.privateKeyData != nil
+                    ? keychainIDs.first
+                    : keychainIDs.first { secureStore.presenceStatus($0) == .present } ?? keychainIDs.first
             }
 
             for server in payload.servers where writes[.server]?.contains(server.id) == true {

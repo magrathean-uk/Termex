@@ -14,7 +14,8 @@ enum ArchiveImportFixture {
         id: UUID,
         name: String,
         hostname: String = "host.example",
-        passwordData: Data? = nil
+        passwordData: Data? = nil,
+        preferredKeyRecordIDs: [UUID] = []
     ) -> [String: Any] {
         var server: [String: Any] = [
             "id": id.uuidString,
@@ -26,7 +27,7 @@ enum ArchiveImportFixture {
             "identitiesOnly": false,
             "portForwards": [Any](),
             "usePersistentTmux": false,
-            "preferredKeyRecordIDs": [Any](),
+            "preferredKeyRecordIDs": preferredKeyRecordIDs.map(\.uuidString),
             "preferredCertificateIDs": [Any]()
         ]
         if let passwordData {
