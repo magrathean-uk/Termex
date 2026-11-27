@@ -70,6 +70,9 @@ struct ImportPlan: Equatable, Sendable {
             case incoming
             /// Several records on this device share the id; all of them are updated.
             case existing
+            /// The import repeats the id for keys with different key material; the preferred
+            /// copy keeps the id and every other copy is restored under a new id.
+            case distinctIncoming
         }
 
         var kind: ItemKind

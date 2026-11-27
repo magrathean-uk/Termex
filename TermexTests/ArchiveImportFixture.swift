@@ -49,6 +49,7 @@ enum ArchiveImportFixture {
     static func key(
         id: UUID,
         name: String,
+        fingerprint: String? = nil,
         privateKeyData: Data? = nil,
         passphraseData: Data? = nil
     ) -> [String: Any] {
@@ -58,6 +59,9 @@ enum ArchiveImportFixture {
             "keyType": "ssh-ed25519",
             "certificateIDs": [Any]()
         ]
+        if let fingerprint {
+            key["fingerprint"] = fingerprint
+        }
         if let privateKeyData {
             key["privateKeyData"] = privateKeyData.base64EncodedString()
         }

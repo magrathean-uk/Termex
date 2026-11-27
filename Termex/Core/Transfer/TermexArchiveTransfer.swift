@@ -1,4 +1,5 @@
 import CommonCrypto
+import ConfigKit
 import Crypto
 import Foundation
 import SwiftData
@@ -48,6 +49,23 @@ struct TermexImportSummary {
 
     private func countText(_ count: Int, noun: String) -> String {
         "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+}
+
+/// What an import reads from, or does to, the rest of the device besides the model
+/// context and secure store. Production uses the live values; tests replace them.
+struct TermexArchiveImportOptions {
+    /// The ssh_config lookup `resolveConfig(for:)` performs (SSHConnectionResolution.swift),
+    /// nil when no ssh_config is set up on this device.
+    var configLookup: (String) throws -> ResolvedHostConfig? = Self.liveConfigLookup
+    var saveModel: (ModelContext) throws -> Void = { try $0.save() }
+
+    static func liveConfigLookup(_ host: String) throws -> ResolvedHostConfig? {
+        do {
+            return try ConfigStore.resolveHost(host)
+        } catch ConfigStoreError.missingBookmark {
+            return nil
+        }
     }
 }
 
@@ -678,16 +696,22 @@ enum TermexArchiveTransfer {
         from url: URL,
         password: String,
         into context: ModelContext,
-        secureStore: SecureStoreAdapter
+        secureStore: SecureStoreAdapter,
+        options: TermexArchiveImportOptions = TermexArchiveImportOptions()
     ) throws -> TermexImportSummary {
         let payload = try readPayload(from: url, password: password)
-        let prepared = try makePlan(for: payload, in: context)
-        return try apply(prepared.plan, payload: prepared.payload, into: context, secureStore: secureStore)
+        let prepared = try makePlan(for: payload, in: context, options: options)
+        return try apply(prepared.plan, payload: prepared.payload, into: context, secureStore: secureStore, options: options)
     }
 
     /// Computes what importing the archive would change, without writing anything.
-    static func planImport(from url: URL, password: String, into context: ModelContext) throws -> ImportPlan {
-        try makePlan(for: readPayload(from: url, password: password), in: context).plan
+    static func planImport(
+        from url: URL,
+        password: String,
+        into context: ModelContext,
+        options: TermexArchiveImportOptions = TermexArchiveImportOptions()
+    ) throws -> ImportPlan {
+        try makePlan(for: readPayload(from: url, password: password), in: context, options: options).plan
     }
 
     private static func readPayload(from url: URL, password: String) throws -> TermexArchivePayload {
@@ -728,7 +752,8 @@ enum TermexArchiveTransfer {
     /// to one copy each (the one carrying secrets, else the first).
     private static func makePlan(
         for payload: TermexArchivePayload,
-        in context: ModelContext
+        in context: ModelContext,
+        options: TermexArchiveImportOptions
     ) throws -> (plan: ImportPlan, payload: TermexArchivePayload) {
         var plan = ImportPlan()
         var payload = payload
@@ -843,7 +868,8 @@ enum TermexArchiveTransfer {
         _ plan: ImportPlan,
         payload: TermexArchivePayload,
         into context: ModelContext,
-        secureStore: SecureStoreAdapter
+        secureStore: SecureStoreAdapter,
+        options: TermexArchiveImportOptions
     ) throws -> TermexImportSummary {
         var summary = TermexImportSummary(plan: plan)
         let autosaveWasEnabled = context.autosaveEnabled
@@ -1038,7 +1064,7 @@ enum TermexArchiveTransfer {
             }
 
             try secureTransaction.commit()
-            try context.save()
+            try options.saveModel(context)
             secureTransaction.commitDeletes()
             return summary
         } catch {

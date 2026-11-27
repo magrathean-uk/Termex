@@ -219,7 +219,8 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             ],
             keys: [
                 ArchiveImportFixture.key(id: keyID, name: "First key", privateKeyData: Data("one".utf8)),
-                ArchiveImportFixture.key(id: keyID, name: "Second key", privateKeyData: Data("two".utf8))
+                // Same key material, so the copies collapse (distinct material is kept, see ArchiveImportSafetyTests).
+                ArchiveImportFixture.key(id: keyID, name: "Second key", privateKeyData: Data("one".utf8))
             ]
         )
         defer { try? FileManager.default.removeItem(at: url) }
