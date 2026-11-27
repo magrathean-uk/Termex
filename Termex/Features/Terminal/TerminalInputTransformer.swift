@@ -159,6 +159,7 @@ struct PendingLine: Equatable {
 }
 
 /// Splits Force Line Mode input into whole escape sequences (ECMA-48 CSI, SS3, OSC and DCS/SOS/PM/APC).
+/// SS2 (`ESC N`) is not a key or a reply SwiftTerm sends, so it takes the lone-ESC rule.
 enum LineModeEscape {
     enum Kind: Equatable {
         /// Cursor, editing or function key: dropped in line mode.
@@ -181,10 +182,11 @@ enum LineModeEscape {
 
     /// The complete sequence starting at the ESC at `start`, or nil when there is none (a lone ESC,
     /// Alt+printable, Alt+`[` or a truncated or unterminated sequence). One extra leading ESC (Alt) is
-    /// part of the unit: Alt plus a key is still a key; anything else Alt-prefixed is forwarded whole.
+    /// part of the unit and does not change its kind: Alt plus a key is still a key, Alt plus a paste
+    /// marker still a paste marker, and any other Alt-prefixed sequence is forwarded whole.
     static func parse(_ bytes: ArraySlice<UInt8>, at start: Int) -> (end: Int, kind: Kind)? {
         if start + 1 < bytes.endIndex, bytes[start + 1] == 0x1B, let inner = sequence(in: bytes, at: start + 1) {
-            return (inner.end, inner.kind == .key ? .key : .reply)
+            return inner
         }
         return sequence(in: bytes, at: start)
     }
@@ -196,6 +198,8 @@ enum LineModeEscape {
         case 0x5B:
             return controlSequence(in: bytes, at: start)
         case 0x4F:
+            // Final byte 0x40-0x7E only (the paste sanitiser also strips a printable below 0x40), so
+            // Alt+O followed by a control byte, such as `ESC O CR`, stays Alt+O plus Enter.
             let final = bytes[start + 2]
             guard final >= 0x40 && final <= 0x7E else { return nil }
             return (start + 3, ss3KeyFinals.contains(final) ? .key : .reply)

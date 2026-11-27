@@ -226,8 +226,9 @@ public struct TerminalInputForwarder {
         onInput(data)
     }
 
-    /// Hands a paste to `onPaste` when the session wants pastes separately from typed input (Force
-    /// Line Mode buffers them); otherwise sends its encoded bytes like any other input.
+    /// Hands a paste to `onPaste` when one is set, so the session can treat it differently from typed
+    /// input (the app buffers it in Force Line Mode); otherwise sends its encoded bytes like any other
+    /// input. `shouldForward` sees the encoded bytes either way.
     public func paste(_ paste: TerminalPaste) {
         let encoded = paste.encoded
         guard let onPaste else {

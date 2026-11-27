@@ -5,8 +5,9 @@ import UIKit
 @testable import Termex
 
 /// Drives the production chain: the view `TerminalController` builds, its `paste(_:)`, the
-/// `TerminalEmulatorView` coordinator, and the app's `TerminalInputRouter` (the sink applies it exactly as
-/// the session screen's `handleTerminalInput` does; `shouldForwardInput` and `makeUIView` are not used). A standalone encoder or
+/// `TerminalEmulatorView` coordinator, and the app's `TerminalInputRouter`. The sink applies the router
+/// exactly as the session screen does: `applyPaste` as in `handleTerminalPaste`, `applyTypedInput` as in
+/// `handleTerminalInput` (`shouldForwardInput` and `makeUIView` are not used). A standalone encoder or
 /// forwarder cannot catch the app wiring the original SwiftTerm view or rewriting bytes.
 @MainActor
 final class TerminalPasteProductionPathTests: XCTestCase {
@@ -125,7 +126,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertEqual(h.sink.sent, Array("hello\r".utf8))
     }
 
-    // MARK: Review round 3
+    // MARK: Force Line Mode paste, Alt keys and terminal replies
 
     func testForceLineModeMultiLinePasteWaitsForEnterBracketedOn() {
         let h = makeHarness(forceLineMode: true, bracketedPaste: true)

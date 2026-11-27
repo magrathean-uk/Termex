@@ -134,7 +134,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(Array(second), Array("ls\r".utf8))
     }
 
-    func testLineModeFlushesEveryCompletePastedLine() {
+    func testLineModeTypedChunkFlushesEveryCompleteLine() {
         var state = TerminalInputModifierState()
         let settings = TerminalRuntimeSettings(forceLineMode: true)
 
@@ -147,7 +147,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(Array(output), Array("a\nb\n".utf8))
     }
 
-    func testLineModeBracketedPasteIsAppendedToPendingLineAsText() {
+    func testLineModeInBandBracketedPasteJoinsPendingLineAndKeepsItsBracket() {
         var state = TerminalInputModifierState()
         let settings = TerminalRuntimeSettings(forceLineMode: true)
         let paste = [UInt8(0x1B)] + Array("[200~hello".utf8) + [0x1B] + Array("[201~".utf8)
@@ -165,7 +165,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         )
     }
 
-    func testLineModeBracketedPasteAloneSurvivesUntilEnter() {
+    func testLineModeInBandBracketedPasteAloneWaitsForEnter() {
         var state = TerminalInputModifierState()
         let settings = TerminalRuntimeSettings(forceLineMode: true)
         let paste = [UInt8(0x1B)] + Array("[200~hello".utf8) + [0x1B] + Array("[201~".utf8)
@@ -240,7 +240,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(Array(next), Array("ls\n".utf8))
     }
 
-    // MARK: Review round 3: Force Line Mode invariants
+    // MARK: Force Line Mode: pastes, key sequences and terminal replies
 
     private let lineMode = TerminalRuntimeSettings(forceLineMode: true)
 
@@ -378,5 +378,14 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &state))
         XCTAssertEqual(typed("b", &state), [0x1B], "Alt+b: ESC passes through, line cleared")
         XCTAssertEqual(typed([0x0D], &state), Array("b\r".utf8))
+    }
+
+    func testLineModeAltArmedInBandPasteIsBufferedNotForwarded() {
+        // Toolbar Alt armed while a paste arrives as input bytes (a view without a paste handler).
+        var state = TerminalInputModifierState()
+        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &state))
+        let paste = BracketedPaste.startSequence + Array("hi\n".utf8) + BracketedPaste.endSequence
+        XCTAssertTrue(typed(paste, &state).isEmpty, "an Alt-prefixed paste marker must not reach the remote")
+        XCTAssertEqual(typed([0x0D], &state), bracket("hi\n") + [0x0D])
     }
 }
