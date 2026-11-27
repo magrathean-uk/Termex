@@ -142,7 +142,7 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         XCTAssertEqual(summary.plan.conflicts.map(\.action), [
             .conflict(.hostKeyChanged(trustedFingerprint: "SHA256:rotated", incomingFingerprint: "SHA256:stale"))
         ])
-        XCTAssertEqual(summary.updatedKnownHosts, 0)
+        XCTAssertEqual(summary.insertedKnownHosts, 0)
         XCTAssertTrue(summary.summaryText.contains("Kept the trusted key for 1 host"), summary.summaryText)
     }
 
@@ -157,7 +157,10 @@ final class ArchiveImportLifecycleTests: XCTestCase {
 
         let url = try ArchiveImportFixture.writeArchive(knownHosts: [
             ArchiveImportFixture.knownHost(id: hostID, hostname: "host.example", fingerprint: "SHA256:same"),
-            ArchiveImportFixture.knownHost(id: UUID(), hostname: "new.example", fingerprint: "SHA256:new")
+            ArchiveImportFixture.knownHost(
+                id: UUID(), hostname: "new.example", fingerprint: "SHA256:new",
+                createdAt: Date(timeIntervalSince1970: 2_000)
+            )
         ])
         defer { try? FileManager.default.removeItem(at: url) }
         let plan = try TermexArchiveTransfer.planImport(from: url, password: ArchiveImportFixture.password, into: context)

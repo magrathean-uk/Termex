@@ -10,8 +10,8 @@ struct TermexImportSummary {
     var updatedKeys = 0
     var insertedCertificates = 0
     var updatedCertificates = 0
+    /// Known hosts are only ever added: a trusted key is never updated by an import.
     var insertedKnownHosts = 0
-    var updatedKnownHosts = 0
     var insertedWorkplaces = 0
     var updatedWorkplaces = 0
     /// The plan this import applied; conflicts in it were left unapplied.
@@ -22,7 +22,7 @@ struct TermexImportSummary {
             countText(insertedServers + updatedServers, noun: "server"),
             countText(insertedKeys + updatedKeys, noun: "key"),
             countText(insertedCertificates + updatedCertificates, noun: "certificate"),
-            countText(insertedKnownHosts + updatedKnownHosts, noun: "known host"),
+            countText(insertedKnownHosts, noun: "known host"),
             countText(insertedWorkplaces + updatedWorkplaces, noun: "workplace")
         ].filter { !$0.hasPrefix("0 ") }
 
@@ -343,7 +343,11 @@ struct TermexArchiveRestorePolicy {
         guard let trusted = state.byEndpoint[endpointKey] else {
             return .insert
         }
-        return trusted.keyFingerprint == knownHost.keyFingerprint ? .unchanged(trusted) : .skipConflict(trusted)
+        let action = ImportPlan.hostKeyAction(
+            trustedFingerprint: trusted.keyFingerprint,
+            incomingFingerprint: knownHost.keyFingerprint
+        )
+        return action == .unchanged ? .unchanged(trusted) : .skipConflict(trusted)
     }
 
     func importKnownHosts(_ knownHosts: [ArchivedKnownHost]) -> [ArchivedKnownHost] {
@@ -400,7 +404,11 @@ private struct SecureStoreTransaction {
                 store.delete(id)
             case .present:
                 if let data = backup.data {
-                    try? store.save(id, data)
+                    if case .saveSensitive = mutations[id] {
+                        try? store.saveSensitive(id, data)
+                    } else {
+                        try? store.save(id, data)
+                    }
                 } else {
                     store.delete(id)
                 }
@@ -729,7 +737,7 @@ enum TermexArchiveTransfer {
                 action = .unchanged
             case .skipConflict(let trusted):
                 action = trusted.endpointKey == endpointKey
-                    ? ImportPlan.hostKeyAction(trustedFingerprint: trusted.keyFingerprint, incomingFingerprint: knownHost.keyFingerprint)
+                    ? .conflict(.hostKeyChanged(trustedFingerprint: trusted.keyFingerprint, incomingFingerprint: knownHost.keyFingerprint))
                     : .conflict(.hostKeyIDInUse(trustedEndpoint: trusted.endpointKey))
             }
             plan.entries.append(ImportPlan.Entry(

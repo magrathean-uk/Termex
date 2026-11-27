@@ -38,7 +38,8 @@ struct ImportPlan: Equatable, Sendable {
     enum SecretAction: Equatable, Sendable {
         /// The import carries this secret; it is written to secure storage.
         case store
-        /// The import carries no secret; the secret already on this device is kept.
+        /// The import carries no secret; the record's existing secret reference, and
+        /// whatever this device holds for it, is kept.
         case keepExisting
     }
 
@@ -75,10 +76,6 @@ struct ImportPlan: Equatable, Sendable {
 
     var conflicts: [Entry] {
         entries.filter { if case .conflict = $0.action { return true } else { return false } }
-    }
-
-    func count(_ kind: ItemKind, _ action: Action) -> Int {
-        entries.filter { $0.kind == kind && $0.action == action }.count
     }
 
     /// Keeps the first item for each id, in order, and records the others as duplicates.
