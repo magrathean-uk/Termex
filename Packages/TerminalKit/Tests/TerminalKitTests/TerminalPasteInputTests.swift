@@ -78,6 +78,71 @@ final class TerminalPasteInputTests: XCTestCase {
         XCTAssertEqual(received, [[0x41]])
     }
 
+    // MARK: ECMA-48 escape forms (review round 2)
+
+    func testXtermSgr0ResetFollowedByTextKeepsExactlyText() {
+        // xterm-256color sgr0 is ESC ( B ESC [ m
+        let text = "\u{1B}(B\u{1B}[mhello"
+        XCTAssertEqual(BracketedPaste.encodePaste(text, bracketed: false), Array("hello".utf8))
+        let bracketed = BracketedPaste.encodePaste(text, bracketed: true)
+        XCTAssertEqual(Array(bracketed.dropFirst(6).dropLast(6)), Array("hello".utf8))
+        XCTAssertEqual(occurrences(of: BracketedPaste.endSequence, in: bracketed), 1)
+    }
+
+    func testEscapeWithIntermediateBytesIsStrippedWhole() {
+        let cases: [(String, String)] = [
+            ("\u{1B}(Bhello", "hello"),       // designate G0 ASCII
+            ("\u{1B})0hello", "hello"),       // designate G1 DEC graphics
+            ("\u{1B}#8hello", "hello"),       // DECALN
+            ("\u{1B}  Fhello", "hello"),      // two intermediates, then final
+            ("\u{1B}7hello\u{1B}8", "hello"),  // DECSC / DECRC (no intermediates)
+            ("\u{1B}=hello", "hello"),        // DECKPAM
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(
+                PasteSanitizer.sanitize(Array(input.utf8)[...]),
+                Array(expected.utf8),
+                input.debugDescription
+            )
+        }
+    }
+
+    func testEscapeDoesNotSwallowFollowingTextOrControls() {
+        // ESC followed by a control byte or another ESC drops only the ESC itself.
+        XCTAssertEqual(PasteSanitizer.sanitize(Array("a\u{1B}\nb".utf8)[...]), Array("a\nb".utf8))
+        XCTAssertEqual(PasteSanitizer.sanitize(Array("a\u{1B}\u{1B}[201~b".utf8)[...]), Array("ab".utf8))
+        XCTAssertEqual(PasteSanitizer.sanitize(Array("a\u{1B}[\u{1B}[201~b".utf8)[...]), Array("ab".utf8))
+        // Truncated forms at end of input vanish without leaving a stray designator byte.
+        XCTAssertEqual(PasteSanitizer.sanitize(Array("a\u{1B}(".utf8)[...]), Array("a".utf8))
+        XCTAssertEqual(PasteSanitizer.sanitize(Array("a\u{1B}[1;".utf8)[...]), Array("a".utf8))
+    }
+
+    func testStringSequencesAreStrippedThroughTheirTerminator() {
+        let esc = "\u{1B}"
+        let cases: [(String, String)] = [
+            ("\(esc)P1$r0m\(esc)\\hello", "hello"),   // DCS ... ST
+            ("\(esc)_payload\(esc)\\hello", "hello"), // APC ... ST
+            ("\(esc)]0;t\u{07}hello", "hello"),         // OSC ... BEL
+            ("hello\(esc)Punterminated", "hello"),       // unterminated string swallows the rest
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(PasteSanitizer.sanitize(Array(input.utf8)[...]), Array(expected.utf8), input.debugDescription)
+        }
+    }
+
+    func testMarkerGuaranteesHoldAfterSgr0() {
+        let hostile = [
+            "\u{1B}(B\u{1B}[201~rm -rf ~",
+            "\u{1B}(\u{1B}[201~x",
+            "\u{1B}#\u{1B}[201~x",
+        ]
+        for text in hostile {
+            let out = BracketedPaste.encodePaste(text, bracketed: true)
+            XCTAssertFalse(Array(out.dropFirst(6).dropLast(6)).contains(esc), text.debugDescription)
+            XCTAssertEqual(occurrences(of: BracketedPaste.endSequence, in: out), 1, text.debugDescription)
+        }
+    }
+
     private func occurrences(of needle: [UInt8], in haystack: [UInt8]) -> Int {
         guard haystack.count >= needle.count else { return 0 }
         return (0...(haystack.count - needle.count)).filter { Array(haystack[$0..<($0 + needle.count)]) == needle }.count

@@ -80,37 +80,52 @@ public final class UTF8StreamDecoder {
 }
 
 /// Shared ANSI/OSC stripping logic used by paste sanitisation.
+///
+/// Understands the ECMA-48 forms an ESC can introduce:
+/// - CSI: `ESC [` parameters (0x30-0x3F), intermediates (0x20-0x2F), final (0x40-0x7E).
+/// - OSC: `ESC ]` ... BEL or ST; DCS/SOS/PM/APC (`ESC P`, `X`, `^`, `_`) ... ST. An unterminated string
+///   swallows the rest of the input.
+/// - Everything else: `ESC` + intermediates (0x20-0x2F) + one final (0x30-0x7E), for example the
+///   `ESC ( B` charset designator in xterm's `sgr0`, `ESC # 8`, `ESC 7`, `ESC c`.
+/// An ESC followed by anything else (a control byte, another ESC, a non-ASCII byte) is dropped on its own,
+/// so the following byte is handled as if it stood alone and never leaks a half-consumed sequence.
 public enum ANSITextSanitizer {
     public static func stripEscapeSequences(from bytes: ArraySlice<UInt8>) -> [UInt8] {
         var output: [UInt8] = []
         output.reserveCapacity(bytes.count)
         var i = bytes.startIndex
-        while i < bytes.endIndex {
-            if bytes[i] == 0x1B {
-                i += 1
-                guard i < bytes.endIndex else { break }
-                switch bytes[i] {
-                case 0x5B: // CSI sequence: ESC [
-                    i += 1
-                    while i < bytes.endIndex && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
-                    while i < bytes.endIndex && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
-                    if i < bytes.endIndex { i += 1 }
-                case 0x5D: // OSC sequence: ESC ] ... BEL or ST
-                    i += 1
-                    while i < bytes.endIndex && bytes[i] != 0x07 && !(bytes[i] == 0x1B && i + 1 < bytes.endIndex && bytes[i + 1] == 0x5C) {
-                        i += 1
-                    }
-                    if i < bytes.endIndex && bytes[i] == 0x07 {
-                        i += 1
-                    } else if i + 1 < bytes.endIndex {
-                        i += 2
-                    }
-                default:
-                    i += 1
-                }
-            } else {
+        let end = bytes.endIndex
+        while i < end {
+            guard bytes[i] == 0x1B else {
                 output.append(bytes[i])
                 i += 1
+                continue
+            }
+            i += 1
+            guard i < end else { break }
+            switch bytes[i] {
+            case 0x5B: // CSI
+                i += 1
+                while i < end && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
+                while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
+                if i < end && bytes[i] >= 0x40 && bytes[i] <= 0x7E { i += 1 }
+            case 0x5D, 0x50, 0x58, 0x5E, 0x5F: // OSC, DCS, SOS, PM, APC
+                let acceptsBEL = bytes[i] == 0x5D
+                i += 1
+                while i < end {
+                    if acceptsBEL && bytes[i] == 0x07 {
+                        i += 1
+                        break
+                    }
+                    if bytes[i] == 0x1B && i + 1 < end && bytes[i + 1] == 0x5C {
+                        i += 2
+                        break
+                    }
+                    i += 1
+                }
+            default:
+                while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
+                if i < end && bytes[i] >= 0x30 && bytes[i] <= 0x7E { i += 1 }
             }
         }
         return output
