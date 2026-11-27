@@ -129,7 +129,10 @@ public enum PasteSanitizer {
     }
 }
 
-/// Wraps pasted text using xterm bracketed paste delimiters.
+/// Encodes pasted text for the session using xterm bracketed paste delimiters.
+///
+/// Use `encodePaste` for clipboard text. `wrap` sanitises by default so a paste can never carry its own
+/// `ESC[201~` and end the bracket early.
 public enum BracketedPaste {
     public static let startSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x30, 0x7E] // ESC [ 200 ~
     public static let endSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x31, 0x7E]   // ESC [ 201 ~
