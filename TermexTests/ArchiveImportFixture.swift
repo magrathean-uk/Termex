@@ -14,6 +14,10 @@ enum ArchiveImportFixture {
         id: UUID,
         name: String,
         hostname: String = "host.example",
+        port: Int = 22,
+        username: String = "deploy",
+        jumpHostID: UUID? = nil,
+        startupCommand: String? = nil,
         passwordData: Data? = nil,
         preferredKeyRecordIDs: [UUID] = []
     ) -> [String: Any] {
@@ -21,8 +25,8 @@ enum ArchiveImportFixture {
             "id": id.uuidString,
             "name": name,
             "hostname": hostname,
-            "port": 22,
-            "username": "deploy",
+            "port": port,
+            "username": username,
             "authModeRaw": AuthMode.password.rawValue,
             "identitiesOnly": false,
             "portForwards": [Any](),
@@ -30,6 +34,12 @@ enum ArchiveImportFixture {
             "preferredKeyRecordIDs": preferredKeyRecordIDs.map(\.uuidString),
             "preferredCertificateIDs": [Any]()
         ]
+        if let jumpHostID {
+            server["jumpHostID"] = jumpHostID.uuidString
+        }
+        if let startupCommand {
+            server["startupCommand"] = startupCommand
+        }
         if let passwordData {
             server["passwordData"] = passwordData.base64EncodedString()
         }

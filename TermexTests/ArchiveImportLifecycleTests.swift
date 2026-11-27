@@ -44,8 +44,9 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         let store = ArchiveImportMemoryStore()
         store.seed("local-password", "hunter2")
 
+        // Same login target (name, host, port, username); only a non-target field changes.
         let url = try ArchiveImportFixture.writeArchive(
-            servers: [ArchiveImportFixture.server(id: serverID, name: "From archive")]
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Local", startupCommand: "uptime")]
         )
         defer { try? FileManager.default.removeItem(at: url) }
         let summary = try TermexArchiveTransfer.importArchive(
@@ -53,7 +54,7 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         )
 
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
-        XCTAssertEqual(server.name, "From archive")
+        XCTAssertEqual(server.startupCommand, "uptime")
         XCTAssertEqual(server.passwordKeychainID, "local-password")
         XCTAssertEqual(store.value("local-password"), "hunter2")
         XCTAssertEqual(store.deletedIDs, [])
