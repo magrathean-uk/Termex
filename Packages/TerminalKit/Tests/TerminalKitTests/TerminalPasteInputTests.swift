@@ -161,11 +161,11 @@ final class TerminalPasteInputTests: XCTestCase {
         var received: [[UInt8]] = []
         let forwarder = TerminalInputForwarder(
             shouldForward: nil,
-            onPaste: { pastes.append($0) },
+            onPaste: { pastes.append($0); return false },
             onInput: { received.append(Array($0)) }
         )
         let paste = TerminalPaste(text: "a\nb", bracketed: true)
-        forwarder.paste(paste)
+        XCTAssertFalse(forwarder.paste(paste), "the handler's answer (held) is passed back")
         XCTAssertEqual(pastes, [paste])
         XCTAssertTrue(received.isEmpty, "a paste must not arrive as typed input when a paste handler exists")
     }
@@ -173,7 +173,7 @@ final class TerminalPasteInputTests: XCTestCase {
     func testForwarderSendsEncodedPasteWithoutPasteHandler() {
         var received: [[UInt8]] = []
         let forwarder = TerminalInputForwarder(shouldForward: nil) { received.append(Array($0)) }
-        forwarder.paste(TerminalPaste(text: "x\u{1B}[201~y", bracketed: true))
+        XCTAssertTrue(forwarder.paste(TerminalPaste(text: "x\u{1B}[201~y", bracketed: true)))
         XCTAssertEqual(received, [BracketedPaste.startSequence + Array("xy".utf8) + BracketedPaste.endSequence])
     }
 

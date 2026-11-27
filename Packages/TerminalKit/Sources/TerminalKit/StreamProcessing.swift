@@ -209,11 +209,11 @@ public struct TerminalPaste: Equatable, Sendable {
 public struct TerminalInputForwarder {
     private let shouldForward: ((ArraySlice<UInt8>) -> Bool)?
     private let onInput: (ArraySlice<UInt8>) -> Void
-    private let onPaste: ((TerminalPaste) -> Void)?
+    private let onPaste: ((TerminalPaste) -> Bool)?
 
     public init(
         shouldForward: ((ArraySlice<UInt8>) -> Bool)?,
-        onPaste: ((TerminalPaste) -> Void)? = nil,
+        onPaste: ((TerminalPaste) -> Bool)? = nil,
         onInput: @escaping (ArraySlice<UInt8>) -> Void
     ) {
         self.shouldForward = shouldForward
@@ -227,15 +227,17 @@ public struct TerminalInputForwarder {
     }
 
     /// Hands a paste to `onPaste` when one is set, so the session can treat it differently from typed
-    /// input (the app buffers it in Force Line Mode); otherwise sends its encoded bytes like any other
-    /// input. `shouldForward` sees the encoded bytes either way.
-    public func paste(_ paste: TerminalPaste) {
+    /// input (the app holds it in Force Line Mode); otherwise sends its encoded bytes like any other
+    /// input. `shouldForward` sees the encoded bytes either way. Returns true when the paste was sent
+    /// to the session now, false when it was dropped or held for later.
+    @discardableResult
+    public func paste(_ paste: TerminalPaste) -> Bool {
         let encoded = paste.encoded
+        guard shouldForward?(encoded[...]) ?? true else { return false }
         guard let onPaste else {
-            send(encoded[...])
-            return
+            onInput(encoded[...])
+            return true
         }
-        guard shouldForward?(encoded[...]) ?? true else { return }
-        onPaste(paste)
+        return onPaste(paste)
     }
 }

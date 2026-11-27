@@ -388,4 +388,92 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertTrue(typed(paste, &state).isEmpty, "an Alt-prefixed paste marker must not reach the remote")
         XCTAssertEqual(typed([0x0D], &state), bracket("hi\n") + [0x0D])
     }
+
+    // MARK: Encoded Enter keys, 8-bit replies and armed modifiers
+
+    func testLineModeEncodedEnterKeysSendPendingLineThenTheKey() {
+        let enters: [[UInt8]] = [
+            [0x1B, 0x4F, 0x4D],                                   // keypad Enter (DECKPAM)
+            [0x1B, 0x1B, 0x4F, 0x4D],                             // Alt + keypad Enter
+            Array("\u{1B}[13u".utf8),                             // kitty Enter
+            Array("\u{1B}[13;2u".utf8),                           // kitty Shift+Enter
+            Array("\u{1B}[13;1:1u".utf8),                         // kitty Enter, press event
+            Array("\u{1B}[57414u".utf8),                          // kitty keypad Enter
+        ]
+        for enter in enters {
+            var state = TerminalInputModifierState()
+            _ = typed("ls ", &state)
+            _ = TerminalInputRouter.applyPaste(TerminalPaste(text: "-la", bracketed: true), state: &state, settings: lineMode)
+            XCTAssertEqual(typed(enter, &state), Array("ls ".utf8) + bracket("-la") + enter, "\(enter)")
+            XCTAssertTrue(typed("x", &state).isEmpty)
+            XCTAssertEqual(typed([0x0D], &state), Array("x\r".utf8), "\(enter) left the line dirty")
+        }
+    }
+
+    func testLineModeKittyPrintableReportIsStillForwardedAsIs() {
+        var state = TerminalInputModifierState()
+        _ = typed("hello", &state)
+        XCTAssertEqual(typed(Array("\u{1B}[97u".utf8), &state), Array("\u{1B}[97u".utf8))
+        XCTAssertEqual(typed([0x0D], &state), Array("hello\r".utf8))
+    }
+
+    func testLineModeEightBitRepliesAreForwardedAndKeepPendingLine() {
+        let replies: [[UInt8]] = [
+            [0x9B] + Array("24;80R".utf8),                        // C1 CPR
+            [0x9B] + Array("?65;1c".utf8),                        // C1 DA
+            [0x9D] + Array("11;rgb:0000/0000/0000".utf8) + [0x9C], // C1 OSC ... C1 ST
+            [0x9D] + Array("10;rgb:ffff/ffff/ffff".utf8) + [0x07], // C1 OSC ... BEL
+            [0x90] + Array("1$r0m".utf8) + [0x9C],                 // C1 DCS ... C1 ST
+        ]
+        for reply in replies {
+            var state = TerminalInputModifierState()
+            _ = typed("hello", &state)
+            XCTAssertEqual(typed(reply, &state), reply, "\(reply) not forwarded at once")
+            XCTAssertEqual(typed([0x0D], &state), Array("hello\r".utf8), "\(reply) touched the pending line")
+        }
+    }
+
+    func testLineModeEightBitKeyIsDroppedLikeItsSevenBitForm() {
+        var state = TerminalInputModifierState()
+        _ = typed("hello", &state)
+        XCTAssertTrue(typed([0x8F, 0x41], &state).isEmpty, "C1 SS3 Up")
+        XCTAssertTrue(typed([0x9B, 0x42], &state).isEmpty, "C1 CSI Down")
+        XCTAssertEqual(typed([0x0D], &state), Array("hello\r".utf8))
+    }
+
+    func testLineModeUTF8ContinuationBytesAreNeverC1() {
+        // U+015B is C5 9B: its continuation byte equals C1 CSI and must stay text.
+        var state = TerminalInputModifierState()
+        XCTAssertTrue(typed("\u{015B}1;2R", &state).isEmpty)
+        XCTAssertTrue(typed("\u{015B}", &state).isEmpty)
+        XCTAssertEqual(typed([0x0D], &state), Array("\u{015B}1;2R\u{015B}\r".utf8))
+    }
+
+    func testArmedModifiersSkipTerminalRepliesInEveryMode() {
+        let replies: [[UInt8]] = [
+            Array("\u{1B}[24;80R".utf8), Array("\u{1B}[?65;1c".utf8), Array("\u{1B}[0n".utf8),
+            Array("\u{1B}]11;rgb:0000/0000/0000\u{07}".utf8), [0x9B] + Array("1;1R".utf8),
+        ]
+        for settings in [TerminalRuntimeSettings(), lineMode] {
+            for reply in replies {
+                var state = TerminalInputModifierState()
+                XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &state))
+                let out = TerminalInputRouter.applyTypedInput(reply[...], state: &state, settings: settings)
+                XCTAssertEqual(Array(out), reply, "Alt touched \(reply)")
+                XCTAssertEqual(state.altMode, .armed, "\(reply) consumed Alt")
+                let next = TerminalInputRouter.applyTypedInput([UInt8(ascii: "x")][...], state: &state, settings: settings)
+                if settings.forceLineMode {
+                    XCTAssertEqual(Array(next), [0x1B], "Alt still applies to the next key")
+                } else {
+                    XCTAssertEqual(Array(next), [0x1B, UInt8(ascii: "x")], "Alt still applies to the next key")
+                }
+            }
+        }
+        // A key sequence still takes the armed Alt.
+        var state = TerminalInputModifierState()
+        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &state))
+        let up = TerminalInputRouter.applyTypedInput([0x1B, 0x5B, 0x41][...], state: &state, settings: TerminalRuntimeSettings())
+        XCTAssertEqual(Array(up), [0x1B, 0x1B, 0x5B, 0x41])
+        XCTAssertEqual(state.altMode, .inactive)
+    }
 }

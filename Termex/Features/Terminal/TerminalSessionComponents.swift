@@ -320,10 +320,12 @@ struct TerminalSurfaceView: View {
         viewModel.send(transformed)
     }
 
-    private func handleTerminalPaste(_ paste: TerminalPaste) {
+    /// Returns true when the paste went to the session now (false in Force Line Mode, which holds it).
+    private func handleTerminalPaste(_ paste: TerminalPaste) -> Bool {
         let bytes = TerminalInputRouter.applyPaste(paste, state: &modifierState, settings: runtimeSettings)
-        guard !bytes.isEmpty else { return }
+        guard !bytes.isEmpty else { return false }
         viewModel.send(bytes)
+        return true
     }
 
     private func focusTerminalKeyboard() {

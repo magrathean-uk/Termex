@@ -49,6 +49,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
                 // Same call the session screen makes in handleTerminalPaste.
                 let out = TerminalInputRouter.applyPaste(paste, state: &sink.state, settings: settings)
                 sink.sent.append(contentsOf: out)
+                return !out.isEmpty
             },
             onInput: { data in
                 // Same call the session screen makes in handleTerminalInput.
@@ -192,5 +193,95 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         paste("\u{1B}OAhello", into: h.view)
 
         XCTAssertEqual(h.sink.sent, Array("hello".utf8))
+    }
+
+    // MARK: Encoded Enter, 8-bit replies, armed modifiers and paste side effects
+
+    func testForceLineModeKeypadEnterSendsPendingPasteFirst() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        h.view.feed(byteArray: Array("\u{1B}=".utf8)[...]) // DECKPAM: keypad Enter sends SS3 M
+        paste("hello", into: h.view)
+        type([esc, 0x4F, 0x4D], h)
+
+        XCTAssertEqual(h.sink.sent, Array("hello".utf8) + [esc, 0x4F, 0x4D])
+    }
+
+    func testForceLineModeKittyEnterSendsPendingLineFirst() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: true)
+        type(Array("ls ".utf8), h)
+        paste("-la", into: h.view)
+        type(Array("\u{1B}[13u".utf8), h)
+
+        XCTAssertEqual(
+            h.sink.sent,
+            Array("ls ".utf8) + BracketedPaste.startSequence + Array("-la".utf8) + BracketedPaste.endSequence
+                + Array("\u{1B}[13u".utf8)
+        )
+    }
+
+    func testForceLineModeEightBitCursorReportIsForwardedAtOnce() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        type(Array("hello".utf8), h)
+        // S8C1T, then a cursor position request: SwiftTerm answers with a raw 0x9B CSI byte.
+        h.view.feed(byteArray: Array("\u{1B} G\u{1B}[6n".utf8)[...])
+        XCTAssertEqual(h.sink.sent.first, 0x9B, "SwiftTerm C1 form changed or reply held: \(h.sink.sent)")
+        XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "R"))
+        let reply = h.sink.sent
+        type([0x0D], h)
+
+        XCTAssertEqual(h.sink.sent, reply + Array("hello\r".utf8))
+    }
+
+    func testArmedAltDoesNotTouchTerminalReplies() {
+        for lineMode in [false, true] {
+            let h = makeHarness(forceLineMode: lineMode, bracketedPaste: false)
+            XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &h.sink.state))
+            h.view.feed(byteArray: Array("\u{1B}[6n".utf8)[...])
+            XCTAssertEqual(h.sink.sent.first, esc)
+            XCTAssertNotEqual(h.sink.sent.dropFirst().first, esc, "Alt prefixed a reply (line mode \(lineMode))")
+            XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "R"))
+            XCTAssertEqual(h.sink.state.altMode, .armed, "a reply consumed the armed Alt (line mode \(lineMode))")
+        }
+    }
+
+    private let promptAtCursor = "\u{1B}]133;A;cl=line\u{07}>\u{1B}]133;B\u{07}abcd\u{1B}[2D"
+
+    func testUnbracketedPasteEndingALineRegistersPromptSubmission() {
+        let h = makeHarness(forceLineMode: false, bracketedPaste: false)
+        h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
+        paste("ls\n", into: h.view)
+        XCTAssertEqual(h.sink.sent, Array("ls\n".utf8))
+
+        XCTAssertFalse(
+            h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)),
+            "prompt still armed after the paste submitted a line"
+        )
+    }
+
+    func testForceLineModePasteRegistersPromptSubmissionOnEnter() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
+        paste("ls\n", into: h.view)
+        XCTAssertTrue(h.sink.sent.isEmpty)
+        XCTAssertTrue(
+            h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)),
+            "nothing was sent yet, so the prompt must still be armed"
+        )
+        h.view.send(data: [0x0D][...]) // the keyboard's Enter, through SwiftTerm's own send path
+
+        XCTAssertEqual(h.sink.sent.suffix(4), Array("ls\n\r".utf8)[...])
+        XCTAssertFalse(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)))
+    }
+
+    func testPasteFromScrollbackReturnsViewportToCaret() {
+        for lineMode in [false, true] {
+            let h = makeHarness(forceLineMode: lineMode, bracketedPaste: false)
+            h.view.feed(byteArray: Array(String(repeating: "line\r\n", count: 200).utf8)[...])
+            h.view.scrollUp(lines: 20)
+            XCTAssertLessThan(h.view.scrollPosition, 1)
+            paste("x", into: h.view)
+
+            XCTAssertEqual(h.view.scrollPosition, 1, "viewport left in scrollback (line mode \(lineMode))")
+        }
     }
 }

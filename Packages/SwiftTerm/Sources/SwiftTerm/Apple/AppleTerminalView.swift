@@ -2891,6 +2891,18 @@ extension TerminalView {
         terminal.registerUserInput(data)
         terminalDelegate?.send(source: self, data: data)
     }
+
+    // Termex patch: public entry point for the side effects above, for a host that delivers user input
+    // to the session itself (TerminalKit's paste). It opens the immediate-display window, returns the
+    // viewport to the caret, and runs the OSC 133 submission heuristic on `data`, the bytes the host
+    // sent now; pass nil when nothing was sent yet (input held back locally).
+    public func noteUserInput(sent data: ArraySlice<UInt8>?) {
+        recordUserInput()
+        ensureCaretIsVisible ()
+        if let data {
+            terminal.registerUserInput(data)
+        }
+    }
     
     /**
      * Sends the specified string encoded at utf8 to the program running under the terminal emulator

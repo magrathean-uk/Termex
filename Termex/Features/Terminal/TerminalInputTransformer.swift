@@ -40,11 +40,15 @@ struct TerminalInputModifierState: Equatable {
     /// Force Line Mode: hold what the user types and pastes locally until Enter.
     ///
     /// Typed bytes:
-    /// - CR or LF sends the pending line followed by that byte (`PendingLine.take`).
+    /// - CR or LF sends the pending line followed by that byte (`PendingLine.take`). So does an Enter key
+    ///   sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` with any modifiers, kitty keypad
+    ///   Enter): the pending line goes first, then the key's own bytes, so the remote still sees the key
+    ///   it asked for.
     /// - DEL or BS deletes the last pending byte; any other control byte (including a lone ESC, the
     ///   Esc key, and the ESC that starts Alt+printable) clears the pending line and is sent at once.
     /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
-    ///   leading ESC from the armed toolbar Alt key. Cursor, editing and function keys are dropped and
+    ///   leading ESC from the armed toolbar Alt key, in 7-bit or 8-bit (C1) form. A byte 0x80-0x9F that
+    ///   continues a UTF-8 character is text, never C1. Cursor, editing and function keys are dropped and
     ///   the pending line is kept: a local line has no remote cursor to move. Every other complete
     ///   sequence (terminal replies such as CPR, DA, DSR, OSC and DCS answers) is sent unchanged at once
     ///   and the pending line is kept. `ESC [ 200 ~` ... `ESC [ 201 ~` in the bytes (a paste delivered
@@ -56,9 +60,13 @@ struct TerminalInputModifierState: Equatable {
         let end = bytes.endIndex
         while i < end {
             let byte = bytes[i]
-            if byte == 0x1B, let unit = LineModeEscape.parse(bytes, at: i) {
+            if LineModeEscape.isIntroducer(byte), let unit = LineModeEscape.parse(bytes, at: i) {
                 switch unit.kind {
                 case .key, .pasteEnd:
+                    i = unit.end
+                case .enter:
+                    output.append(contentsOf: pendingLine.take())
+                    output.append(contentsOf: bytes[i..<unit.end])
                     i = unit.end
                 case .reply:
                     output.append(contentsOf: bytes[i..<unit.end])
@@ -82,6 +90,14 @@ struct TerminalInputModifierState: Equatable {
                 output.append(byte)
             default:
                 pendingLine.appendTyped(byte)
+                // A UTF-8 lead byte takes its continuation bytes with it, so one in 0x80-0x9F (the
+                // second byte of U+015B is 0x9B) is never read as a C1 control.
+                var continuations = byte >= 0xF0 ? 3 : byte >= 0xE0 ? 2 : byte >= 0xC0 ? 1 : 0
+                while continuations > 0, i < end, bytes[i] & 0xC0 == 0x80 {
+                    pendingLine.appendTyped(bytes[i])
+                    i += 1
+                    continuations -= 1
+                }
             }
         }
         return output[output.startIndex...]
@@ -158,12 +174,19 @@ struct PendingLine: Equatable {
     }
 }
 
-/// Splits Force Line Mode input into whole escape sequences (ECMA-48 CSI, SS3, OSC and DCS/SOS/PM/APC).
-/// SS2 (`ESC N`) is not a key or a reply SwiftTerm sends, so it takes the lone-ESC rule.
+/// Splits terminal input into whole escape sequences: ECMA-48 CSI, SS3, OSC and DCS/SOS/PM/APC, in their
+/// 7-bit (`ESC [`, `ESC O`, `ESC ]`, `ESC P` ...) and 8-bit C1 forms (0x9B, 0x8F, 0x9D, 0x90 ...;
+/// SwiftTerm sends replies that way after S8C1T, as single raw bytes, not UTF-8 encoded). Force Line
+/// Mode uses it to drop keys and forward replies; `TerminalInputTransformer` uses it so armed toolbar
+/// modifiers skip replies. SS2 (`ESC N`) is not a key or a reply SwiftTerm sends, so it takes the
+/// lone-ESC rule.
 enum LineModeEscape {
     enum Kind: Equatable {
         /// Cursor, editing or function key: dropped in line mode.
         case key
+        /// An Enter key sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` / `CSI 57414 u`):
+        /// in line mode it sends the pending line, then its own bytes.
+        case enter
         /// Any other complete sequence, mostly terminal replies: forwarded unchanged.
         case reply
         case pasteStart
@@ -171,43 +194,87 @@ enum LineModeEscape {
     }
 
     /// `ESC [ ... final` keys, by final byte: arrows A-D, keypad begin E, End F, Home H, F1/F2/F4 with
-    /// modifiers P Q S (SwiftTerm sends F3 as SS3 R, so `CSI ... R` is always a cursor-position
-    /// report), Shift+Tab Z.
+    /// modifiers P Q S, Shift+Tab Z. `CSI ... R` is always a cursor-position report (decision D17:
+    /// it wins over the identical Shift+F3/F15 encoding).
     private static let csiKeyFinals: Set<UInt8> = Set("ABCDEFHPQSZ".utf8)
-    /// `ESC O final` keys: arrows, End, Home, F1-F4.
+    /// `ESC O final` keys: arrows, End, Home, F1-F4. Keypad Enter (`M`) is `.enter`.
     private static let ss3KeyFinals: Set<UInt8> = Set("ABCDFHPQRS".utf8)
     /// `ESC [ n ~` and `ESC [ n ; m ~` keys: Home 1/7, Insert 2, Delete 3, End 4/8, PageUp 5,
     /// PageDown 6, F1-F12.
     private static let tildeKeyCodes: Set<Int> = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24]
+    /// Kitty keyboard protocol key codes for Enter and keypad Enter (`CSI code [; modifiers] u`).
+    private static let kittyEnterCodes: Set<Int> = [13, 57414]
 
-    /// The complete sequence starting at the ESC at `start`, or nil when there is none (a lone ESC,
-    /// Alt+printable, Alt+`[` or a truncated or unterminated sequence). One extra leading ESC (Alt) is
-    /// part of the unit and does not change its kind: Alt plus a key is still a key, Alt plus a paste
+    /// True when `byte` can start a sequence: ESC, or a C1 control (0x80-0x9F). Callers must not pass a
+    /// UTF-8 continuation byte, which shares that range.
+    static func isIntroducer(_ byte: UInt8) -> Bool {
+        byte == 0x1B || (byte >= 0x80 && byte <= 0x9F)
+    }
+
+    /// The complete sequence starting at `start` (an ESC or C1 byte), or nil when there is none (a lone
+    /// ESC, Alt+printable, Alt+`[` or a truncated or unterminated sequence). One extra leading ESC (Alt)
+    /// is part of the unit and does not change its kind: Alt plus a key is still a key, Alt plus a paste
     /// marker still a paste marker, and any other Alt-prefixed sequence is forwarded whole.
     static func parse(_ bytes: ArraySlice<UInt8>, at start: Int) -> (end: Int, kind: Kind)? {
-        if start + 1 < bytes.endIndex, bytes[start + 1] == 0x1B, let inner = sequence(in: bytes, at: start + 1) {
+        if bytes[start] == 0x1B, start + 1 < bytes.endIndex, let inner = sequence(in: bytes, at: start + 1) {
             return inner
         }
         return sequence(in: bytes, at: start)
     }
 
+    /// True when `bytes` is nothing but complete non-key sequences (terminal replies), which is how the
+    /// terminal's own answers (CPR, DA, DSR, OSC and DCS replies) reach the input path.
+    static func isReplyOnly(_ bytes: ArraySlice<UInt8>) -> Bool {
+        var i = bytes.startIndex
+        guard i < bytes.endIndex else { return false }
+        while i < bytes.endIndex {
+            guard isIntroducer(bytes[i]), let unit = parse(bytes, at: i), unit.kind == .reply else { return false }
+            i = unit.end
+        }
+        return true
+    }
+
     private static func sequence(in bytes: ArraySlice<UInt8>, at start: Int) -> (end: Int, kind: Kind)? {
         let end = bytes.endIndex
-        guard start + 2 < end else { return nil }
-        switch bytes[start + 1] {
+        let introducer: UInt8
+        let body: Int
+        let isC1: Bool
+        switch bytes[start] {
+        case 0x1B:
+            guard start + 1 < end else { return nil }
+            introducer = bytes[start + 1]
+            body = start + 2
+            isC1 = false
+        case 0x80 ... 0x9F:
+            introducer = bytes[start] - 0x40 // C1 0x9B is ESC [, 0x8F is ESC O, and so on
+            body = start + 1
+            isC1 = true
+        default:
+            return nil
+        }
+        guard body < end else { return nil }
+        switch introducer {
         case 0x5B:
-            return controlSequence(in: bytes, at: start)
+            return controlSequence(in: bytes, from: body)
         case 0x4F:
             // Final byte 0x40-0x7E only (the paste sanitiser also strips a printable below 0x40), so
             // Alt+O followed by a control byte, such as `ESC O CR`, stays Alt+O plus Enter.
-            let final = bytes[start + 2]
+            let final = bytes[body]
             guard final >= 0x40 && final <= 0x7E else { return nil }
-            return (start + 3, ss3KeyFinals.contains(final) ? .key : .reply)
+            if final == 0x4D {
+                return (body + 1, .enter)
+            }
+            return (body + 1, ss3KeyFinals.contains(final) ? .key : .reply)
         case 0x5D, 0x50, 0x58, 0x5E, 0x5F:
-            let acceptsBEL = bytes[start + 1] == 0x5D
-            var i = start + 2
+            // OSC also ends at BEL. A C1-introduced string also ends at C1 ST (0x9C); a 7-bit one only
+            // at ESC \, since 0x9C inside it can be part of UTF-8 text.
+            let acceptsBEL = introducer == 0x5D
+            var i = body
             while i < end {
                 if acceptsBEL && bytes[i] == 0x07 {
+                    return (i + 1, .reply)
+                }
+                if isC1 && bytes[i] == 0x9C {
                     return (i + 1, .reply)
                 }
                 if bytes[i] == 0x1B && i + 1 < end && bytes[i + 1] == 0x5C {
@@ -221,11 +288,11 @@ enum LineModeEscape {
         }
     }
 
-    private static func controlSequence(in bytes: ArraySlice<UInt8>, at start: Int) -> (end: Int, kind: Kind)? {
+    private static func controlSequence(in bytes: ArraySlice<UInt8>, from body: Int) -> (end: Int, kind: Kind)? {
         let end = bytes.endIndex
-        var i = start + 2
+        var i = body
         while i < end && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
-        let parameters = bytes[(start + 2)..<i]
+        let parameters = bytes[body..<i]
         let intermediatesStart = i
         while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
         let hasIntermediates = i > intermediatesStart
@@ -233,27 +300,32 @@ enum LineModeEscape {
         let final = bytes[i]
         let next = i + 1
         if final == 0x4D, parameters.isEmpty, !hasIntermediates {
-            // X10 mouse report: ESC [ M plus three raw bytes.
+            // X10 mouse report: CSI M plus three raw bytes.
             return next + 3 <= end ? (next + 3, .reply) : nil
         }
-        if final == 0x7E, !hasIntermediates {
+        guard !hasIntermediates, parameters.allSatisfy({ $0 >= 0x30 && $0 <= 0x3B }) else {
+            // A private marker (`?`, `>`, `<`, `=`) or intermediates: never a key.
+            return (next, .reply)
+        }
+        let code = leadingNumber(parameters)
+        switch final {
+        case 0x7E:
             if parameters.elementsEqual("200".utf8) { return (next, .pasteStart) }
             if parameters.elementsEqual("201".utf8) { return (next, .pasteEnd) }
+            return (next, code.map(tildeKeyCodes.contains) == true ? .key : .reply)
+        case 0x75:
+            // Kitty key report. Enter acts as Enter; other keys (printable reports in report-all mode)
+            // are forwarded as they are (issue #48).
+            return (next, code.map(kittyEnterCodes.contains) == true ? .enter : .reply)
+        default:
+            return (next, csiKeyFinals.contains(final) ? .key : .reply)
         }
-        guard !hasIntermediates, isKey(parameters: parameters, final: final) else { return (next, .reply) }
-        return (next, .key)
     }
 
-    /// Keys carry only decimal parameters, `;`-separated (kitty adds `:` sub-parameters). Replies that
-    /// use a private marker (`?`, `>`, `<`, `=`) or another final byte never match.
-    private static func isKey(parameters: ArraySlice<UInt8>, final: UInt8) -> Bool {
-        guard parameters.allSatisfy({ $0 >= 0x30 && $0 <= 0x3B }) else { return false }
-        if final == 0x7E {
-            let code = parameters.prefix { $0 != 0x3B && $0 != 0x3A }
-            guard let number = Int(String(decoding: code, as: UTF8.self)) else { return false }
-            return tildeKeyCodes.contains(number)
-        }
-        return csiKeyFinals.contains(final)
+    /// The first parameter, before any `;` or `:`; nil when it is empty.
+    private static func leadingNumber(_ parameters: ArraySlice<UInt8>) -> Int? {
+        let digits = parameters.prefix { $0 != 0x3B && $0 != 0x3A }
+        return Int(String(decoding: digits, as: UTF8.self))
     }
 
     static func firstIndex(of needle: [UInt8], in bytes: ArraySlice<UInt8>, from start: Int) -> Int? {
@@ -275,6 +347,9 @@ enum TerminalInputTransformer {
         state: inout TerminalInputModifierState
     ) -> ArraySlice<UInt8> {
         guard !input.isEmpty else { return input }
+        // The terminal's own replies (CPR, DA, DSR, OSC and DCS answers) arrive on the input path but are
+        // not keys: an armed toolbar modifier neither changes them nor is used up by them.
+        guard !LineModeEscape.isReplyOnly(input) else { return input }
 
         var transformed = input
         var didConsumeCtrl = false
