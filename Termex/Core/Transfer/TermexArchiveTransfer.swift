@@ -29,7 +29,7 @@ struct TermexImportSummary {
         var text = parts.isEmpty ? "Archive imported." : "Imported \(parts.joined(separator: ", "))."
         let conflicts = plan.conflicts.count
         if conflicts > 0 {
-            text += " Kept the trusted key for \(countText(conflicts, noun: "host")) where the archive has a different key."
+            text += " Skipped \(countText(conflicts, noun: "conflicting host key")); the keys this device already trusts were kept."
         }
         let repeated = plan.duplicates.filter { $0.source == .incoming }.count
         if repeated > 0 {

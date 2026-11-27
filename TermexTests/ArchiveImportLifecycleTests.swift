@@ -143,7 +143,7 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             .conflict(.hostKeyChanged(trustedFingerprint: "SHA256:rotated", incomingFingerprint: "SHA256:stale"))
         ])
         XCTAssertEqual(summary.insertedKnownHosts, 0)
-        XCTAssertTrue(summary.summaryText.contains("Kept the trusted key for 1 host"), summary.summaryText)
+        XCTAssertTrue(summary.summaryText.contains("Skipped 1 conflicting host key"), summary.summaryText)
     }
 
     func testImportLeavesMatchingTrustedHostKeyUnchanged() throws {
@@ -200,6 +200,8 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         XCTAssertEqual(summary.plan.conflicts.map(\.action), [
             .conflict(.hostKeyIDInUse(trustedEndpoint: KnownHostEndpointKey(hostname: "host.example", port: 22)))
         ])
+        XCTAssertFalse(summary.summaryText.contains("different key"), summary.summaryText)
+        XCTAssertTrue(summary.summaryText.contains("Skipped 1 conflicting host key"), summary.summaryText)
     }
 
     // MARK: #27 duplicate model ids do not crash and resolve deterministically
