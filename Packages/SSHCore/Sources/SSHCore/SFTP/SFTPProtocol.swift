@@ -22,6 +22,7 @@ public enum SFTPPacketType: UInt8, Sendable {
     case rename = 18
     case readlink = 19
     case symlink = 20
+    case extended = 200
     case status = 101
     case handle = 102
     case data = 103
@@ -90,7 +91,7 @@ public enum SFTPStatusCode: UInt32, Sendable {
 
 public enum SFTPPacket: Sendable {
     case initialize(version: UInt32)
-    case version(version: UInt32)
+    case version(version: UInt32, extensions: [String: String] = [:])
     case open(requestID: UInt32, path: String, flags: SFTPOpenFlags, attrs: SFTPFileAttributes)
     case close(requestID: UInt32, handle: Data)
     case read(requestID: UInt32, handle: Data, offset: UInt64, length: UInt32)
@@ -106,6 +107,8 @@ public enum SFTPPacket: Sendable {
     case mkdir(requestID: UInt32, path: String, attrs: SFTPFileAttributes)
     case rmdir(requestID: UInt32, path: String)
     case rename(requestID: UInt32, oldPath: String, newPath: String)
+    /// SSH_FXP_EXTENDED: a named vendor request; `payload` is the raw request-specific data.
+    case extended(requestID: UInt32, name: String, payload: Data)
     case status(requestID: UInt32, code: SFTPStatusCode, message: String, language: String)
     case handle(requestID: UInt32, handle: Data)
     case data(requestID: UInt32, data: Data)
@@ -144,7 +147,17 @@ public extension SFTPPacket {
         switch type {
         case .version:
             guard let version = buffer.readInteger(as: UInt32.self) else { throw SFTPError.invalidPacket }
-            return .version(version: version)
+            // Extension name/data pairs follow the version. Extension data may be
+            // binary, so it is decoded leniently; a malformed tail is ignored
+            // rather than failing the handshake, since extensions are optional.
+            var extensions: [String: String] = [:]
+            while buffer.readableBytes > 0 {
+                guard let name = try? readString(from: &buffer),
+                      let data = try? readBinaryString(from: &buffer)
+                else { break }
+                extensions[name] = String(decoding: data, as: UTF8.self)
+            }
+            return .version(version: version, extensions: extensions)
         case .status:
             let id = try readRequestID(from: &buffer)
             guard let rawCode = buffer.readInteger(as: UInt32.self),
@@ -277,6 +290,11 @@ public extension SFTPPacket {
             buffer.writeInteger(id)
             Self.writeString(oldPath, into: &buffer)
             Self.writeString(newPath, into: &buffer)
+        case .extended(let id, let name, let payload):
+            buffer.writeInteger(SFTPPacketType.extended.rawValue)
+            buffer.writeInteger(id)
+            Self.writeString(name, into: &buffer)
+            buffer.writeBytes(payload)
         case .version, .status, .handle, .data, .name, .attrs:
             preconditionFailure("Server-to-client packet cannot be encoded by SFTP client")
         }

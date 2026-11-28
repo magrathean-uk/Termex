@@ -15,7 +15,7 @@ final class SFTPSessionTests: XCTestCase {
         }
         XCTAssertEqual(version, 3)
 
-        await session.receive(.version(version: 3))
+        await session.receive(.version(version: 3, extensions: [:]))
         try await initialized
     }
 

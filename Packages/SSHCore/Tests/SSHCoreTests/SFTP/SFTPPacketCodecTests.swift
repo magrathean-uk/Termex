@@ -20,7 +20,7 @@ final class SFTPPacketCodecTests: XCTestCase {
         let second = buffer
         XCTAssertNoThrow(try channel.writeInbound(second))
         let packet = try XCTUnwrap(try channel.readInbound(as: SFTPPacket.self))
-        guard case .version(let version) = packet else {
+        guard case .version(let version, _) = packet else {
             return XCTFail("Expected VERSION")
         }
         XCTAssertEqual(version, 3)

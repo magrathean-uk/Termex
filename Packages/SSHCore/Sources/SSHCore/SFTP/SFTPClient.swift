@@ -102,7 +102,7 @@ public struct SFTPClient: Sendable {
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            try await session.rename(oldPath: tmpPath, newPath: remotePath)
+            try await session.replace(oldPath: tmpPath, newPath: remotePath)
             return hasher.finalize().hexString
         } catch {
             try? file.close()
@@ -182,7 +182,7 @@ public struct SFTPClient: Sendable {
             try await session.close(handle: handle)
             closedHandle = true
             if renameToFinal {
-                try await session.rename(oldPath: temporaryRemotePath, newPath: remotePath)
+                try await session.replace(oldPath: temporaryRemotePath, newPath: remotePath)
             }
             return try hashLocalFile(localURL)
         } catch {
@@ -524,7 +524,7 @@ public struct SFTPClient: Sendable {
             }
             try await session.close(handle: handle)
             closedHandle = true
-            try await session.rename(oldPath: tmpPath, newPath: path)
+            try await session.replace(oldPath: tmpPath, newPath: path)
             return hasher.finalize().hexString
         } catch {
             if !closedHandle {
@@ -705,16 +705,7 @@ public struct SFTPClient: Sendable {
     }
 
     private func temporaryRemotePath(for remotePath: String) -> String {
-        let filename = remotePath.split(separator: "/").last.map(String.init) ?? "upload"
-        let tmpName = ".termex-tmp-\(UUID().uuidString)-\(filename)"
-        guard let slash = remotePath.lastIndex(of: "/") else {
-            return tmpName
-        }
-        let directory = String(remotePath[..<slash])
-        if directory.isEmpty {
-            return "/\(tmpName)"
-        }
-        return "\(directory)/\(tmpName)"
+        hiddenSiblingPath(for: remotePath, tag: "tmp")
     }
 
     private func join(remoteDirectory: String, name: String) -> String {
@@ -847,4 +838,19 @@ private extension Digest {
     var hexString: String {
         map { String(format: "%02x", $0) }.joined()
     }
+}
+
+/// A unique hidden path next to `remotePath`, such as `/dir/.termex-tmp-<uuid>-name`,
+/// so a rename between the two stays on one filesystem.
+func hiddenSiblingPath(for remotePath: String, tag: String) -> String {
+    let filename = remotePath.split(separator: "/").last.map(String.init) ?? "upload"
+    let hiddenName = ".termex-\(tag)-\(UUID().uuidString)-\(filename)"
+    guard let slash = remotePath.lastIndex(of: "/") else {
+        return hiddenName
+    }
+    let directory = String(remotePath[..<slash])
+    if directory.isEmpty {
+        return "/\(hiddenName)"
+    }
+    return "\(directory)/\(hiddenName)"
 }

@@ -1063,7 +1063,7 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         }
         switch verification {
         case .verified, .toolUnavailable:
-            try await session.rename(oldPath: temporaryRemote, newPath: remoteFinal)
+            try await session.replace(oldPath: temporaryRemote, newPath: remoteFinal)
         case .mismatch(let local, let remote):
             throw TransferIntegrityMismatch(local: local, remote: remote)
         }
