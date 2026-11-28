@@ -13,7 +13,8 @@ public final class SSHShellSession: @unchecked Sendable {
     public var bannerMessage: String?
     /// The pool lease this shell holds; set by SSHClient before the shell is returned.
     var leaseHolder: UUID?
-    /// Releases that lease; called once when the shell closes.
+    /// Releases that lease on an explicit close(). The pool also releases it
+    /// when `closeFuture` completes; the holder is one-shot, so only one counts.
     var onClose: (@Sendable () async -> Void)?
     /// Completes when the shell's channel closes for any reason: explicit
     /// close, remote exit/EOF, a channel error or the parent connection closing.

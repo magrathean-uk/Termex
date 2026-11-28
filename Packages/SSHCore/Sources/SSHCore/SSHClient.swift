@@ -773,6 +773,7 @@ public actor SSHClient {
                         let handler = SFTPChannelHandler(session: session) { result in
                             resumeOnce(result)
                         }
+                        self.releaseHolder(holder, whenClosed: childChannel.closeFuture)
 
                         return childChannel.pipeline.addHandler(handler)
                     }
@@ -967,16 +968,20 @@ public actor SSHClient {
         await releaseConnection(lease.key, connectionID: lease.connectionID)
     }
 
+    /// A session whose channel closes without an explicit close (remote exit,
+    /// EOF, channel error, parent closing) must still give its lease back. The
+    /// holder is one-shot, so this and close()/disconnect release once in total.
+    nonisolated func releaseHolder(_ holder: UUID, whenClosed closeFuture: EventLoopFuture<Void>) {
+        closeFuture.whenComplete { _ in
+            Task { await self.releaseHolder(holder) }
+        }
+    }
+
     func registerShell(_ shell: SSHShellSession, on connection: SSHConnection, key: ConnectionKey) {
         let holder = beginHolder(on: connection, key: key)
         shell.leaseHolder = holder
         shell.onClose = { await self.releaseHolder(holder) }
-        // A shell whose channel closes without close() (remote exit, EOF,
-        // channel error, parent closing) must still give its lease back. The
-        // holder is one-shot, so this and close()/disconnect release once.
-        shell.closeFuture.whenComplete { _ in
-            Task { await self.releaseHolder(holder) }
-        }
+        releaseHolder(holder, whenClosed: shell.closeFuture)
     }
 
     func isTracked(_ connection: SSHConnection, for key: ConnectionKey) -> Bool {
@@ -1053,6 +1058,7 @@ public actor SSHClient {
     func invalidateConnection(for key: ConnectionKey, connectionID: UUID) async {
         var connection = connectionLeases.removeValue(forKey: connectionID)?.connection
         forwardLeases.removeAll { $0.connectionID == connectionID }
+        holders = holders.filter { $0.value.connectionID != connectionID }
         if let tracked = connections[key], tracked.connectionID == connectionID {
             connections.removeValue(forKey: key)
             connection = tracked
