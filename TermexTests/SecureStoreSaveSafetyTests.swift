@@ -63,13 +63,17 @@ final class SecureStoreSaveSafetyTests: XCTestCase {
         }
     }
 
+    /// The old secret is still stored but the update cannot see it (another writer, or a
+    /// Keychain that reports it missing), so save falls through to add, and add fails.
     func testFailedAddKeepsPreviousSecret() {
         let keychain = FakeKeychain(existing: old)
+        keychain.failUpdateWith = errSecItemNotFound
         keychain.failAddWith = errSecInteractionNotAllowed
 
-        _ = try? LocalSecureStore.save(id: "a", data: new, keychain: keychain.operations)
+        assertSaveFails(keychain, with: errSecInteractionNotAllowed)
 
-        XCTAssertNotNil(keychain.stored, "the previous secret was removed")
+        XCTAssertEqual(keychain.addCalls, 1, "the failing add was not exercised")
+        XCTAssertEqual(keychain.stored, old)
     }
 
     func testFailedUpdateKeepsPreviousSecretAndDoesNotAdd() {
@@ -90,6 +94,7 @@ final class SecureStoreSaveSafetyTests: XCTestCase {
 
         assertSaveFails(keychain, with: errSecInteractionNotAllowed)
 
+        XCTAssertEqual(keychain.addCalls, 1)
         XCTAssertNil(keychain.stored)
     }
 
