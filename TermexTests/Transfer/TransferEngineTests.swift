@@ -223,6 +223,57 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(harness.engine.recent.map(\.state), [.completedVerified, .completedVerified])
     }
 
+    func testUploadWithoutConflictFinalisesWithoutOverwrite() async throws {
+        let harness = try makeHarness()
+        let local = try harness.makeLocalFile(named: "fresh.txt", contents: "1")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.backend.uploadOverwriteFlags, [false], "no consent was given, so nothing may be replaced")
+    }
+
+    func testUploadOverwriteDecisionCarriesConsentToFinalisation() async throws {
+        let harness = try makeHarness()
+        harness.backend.exists = true
+        harness.policy.uiPresenter = { _, _ in .overwrite(applyToAll: false) }
+        let local = try harness.makeLocalFile(named: "report.txt", contents: "1")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.backend.uploadOverwriteFlags, [true])
+    }
+
+    func testUploadRenameDecisionFinalisesWithoutOverwrite() async throws {
+        let harness = try makeHarness()
+        harness.policy.uiPresenter = { _, _ in .rename(applyToAll: false) }
+        harness.backend.existingRemotePaths = ["/remote/report.txt"]
+        let local = try harness.makeLocalFile(named: "report.txt", contents: "1")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.backend.uploadOverwriteFlags, [false], "the renamed target must not be replaced either")
+    }
+
+    func testUploadLateCollisionFailsWithClearReason() async throws {
+        let harness = try makeHarness()
+        harness.backend.uploadError = SFTPTargetExistsError(path: "/remote/late.txt")
+        let local = try harness.makeLocalFile(named: "late.txt", contents: "1")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .failed)
+        XCTAssertEqual(record.failureReason, SFTPTargetExistsError(path: "/remote/late.txt").description)
+    }
+
     func testDownloadRenameAvoidsExistingNumberedLocalFile() async throws {
         let harness = try makeHarness()
         harness.policy.uiPresenter = { _, _ in .rename(applyToAll: false) }
@@ -876,6 +927,7 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var remoteSizes: [String: UInt64] = [:]
     var uploadedPaths: [String] = []
     var uploadedFileNames: [String] = []
+    var uploadOverwriteFlags: [Bool] = []
     var uploadResumeOffsets: [UInt64] = []
     var downloadResumeOffsets: [UInt64] = []
     var verifyCalls = 0
@@ -907,8 +959,10 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         remoteFinal: String,
         temporaryRemote: String,
         resumeOffset: UInt64,
+        overwrite: Bool,
         progress: (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
+        uploadOverwriteFlags.append(overwrite)
         if !transientUploadErrors.isEmpty {
             throw transientUploadErrors.removeFirst()
         }

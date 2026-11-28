@@ -63,6 +63,7 @@ public struct SFTPClient: Sendable {
         remotePath: String,
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
+        overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let tmpPath = temporaryRemotePath(for: remotePath)
@@ -102,7 +103,7 @@ public struct SFTPClient: Sendable {
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            try await session.replace(oldPath: tmpPath, newPath: remotePath)
+            try await session.moveIntoPlace(oldPath: tmpPath, newPath: remotePath, replacing: overwrite)
             return hasher.finalize().hexString
         } catch {
             try? file.close()
@@ -127,6 +128,7 @@ public struct SFTPClient: Sendable {
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
         renameToFinal: Bool = true,
+        overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
@@ -182,7 +184,7 @@ public struct SFTPClient: Sendable {
             try await session.close(handle: handle)
             closedHandle = true
             if renameToFinal {
-                try await session.replace(oldPath: temporaryRemotePath, newPath: remotePath)
+                try await session.moveIntoPlace(oldPath: temporaryRemotePath, newPath: remotePath, replacing: overwrite)
             }
             return try hashLocalFile(localURL)
         } catch {
@@ -544,11 +546,18 @@ public struct SFTPClient: Sendable {
         localURL: URL,
         remotePath: String,
         chunkSize: Int = Self.defaultChunkSize,
+        overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return try await upload(localURL: localURL, remotePath: remotePath, chunkSize: chunkSize, progress: progress)
+            return try await upload(
+                localURL: localURL,
+                remotePath: remotePath,
+                chunkSize: chunkSize,
+                overwrite: overwrite,
+                progress: progress
+            )
         }
 
         let total = try localDirectoryByteCount(localURL)
@@ -566,7 +575,7 @@ public struct SFTPClient: Sendable {
                 try await ensureRemoteDirectory(destination)
             } else if values.isRegularFile == true {
                 let baseTransferred = transferred
-                try await upload(localURL: itemURL, remotePath: destination, chunkSize: chunkSize) { update in
+                try await upload(localURL: itemURL, remotePath: destination, chunkSize: chunkSize, overwrite: overwrite) { update in
                     progress(.init(bytesTransferred: baseTransferred + update.bytesTransferred, bytesTotal: total))
                 }
                 let count = try localByteCount(itemURL)

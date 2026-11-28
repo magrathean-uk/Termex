@@ -10,11 +10,14 @@ protocol TransferBackend: Sendable {
     func remoteExists(_ path: String) async throws -> Bool
     func remoteIsDirectory(_ path: String) async throws -> Bool
     func remoteFileSize(_ path: String) async throws -> UInt64?
+    /// `overwrite` is true only when the user chose Overwrite for an existing
+    /// target; otherwise finalising must not replace anything at `remoteFinal`.
     func uploadFile(
         local: URL,
         remoteFinal: String,
         temporaryRemote: String,
         resumeOffset: UInt64,
+        overwrite: Bool,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult
     func downloadFile(
@@ -463,6 +466,9 @@ final class TransferEngine {
                 isDirectoryDownload = false
             }
 
+            // Only an explicit Overwrite may replace an existing upload target;
+            // every other upload finalises without replacing anything.
+            var overwriteConsented = false
             if try await shouldPromptForOverwrite(record, backend: transferBackend) {
                 let promptPath = record.kind == .upload ? record.remotePath : record.localPath
                 let decision = await overwritePolicy.resolve(
@@ -476,7 +482,7 @@ final class TransferEngine {
                 guard record.state != .cancelled else { return }
                 switch decision {
                 case .overwrite:
-                    break
+                    overwriteConsented = true
                 case .rename:
                     if record.kind == .upload {
                         record.remotePath = try await renamedUploadPath(record.remotePath, backend: transferBackend)
@@ -494,7 +500,8 @@ final class TransferEngine {
             let transferTask = try await makeTransferTask(
                 for: record,
                 backend: transferBackend,
-                isDirectoryDownload: isDirectoryDownload
+                isDirectoryDownload: isDirectoryDownload,
+                overwrite: overwriteConsented
             )
             activeTransferTask = transferTask
             defer {
@@ -688,7 +695,8 @@ final class TransferEngine {
     private func makeTransferTask(
         for record: TransferRecord,
         backend: any TransferBackend,
-        isDirectoryDownload: Bool
+        isDirectoryDownload: Bool,
+        overwrite: Bool
     ) async throws -> Task<TransferExecutionResult, Error> {
         switch record.kind {
         case .upload:
@@ -708,6 +716,7 @@ final class TransferEngine {
                     remoteFinal: remotePath,
                     temporaryRemote: temporaryRemote,
                     resumeOffset: resumeOffset,
+                    overwrite: overwrite,
                     progress: progress
                 )
                 return TransferExecutionResult(
@@ -1008,11 +1017,12 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         remoteFinal: String,
         temporaryRemote: String,
         resumeOffset: UInt64,
+        overwrite: Bool,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: local.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            let hash = try await sftp().uploadDirectory(localURL: local, remotePath: remoteFinal) { update in
+            let hash = try await sftp().uploadDirectory(localURL: local, remotePath: remoteFinal, overwrite: overwrite) { update in
                 progress(update.bytesTransferred, update.bytesTotal)
             }
             return UploadTransferResult(localHash: hash, verification: .toolUnavailable)
@@ -1063,7 +1073,7 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         }
         switch verification {
         case .verified, .toolUnavailable:
-            try await session.replace(oldPath: temporaryRemote, newPath: remoteFinal)
+            try await session.moveIntoPlace(oldPath: temporaryRemote, newPath: remoteFinal, replacing: overwrite)
         case .mismatch(let local, let remote):
             throw TransferIntegrityMismatch(local: local, remote: remote)
         }

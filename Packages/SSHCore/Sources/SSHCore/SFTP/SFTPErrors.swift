@@ -38,3 +38,34 @@ public enum SFTPError: Error, Equatable, Sendable {
         }
     }
 }
+
+extension SFTPError {
+    /// True when the server answered the request with this status, so the
+    /// request is known to have failed. Otherwise (channel closed, connection
+    /// lost) its outcome on the server is unknown.
+    var isServerReply: Bool {
+        switch self {
+        case .endOfFile, .noSuchFile, .permissionDenied, .serverFailure, .badMessage, .operationUnsupported:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// A rename that must not replace anything found its target present, for
+/// example created by another writer while an upload was staged. Neither file
+/// was changed.
+public struct SFTPTargetExistsError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
+    public let path: String
+
+    public init(path: String) {
+        self.path = path
+    }
+
+    public var description: String {
+        "\(path) appeared on the server during the transfer and was not overwritten."
+    }
+
+    public var errorDescription: String? { description }
+}

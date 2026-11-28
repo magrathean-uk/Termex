@@ -71,9 +71,11 @@ public struct SFTPFileAttributes: Hashable, Sendable {
 
     public static let empty = SFTPFileAttributes()
 
-    /// True when the permissions carry the directory file type.
-    var isDirectory: Bool {
-        (permissions ?? 0) & 0o170000 == 0o040000
+    /// True only when the permissions carry the regular-file type bits;
+    /// permission bits without a type count as unknown.
+    var isRegularFile: Bool {
+        guard let permissions else { return false }
+        return permissions & 0o170000 == 0o100000
     }
 
     static let sizeFlag: UInt32 = 0x0000_0001

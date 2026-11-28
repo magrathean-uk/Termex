@@ -278,8 +278,8 @@ public actor SFTPSession {
     ///
     /// Uses `posix-rename@openssh.com` when the server advertises it. Otherwise
     /// (SFTP v3, where RENAME refuses an existing target) it tries a plain
-    /// RENAME and, only if that fails while a target known not to be a
-    /// directory exists,
+    /// RENAME and, only if that fails while the target exists as a regular
+    /// file,
     /// moves the target aside, renames into place and removes the backup. The
     /// original is never deleted before the new file is in place: if the swap
     /// fails it is renamed back, and if even that fails the error names where
@@ -299,7 +299,7 @@ public actor SFTPSession {
         } catch let error as SFTPError {
             guard case .serverFailure = error,
                   let attrs = try? await lstat(path: newPath),
-                  attrs.permissions != nil, !attrs.isDirectory
+                  attrs.isRegularFile
             else { throw error }
         }
         // Once the original starts moving it must be finished or restored, so
@@ -308,6 +308,28 @@ public actor SFTPSession {
         try await Task {
             try await self.swapReplacing(oldPath: oldPath, newPath: newPath)
         }.value
+    }
+
+    /// Renames `oldPath` onto `newPath` only if nothing is there (plain v3
+    /// RENAME, which refuses an existing target). If the target exists the
+    /// call throws `SFTPTargetExistsError` and leaves both files alone.
+    public func renameWithoutReplacing(oldPath: String, newPath: String) async throws {
+        do {
+            try await rename(oldPath: oldPath, newPath: newPath)
+        } catch let error as SFTPError {
+            guard case .serverFailure = error, (try? await lstat(path: newPath)) != nil else { throw error }
+            throw SFTPTargetExistsError(path: newPath)
+        }
+    }
+
+    /// Finalises an upload: `replace` when the user consented to overwrite
+    /// the target, otherwise `renameWithoutReplacing`.
+    public func moveIntoPlace(oldPath: String, newPath: String, replacing: Bool) async throws {
+        if replacing {
+            try await replace(oldPath: oldPath, newPath: newPath)
+        } else {
+            try await renameWithoutReplacing(oldPath: oldPath, newPath: newPath)
+        }
     }
 
     private func posixRename(oldPath: String, newPath: String) async throws {
@@ -321,7 +343,16 @@ public actor SFTPSession {
 
     private func swapReplacing(oldPath: String, newPath: String) async throws {
         let backup = hiddenSiblingPath(for: newPath, tag: "bak")
-        try await rename(oldPath: newPath, newPath: backup)
+        do {
+            try await rename(oldPath: newPath, newPath: backup)
+        } catch let error as SFTPError where error.isServerReply {
+            throw error
+        } catch {
+            // No reply: the server may or may not have moved the original.
+            throw SFTPError.serverFailure(
+                message: "Replace interrupted (\(error)); the original file may have been moved to \(backup)"
+            )
+        }
         do {
             try await rename(oldPath: oldPath, newPath: newPath)
         } catch {

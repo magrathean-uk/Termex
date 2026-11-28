@@ -276,12 +276,14 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
         remoteFinal: String,
         temporaryRemote: String,
         resumeOffset: UInt64,
+        overwrite: Bool,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
         let finalURL = try DemoServer.localURL(forRemotePath: remoteFinal)
         var isDirectory: ObjCBool = false
         if fileManager.fileExists(atPath: local.path, isDirectory: &isDirectory), isDirectory.boolValue {
             if fileManager.fileExists(atPath: finalURL.path) {
+                guard overwrite else { throw SFTPTargetExistsError(path: remoteFinal) }
                 try fileManager.removeItem(at: finalURL)
             }
             try fileManager.copyItem(at: local, to: finalURL)
@@ -292,6 +294,7 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
         let temporaryURL = try DemoServer.localURL(forRemotePath: temporaryRemote)
         let hash = try await copy(from: local, to: temporaryURL, resumeOffset: resumeOffset, progress: progress)
         if fileManager.fileExists(atPath: finalURL.path) {
+            guard overwrite else { throw SFTPTargetExistsError(path: remoteFinal) }
             try fileManager.removeItem(at: finalURL)
         }
         try fileManager.moveItem(at: temporaryURL, to: finalURL)
