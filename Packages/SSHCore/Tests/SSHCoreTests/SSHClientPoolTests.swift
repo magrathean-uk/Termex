@@ -191,6 +191,9 @@ final class SSHClientPoolTests: XCTestCase {
         let key = key()
 
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        // Capture the transport channel now: SSHConnection.channel is cleared while the
+        // pool closes it, so polling it would race that write. Channel.isActive is thread-safe.
+        let parent = try XCTUnwrap(connection.channel)
         let (shell, child) = try await makeShellWithChannel()
         await client.registerShell(shell, on: connection, key: key)
 
@@ -201,7 +204,7 @@ final class SSHClientPoolTests: XCTestCase {
         XCTAssertTrue(released, "remote exit must release the shell's lease")
         let tracked = await client.isTracked(connection, for: key)
         XCTAssertFalse(tracked)
-        let closed = try await eventually { !connection.isActive }
+        let closed = try await eventually { !parent.isActive }
         XCTAssertTrue(closed, "the idle connection closes with its last lease")
 
         // The tab's later explicit close and disconnect are no-ops.
