@@ -785,6 +785,45 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(states["/remote/after-drop.txt"], .completedVerified)
     }
 
+    func testResumeOnPausedRowRestartsIt() async throws {
+        let harness = try makeHarness(backgroundRetryDelay: -1)
+        harness.backend.stallUploadCount = 1
+        let local = try harness.makeLocalFile(named: "resume-row.txt", contents: "abcdef")
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForActiveRecord { $0.state == .running && $0.bytesTransferred > 0 }
+        harness.engine.pauseForBackgroundExpiration()
+        try await harness.waitForWorkerToStop()
+        let paused = try XCTUnwrap(harness.engine.active.first)
+        XCTAssertEqual(paused.state, .resumable)
+
+        // The row's Resume button calls retry.
+        harness.engine.retry(paused)
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.engine.recent.first?.state, .completedVerified)
+        XCTAssertEqual(harness.backend.uploadedPaths.count, 2)
+    }
+
+    func testCancellingRetriedRunningTransferStopsIt() async throws {
+        let harness = try makeHarness()
+        harness.backend.uploadError = TestTransferError.boom
+        let first = try harness.makeLocalFile(named: "retried.txt", contents: "abcdef")
+        harness.engine.enqueueUpload(localFiles: [first], to: "/remote")
+        try await harness.waitForRecentCount(1)
+        harness.backend.uploadError = nil
+        harness.backend.stallUploadCount = 1
+        let failed = try XCTUnwrap(harness.engine.recent.first)
+        harness.engine.retry(failed)
+        try await harness.waitForActiveRecord { $0.state == .retrying && $0.bytesTransferred > 0 }
+
+        harness.engine.cancel(recordID: failed.id)
+        try await harness.waitForWorkerToStop()
+
+        XCTAssertEqual(harness.engine.recent.first?.state, .cancelled)
+        XCTAssertTrue(harness.engine.active.isEmpty)
+    }
+
     func testRestartAfterPauseWaitsForOldWorkerAndKeepsNewWorker() async throws {
         let harness = try makeHarness(backgroundRetryDelay: -1)
         harness.backend.hold("upload:/remote/stale-a.txt")
@@ -795,7 +834,7 @@ final class TransferEngineTests: XCTestCase {
         try await harness.backend.waitUntilReached("upload:/remote/stale-a.txt")
 
         // The old worker is cancelled but stays stuck in the backend while the
-        // background retry starts a newer one.
+        // background retry re-arms the paused record and starts a newer worker.
         harness.engine.pauseForBackgroundExpiration()
         harness.engine.retryResumableTransfersIfNetworkAvailable()
         XCTAssertTrue(harness.engine.isWorkerRunning)
@@ -806,7 +845,11 @@ final class TransferEngineTests: XCTestCase {
         try await harness.waitForRecentCount(2)
         try await harness.waitForIdle()
 
-        XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/stale-a.txt", "/remote/stale-b.txt"])
+        // The old worker's unwind must not cancel the re-armed record.
+        XCTAssertEqual(
+            harness.backend.uploadedPaths,
+            ["/remote/stale-a.txt", "/remote/stale-a.txt", "/remote/stale-b.txt"]
+        )
         XCTAssertEqual(Set(harness.engine.recent.map(\.state)), [.completedVerified])
         XCTAssertFalse(harness.engine.isWorkerRunning)
     }
@@ -829,6 +872,7 @@ final class TransferEngineTests: XCTestCase {
         try await harness.waitForIdle()
 
         XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/old.txt", "/remote/new.txt"])
+        XCTAssertEqual(harness.engine.recent.first { $0.remotePath == "/remote/old.txt" }?.state, .cancelled)
         XCTAssertEqual(harness.engine.recent.first { $0.remotePath == "/remote/new.txt" }?.state, .completedVerified)
         XCTAssertFalse(harness.engine.isWorkerRunning)
     }
@@ -1231,7 +1275,6 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var uploadedFileNames: [String] = []
     var uploadOverwriteFlags: [Bool] = []
     var uploadResumeOffsets: [UInt64] = []
-    var downloadResumeOffsets: [UInt64] = []
     var verifyCalls = 0
     /// Errors thrown on the first N upload calls (one per element), then the
     /// upload succeeds. Lets a test simulate a connection drop mid-queue.
@@ -1270,11 +1313,16 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         }
     }
 
-    private func pass(_ point: String) async {
+    /// Returns whether the backend was held at `point`.
+    @discardableResult
+    private func pass(_ point: String) async -> Bool {
         gateLock.withLock { _ = reachedPoints.insert(point) }
+        var wasHeld = false
         while gateLock.withLock({ heldPoints.contains(point) }) {
+            wasHeld = true
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
+        return wasHeld
     }
 
     func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? {
@@ -1317,7 +1365,10 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         }
         uploadResumeOffsets.append(resumeOffset)
         uploadedPaths.append(remoteFinal)
-        await pass("upload:\(remoteFinal)")
+        if await pass("upload:\(remoteFinal)") {
+            // Once released, a cancelled transfer unwinds as a real one would.
+            try Task.checkCancellation()
+        }
         uploadedFileNames.append(local.lastPathComponent)
         let shouldStall: Bool
         if stallUploadCount > 0 {
@@ -1358,7 +1409,6 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
             try? Data("partial".utf8).write(to: temporaryLocal)
         }
         if let downloadError { throw downloadError }
-        downloadResumeOffsets.append(resumeOffset)
         if directories.contains(remote) {
             try FileManager.default.createDirectory(at: localFinal, withIntermediateDirectories: true)
             progress(1, 1)
