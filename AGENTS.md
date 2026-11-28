@@ -1,6 +1,6 @@
 # Termex project context
 
-Remote: `magrathean-uk/Termex` (private). Release target: `6.1` (`24`). The Xcode project records the version; App Store text is under `marketing/app-store/v6.1/metadata/`.
+Remote: `magrathean-uk/Termex` (private). Release target: `6.2` (`25`). The Xcode project records the version; App Store text is under `marketing/app-store/v6.2/metadata/`.
 
 ## Repository and references
 
