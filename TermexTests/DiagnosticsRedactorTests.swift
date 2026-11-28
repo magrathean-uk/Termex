@@ -167,6 +167,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
         // step; string context is not certain there (D23).
         ("stray double quote earlier", { "size 15\" " + $0 }),
         ("unbalanced single quote earlier", { "note 'x " + $0 }),
+        ("apostrophe earlier", { "it's x" + "'" + "s " + $0 }),
         ("double-quoted shell", {
             "echo \"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }),
@@ -310,6 +311,19 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertEqual(DiagnosticsRedactor.redact(input), #"{"msg":"size 15\" Cookie: <redacted>","n":1}"#)
     }
 
+    func testLensFindingsRoundFour() {
+        let cases: [(input: String, leaked: String)] = [
+            (#"Cookie": "Lb1qZ9""#, "Lb1qZ9"),                         // quote in the separator, line start
+            (#"password": "Lb2qZ9""#, "Lb2qZ9"),
+            ("echo x'password=a Lb3qZ9'", "Lb3qZ9"),                  // quote not at a token boundary
+            (#"msg=\"login password=a Lb4qZ9\""#, "Lb4qZ9"),           // escaped quotes earlier
+            (#"5"Cookie": "a" ; sid=Lb5qZ9"#, "Lb5qZ9"),               // quoted name not at a key boundary
+        ]
+        for (input, leaked) in cases {
+            XCTAssertFalse(DiagnosticsRedactor.redact(input).contains(leaked), input)
+        }
+    }
+
     func testValueStartingWithTheMarkerPrefixIsRedacted() {
         let cases: [(input: String, expected: String)] = [
             (#"password="<redactedPw9x""#, #"password="<redacted>""#),
@@ -329,6 +343,34 @@ final class DiagnosticsRedactorTests: XCTestCase {
     }
 
     // MARK: - Archive
+
+    /// MetricKit blobs may be pretty-printed; a line like `"reason" : "Cookie: x",` is not
+    /// JSON on its own, so text redaction alone would mask past the closing quote.
+    @MainActor
+    func testPrettyPrintedCrashPayloadStaysValidJSON() throws {
+        defer {
+            CrashDiagnosticsStore.shared.clear()
+            try? DiagnosticsArchiveBuilder.clearStoredDiagnostics()
+        }
+        let payload: [String: Any] = [
+            "exceptionReason": "failed Cookie: sid=Cr4sH9; theme=dark",
+            "command": "deploy --token Tk7pQ2 -v",
+            "count": 3,
+        ]
+        let blob = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+        UserDefaults.standard.set([blob], forKey: "termex.crashDiagnostics")
+
+        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(scopeName: "crash", serverID: nil, connectionReport: nil, transcript: nil)
+        )
+        let written = try Data(contentsOf: archiveURL.appendingPathComponent("crash-diagnostics.json"))
+        let text = String(decoding: written, as: UTF8.self)
+
+        XCTAssertFalse(text.contains("Cr4sH9"), text)
+        XCTAssertFalse(text.contains("Tk7pQ2"), text)
+        let array = try XCTUnwrap(JSONSerialization.jsonObject(with: written) as? [[String: Any]], text)
+        XCTAssertEqual(array.first?["count"] as? Int, 3)
+    }
 
     @MainActor
     func testArchiveTranscriptIsRedacted() throws {

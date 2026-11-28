@@ -52,7 +52,7 @@ enum DiagnosticsArchiveBuilder {
         let redactedConnectionReport = request.connectionReport.map(redacted)
         let redactedTranscript = redacted(request.transcript)
         let crashDiagnostics = CrashDiagnosticsStore.shared.storedPayloadJSON()
-            .compactMap { redacted($0) }
+            .compactMap { redactedJSON($0) }
         let manifest = DiagnosticsArchiveManifest(
             generatedAt: Date(),
             scopeName: request.scopeName,
@@ -190,6 +190,17 @@ enum DiagnosticsArchiveBuilder {
         guard let data, !data.isEmpty else { return data }
         let text = String(decoding: data, as: UTF8.self)
         return Data(redacted(text).utf8)
+    }
+
+    /// Redacts a JSON blob as one compact line, so the redactor sees a line that parses as
+    /// JSON and stops each value at its string's closing quote; a pretty-printed member line
+    /// such as `"reason" : "Cookie: x",` is not JSON on its own and would be masked to its end.
+    private static func redactedJSON(_ data: Data) -> Data? {
+        guard let object = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed),
+              let compact = try? JSONSerialization.data(
+                  withJSONObject: object, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        else { return redacted(data) }
+        return redacted(compact)
     }
 
     private static func redacted(_ text: String) -> String {

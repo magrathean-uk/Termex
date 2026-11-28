@@ -7,18 +7,21 @@ import Foundation
 /// headers) a regex finds where the value starts and `valueRange` decides where it ends:
 ///
 /// 1. Never leak beats keeping structure. Where a value's end is ambiguous, redact more:
-///    to the closing quote of the enclosing quoted string, else to the end of the line.
+///    to the closing quote of the enclosing JSON string when rule 3 makes that certain,
+///    else to the end of the line.
 /// 2. A quote ends a value only when preceded by an even number of backslashes (zero
 ///    included); a quote after an odd number is part of the value, at any JSON depth.
-/// 3. String context is trusted only when it is certain (D23): the line has no quote
-///    before the name, or the whole line parses as JSON. Then a value inside a quoted
-///    string runs at most to that string's closing quote. Otherwise (a stray or unbalanced
-///    quote, a shell-quoted command) the value runs to the end of the line.
-/// 4. A quoted name (`"Cookie": "..."`, `'password' => '...'`) makes a quoted value that
-///    string, ended by rule 2, whatever the line around it. Otherwise a header value
+/// 3. String context is trusted only when it is certain (D23): no quote character of any
+///    kind appears on the line before the value, or the whole line parses as JSON (then a
+///    value inside a JSON string runs at most to that string's closing quote). Otherwise
+///    (a stray or unbalanced quote, an apostrophe, a shell-quoted command) every named
+///    value runs to the end of the line.
+/// 4. A quoted value (`password="a b"`, `--token 'x y'`) loses only its contents, ended by
+///    rule 2, when rule 3 holds or its name is a quoted key (`"Cookie": "..."`,
+///    `'password' => '...'`, the quote opening the key at a key boundary). A header value
 ///    (Cookie, Set-Cookie, Authorization, Proxy-Authorization, X-API-Key, X-Auth-Token)
-///    runs to the enclosing string's closing quote under rule 3, else to the end of the
-///    line, even when it starts with a quote.
+///    after an unquoted name is never a quoted value: it runs under rules 1 and 3. An
+///    unquoted key or option value also ends at whitespace when rule 3 holds.
 /// 5. A value is skipped as already redacted only when it is exactly a marker.
 ///
 /// Every replacement is a marker that no rule touches again, so redaction is idempotent.
@@ -36,9 +39,9 @@ enum DiagnosticsRedactor {
     private static func separator(_ marks: String) -> String { #"\\*["']?[ \t]*"# + marks + #"[ \t]*"# }
 
     private enum ValueKind {
-        /// Ends at whitespace, at the enclosing string's closing quote, or at the line end.
+        /// May be quoted; unquoted, ends at whitespace when certain (rule 3), else as a header.
         case word
-        /// Ends at the enclosing string's closing quote (when certain), or at the line end.
+        /// Ends at the enclosing JSON string's closing quote when certain, else at the line end.
         case header
     }
 
@@ -126,34 +129,31 @@ enum DiagnosticsRedactor {
         var lineStart = 0
         var lineEnd = -1
         var lineIsJSON: Bool?
-        var outer: (quote: UInt16, end: Int)?
+        var outerCache: Int?
         for match in matches where match.range.location >= copied {
             let nameStart = match.range.location
             let start = nameStart + match.range.length
-            _ = quotes.state(at: nameStart, in: chars)
-            let quoteBeforeName = quotes.sawQuoteOnLine
-            var enclosing = quotes.state(at: start, in: chars)
+            quotes.advance(to: start, in: chars)
             if start > lineEnd {
                 lineStart = (chars[..<start].lastIndex(where: isNewline) ?? -1) + 1
                 lineEnd = chars[start...].firstIndex(where: isNewline) ?? chars.count
                 lineIsJSON = nil
-                outer = nil
+                outerCache = nil
             }
-            // Rule 3: string context from the tracker is certain only on a line with no quote
-            // before the name, or on a line that is JSON.
-            var certain = !quoteBeforeName
+            // Rule 3: string context is certain only when no quote precedes the value on this
+            // line, or the line is JSON (where the tracker follows JSON quoting exactly).
+            var certain = !quotes.sawQuoteOnLine
             if !certain {
                 if lineIsJSON == nil { lineIsJSON = parsesAsJSON(chars[lineStart..<lineEnd]) }
                 certain = lineIsJSON == true
             }
-            if !certain { enclosing = nil }
             var outerEnd = lineEnd
-            if let quote = enclosing {
-                if let cached = outer, cached.quote == quote, start <= cached.end {
-                    outerEnd = cached.end
+            if certain, quotes.inString {
+                if let cached = outerCache, start <= cached {
+                    outerEnd = cached
                 } else {
-                    outerEnd = closingQuote(quote, in: chars, from: start, to: lineEnd) ?? lineEnd
-                    outer = (quote, outerEnd)
+                    outerEnd = closingQuote(doubleQuote, in: chars, from: start, to: lineEnd) ?? lineEnd
+                    outerCache = outerEnd
                 }
             }
             let quotable = isQuotedName(chars, from: nameStart, to: start) || (kind == .word && certain)
@@ -194,13 +194,15 @@ enum DiagnosticsRedactor {
         return range
     }
 
-    /// Whether the matched name is quoted: the separator holds a quote, and the same quote
-    /// (possibly escaped) opens the name, skipping any longer-name prefix (`"db_password"`).
+    /// Whether the matched name is a quoted key: the separator holds a quote, and the same
+    /// quote opens the name (skipping a longer-name prefix such as `"db_password"`) at a key
+    /// boundary: line start, whitespace, `{`, `[`, `(`, `,` or a backslash (an escaped key).
     private static func isQuotedName(_ s: [UInt16], from nameStart: Int, to end: Int) -> Bool {
         guard let quote = s[nameStart..<end].first(where: isQuote) else { return false }
         var k = nameStart - 1
         while k >= 0, isNameCharacter(s[k]) { k -= 1 }
-        return k >= 0 && s[k] == quote
+        guard k >= 0, s[k] == quote else { return false }
+        return k == 0 || isSpace(s[k - 1]) || isNewline(s[k - 1]) || "{[(,\\".utf16.contains(s[k - 1])
     }
 
     private static func parsesAsJSON(_ line: ArraySlice<UInt16>) -> Bool {
@@ -241,53 +243,34 @@ enum DiagnosticsRedactor {
         (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) || "_.-".utf16.contains(c)
     }
 
-    /// Tracks, left to right, whether a position is inside a quoted string on its line,
-    /// using rule 2. A `'` opens a string only at a token boundary, so apostrophes in
-    /// prose ("don't") are not strings. Positions must be queried in increasing order.
+    /// Tracks, left to right, whether a position is inside a double-quoted string on its
+    /// line (rule 2) and whether any quote character has appeared on the line. The string
+    /// state is used only on lines that parse as JSON (rule 3), where it is exact.
+    /// Positions must be advanced in increasing order.
     private struct QuoteTracker {
-        /// Whether a quote opened or closed a string earlier on the current line.
         private(set) var sawQuoteOnLine = false
+        private(set) var inString = false
         private var position = 0
-        private var open: UInt16?
         private var run = 0
-        private var previous: UInt16?
 
-        mutating func state(at target: Int, in s: [UInt16]) -> UInt16? {
+        mutating func advance(to target: Int, in s: [UInt16]) {
             while position < target {
                 let c = s[position]
                 if DiagnosticsRedactor.isNewline(c) {
-                    open = nil
-                    run = 0
+                    inString = false
                     sawQuoteOnLine = false
+                    run = 0
                 } else if c == DiagnosticsRedactor.backslash {
                     run += 1
                 } else {
-                    if DiagnosticsRedactor.isQuote(c), run.isMultiple(of: 2) {
-                        if let quote = open {
-                            if quote == c {
-                                sawQuoteOnLine = true
-                                if DiagnosticsRedactor.isShellQuoteEscape(s, at: position), position + 3 < target {
-                                    position += 3
-                                } else {
-                                    open = nil
-                                }
-                            }
-                        } else if c == DiagnosticsRedactor.doubleQuote || opensString(after: previous) {
-                            open = c
-                            sawQuoteOnLine = true
-                        }
+                    if DiagnosticsRedactor.isQuote(c) {
+                        sawQuoteOnLine = true
+                        if c == DiagnosticsRedactor.doubleQuote, run.isMultiple(of: 2) { inString.toggle() }
                     }
                     run = 0
                 }
-                previous = c
                 position += 1
             }
-            return open
-        }
-
-        private func opensString(after c: UInt16?) -> Bool {
-            guard let c else { return true }
-            return DiagnosticsRedactor.isSpace(c) || DiagnosticsRedactor.isNewline(c) || "=:([{,".utf16.contains(c)
         }
     }
 }
