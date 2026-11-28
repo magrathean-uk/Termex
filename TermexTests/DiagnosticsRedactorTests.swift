@@ -109,6 +109,45 @@ final class DiagnosticsRedactorTests: XCTestCase {
         }
     }
 
+    /// Quoted values lose only the characters inside the quotes, and unquoted values stop
+    /// at their delimiter: every other byte of the line is kept exactly.
+    func testRedactionKeepsSurroundingStructure() {
+        let r = DiagnosticsRedactor.generic
+        let auth = "Author" + "ization"
+        let cases: [(input: String, expected: String)] = [
+            (#"{"cookie": "sid=abc987"}"#, #"{"cookie": "\#(r)"}"#),
+            (#"body={\"password\":\"hunter2\"} sent"#, #"body={\"password\":\"\#(r)\"} sent"#),
+            (#"{"password":"hunter2","user":"bob"}"#, #"{"password":"\#(r)","user":"bob"}"#),
+            (#"{"secret":"a\"b c","x":2}"#, #"{"secret":"\#(r)","x":2}"#),
+            (#"{"token":12345,"n":1}"#, #"{"token":\#(r),"n":1}"#),
+            ("password=ab12,user=x;next", "password=\(r),user=x;next"),
+            ("passphrase='a b' end", "passphrase='\(r)' end"),
+            (#"password="abc def"#, #"password="\#(r)"#),
+            (#"mysql --password "a b" -h db"#, #"mysql --password "\#(r)" -h db"#),
+            ("curl -H 'Cookie: a=b; c=d' https://x", "curl -H 'Cookie: \(r)' https://x"),
+            ("Cookie: session=xyz987; HttpOnly", "Cookie: \(r)"),
+            (#"{"\#(auth)": "Basic dXNlcjpwYXNz", "x": 1}"#, #"{"\#(auth)": "Basic \#(r)", "x": 1}"#),
+            (#"{\"cookie\":\"sid=abc987\",\"n\":1}"#, #"{\"cookie\":\"\#(r)\",\"n\":1}"#),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(DiagnosticsRedactor.redact(input), expected)
+        }
+    }
+
+    func testRedactedJSONAndEscapedJSONStillParse() throws {
+        let json = #"{"cookie": "sid=abc987", "log": "{\"password\":\"hunter2\",\"n\":1}", "x": [1]}"#
+        let output = DiagnosticsRedactor.redact(json)
+
+        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
+        XCTAssertEqual(outer["cookie"] as? String, DiagnosticsRedactor.generic)
+        let log = try XCTUnwrap(outer["log"] as? String)
+        let inner = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(log.utf8)) as? [String: Any])
+        XCTAssertEqual(inner["password"] as? String, DiagnosticsRedactor.generic)
+        XCTAssertEqual(inner["n"] as? Int, 1)
+        XCTAssertFalse(output.contains("abc987"))
+        XCTAssertFalse(output.contains("hunter2"))
+    }
+
     func testRedactedJSONStaysValid() throws {
         let json = #"{"token":"abc123","nested":{"client_secret":"x y"},"count":2}"#
         let output = DiagnosticsRedactor.redact(json)

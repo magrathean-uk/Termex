@@ -18,28 +18,42 @@ enum DiagnosticsRedactor {
     private static let keyAssignment =
         "(?i)(?<!/)(\(secretKeyNames))(\\\\?[\"']?[ \\t]*[:=][ \\t]*)"
 
+    /// Characters that end an unquoted value: whitespace, quotes, backslash (a JSON-escaped
+    /// quote follows) and the usual separators, so `a=1,b=2` and `{"k":1}` keep their shape.
+    private static let unquotedValue = #"(?![\\"'<])[^\s"'\\,;}\]&]+"#
+
+    /// Header values: from the value start to the end of the line or the closing quote.
+    /// The prefix before it is atomic, so a second pass cannot re-split an already
+    /// redacted `Bearer <redacted>` into a shorter prefix and a new "value".
+    private static let headerValue = #"(?!<redacted)[^\r\n'"\\]+"#
+
     private static let rules: [(regex: NSRegularExpression, template: String)] = [
         // PEM private key blocks, including ones cut off before the END line.
         (#"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)"#,
          privateKey),
         // Password in URL userinfo: scheme://user:password@host (user may be empty).
         (#"(?i)\b([a-z][a-z0-9+.-]{0,31}://[^\s/:@]*:)[^\s/]*@"#, "$1\(generic)@"),
-        // Authorization and Proxy-Authorization headers, plain or as a JSON key, with or
-        // without a scheme word; the value runs to the end of the line or a closing quote.
-        (#"(?i)(authorization\\?["']?[ \t]*:[ \t]*\\?["']?(?:(?:bearer|basic|token|digest)[ \t]+)?)[^\r\n'"\\]+"#,
+        // Authorization and Proxy-Authorization headers, plain or as a (JSON-escaped) key,
+        // with or without a scheme word. The opening quote and scheme are kept.
+        (#"(?i)(authorization(?>\\?["']?[ \t]*:[ \t]*\\?["']?(?:(?:bearer|basic|token|digest)[ \t]+)?))"# + headerValue,
          "$1\(generic)"),
         // A bearer token anywhere else (must contain a digit, so "bearer of news" survives).
         (#"(?i)\b(bearer[ \t]+)(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{8,}"#, "$1\(generic)"),
-        // Whole-line credential headers.
-        (#"(?im)\b(cookie|set-cookie|x-api-key|x-auth-token)(\\?["']?[ \t]*:[ \t]*)[^\r\n]+"#, "$1$2\(generic)"),
+        // Credential headers: the value up to the end of the line or its closing quote.
+        (#"(?i)\b(cookie|set-cookie|x-api-key|x-auth-token)((?>\\?["']?[ \t]*:[ \t]*\\?["']?))"# + headerValue,
+         "$1$2\(generic)"),
         // key=value, key: value and "key": "value". A name right after "/" is a file path
-        // ("/etc/passwd: Permission denied"), not a key. Quoted values keep their quotes so
-        // JSON stays valid; an unterminated quote is redacted to the end of the line.
+        // ("/etc/passwd: Permission denied"), not a key. Only the characters inside quotes
+        // are replaced; an unterminated quote is redacted to the end of the line.
         (keyAssignment + #""(?:[^"\\\r\n]|\\.)*""#, "$1$2\"\(generic)\""),
+        (keyAssignment + #"\\"(?:(?!\\")[^\r\n])*\\""#, #"$1$2\\"\#(generic)\\""#),
         (keyAssignment + #"'[^'\r\n]*'"#, "$1$2'\(generic)'"),
-        (keyAssignment + #"(?!\\?["']?<redacted)(?:["'][^\r\n]*|\S+)"#, "$1$2\(generic)"),
-        // Long options followed by a separate value: --password hunter2
-        (#"(?i)(--(?:password|passwd|passphrase|token|secret|api[-_]?key)[ \t]+)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?![-<])\S+)"#,
+        (keyAssignment + #"(\\?["'])(?!<redacted)[^\r\n]*"#, "$1$2$3\(generic)"),
+        (keyAssignment + unquotedValue, "$1$2\(generic)"),
+        // Long options followed by a separate value: --password hunter2, --token "a b"
+        (#"(?i)(--(?:password|passwd|passphrase|token|secret|api[-_]?key)[ \t]+)(["'])(?!<redacted)[^\r\n]*?\2"#,
+         "$1$2\(generic)$2"),
+        (#"(?i)(--(?:password|passwd|passphrase|token|secret|api[-_]?key)[ \t]+)(?!-)"# + unquotedValue,
          "$1\(generic)"),
         // Well-known token formats that are secrets on their own.
         ([
