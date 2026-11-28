@@ -269,18 +269,10 @@ final class SFTPClientTests: XCTestCase {
             )
         }
 
-        guard case .stat(let statID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected STAT")
-        }
-        await session.receive(.attrs(requestID: statID, attrs: .init(size: 7)))
-
-        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected OPEN")
-        }
-        await session.receive(.handle(requestID: openID, handle: Data([2])))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 7))
 
         // size=7, resumeOffset=3 → the windowed reader requests exactly the
-        // remaining 4 bytes in one READ and trusts the stat size (no trailing
+        // remaining 4 bytes in one READ and trusts the FSTAT size (no trailing
         // EOF probe, unlike the old serial loop).
         guard case .read(let readID, _, let offset, let length) = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
@@ -315,11 +307,7 @@ final class SFTPClientTests: XCTestCase {
                 chunkSize: 4
             )
         }
-        try await answerStatAndOpen(session, writer: writer, attrs: .init(size: 7, mtime: 100))
-        guard case .fstat(let fstatID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected FSTAT before resuming")
-        }
-        await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 2, mtime: 200)))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 2, mtime: 200))
         guard case .read(let readID, _, let offset, let length) = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
         }
@@ -348,11 +336,7 @@ final class SFTPClientTests: XCTestCase {
                 chunkSize: 8
             )
         }
-        try await answerStatAndOpen(session, writer: writer, attrs: .init(size: 7))
-        guard case .fstat(let fstatID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected FSTAT before resuming")
-        }
-        await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 7)))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 7))
         guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
         }
@@ -379,11 +363,7 @@ final class SFTPClientTests: XCTestCase {
                 chunkSize: 4
             )
         }
-        try await answerStatAndOpen(session, writer: writer, attrs: .init(size: 7, mtime: 100))
-        guard case .fstat(let fstatID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected FSTAT before resuming")
-        }
-        await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 7, mtime: 100)))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 7, mtime: 100))
         guard case .read(let readID, _, let offset, let length) = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
         }
@@ -397,6 +377,113 @@ final class SFTPClientTests: XCTestCase {
 
         _ = try await task.value
         XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2, 3, 4, 5, 6]))
+    }
+
+    /// The partial's tag describes the file whose bytes it holds: OPEN gets
+    /// B (whatever an earlier STAT said), so B is reported before any byte is
+    /// written. After B bytes are interrupted and the path rolls back to A,
+    /// resuming with B's tag must restart from 0, and A is reported.
+    func testResumableDownloadTagsOpenedFileAndRestartsAfterRollback() async throws {
+        let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
+        let fileB = SFTPFileAttributes(size: 8, mtime: 200)
+        let fileA = SFTPFileAttributes(size: 8, mtime: 100)
+        let opened = OpenedLog()
+
+        let first = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 0,
+                chunkSize: 4,
+                inFlightWindow: 1,
+                onOpened: { opened.append($0) }
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: fileB)
+        guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        XCTAssertEqual(offset, 0)
+        XCTAssertEqual(opened.values, [fileB], "B must be tagged before any byte is written")
+        await session.receive(.data(requestID: readID, data: Data([2, 2, 2, 2])))
+        guard case .read(let failedReadID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected second READ")
+        }
+        await session.receive(.status(requestID: failedReadID, code: .failure, message: "drop", language: ""))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected cleanup CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        do {
+            _ = try await first.value
+            XCTFail("Expected the interrupted download to throw")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: temporary), Data([2, 2, 2, 2]))
+
+        let second = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 4,
+                resumeFingerprint: SFTPResumeFingerprint(size: 8, modifiedTime: 200),
+                chunkSize: 8,
+                onOpened: { opened.append($0) }
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: fileA)
+        guard case .read(let readA, _, let offsetA, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        XCTAssertEqual(offsetA, 0, "appended A bytes to a B prefix")
+        XCTAssertEqual(opened.values, [fileB, fileA])
+        await session.receive(.data(requestID: readA, data: Data([1, 1, 1, 1, 1, 1, 1, 1])))
+        guard case .close(let closeA, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeA, code: .ok, message: "", language: ""))
+        _ = try await second.value
+        XCTAssertEqual(try Data(contentsOf: destination), Data([1, 1, 1, 1, 1, 1, 1, 1]))
+    }
+
+    /// An earlier STAT saw 4 MiB; the path was replaced by 8 MiB before OPEN
+    /// and FSTAT gives no size. Every byte up to EOF must arrive.
+    func testResumableDownloadWithoutOpenedSizeReadsToEOF() async throws {
+        let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
+        let mebibytes4 = 4 * 1024 * 1024
+        let opened = OpenedLog()
+
+        let task = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 0,
+                chunkSize: mebibytes4,
+                onOpened: { opened.append($0) }
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: .init(mtime: 300))
+        for (index, byte) in [UInt8(7), UInt8(8)].enumerated() {
+            guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
+                return XCTFail("Expected READ \(index)")
+            }
+            XCTAssertEqual(offset, UInt64(index * mebibytes4))
+            await session.receive(.data(requestID: readID, data: Data(repeating: byte, count: mebibytes4)))
+        }
+        guard case .read(let eofID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ up to EOF")
+        }
+        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        _ = try await task.value
+        XCTAssertEqual(try Data(contentsOf: destination).count, 2 * mebibytes4)
+        XCTAssertNil(opened.values.first?.size)
     }
 
     /// A stalled SFTP subsystem must not hold a cancelled transfer forever:
@@ -415,7 +502,7 @@ final class SFTPClientTests: XCTestCase {
                 chunkSize: 64 * 1024
             )
         }
-        try await answerStatAndOpen(session, writer: writer, attrs: .init(size: 64 * 1024))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 64 * 1024))
         guard case .read = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
         }
@@ -445,15 +532,21 @@ final class SFTPClientTests: XCTestCase {
         return (SFTPClient(session: session), session, writer, directory.appendingPathComponent("download.bin"), temporary)
     }
 
-    private func answerStatAndOpen(_ session: SFTPSession, writer: ManualSFTPWriter, attrs: SFTPFileAttributes) async throws {
-        guard case .stat(let statID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected STAT")
-        }
-        await session.receive(.attrs(requestID: statID, attrs: attrs))
-        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected OPEN")
+    private func answerOpen(_ session: SFTPSession, writer: ManualSFTPWriter, fstat attrs: SFTPFileAttributes) async throws {
+        // Throw rather than return, so a wrong sequence ends the test instead
+        // of leaving it waiting for a packet that never comes.
+        let open = try await writer.nextPacket()
+        guard case .open(let openID, _, _, _) = open else {
+            XCTFail("Expected OPEN, got \(open)")
+            throw CancellationError()
         }
         await session.receive(.handle(requestID: openID, handle: Data([4])))
+        let fstat = try await writer.nextPacket()
+        guard case .fstat(let fstatID, _) = fstat else {
+            XCTFail("Expected FSTAT of the opened file, got \(fstat)")
+            throw CancellationError()
+        }
+        await session.receive(.attrs(requestID: fstatID, attrs: attrs))
     }
 
     func testDownloadFromOffsetZeroReplacesStaleTemporaryFile() async throws {
@@ -480,14 +573,7 @@ final class SFTPClientTests: XCTestCase {
             )
         }
 
-        guard case .stat(let statID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected STAT")
-        }
-        await session.receive(.attrs(requestID: statID, attrs: .init(size: 4)))
-        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected OPEN")
-        }
-        await session.receive(.handle(requestID: openID, handle: Data([3])))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 4))
         guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
         }
@@ -525,14 +611,7 @@ final class SFTPClientTests: XCTestCase {
             )
         }
 
-        guard case .stat(let statID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected STAT")
-        }
-        await session.receive(.attrs(requestID: statID, attrs: .init(size: 4)))
-        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected OPEN")
-        }
-        await session.receive(.handle(requestID: openID, handle: Data([3])))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 4))
         guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
             return XCTFail("Expected READ")
         }
@@ -656,4 +735,11 @@ private extension Digest {
     var hexString: String {
         map { String(format: "%02x", $0) }.joined()
     }
+}
+
+private final class OpenedLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [SFTPFileAttributes] = []
+    var values: [SFTPFileAttributes] { lock.withLock { stored } }
+    func append(_ attrs: SFTPFileAttributes) { lock.withLock { stored.append(attrs) } }
 }

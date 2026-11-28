@@ -35,6 +35,19 @@ enum PartialDownloadFingerprint {
         return setxattr(url.path, attributeName, bytes, bytes.count, 0, 0) == 0
     }
 
+    /// Tags the partial with the file it now holds bytes of (FSTAT of the
+    /// opened handle). Without both a size and a modification time, or if the
+    /// tag cannot be written, the partial is left untagged so the next
+    /// attempt restarts from 0.
+    static func tag(_ url: URL, size: UInt64?, modifiedTime: UInt32?) {
+        guard let size, let modifiedTime,
+              write(RemoteFileMetadata(size: size, modifiedTime: modifiedTime), to: url)
+        else {
+            remove(from: url)
+            return
+        }
+    }
+
     static func remove(from url: URL) {
         _ = removexattr(url.path, attributeName, 0)
     }

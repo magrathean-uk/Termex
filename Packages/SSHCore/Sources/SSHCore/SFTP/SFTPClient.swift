@@ -405,9 +405,10 @@ public struct SFTPClient: Sendable {
         resumeFingerprint: SFTPResumeFingerprint? = nil,
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
-        progress: @Sendable (Progress) -> Void = { _ in }
+        progress: @Sendable (Progress) -> Void = { _ in },
+        // Last, so a trailing closure still means `progress`.
+        onOpened: (SFTPFileAttributes) -> Void = { _ in }
     ) async throws -> String {
-        let attrs = try await session.stat(path: remotePath)
         let handle = try await session.openHandle(path: remotePath, flags: [.read])
         if !FileManager.default.fileExists(atPath: temporaryLocalURL.path) {
             FileManager.default.createFile(atPath: temporaryLocalURL.path, contents: nil)
@@ -416,18 +417,18 @@ public struct SFTPClient: Sendable {
         var closedHandle = false
 
         do {
-            // The caller checked the offset against an earlier STAT; the file
-            // can still change before OPEN. Given the fingerprint the partial
-            // was started from, resume only while the opened file matches it,
-            // else restart. (Without one, the offset is trusted as before.)
+            // Everything below describes the file this handle reads, which can
+            // differ from any earlier STAT of the path. A server that cannot
+            // FSTAT gives no size or mtime: no resume, and read to EOF.
+            let opened = (try? await session.fstat(handle: handle)) ?? .empty
+            try Task.checkCancellation()
+            // Given the fingerprint the partial was started from, resume only
+            // while the opened file matches it, else restart. (Without one,
+            // the offset is trusted as before.)
             var requestedOffset = resumeOffset
-            var remoteSize = attrs.size
-            if resumeOffset > 0, let resumeFingerprint {
-                let opened = try await session.fstat(handle: handle)
-                if opened.size != resumeFingerprint.size || opened.mtime != resumeFingerprint.modifiedTime {
-                    requestedOffset = 0
-                }
-                remoteSize = opened.size ?? remoteSize
+            if resumeOffset > 0, let resumeFingerprint,
+               opened.size != resumeFingerprint.size || opened.mtime != resumeFingerprint.modifiedTime {
+                requestedOffset = 0
             }
             // Drop anything past the resume point so a fresh start (offset 0)
             // over a stale temp file, e.g. one left by a cancelled transfer,
@@ -439,10 +440,13 @@ public struct SFTPClient: Sendable {
             let startOffset = requestedOffset <= existingSize ? requestedOffset : 0
             try file.truncate(atOffset: startOffset)
             try file.seek(toOffset: startOffset)
+            // The partial now holds only bytes of the opened file; let the
+            // caller record that before any new byte is written.
+            onOpened(opened)
             try await readChunks(
                 handle: handle,
                 startOffset: startOffset,
-                statSize: remoteSize,
+                statSize: opened.size,
                 chunkSize: chunkSize,
                 window: inFlightWindow,
                 onChunk: { chunk in

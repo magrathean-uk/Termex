@@ -517,8 +517,8 @@ final class TransferEngineTests: XCTestCase {
     // MARK: - Resume checks the remote file is unchanged
 
     /// Runs a download that fails at once, then leaves a 3-byte partial of a
-    /// 10-byte file in its temporary path, fingerprinted as the engine left
-    /// it when the transfer started, as an interrupted transfer would.
+    /// 10-byte file in its temporary path, tagged as the backend tags it from
+    /// FSTAT of the opened file, as an interrupted transfer would.
     private func failedDownloadWithPartial(
         _ harness: EngineHarness,
         name: String,
@@ -533,9 +533,8 @@ final class TransferEngineTests: XCTestCase {
 
         let record = try XCTUnwrap(harness.engine.recent.first)
         let temporaryPath = try XCTUnwrap(record.temporaryPath)
-        // Only a fingerprint with both size and modification time is kept.
-        let recordable = remoteAtStart?.modifiedTime == nil ? nil : remoteAtStart
-        XCTAssertEqual(harness.backend.downloadAttempts.first?.fingerprint, recordable, "fingerprint not recorded at start")
+        // The engine never tags a partial from its own STAT.
+        XCTAssertNil(harness.backend.downloadAttempts.first?.fingerprint, "engine tagged the partial from its STAT")
         try appendPartial("abc", to: temporaryPath)
         if let remoteAtStart {
             PartialDownloadFingerprint.write(remoteAtStart, to: URL(fileURLWithPath: temporaryPath))
@@ -598,9 +597,39 @@ final class TransferEngineTests: XCTestCase {
             let attempt = try XCTUnwrap(harness.backend.downloadAttempts.first, testCase.name)
             XCTAssertEqual(attempt.offset, 0, testCase.name)
             XCTAssertNotEqual(attempt.partial, Data("abc".utf8), "\(testCase.name) appended to a stale partial")
-            // The restarted partial is fingerprinted with the new remote file.
-            XCTAssertEqual(attempt.fingerprint, testCase.now, testCase.name)
+            // The stale tag went with the partial; only FSTAT of the file the
+            // backend opens may tag the new one.
+            XCTAssertNil(attempt.fingerprint, testCase.name)
         }
+    }
+
+    /// The engine's STAT saw A but the backend may open B: a fresh download
+    /// must not carry A's tag into the partial.
+    func testFreshDownloadIsNotTaggedFromEngineStat() async throws {
+        let harness = try makeHarness()
+        harness.backend.remoteMetadata["/remote/fresh.bin"] = RemoteFileMetadata(size: 10, modifiedTime: 100)
+
+        harness.engine.enqueueDownload(remotePath: "/remote/fresh.bin", to: harness.directory.appendingPathComponent("fresh.bin"))
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.backend.downloadAttempts.count, 1)
+        XCTAssertNil(harness.backend.downloadAttempts.first?.fingerprint)
+    }
+
+    /// The tag the live backend writes from FSTAT of the opened handle.
+    func testOpenedFileTagNeedsSizeAndModificationTime() throws {
+        let harness = try makeHarness(autoStart: false)
+        let partial = harness.directory.appendingPathComponent(".partial")
+        FileManager.default.createFile(atPath: partial.path, contents: nil)
+
+        PartialDownloadFingerprint.tag(partial, size: 8, modifiedTime: 200)
+        XCTAssertEqual(PartialDownloadFingerprint.read(at: partial), RemoteFileMetadata(size: 8, modifiedTime: 200))
+        PartialDownloadFingerprint.tag(partial, size: nil, modifiedTime: 300)
+        XCTAssertNil(PartialDownloadFingerprint.read(at: partial), "an untaggable opened file must clear the old tag")
+        PartialDownloadFingerprint.tag(partial, size: 8, modifiedTime: 200)
+        PartialDownloadFingerprint.tag(partial, size: 8, modifiedTime: nil)
+        XCTAssertNil(PartialDownloadFingerprint.read(at: partial))
     }
 
     func testDownloadResumeWithoutRemoteModificationTimeRestartsFromZero() async throws {
@@ -725,6 +754,54 @@ final class TransferEngineTests: XCTestCase {
             XCTAssertEqual(rejected.failureReason, "unsafeDestination")
             XCTAssertFalse(rejected.isResumable)
         }
+    }
+
+    /// A remote extension of six hex digits must not be mistaken for the
+    /// Keep Both fallback suffix: `archive (1).abcdef` of `archive.abcdef`.
+    func testKeepBothNameWithHexExtensionSurvivesRestoreAndRetry() async throws {
+        let container = try ModelContainer(
+            for: TransferRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let restored = TransferRecord(
+            serverID: "server-hex", kind: .download,
+            localPath: "/dl/archive (1).abcdef", remotePath: "/remote/archive.abcdef", bytesTotal: 10
+        )
+        restored.state = .resumable
+        restored.isResumable = true
+        restored.bytesTransferred = 3
+        container.mainContext.insert(restored)
+        try container.mainContext.save()
+        let engine = TransferEngine(
+            serverID: "server-hex",
+            host: SSHHost(hostname: "example.com", username: "user"),
+            auth: .none,
+            modelContext: container.mainContext,
+            backendFactory: { _ in MockTransferBackend() },
+            livenessGuard: LivenessGuard(),
+            autoStart: false,
+            downloadRoots: [URL(fileURLWithPath: "/dl", isDirectory: true)]
+        )
+        defer { engine.testTearDown() }
+        XCTAssertEqual(engine.active.map(\.localPath), ["/dl/archive (1).abcdef"])
+
+        // Retry: a failed run of the same Keep Both name is retried, not rejected.
+        let harness = try makeHarness()
+        harness.backend.downloadError = TestTransferError.boom
+        harness.engine.enqueueDownload(
+            remotePath: "/remote/archive.abcdef",
+            to: harness.directory.appendingPathComponent("archive (1).abcdef")
+        )
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+        let failed = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(failed.failureReason, "boom")
+        harness.backend.downloadError = nil
+        harness.engine.retry(failed)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.engine.recent.first?.state, .completedVerified)
+        XCTAssertEqual(harness.backend.downloadAttempts.count, 2)
     }
 
     func testNewDownloadOutsideRootOrNestedFailsWithoutTransfer() async throws {

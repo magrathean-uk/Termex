@@ -709,12 +709,12 @@ final class TransferEngine {
         return offset
     }
 
-    /// A partial is resumed only while the remote file still has the size and
-    /// modification time recorded when the partial was started. Otherwise
-    /// (changed, missing, no modification time, or a partial with no
-    /// fingerprint) the download restarts from 0 with a fresh partial
-    /// fingerprinted with the current remote file. A stat error propagates
-    /// so the partial is kept.
+    /// Early exit only: a partial is offered for resume while this STAT
+    /// still matches its fingerprint; otherwise (changed, missing, no
+    /// modification time, or no fingerprint) it is deleted and the download
+    /// restarts from 0. The fingerprint itself is written only by the backend
+    /// from FSTAT of the opened file, which SSHCore checks again before
+    /// resuming. A stat error propagates so the partial is kept.
     private func checkedDownloadResumeOffset(
         _ offset: UInt64,
         for record: TransferRecord,
@@ -722,7 +722,7 @@ final class TransferEngine {
         backend: any TransferBackend
     ) async throws -> UInt64 {
         // Without a modification time a same-size change cannot be ruled
-        // out, so such a file is never fingerprinted or resumed.
+        // out, so such a file is never resumed.
         let remote = try await backend.remoteFileMetadata(record.remotePath)
         let fingerprint = remote?.modifiedTime == nil ? nil : remote
         if offset > 0, let fingerprint, PartialDownloadFingerprint.read(at: temporaryLocal) == fingerprint {
@@ -731,9 +731,6 @@ final class TransferEngine {
         try? FileManager.default.removeItem(at: temporaryLocal)
         record.resumeOffset = 0
         record.bytesTransferred = 0
-        if let fingerprint, FileManager.default.createFile(atPath: temporaryLocal.path, contents: nil) {
-            PartialDownloadFingerprint.write(fingerprint, to: temporaryLocal)
-        }
         return 0
     }
 
@@ -760,26 +757,25 @@ final class TransferEngine {
 
     /// True when `leaf` is `name`, or `name` after one or more Keep Both
     /// renames (`renamedDownloadPath`: "base (n).ext", or a 6-character
-    /// suffix as the last resort).
-    nonisolated private static func isRenamedOrSameName(_ leaf: String, as name: String) -> Bool {
-        var candidate = leaf
+    /// suffix as the last resort). A 6-hex extension can be either the
+    /// fallback suffix or the remote name's own extension, so both readings
+    /// are tried.
+    nonisolated private static func isRenamedOrSameName(_ leaf: String, as name: String, depth: Int = 8) -> Bool {
+        if leaf == name { return true }
         // Each retry that meets an existing file can rename once more; a few
         // layers are plenty, and the bound keeps a hostile name cheap.
-        for _ in 0..<8 {
-            if candidate == name { return true }
-            let url = URL(fileURLWithPath: candidate)
-            let ext = url.pathExtension
-            let base = url.deletingPathExtension().lastPathComponent
-            if ext.count == 6, ext.allSatisfy(\.isHexDigit) {
-                candidate = base
-                continue
-            }
-            guard base.hasSuffix(")"), let open = base.range(of: " (", options: .backwards) else { return false }
-            let digits = base[open.upperBound..<base.index(before: base.endIndex)]
-            guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
-            candidate = String(base[..<open.lowerBound]) + (ext.isEmpty ? "" : ".\(ext)")
+        guard depth > 0 else { return false }
+        let url = URL(fileURLWithPath: leaf)
+        let ext = url.pathExtension
+        let base = url.deletingPathExtension().lastPathComponent
+        if ext.count == 6, ext.allSatisfy(\.isHexDigit), isRenamedOrSameName(base, as: name, depth: depth - 1) {
+            return true
         }
-        return false
+        guard base.hasSuffix(")"), let open = base.range(of: " (", options: .backwards) else { return false }
+        let digits = base[open.upperBound..<base.index(before: base.endIndex)]
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+        let unnumbered = String(base[..<open.lowerBound]) + (ext.isEmpty ? "" : ".\(ext)")
+        return isRenamedOrSameName(unnumbered, as: name, depth: depth - 1)
     }
 
     /// Fails a download whose destination breaks that rule; true if it did.
@@ -1290,10 +1286,14 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
             localURL: localFinal,
             temporaryLocalURL: temporaryLocal,
             resumeOffset: fingerprint == nil ? 0 : resumeOffset,
-            resumeFingerprint: fingerprint
-        ) { update in
-            progress(update.bytesTransferred, update.bytesTotal)
-        }
+            resumeFingerprint: fingerprint,
+            progress: { update in
+                progress(update.bytesTransferred, update.bytesTotal)
+            },
+            onOpened: { opened in
+                PartialDownloadFingerprint.tag(temporaryLocal, size: opened.size, modifiedTime: opened.mtime)
+            }
+        )
     }
 
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {
