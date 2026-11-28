@@ -1,0 +1,150 @@
+import XCTest
+@testable import Termex
+
+/// Issue #31: redaction must cover the common secret formats, not only `key=value`.
+///
+/// Token-shaped fixtures are assembled from parts at runtime so the repository's
+/// secret scanner does not mistake them for real credentials.
+final class DiagnosticsRedactorTests: XCTestCase {
+    private struct Case {
+        let name: String
+        let input: String
+        let leaked: [String]
+        let kept: [String]
+    }
+
+    private static let awsSecret = "wJalr" + "XUtnFEMI/K7MDENG/" + "bPxRfiCY" + "FAKEKEY"
+    private static let awsKeyID = "AK" + "IA" + "Q3EGRZ7W2XJ5K4LP"
+    private static let githubToken = "gh" + "p_" + String(repeating: "a1B2", count: 9)
+    private static let slackToken = "xo" + "xb-" + "123456789012-" + "abcdefghijkl"
+    private static let skToken = "s" + "k-" + String(repeating: "Zq9", count: 10)
+    private static let jwtPayload = "ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0"
+    private static let jwt = "ey" + "JhbGciOiJIUzI1NiJ9" + "." + jwtPayload + "." + "sigPart_0123456789abc"
+    private static let urlPassword = "s3cret" + "PW"
+    private static let keyBody = ["b3Blbn", "NzaC1r", "ZXkt", "djEAAAAA"].joined()
+    private static let begin = "-----BEGIN"
+    private static let end = "-----END"
+
+    private let cases: [Case] = [
+        Case(name: "quoted json key", input: #"{"password":"hunter2","user":"bob"}"#,
+             leaked: ["hunter2"], kept: ["bob", "password"]),
+        Case(name: "quoted json key with space", input: #"{"api_key": "abc123xyz", "n": 1}"#,
+             leaked: ["abc123xyz"], kept: [#""n": 1"#]),
+        Case(name: "camel case json key", input: #"{"accessToken":"opaque-value-42"}"#,
+             leaked: ["opaque-value-42"], kept: ["accessToken"]),
+        Case(name: "escaped quote inside value", input: #"{"secret":"a\"b c","x":2}"#,
+             leaked: ["b c"], kept: [#""x":2"#]),
+        Case(name: "prefixed env var", input: "export AWS_SECRET_ACCESS_KEY=\(awsSecret)",
+             leaked: [awsSecret, "wJalr"], kept: ["export AWS_SECRET_ACCESS_KEY="]),
+        Case(name: "prefixed token var", input: "GITHUB_TOKEN=notagithubtoken next",
+             leaked: ["notagithubtoken"], kept: ["GITHUB_TOKEN", "next"]),
+        Case(name: "dotted properties key", input: "spring.datasource.password=letmein99",
+             leaked: ["letmein99"], kept: ["spring.datasource.password"]),
+        Case(name: "double quoted value with spaces", input: #"password: "two words here" ok"#,
+             leaked: ["two words here", "two", "words"], kept: ["ok"]),
+        Case(name: "single quoted value with spaces", input: "passphrase='correct horse battery' end",
+             leaked: ["correct horse", "battery"], kept: ["end"]),
+        Case(name: "plain key value", input: "password=letmein token: abc123",
+             leaked: ["letmein", "abc123"], kept: []),
+        Case(name: "url userinfo", input: "git clone https://alice:\(urlPassword)@example.com/repo.git",
+             leaked: [urlPassword], kept: ["example.com/repo.git", "alice"]),
+        Case(name: "url userinfo with port", input: "postgres://svc:p4ss@db.internal:5432/app",
+             leaked: ["p4ss"], kept: ["db.internal:5432/app"]),
+        Case(name: "url password containing @", input: "redis://u:p@ss@cache:6379",
+             leaked: ["p@ss", "ss@"], kept: ["cache:6379"]),
+        Case(name: "complete private key then text",
+             input: "\(begin) RSA PRIVATE KEY-----\nAAAABBBB\nCCCCDDDD\n\(end) RSA PRIVATE KEY-----\nafter",
+             leaked: ["AAAABBBB", "CCCCDDDD"], kept: ["after"]),
+        Case(name: "truncated private key", input: "before\n\(begin) OPENSSH PRIVATE KEY-----\n\(keyBody)\nQyNTUxOQAAACD",
+             leaked: [keyBody, "QyNTUxOQAAACD"], kept: ["before"]),
+        Case(name: "pgp private key block",
+             input: "\(begin) PGP PRIVATE KEY BLOCK-----\nlQOYBF0\n\(end) PGP PRIVATE KEY BLOCK-----\ndone",
+             leaked: ["lQOYBF0"], kept: ["done"]),
+        Case(name: "private key inside escaped json",
+             input: #"{"key":""# + begin + #" EC PRIVATE KEY-----\nMHcCAQEE\n"# + end + #" EC PRIVATE KEY-----","id":7}"#,
+             leaked: ["MHcCAQEE"], kept: [#""id":7"#]),
+        Case(name: "authorization bearer header", input: "curl -H 'Author" + "ization: Bearer abc.def-123' https://x",
+             leaked: ["abc.def-123"], kept: ["https://x"]),
+        Case(name: "authorization token scheme", input: "Authorization: token \(githubToken)",
+             leaked: [githubToken], kept: []),
+        Case(name: "proxy authorization basic", input: "Proxy-Authorization: Basic dXNlcjpwYXNz",
+             leaked: ["dXNlcjpwYXNz"], kept: ["Proxy-Authorization"]),
+        Case(name: "bearer token outside header", input: "sent bearer \(jwtPayload) to server",
+             leaked: [jwtPayload], kept: ["server"]),
+        Case(name: "cookie header", input: "Cookie: session=xyz987\nnext line",
+             leaked: ["xyz987"], kept: ["next line"]),
+        Case(name: "aws access key id", input: "key id \(awsKeyID) used",
+             leaked: [awsKeyID], kept: ["used"]),
+        Case(name: "github token", input: "pushed with \(githubToken) ok",
+             leaked: [githubToken], kept: ["ok"]),
+        Case(name: "slack token", input: "hook \(slackToken)",
+             leaked: [slackToken], kept: ["hook"]),
+        Case(name: "sk style api key", input: "using \(skToken) now",
+             leaked: [skToken], kept: ["now"]),
+        Case(name: "jwt", input: "jwt \(jwt) end",
+             leaked: [jwtPayload, "sigPart"], kept: ["end"]),
+    ]
+
+    func testCommonSecretFormatsAreRedacted() {
+        for testCase in cases {
+            let output = DiagnosticsRedactor.redact(testCase.input)
+            for secret in testCase.leaked {
+                XCTAssertFalse(output.contains(secret), "\(testCase.name): leaked '\(secret)' in '\(output)'")
+            }
+            for text in testCase.kept {
+                XCTAssertTrue(output.contains(text), "\(testCase.name): lost '\(text)' in '\(output)'")
+            }
+        }
+    }
+
+    func testOrdinaryOutputIsUntouched() {
+        let lines = [
+            "Connected to prod.example.com as root, 3 tokens parsed, ssh://alice@host:22/path",
+            "cat: /etc/passwd: Permission denied",
+            "Enter passphrase for key '/home/me/.ssh/id_ed25519':",
+            "the bearer of bad news",
+            "Secrets: 3 loaded",
+            "https://example.com:8443/path?q=1",
+        ]
+        for line in lines {
+            XCTAssertEqual(DiagnosticsRedactor.redact(line), line)
+        }
+    }
+
+    func testEmptyPromptDoesNotSwallowTheNextLine() {
+        let text = "root@host's password: \nLast login: Fri Nov 27"
+        XCTAssertEqual(DiagnosticsRedactor.redact(text), text)
+    }
+
+    func testRedactionIsIdempotent() {
+        for testCase in cases {
+            let once = DiagnosticsRedactor.redact(testCase.input)
+            XCTAssertEqual(DiagnosticsRedactor.redact(once), once, testCase.name)
+        }
+    }
+
+    @MainActor
+    func testArchiveTranscriptIsRedacted() throws {
+        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
+        let transcript = """
+        $ cat config.json
+        {"password":"hunter2"}
+        $ cat id
+        \(Self.begin) OPENSSH PRIVATE KEY-----
+        \(Self.keyBody)
+        """
+        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(
+                scopeName: "redactor",
+                serverID: nil,
+                connectionReport: nil,
+                transcript: Data(transcript.utf8)
+            )
+        )
+        let written = try String(contentsOf: archiveURL.appendingPathComponent("transcript.txt"), encoding: .utf8)
+
+        XCTAssertFalse(written.contains("hunter2"))
+        XCTAssertFalse(written.contains(Self.keyBody))
+        XCTAssertTrue(written.contains("$ cat config.json"))
+    }
+}

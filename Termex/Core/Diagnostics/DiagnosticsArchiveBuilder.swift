@@ -28,8 +28,6 @@ enum DiagnosticsArchiveBuilder {
     private static let bundleDirectoryName = "TermexDiagnostics"
     private static let bundleExtension = "termexdiag"
     private static let bundleRetention: TimeInterval = 7 * 24 * 60 * 60
-    private static let genericRedaction = "<redacted>"
-    private static let privateKeyRedaction = "<redacted-private-key>"
 
     static func buildArchive(for request: DiagnosticsArchiveRequest) throws -> URL {
         try cleanupGeneratedArchives(removeAll: false)
@@ -195,34 +193,7 @@ enum DiagnosticsArchiveBuilder {
     }
 
     private static func redacted(_ text: String) -> String {
-        var output = text
-        output = replacing(
-            pattern: #"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#,
-            template: privateKeyRedaction,
-            in: output
-        )
-        output = replacing(
-            pattern: #"(?i)(authorization:\s*(?:bearer|basic)\s+)\S+"#,
-            template: "$1\(genericRedaction)",
-            in: output
-        )
-        output = replacing(
-            pattern: #"(?im)\b(cookie|set-cookie|x-api-key)(\s*:\s*)([^\r\n]+)"#,
-            template: "$1$2\(genericRedaction)",
-            in: output
-        )
-        output = replacing(
-            pattern: #"(?i)\b(password|passphrase|token|secret|api[-_]?key)(\s*[:=]\s*)([^\s]+)"#,
-            template: "$1$2\(genericRedaction)",
-            in: output
-        )
-        return output
-    }
-
-    private static func replacing(pattern: String, template: String, in text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+        DiagnosticsRedactor.redact(text)
     }
 
     private static func filteredMirroredLogData(serverID: UUID?) -> Data? {
