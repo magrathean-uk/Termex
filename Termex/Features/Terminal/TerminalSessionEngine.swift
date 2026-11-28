@@ -730,8 +730,8 @@ final class TerminalSessionEngine {
             await self.stopAllForwards()
             // Release only the pool lease this tab's own shell took; a tab
             // with no current shell releases nothing.
-            if let shell = currentSession as? SSHShellSession {
-                await self.transport.disconnect(shell)
+            if let ssh = currentSession as? SSHTerminalTransportSession {
+                await self.transport.disconnect(ssh.shell)
             }
             await MainActor.run {
                 self.clearCachedAuthMaterial()

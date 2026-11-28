@@ -57,6 +57,10 @@ public struct SFTPClient: Sendable {
         self.session = session
     }
 
+    /// `overwrite` replaces an existing file at the destination and is for
+    /// uploads the user explicitly chose to overwrite; by default the upload
+    /// finalises without replacing anything and throws `SFTPTargetExistsError`
+    /// if the destination exists.
     @discardableResult
     public func upload(
         localURL: URL,
@@ -119,6 +123,10 @@ public struct SFTPClient: Sendable {
         }
     }
 
+    /// `overwrite` replaces an existing file at the destination and is for
+    /// uploads the user explicitly chose to overwrite; by default the upload
+    /// finalises without replacing anything and throws `SFTPTargetExistsError`
+    /// if the destination exists.
     @discardableResult
     public func uploadResumable(
         localURL: URL,
@@ -526,6 +534,7 @@ public struct SFTPClient: Sendable {
             }
             try await session.close(handle: handle)
             closedHandle = true
+            // Editor save of a file the user opened: replacing it is the intent.
             try await session.replace(oldPath: tmpPath, newPath: path)
             return hasher.finalize().hexString
         } catch {
@@ -541,6 +550,10 @@ public struct SFTPClient: Sendable {
         }
     }
 
+    /// `overwrite` replaces an existing file at the destination and is for
+    /// uploads the user explicitly chose to overwrite; by default the upload
+    /// finalises without replacing anything and throws `SFTPTargetExistsError`
+    /// if the destination exists.
     @discardableResult
     public func uploadDirectory(
         localURL: URL,

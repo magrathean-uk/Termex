@@ -279,11 +279,10 @@ public actor SFTPSession {
     /// Uses `posix-rename@openssh.com` when the server advertises it. Otherwise
     /// (SFTP v3, where RENAME refuses an existing target) it tries a plain
     /// RENAME and, only if that fails while the target exists as a regular
-    /// file,
-    /// moves the target aside, renames into place and removes the backup. The
-    /// original is never deleted before the new file is in place: if the swap
-    /// fails it is renamed back, and if even that fails the error names where
-    /// it was kept.
+    /// file, moves the target aside, renames into place and removes the
+    /// backup. The original is never deleted before the new file is in place:
+    /// if the swap fails it is renamed back, and if that fails too (or a reply
+    /// is lost) the error names the backup path.
     public func replace(oldPath: String, newPath: String) async throws {
         if serverExtensions[Self.posixRenameExtension] != nil {
             do {

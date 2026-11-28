@@ -834,8 +834,8 @@ public actor SSHClient {
     /// in-flight connect for the route, which this call joins or starts. A
     /// connection is tracked only once established, so no caller sees or evicts
     /// a half-open entry and a failed connect never touches another caller's
-    /// connection. A cancelled caller leaves at once; the handshake runs on
-    /// for any caller that joins later and is closed if nobody does.
+    /// connection. A cancelled caller leaves at once; the connect is abandoned
+    /// only when no caller is left waiting, and its late result is closed.
     func pooledConnection(
         for key: ConnectionKey,
         keepAliveInterval: TimeInterval?,
@@ -890,19 +890,14 @@ public actor SSHClient {
 
     private func finishConnect(for key: ConnectionKey, flightID: UUID, result: Result<SSHConnection, Error>) async {
         guard let flight = connectFlights[key], flight.id == flightID else {
-            // Dropped with all connections (network disabled, shutdown).
-            // Nobody owns the result, so it must not stay open.
+            // Abandoned by every caller, or dropped with all connections
+            // (network disabled, shutdown). Nobody owns the result.
             if case .success(let connection) = result {
                 await connection.close()
             }
             return
         }
         connectFlights.removeValue(forKey: key)
-        if flight.waiters.isEmpty, case .success(let connection) = result {
-            // Abandoned by every caller and not rejoined: close it.
-            await connection.close()
-            return
-        }
         switch result {
         case .success(let connection):
             connections[key] = connection
@@ -922,11 +917,17 @@ public actor SSHClient {
               let waiter = flight.waiters.removeValue(forKey: waiterID)
         else { return }
         waiter.resume(throwing: CancellationError())
-        // An abandoned flight stays registered until its handshake finishes
-        // (NIO's connect and auth waits ignore task cancellation), so a caller
-        // retrying the route joins it instead of starting a second, overlapping
-        // handshake. If nobody is waiting when it lands, its result is closed.
-        connectFlights[key] = flight
+        guard flight.waiters.isEmpty else {
+            connectFlights[key] = flight
+            return
+        }
+        // Abandoned: forget it, so a retry runs its own handshake with its own
+        // credentials (a joiner would inherit the cancelled caller's auth, and
+        // a stalled proxy hop would block every retry). NIO's connect and auth
+        // waits ignore cancellation, so the old handshake may still overlap the
+        // retry until it ends; its late result is then closed by finishConnect.
+        flight.task?.cancel()
+        connectFlights.removeValue(forKey: key)
     }
 
     /// Forgets every tracked and leased connection, fails in-flight connects,

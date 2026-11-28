@@ -230,7 +230,8 @@ struct SSHTerminalTransportDriver: TerminalTransportDriver {
 }
 
 final class SSHTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
-    private let shell: SSHShellSession
+    /// The pooled SSH shell; disconnect hands it back so only its own lease is released.
+    let shell: SSHShellSession
 
     init(_ shell: SSHShellSession) {
         self.shell = shell

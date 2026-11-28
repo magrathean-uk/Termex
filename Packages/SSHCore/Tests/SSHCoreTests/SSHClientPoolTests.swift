@@ -307,32 +307,36 @@ final class SSHClientPoolTests: XCTestCase {
         try await client.shutdown()
     }
 
-    func testRetryAfterCancelJoinsAbandonedHandshake() async throws {
+    func testRetryAfterCancelRunsItsOwnHandshakeAndClosesAbandonedOne() async throws {
+        // Decision (round 2, item 5): a retry must not inherit an abandoned
+        // handshake, which carries the cancelled caller's credentials (say a
+        // mistyped password) and may be stuck on a proxy hop. It runs its own;
+        // the abandoned one's late result is closed.
         let client = SSHClient()
-        let factory = ConnectionFactory(host: host, gate: true)
+        let abandoned = ConnectionFactory(host: host, gate: true)
+        let corrected = ConnectionFactory(host: host, gate: false)
         let key = key()
 
         let first = Task {
-            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await abandoned.make() }
         }
-        try await factory.waitForAttempts(1)
+        try await abandoned.waitForAttempts(1)
         first.cancel()
         _ = try? await first.value
 
-        // An immediate retry while the abandoned handshake is still running joins it.
-        let retry = Task {
-            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        }
-        try await Task.sleep(nanoseconds: 200_000_000)
-        let attempts = await factory.attempts
-        XCTAssertEqual(attempts, 1, "a retry must not start a second, overlapping handshake")
-        await factory.openGate()
-        let connection = try await retry.value
-        let made = await factory.made
-        XCTAssertEqual(made.count, 1)
-        XCTAssertTrue(connection === made[0])
-        XCTAssertTrue(connection.isActive)
-        let leases = await client.leaseCount(for: connection)
+        let retry = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await corrected.make() }
+        let correctedMade = await corrected.made
+        XCTAssertTrue(retry === correctedMade.first, "the retry must use its own establish (credentials)")
+
+        await abandoned.openGate()
+        try await abandoned.waitForMade(1)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let late = await abandoned.made[0]
+        XCTAssertFalse(late.isActive, "the abandoned handshake's late result must be closed")
+        let tracked = await client.isTracked(retry, for: key)
+        XCTAssertTrue(tracked)
+        XCTAssertTrue(retry.isActive)
+        let leases = await client.leaseCount(for: retry)
         XCTAssertEqual(leases, 1)
         try await client.shutdown()
     }

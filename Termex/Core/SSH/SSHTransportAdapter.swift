@@ -15,7 +15,8 @@ struct SSHTransportAdapter: Sendable {
         Int,
         (@Sendable (SSHConnectionProgress) -> Void)?
     ) async throws -> SSHShellSession
-    /// Releases the pool lease the given shell took when it opened.
+    /// Releases the pool lease the given shell took when it opened. Closing
+    /// the shell already does this, so after close() it is a no-op.
     var disconnect: @Sendable (SSHShellSession) async -> Void
     var startForward: @Sendable (
         SSHHost,
