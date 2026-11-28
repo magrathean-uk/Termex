@@ -1,0 +1,292 @@
+import Foundation
+import NIOCore
+import NIOEmbedded
+@testable import SSHCore
+import XCTest
+
+/// #32: one in-flight connect per route; leases are tied to the connection they were taken on.
+/// `pooledConnection` is the seam every public connect path (shell, SFTP, exec, forward) goes
+/// through; the `establish` closure stands in for the SSH handshake.
+final class SSHClientPoolTests: XCTestCase {
+    private let host = SSHHost(hostname: "pool.example", port: 22, username: "u")
+
+    private func key() -> ConnectionKey {
+        ConnectionKey(host: host, proxyHops: [], forwardAgent: false)
+    }
+
+    func testConcurrentConnectsForOneRouteShareOneConnection() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: true)
+        let key = key()
+
+        let results = try await withThrowingTaskGroup(of: SSHConnection.self) { group in
+            for _ in 0..<5 {
+                group.addTask {
+                    try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+                }
+            }
+            // Every caller reaches the pool while the first connect is still open.
+            try await factory.waitForAttempts(1)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            await factory.openGate()
+            var all: [SSHConnection] = []
+            for try await connection in group { all.append(connection) }
+            return all
+        }
+
+        let made = await factory.made
+        XCTAssertEqual(made.count, 1, "five concurrent callers must trigger one connect")
+        XCTAssertTrue(results.allSatisfy { $0 === made[0] })
+        let tracked = await client.isTracked(made[0], for: key)
+        XCTAssertTrue(tracked)
+        let leases = await client.leaseCount(for: made[0])
+        XCTAssertEqual(leases, 5, "each caller holds its own lease on the shared connection")
+        try await client.shutdown()
+    }
+
+    func testFailedSharedConnectFailsAllJoinersThenRouteIsRetriable() async throws {
+        struct Boom: Error {}
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+        let attempts = AttemptCounter()
+
+        let failures = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<3 {
+                group.addTask {
+                    do {
+                        _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) {
+                            await attempts.bump()
+                            try await Task.sleep(nanoseconds: 200_000_000)
+                            throw Boom()
+                        }
+                        return false
+                    } catch is Boom {
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            var all: [Bool] = []
+            for await failed in group { all.append(failed) }
+            return all
+        }
+        XCTAssertEqual(failures, [true, true, true])
+        let attemptCount = await attempts.count
+        XCTAssertEqual(attemptCount, 1, "joiners share the single failed attempt")
+
+        let retry = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let tracked = await client.isTracked(retry, for: key)
+        XCTAssertTrue(tracked)
+        try await client.shutdown()
+    }
+
+    func testInvalidatingDeadConnectionDoesNotLetOtherHolderCloseReplacement() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        // Two holders (say a shell and an SFTP session) share the first connection.
+        let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+
+        // Holder A finds the connection dead and invalidates it; a replacement connects.
+        await client.invalidateConnection(for: key, connectionID: first.connectionID)
+        let replacement = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        XCTAssertFalse(replacement === first)
+
+        // Holder B releases its lease on the dead connection: a no-op for the replacement.
+        await client.releaseConnection(key, connectionID: first.connectionID)
+
+        let replacementTracked = await client.isTracked(replacement, for: key)
+        XCTAssertTrue(replacementTracked, "replacement must stay tracked")
+        XCTAssertTrue(replacement.isActive, "replacement must not be closed by the old holder")
+
+        // The replacement's own holder still closes it normally.
+        await client.releaseConnection(key, connectionID: replacement.connectionID)
+        let afterRelease = await client.isTracked(replacement, for: key)
+        XCTAssertFalse(afterRelease)
+        XCTAssertFalse(replacement.isActive)
+        try await client.shutdown()
+    }
+
+    func testReleasingLeaseOnEvictedDeadConnectionLeavesReplacementOpen() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        // The transport drops while a holder still has its lease.
+        try await first.channel?.close()
+        XCTAssertFalse(first.isActive)
+
+        // The next caller evicts the dead entry and gets a fresh connection.
+        let replacement = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        XCTAssertFalse(replacement === first)
+
+        // The old holder lets go of its dead connection.
+        await client.releaseConnection(key, connectionID: first.connectionID)
+        let tracked = await client.isTracked(replacement, for: key)
+        XCTAssertTrue(tracked)
+        XCTAssertTrue(replacement.isActive)
+        let leases = await client.leaseCount(for: replacement)
+        XCTAssertEqual(leases, 1)
+        try await client.shutdown()
+    }
+
+    func testInvalidatingOldConnectionWhileReplacementConnectsKeepsReplacement() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        try await first.channel?.close()
+
+        await factory.closeGate()
+        let pending = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await factory.waitForAttempts(2)
+        // The old holder invalidates its dead connection while the replacement is in flight.
+        await client.invalidateConnection(for: key, connectionID: first.connectionID)
+        await factory.openGate()
+
+        let replacement = try await pending.value
+        let tracked = await client.isTracked(replacement, for: key)
+        XCTAssertTrue(tracked)
+        XCTAssertTrue(replacement.isActive)
+        try await client.shutdown()
+    }
+
+    func testCancelledJoinerLeavesWithoutDisturbingOthers() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: true)
+        let key = key()
+
+        let staying = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await factory.waitForAttempts(1)
+        let leaving = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        leaving.cancel()
+        // The cancelled joiner returns at once, while the connect is still open.
+        do {
+            _ = try await leaving.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {}
+
+        await factory.openGate()
+        let connection = try await staying.value
+        let made = await factory.made
+        XCTAssertEqual(made.count, 1)
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "the cancelled joiner must not hold a lease")
+        try await client.shutdown()
+    }
+
+    func testCancellingOnlyWaiterAbandonsConnect() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: true)
+        let key = key()
+
+        let task = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await factory.waitForAttempts(1)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {}
+
+        // The handshake completes anyway (it ignored cancellation); its connection
+        // must be closed, not left tracked with no owner.
+        await factory.openGate()
+        try await factory.waitForMade(1)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let made = await factory.made
+        let tracked = await client.isTracked(made[0], for: key)
+        XCTAssertFalse(tracked)
+        XCTAssertFalse(made[0].isActive, "an abandoned connect must not leak an open connection")
+
+        // A new caller starts a fresh connect.
+        let fresh = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        XCTAssertFalse(fresh === made[0])
+        try await client.shutdown()
+    }
+}
+
+private actor ConnectionFactory {
+    struct Timeout: Error {}
+    private let host: SSHHost
+    private var open: Bool
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
+    private(set) var attempts = 0
+    private(set) var made: [SSHConnection] = []
+
+    init(host: SSHHost, gate: Bool) {
+        self.host = host
+        self.open = !gate
+    }
+
+    func openGate() {
+        open = true
+        waiters.forEach { $0.continuation.resume() }
+        waiters.removeAll()
+    }
+
+    func closeGate() {
+        open = false
+    }
+
+    private func expire(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume()
+    }
+
+    func waitForAttempts(_ count: Int) async throws {
+        for _ in 0..<200 where attempts < count {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        if attempts < count { throw Timeout() }
+    }
+
+    func waitForMade(_ count: Int) async throws {
+        for _ in 0..<200 where made.count < count {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        if made.count < count { throw Timeout() }
+    }
+
+    /// Ignores cancellation on purpose, like a handshake already on the wire.
+    func make() async throws -> SSHConnection {
+        attempts += 1
+        if !open {
+            // The gate gives up after 3 s so a broken pool fails the test instead of hanging it.
+            let id = UUID()
+            await withCheckedContinuation { continuation in
+                waiters.append((id, continuation))
+                Task {
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    self.expire(id)
+                }
+            }
+        }
+        let loop = EmbeddedEventLoop()
+        let connection = SSHConnection(host: host, group: loop)
+        let channel = EmbeddedChannel(loop: loop)
+        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).get()
+        connection.channel = channel
+        made.append(connection)
+        return connection
+    }
+}
+
+private actor AttemptCounter {
+    private(set) var count = 0
+    func bump() { count += 1 }
+}
