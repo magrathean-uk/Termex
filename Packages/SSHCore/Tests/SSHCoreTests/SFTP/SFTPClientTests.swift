@@ -486,6 +486,71 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertNil(opened.values.first?.size)
     }
 
+    /// A partial longer than the opened file (left by an older build, or
+    /// damaged) cannot be a prefix of it, even when the tag matches.
+    func testResumableDownloadRestartsWhenPartialIsLongerThanOpenedFile() async throws {
+        let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
+
+        let task = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 3,
+                resumeFingerprint: SFTPResumeFingerprint(size: 2, modifiedTime: 100),
+                chunkSize: 4
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: .init(size: 2, mtime: 100))
+        guard case .read(let readID, _, let offset, let length) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ from 0")
+        }
+        XCTAssertEqual(offset, 0)
+        XCTAssertEqual(length, 2)
+        await session.receive(.data(requestID: readID, data: Data([5, 6])))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        _ = try await task.value
+        XCTAssertEqual(try Data(contentsOf: destination), Data([5, 6]))
+    }
+
+    /// The opened file shrank mid-transfer: EOF before its FSTAT size must
+    /// fail the download, not install a truncated copy.
+    func testResumableDownloadFailsWhenOpenedFileEndsEarly() async throws {
+        let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
+
+        let task = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 0,
+                chunkSize: 4,
+                inFlightWindow: 1
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: .init(size: 8, mtime: 100))
+        guard case .read(let firstID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        await session.receive(.data(requestID: firstID, data: Data([1, 2, 3, 4])))
+        guard case .read(let eofID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected second READ")
+        }
+        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("A truncated copy was installed")
+        } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
     /// A stalled SFTP subsystem must not hold a cancelled transfer forever:
     /// the cleanup CLOSE is sent, but waiting for its reply is bounded.
     func testCancelledDownloadDoesNotWaitForUnansweredClose() async throws {

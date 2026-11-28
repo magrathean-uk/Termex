@@ -536,9 +536,11 @@ final class TransferEngineTests: XCTestCase {
         // The engine never tags a partial from its own STAT.
         XCTAssertNil(harness.backend.downloadAttempts.first?.fingerprint, "engine tagged the partial from its STAT")
         try appendPartial("abc", to: temporaryPath)
-        if let remoteAtStart {
-            PartialDownloadFingerprint.write(remoteAtStart, to: URL(fileURLWithPath: temporaryPath))
-        }
+        PartialDownloadFingerprint.tag(
+            URL(fileURLWithPath: temporaryPath),
+            size: remoteAtStart?.size,
+            modifiedTime: remoteAtStart?.modifiedTime
+        )
         record.isResumable = true
         record.resumeOffset = 3
         record.bytesTransferred = 3

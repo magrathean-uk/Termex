@@ -278,8 +278,9 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    /// Dispatches between the windowed pipeline (size known from stat) and a
-    /// serial until-EOF loop (size unknown — rare, e.g. some special files).
+    /// Dispatches between the windowed pipeline (size known from STAT, or
+    /// from FSTAT of the opened handle) and a serial until-EOF loop (size
+    /// unknown — rare, e.g. some special files).
     private func readChunks(
         handle: SFTPHandle,
         startOffset: UInt64,
@@ -406,7 +407,7 @@ public struct SFTPClient: Sendable {
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
         progress: @Sendable (Progress) -> Void = { _ in },
-        // Last, so a trailing closure still means `progress`.
+        // After `progress`, so a trailing closure still binds to `progress`.
         onOpened: (SFTPFileAttributes) -> Void = { _ in }
     ) async throws -> String {
         let handle = try await session.openHandle(path: remotePath, flags: [.read])
@@ -428,6 +429,10 @@ public struct SFTPClient: Sendable {
             var requestedOffset = resumeOffset
             if resumeOffset > 0, let resumeFingerprint,
                opened.size != resumeFingerprint.size || opened.mtime != resumeFingerprint.modifiedTime {
+                requestedOffset = 0
+            }
+            // A partial longer than the opened file cannot be a prefix of it.
+            if let size = opened.size, requestedOffset > size {
                 requestedOffset = 0
             }
             // Drop anything past the resume point so a fresh start (offset 0)
@@ -454,6 +459,11 @@ public struct SFTPClient: Sendable {
                 },
                 progress: progress
             )
+            // EOF before the opened file's size means it shrank mid-transfer;
+            // never install that truncated copy.
+            if let size = opened.size, try file.offset() != size {
+                throw SFTPError.serverFailure(message: "The remote file changed during the download.")
+            }
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true

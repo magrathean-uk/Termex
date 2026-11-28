@@ -1,17 +1,18 @@
 import Darwin
 import Foundation
 
-/// Size and modification time of a remote file, as reported by SFTP stat.
+/// Size and modification time of a remote file, from SFTP STAT or FSTAT.
 struct RemoteFileMetadata: Equatable, Sendable {
     let size: UInt64
     let modifiedTime: UInt32?
 }
 
-/// The remote file a partial download was started from, stored as an extended
-/// attribute on the partial file itself so it lives and dies with the bytes it
-/// describes (no persisted model change). A resume is only valid while the
-/// remote file still has the same size and modification time, so only
-/// metadata with both is ever recorded.
+/// The remote file whose bytes a partial download holds, stored as an
+/// extended attribute on the partial file itself so it lives and dies with
+/// those bytes (no persisted model change). It is written only from FSTAT of
+/// the opened handle (`tag`). A resume is only valid while the remote file
+/// still has the same size and modification time, so only metadata with both
+/// is ever recorded.
 enum PartialDownloadFingerprint {
     static let attributeName = "uk.magrathean.termex.remote-fingerprint"
 
