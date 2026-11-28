@@ -937,6 +937,30 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(viewModel.errorMessage?.contains("changed") == true)
     }
 
+    @MainActor
+    func testRemoteFileEditorSaveErrorShowsWhereTheOriginalMayBe() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        let backup = "/etc/.termex-bak-1-app.conf"
+        backend.saveError = SFTPError.serverFailure(
+            message: "Replace interrupted (channelClosed); the original file may have been moved to \(backup)"
+        )
+        let viewModel = RemoteFileEditorViewModel(
+            draft: RemoteEditDraft(
+                serverID: UUID(uuidString: "55555555-5555-5555-5555-555555555555")!,
+                remotePath: "/etc/app.conf",
+                originalHash: nil,
+                contents: Data()
+            ),
+            backend: backend
+        )
+
+        await viewModel.load()
+        viewModel.text = "new"
+        await viewModel.save()
+
+        XCTAssertTrue(viewModel.errorMessage?.contains(backup) == true, viewModel.errorMessage ?? "nil")
+    }
+
     func testFakeSecurityKeySignerProducesDeterministicMaterial() async throws {
         let provider = FakeOpenSSHSecurityKeySignProvider()
         let request = OpenSSHSecurityKeySignRequest(
@@ -964,6 +988,7 @@ private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend {
     var loadHash = "old-hash"
     var savedPath: String?
     var savedContents: Data?
+    var saveError: Error?
 
     init(contents: Data) {
         self.contents = contents
@@ -974,6 +999,7 @@ private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend {
     }
 
     func saveFile(path: String, contents: Data) async throws -> String {
+        if let saveError { throw saveError }
         savedPath = path
         savedContents = contents
         return "new-hash"

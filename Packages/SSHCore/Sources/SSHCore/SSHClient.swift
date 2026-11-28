@@ -19,13 +19,37 @@ public struct SSHExecResult: Sendable, Equatable {
     }
 }
 
+/// One holder count per connection object, so a lease outlives the
+/// connection's slot in the pool and is always released on its own connection.
+private struct ConnectionLease {
+    let connection: SSHConnection
+    var count: Int
+}
+
+/// The single in-flight connect for a route and the callers waiting on it.
+private struct ConnectFlight {
+    let id: UUID
+    var task: Task<Void, Never>?
+    var waiters: [UUID: CheckedContinuation<SSHConnection, Error>] = [:]
+}
+
 public actor SSHClient {
     public static let shared = SSHClient()
 
     private let group: EventLoopGroup
     private var connections: [ConnectionKey: SSHConnection] = [:]
     private var hostKeyValidator: SSHHostKeyValidating?
-    private var connectionLeases: [ConnectionKey: Int] = [:]
+    /// Leases are keyed by connection identity, not route, so a holder of a
+    /// replaced or invalidated connection can never release or close its successor.
+    private var connectionLeases: [UUID: ConnectionLease] = [:]
+    /// At most one in-flight connect per route; concurrent callers wait on it.
+    private var connectFlights: [ConnectionKey: ConnectFlight] = [:]
+    /// Shell and SFTP sessions that still owe one release, by holder id, with
+    /// the lease each took. A session can be released from more than one path
+    /// (its close, `disconnect(shell:)`, a failed open's catch); the holder id
+    /// makes every release after the first a no-op, so none can steal a
+    /// sibling's lease or release a connection the session never held.
+    private var holders: [UUID: (key: ConnectionKey, connectionID: UUID)] = [:]
     private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
     private var isShutdown = false
@@ -74,12 +98,7 @@ public actor SSHClient {
         isShutdown = true
         
         // Close all active connections first
-        let activeConnections = Array(connections.values)
-        connections.removeAll()
-        connectionLeases.removeAll()
-        forwardLeases.removeAll()
-        
-        for connection in activeConnections {
+        for connection in dropAllConnections() {
             await connection.close()
         }
         
@@ -123,7 +142,6 @@ public actor SSHClient {
                 keepAliveInterval: keepAliveInterval,
                 progress: progress
             )
-            retainConnection(key)
             do {
                 progress?(.openingShell)
                 let session = try await openShellSession(
@@ -134,13 +152,14 @@ public actor SSHClient {
                     initialRows: initialRows
                 )
                 session.bannerMessage = connection.bannerMessage
+                registerShell(session, on: connection, key: key)
                 return session
             } catch {
-                await releaseConnection(key)
+                await releaseConnection(key, connectionID: connection.connectionID)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key)
+                await invalidateConnection(for: key, connectionID: connection.connectionID)
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -171,16 +190,16 @@ public actor SSHClient {
                 keepAliveInterval: keepAliveInterval,
                 progress: progress
             )
-            retainConnection(key)
+            let holder = beginHolder(on: connection, key: key)
             do {
                 progress?(.openingShell)
-                return try await openSFTPSession(on: connection, key: key, timeout: timeouts.shellChannelOpen)
+                return try await openSFTPSession(on: connection, key: key, holder: holder, timeout: timeouts.shellChannelOpen)
             } catch {
-                await releaseConnection(key)
+                await releaseHolder(holder)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key)
+                await invalidateConnection(for: key, connectionID: connection.connectionID)
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -213,30 +232,29 @@ public actor SSHClient {
                 keepAliveInterval: keepAliveInterval,
                 progress: progress
             )
-            retainConnection(key)
             do {
                 let result = try await executeCommand(command, on: connection, timeout: timeout)
-                await releaseConnection(key)
+                await releaseConnection(key, connectionID: connection.connectionID)
                 return result
             } catch {
-                await releaseConnection(key)
+                await releaseConnection(key, connectionID: connection.connectionID)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key)
+                await invalidateConnection(for: key, connectionID: connection.connectionID)
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
         }
     }
 
-    public func disconnect(
-        host: SSHHost,
-        proxyHops: [SSHProxyHop] = [],
-        forwardAgent: Bool = false
-    ) async {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
-        await releaseConnection(key)
+    /// Releases the connection lease `shell` took when it opened, and only
+    /// that one. Closing the shell does the same; whichever comes first
+    /// releases and the other is a no-op. A shell the pool already dropped
+    /// (network disabled, shutdown) releases nothing.
+    public func disconnect(shell: SSHShellSession) async {
+        guard let holder = shell.leaseHolder else { return }
+        await releaseHolder(holder)
     }
 
     public func setHostKeyValidator(_ validator: SSHHostKeyValidating?) {
@@ -247,12 +265,7 @@ public actor SSHClient {
         networkConnectionsAllowed = allowed
         guard !allowed else { return }
 
-        let activeConnections = Array(connections.values)
-        connections.removeAll()
-        connectionLeases.removeAll()
-        forwardLeases.removeAll()
-
-        for connection in activeConnections {
+        for connection in dropAllConnections() {
             await connection.close()
         }
     }
@@ -280,7 +293,6 @@ public actor SSHClient {
                 timeouts: timeouts,
                 keepAliveInterval: keepAliveInterval
             )
-            retainConnection(key)
             let manager = connection.forwardManager
             do {
                 let handle: SSHForwardHandle
@@ -295,11 +307,11 @@ public actor SSHClient {
                 forwardLeases.bind(handle, owner: key, connectionID: connection.connectionID)
                 return handle
             } catch {
-                await releaseConnection(key)
+                await releaseConnection(key, connectionID: connection.connectionID)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key)
+                await invalidateConnection(for: key, connectionID: connection.connectionID)
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -313,7 +325,7 @@ public actor SSHClient {
         if let connection = connections[lease.owner], connection.connectionID == lease.connectionID {
             await connection.forwardManager.stopForward(handle)
         }
-        await releaseConnection(lease.owner)
+        await releaseConnection(lease.owner, connectionID: lease.connectionID)
     }
 
     public func isForwardActive(on host: SSHHost, handle: SSHForwardHandle) async -> Bool {
@@ -340,6 +352,8 @@ public actor SSHClient {
         keepAliveInterval: TimeInterval?,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHConnection {
+        // The returned connection carries a lease for the caller, who must
+        // release (or invalidate) it exactly once.
         guard networkConnectionsAllowed else {
             throw SSHCoreError.connectionsDisabled
         }
@@ -377,28 +391,16 @@ public actor SSHClient {
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHConnection {
         let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: forwardAgent)
-        if let existing = await reusableConnection(for: key, keepAliveInterval: keepAliveInterval) {
-            return existing
-        }
-
-        let connection = SSHConnection(host: host, group: group, forwardAgent: forwardAgent, agentProvider: agentProvider)
-        connections[key] = connection
-
-        do {
-            let (channel, banner) = try await openChannel(
+        return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
+            try await self.connectDirectEphemeral(
                 host: host,
                 auth: auth,
-                connection: connection,
+                forwardAgent: forwardAgent,
+                agentProvider: agentProvider,
                 timeouts: timeouts,
+                keepAliveInterval: keepAliveInterval,
                 progress: progress
             )
-            connection.channel = channel
-            connection.bannerMessage = banner
-            connection.applyKeepAlive(interval: keepAliveInterval)
-            return connection
-        } catch {
-            connections.removeValue(forKey: key)
-            throw error
         }
     }
 
@@ -436,11 +438,30 @@ public actor SSHClient {
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHConnection {
         let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
-        if let existing = await reusableConnection(for: key, keepAliveInterval: keepAliveInterval) {
-            return existing
+        return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
+            try await self.establishProxiedConnection(
+                host: host,
+                auth: auth,
+                proxyHops: proxyHops,
+                forwardAgent: forwardAgent,
+                agentProvider: agentProvider,
+                timeouts: timeouts,
+                keepAliveInterval: keepAliveInterval,
+                progress: progress
+            )
         }
-        connections.removeValue(forKey: key)
+    }
 
+    private func establishProxiedConnection(
+        host: SSHHost,
+        auth: SSHAuthentication,
+        proxyHops: [SSHProxyHop],
+        forwardAgent: Bool,
+        agentProvider: AgentIdentityProvider?,
+        timeouts: SSHConnectionTimeouts,
+        keepAliveInterval: TimeInterval?,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> SSHConnection {
         var chain = proxyHops
         chain.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: forwardAgent))
 
@@ -490,7 +511,6 @@ public actor SSHClient {
             guard let finalConnection = currentConnection else {
                 throw SSHCoreError.connectionLost
             }
-            connections[key] = finalConnection
             return finalConnection
         } catch {
             await currentConnection?.close()
@@ -720,7 +740,7 @@ public actor SSHClient {
         }
     }
 
-    private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, timeout: TimeInterval) async throws -> SFTPSession {
+    private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, holder: UUID, timeout: TimeInterval) async throws -> SFTPSession {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
         }
@@ -748,11 +768,12 @@ public actor SSHClient {
 
                         let writer = SFTPChannelWriter(channel: childChannel)
                         let session = SFTPSession(writer: writer, channel: childChannel) {
-                            await self.releaseConnection(key)
+                            await self.releaseHolder(holder)
                         }
                         let handler = SFTPChannelHandler(session: session) { result in
                             resumeOnce(result)
                         }
+                        self.releaseHolder(holder, whenClosed: childChannel.closeFuture)
 
                         return childChannel.pipeline.addHandler(handler)
                     }
@@ -805,8 +826,170 @@ public actor SSHClient {
         }
     }
 
-    private func retainConnection(_ key: ConnectionKey) {
-        connectionLeases[key, default: 0] += 1
+    private func retainConnection(_ connection: SSHConnection) {
+        connectionLeases[connection.connectionID, default: ConnectionLease(connection: connection, count: 0)].count += 1
+    }
+
+    /// Returns a connection for `key` with a lease already held for the caller:
+    /// the tracked one if it is reusable, else the result of the single
+    /// in-flight connect for the route, which this call joins or starts. A
+    /// connection is tracked only once established, so no caller sees or evicts
+    /// a half-open entry and a failed connect never touches another caller's
+    /// connection. A cancelled caller leaves at once; the connect is abandoned
+    /// only when no caller is left waiting, and its late result is closed.
+    func pooledConnection(
+        for key: ConnectionKey,
+        keepAliveInterval: TimeInterval?,
+        establish: @escaping @Sendable () async throws -> SSHConnection
+    ) async throws -> SSHConnection {
+        if let existing = await reusableConnection(for: key, keepAliveInterval: keepAliveInterval) {
+            retainConnection(existing)
+            return existing
+        }
+        try Task.checkCancellation()
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                joinConnect(for: key, waiterID: waiterID, continuation: continuation, establish: establish)
+            }
+        } onCancel: {
+            Task { await self.leaveConnect(for: key, waiterID: waiterID) }
+        }
+    }
+
+    private func joinConnect(
+        for key: ConnectionKey,
+        waiterID: UUID,
+        continuation: CheckedContinuation<SSHConnection, Error>,
+        establish: @escaping @Sendable () async throws -> SSHConnection
+    ) {
+        // A connect for this route may have finished while the caller was
+        // suspended in reusableConnection.
+        if let current = connections[key], current.isActive {
+            retainConnection(current)
+            continuation.resume(returning: current)
+            return
+        }
+        if connectFlights[key] != nil {
+            connectFlights[key]?.waiters[waiterID] = continuation
+            return
+        }
+        let flightID = UUID()
+        var flight = ConnectFlight(id: flightID)
+        flight.waiters[waiterID] = continuation
+        flight.task = Task {
+            let result: Result<SSHConnection, Error>
+            do {
+                result = .success(try await establish())
+            } catch {
+                result = .failure(error)
+            }
+            await self.finishConnect(for: key, flightID: flightID, result: result)
+        }
+        connectFlights[key] = flight
+    }
+
+    private func finishConnect(for key: ConnectionKey, flightID: UUID, result: Result<SSHConnection, Error>) async {
+        guard let flight = connectFlights[key], flight.id == flightID else {
+            // Abandoned by every caller, or dropped with all connections
+            // (network disabled, shutdown). Nobody owns the result.
+            if case .success(let connection) = result {
+                await connection.close()
+            }
+            return
+        }
+        connectFlights.removeValue(forKey: key)
+        switch result {
+        case .success(let connection):
+            connections[key] = connection
+            for waiter in flight.waiters.values {
+                retainConnection(connection)
+                waiter.resume(returning: connection)
+            }
+        case .failure(let error):
+            for waiter in flight.waiters.values {
+                waiter.resume(throwing: error)
+            }
+        }
+    }
+
+    private func leaveConnect(for key: ConnectionKey, waiterID: UUID) {
+        guard var flight = connectFlights[key],
+              let waiter = flight.waiters.removeValue(forKey: waiterID)
+        else { return }
+        waiter.resume(throwing: CancellationError())
+        guard flight.waiters.isEmpty else {
+            connectFlights[key] = flight
+            return
+        }
+        // Abandoned: forget it, so a retry runs its own handshake with its own
+        // credentials (a joiner would inherit the cancelled caller's auth, and
+        // a stalled proxy hop would block every retry). NIO's connect and auth
+        // waits ignore cancellation, so the old handshake may still overlap the
+        // retry until it ends; its late result is then closed by finishConnect.
+        flight.task?.cancel()
+        connectFlights.removeValue(forKey: key)
+    }
+
+    /// Forgets every tracked and leased connection, fails in-flight connects,
+    /// and returns the connections for the caller to close.
+    private func dropAllConnections() -> [SSHConnection] {
+        var all: [UUID: SSHConnection] = [:]
+        for connection in connections.values {
+            all[connection.connectionID] = connection
+        }
+        for lease in connectionLeases.values {
+            all[lease.connection.connectionID] = lease.connection
+        }
+        connections.removeAll()
+        connectionLeases.removeAll()
+        forwardLeases.removeAll()
+        holders.removeAll()
+        let flights = connectFlights.values
+        connectFlights.removeAll()
+        for flight in flights {
+            flight.task?.cancel()
+            for waiter in flight.waiters.values {
+                waiter.resume(throwing: SSHCoreError.connectionsDisabled)
+            }
+        }
+        return Array(all.values)
+    }
+
+    /// Records a session's claim on the lease the pool already took for it.
+    func beginHolder(on connection: SSHConnection, key: ConnectionKey) -> UUID {
+        let holder = UUID()
+        holders[holder] = (key, connection.connectionID)
+        return holder
+    }
+
+    func releaseHolder(_ holder: UUID) async {
+        guard let lease = holders.removeValue(forKey: holder) else { return }
+        await releaseConnection(lease.key, connectionID: lease.connectionID)
+    }
+
+    /// A session whose channel closes without an explicit close (remote exit,
+    /// EOF, channel error, parent closing) must still give its lease back. The
+    /// holder is one-shot, so this and close()/disconnect release once in total.
+    nonisolated func releaseHolder(_ holder: UUID, whenClosed closeFuture: EventLoopFuture<Void>) {
+        closeFuture.whenComplete { _ in
+            Task { await self.releaseHolder(holder) }
+        }
+    }
+
+    func registerShell(_ shell: SSHShellSession, on connection: SSHConnection, key: ConnectionKey) {
+        let holder = beginHolder(on: connection, key: key)
+        shell.leaseHolder = holder
+        shell.onClose = { await self.releaseHolder(holder) }
+        releaseHolder(holder, whenClosed: shell.closeFuture)
+    }
+
+    func isTracked(_ connection: SSHConnection, for key: ConnectionKey) -> Bool {
+        connections[key]?.connectionID == connection.connectionID
+    }
+
+    func leaseCount(for connection: SSHConnection) -> Int {
+        connectionLeases[connection.connectionID]?.count ?? 0
     }
 
     private func reusableConnection(
@@ -830,7 +1013,7 @@ public actor SSHClient {
         }
 
         if Date().timeIntervalSince(existing.lastActivity) > staleThreshold {
-            if (connectionLeases[key] ?? 0) > 0 {
+            if leaseCount(for: existing) > 0 {
                 // Leased by an active shell/SFTP/forward. Channel traffic does
                 // not bump lastActivity, so age alone is a false staleness
                 // signal here — closing would kill the connection underneath
@@ -849,33 +1032,38 @@ public actor SSHClient {
         return existing
     }
 
-    private func releaseConnection(_ key: ConnectionKey) async {
-        guard let currentCount = connectionLeases[key], currentCount > 0 else {
-            log.error("Attempted to release connection with invalid lease count for key: \(key.route)")
-            // Still attempt cleanup if connection exists
-            if let connection = connections.removeValue(forKey: key) {
-                await connection.close()
-            }
+    /// Releases one lease on the connection it was taken on. The last lease
+    /// closes that connection, and untracks it only if it is still the one
+    /// tracked for `key`, so a replacement is never touched.
+    func releaseConnection(_ key: ConnectionKey, connectionID: UUID) async {
+        guard var lease = connectionLeases[connectionID] else {
+            // Invalidated or dropped already; that closed the connection.
+            log.info("Release of an already invalidated connection for key: \(key.route)")
             return
         }
-        
-        let newCount = currentCount - 1
-        if newCount > 0 {
-            connectionLeases[key] = newCount
-        } else {
-            connectionLeases.removeValue(forKey: key)
-            if let connection = connections.removeValue(forKey: key) {
-                await connection.close()
-            }
+        lease.count -= 1
+        if lease.count > 0 {
+            connectionLeases[connectionID] = lease
+            return
         }
+        connectionLeases.removeValue(forKey: connectionID)
+        if connections[key]?.connectionID == connectionID {
+            connections.removeValue(forKey: key)
+        }
+        await lease.connection.close()
     }
 
-    private func invalidateConnection(for key: ConnectionKey) async {
-        connectionLeases.removeValue(forKey: key)
-        forwardLeases.removeAll { $0.owner == key }
-        if let connection = connections.removeValue(forKey: key) {
-            await connection.close()
+    /// Drops every lease on one connection and closes it, leaving any
+    /// replacement connection for the same route (and its holders) alone.
+    func invalidateConnection(for key: ConnectionKey, connectionID: UUID) async {
+        var connection = connectionLeases.removeValue(forKey: connectionID)?.connection
+        forwardLeases.removeAll { $0.connectionID == connectionID }
+        holders = holders.filter { $0.value.connectionID != connectionID }
+        if let tracked = connections[key], tracked.connectionID == connectionID {
+            connections.removeValue(forKey: key)
+            connection = tracked
         }
+        await connection?.close()
     }
 
     private func shouldRetryAfterReconnect(_ error: Error) -> Bool {
@@ -1011,7 +1199,7 @@ private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
     }
 }
 
-private struct RouteHop: Hashable {
+struct RouteHop: Hashable {
     let hostname: String
     let port: Int
     let username: String
@@ -1025,7 +1213,7 @@ private struct RouteHop: Hashable {
     }
 }
 
-private struct ConnectionKey: Hashable {
+struct ConnectionKey: Hashable {
     let route: [RouteHop]
 
     init(host: SSHHost, proxyHops: [SSHProxyHop], forwardAgent: Bool) {

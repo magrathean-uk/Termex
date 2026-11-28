@@ -35,6 +35,10 @@ public actor SFTPSession {
     private var initializeWriteTask: Task<Void, Never>?
     private var pending: [UInt32: Pending] = [:]
     private var closed = false
+    /// Extensions the server advertised in its VERSION packet.
+    private var serverExtensions: [String: String] = [:]
+
+    static let posixRenameExtension = "posix-rename@openssh.com"
 
     public init(writer: SFTPWriter, channel: Channel? = nil, onClose: (@Sendable () async -> Void)? = nil) {
         self.writer = writer
@@ -76,11 +80,12 @@ public actor SFTPSession {
 
     public func receive(_ packet: SFTPPacket) {
         switch packet {
-        case .version(let version):
+        case .version(let version, let extensions):
             guard let continuation = initializeContinuation else { return }
             initializeContinuation = nil
             initializeWriteTask = nil
             if version == 3 {
+                serverExtensions = extensions
                 continuation.resume()
             } else {
                 continuation.resume(throwing: SFTPError.unsupportedVersion(received: version))
@@ -267,6 +272,99 @@ public actor SFTPSession {
     public func rename(oldPath: String, newPath: String) async throws {
         let id = allocateRequestID()
         _ = try await request(.rename(requestID: id, oldPath: oldPath, newPath: newPath), id: id, path: oldPath)
+    }
+
+    /// Renames `oldPath` onto `newPath`, replacing an existing file there.
+    ///
+    /// Uses `posix-rename@openssh.com` when the server advertises it. Otherwise
+    /// (SFTP v3, where RENAME refuses an existing target) it tries a plain
+    /// RENAME and, only if that fails while the target exists as a regular
+    /// file, moves the target aside, renames into place and removes the
+    /// backup. The original is never deleted before the new file is in place:
+    /// if the swap fails it is renamed back, and if that fails too (or a reply
+    /// is lost) the error names the backup path.
+    public func replace(oldPath: String, newPath: String) async throws {
+        if serverExtensions[Self.posixRenameExtension] != nil {
+            do {
+                try await posixRename(oldPath: oldPath, newPath: newPath)
+                return
+            } catch SFTPError.operationUnsupported {
+                // Advertised but refused: fall back to the v3 sequence.
+            }
+        }
+        do {
+            try await rename(oldPath: oldPath, newPath: newPath)
+            return
+        } catch let error as SFTPError {
+            guard case .serverFailure = error,
+                  let attrs = try? await lstat(path: newPath),
+                  attrs.isRegularFile
+            else { throw error }
+        }
+        // Once the original starts moving it must be finished or restored, so
+        // the swap runs unstructured and a caller's cancellation cannot strand
+        // the original at the backup path.
+        try await Task {
+            try await self.swapReplacing(oldPath: oldPath, newPath: newPath)
+        }.value
+    }
+
+    /// Renames `oldPath` onto `newPath` only if nothing is there (plain v3
+    /// RENAME, which refuses an existing target). If the target exists the
+    /// call throws `SFTPTargetExistsError` and leaves both files alone.
+    public func renameWithoutReplacing(oldPath: String, newPath: String) async throws {
+        do {
+            try await rename(oldPath: oldPath, newPath: newPath)
+        } catch let error as SFTPError {
+            guard case .serverFailure = error, (try? await lstat(path: newPath)) != nil else { throw error }
+            throw SFTPTargetExistsError(path: newPath)
+        }
+    }
+
+    /// Finalises an upload: `replace` when the user consented to overwrite
+    /// the target, otherwise `renameWithoutReplacing`.
+    public func moveIntoPlace(oldPath: String, newPath: String, replacing: Bool) async throws {
+        if replacing {
+            try await replace(oldPath: oldPath, newPath: newPath)
+        } else {
+            try await renameWithoutReplacing(oldPath: oldPath, newPath: newPath)
+        }
+    }
+
+    private func posixRename(oldPath: String, newPath: String) async throws {
+        let id = allocateRequestID()
+        var payload = ByteBufferAllocator().buffer(capacity: oldPath.utf8.count + newPath.utf8.count + 8)
+        SFTPPacket.writeString(oldPath, into: &payload)
+        SFTPPacket.writeString(newPath, into: &payload)
+        let packet = SFTPPacket.extended(requestID: id, name: Self.posixRenameExtension, payload: Data(payload.readableBytesView))
+        _ = try await request(packet, id: id, path: oldPath)
+    }
+
+    private func swapReplacing(oldPath: String, newPath: String) async throws {
+        let backup = hiddenSiblingPath(for: newPath, tag: "bak")
+        do {
+            try await rename(oldPath: newPath, newPath: backup)
+        } catch let error as SFTPError where error.isServerReply {
+            throw error
+        } catch {
+            // No reply: the server may or may not have moved the original.
+            throw SFTPError.serverFailure(
+                message: "Replace interrupted (\(error)); the original file may have been moved to \(backup)"
+            )
+        }
+        do {
+            try await rename(oldPath: oldPath, newPath: newPath)
+        } catch {
+            do {
+                try await rename(oldPath: backup, newPath: newPath)
+            } catch let restoreError {
+                throw SFTPError.serverFailure(
+                    message: "Replace failed (\(error)); restoring the original also failed (\(restoreError)), so it was kept at \(backup)"
+                )
+            }
+            throw error
+        }
+        try? await remove(path: backup)
     }
 
     public func close() async {

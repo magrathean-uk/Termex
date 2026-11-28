@@ -721,22 +721,18 @@ final class TerminalSessionEngine {
             clearCachedAuthMaterial()
             return
         }
-        
-        let host = cachedHost ?? SSHHost(
-            hostname: server.hostname,
-            port: server.port,
-            username: server.username
-        )
-        let proxyHops = cachedProxyHops
-        let forwardAgent = forwardAgentEnabled
-        
+
         disconnectTask?.cancel()
         disconnectTask = Task {
             if let currentSession {
                 await currentSession.close()
             }
             await self.stopAllForwards()
-            await self.transport.disconnect(host, proxyHops, forwardAgent)
+            // Release only the pool lease this tab's own shell took; a tab
+            // with no current shell releases nothing.
+            if let ssh = currentSession as? SSHTerminalTransportSession {
+                await self.transport.disconnect(ssh.shell)
+            }
             await MainActor.run {
                 self.clearCachedAuthMaterial()
             }

@@ -2339,7 +2339,7 @@ private enum OnboardingSSHProbe {
             nil
         )
         await session.close()
-        await transport.disconnect(host, proxyHops, false)
+        await transport.disconnect(session)
     }
 
     @MainActor

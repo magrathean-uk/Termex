@@ -87,6 +87,7 @@ final class DemoServerTests: XCTestCase {
             remoteFinal: "/home/demo/uploads/todo-copy.md",
             temporaryRemote: "/home/demo/uploads/.todo-copy.md.part",
             resumeOffset: 0,
+            overwrite: false,
             progress: { _, _ in }
         )
         XCTAssertEqual(upload.verification, .verified)

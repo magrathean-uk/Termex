@@ -15,7 +15,9 @@ struct SSHTransportAdapter: Sendable {
         Int,
         (@Sendable (SSHConnectionProgress) -> Void)?
     ) async throws -> SSHShellSession
-    var disconnect: @Sendable (SSHHost, [SSHProxyHop], Bool) async -> Void
+    /// Releases the pool lease the given shell took when it opened. Closing
+    /// the shell already does this, so after close() it is a no-op.
+    var disconnect: @Sendable (SSHShellSession) async -> Void
     var startForward: @Sendable (
         SSHHost,
         SSHAuthentication,
@@ -44,8 +46,8 @@ struct SSHTransportAdapter: Sendable {
                 progress: progress
             )
         },
-        disconnect: { host, proxyHops, forwardAgent in
-            await SSHClient.shared.disconnect(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        disconnect: { shell in
+            await SSHClient.shared.disconnect(shell: shell)
         },
         startForward: { host, auth, forward, proxyHops, forwardAgent, agentProvider, keepAlive in
             try await SSHClient.shared.startForward(

@@ -57,12 +57,17 @@ public struct SFTPClient: Sendable {
         self.session = session
     }
 
+    /// `overwrite` replaces an existing file at the destination and is for
+    /// uploads the user explicitly chose to overwrite; by default the upload
+    /// finalises without replacing anything and throws `SFTPTargetExistsError`
+    /// if the destination exists.
     @discardableResult
     public func upload(
         localURL: URL,
         remotePath: String,
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
+        overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let tmpPath = temporaryRemotePath(for: remotePath)
@@ -102,7 +107,7 @@ public struct SFTPClient: Sendable {
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            try await session.rename(oldPath: tmpPath, newPath: remotePath)
+            try await session.moveIntoPlace(oldPath: tmpPath, newPath: remotePath, replacing: overwrite)
             return hasher.finalize().hexString
         } catch {
             try? file.close()
@@ -118,6 +123,10 @@ public struct SFTPClient: Sendable {
         }
     }
 
+    /// `overwrite` replaces an existing file at the destination and is for
+    /// uploads the user explicitly chose to overwrite; by default the upload
+    /// finalises without replacing anything and throws `SFTPTargetExistsError`
+    /// if the destination exists.
     @discardableResult
     public func uploadResumable(
         localURL: URL,
@@ -127,6 +136,7 @@ public struct SFTPClient: Sendable {
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
         renameToFinal: Bool = true,
+        overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
@@ -182,7 +192,7 @@ public struct SFTPClient: Sendable {
             try await session.close(handle: handle)
             closedHandle = true
             if renameToFinal {
-                try await session.rename(oldPath: temporaryRemotePath, newPath: remotePath)
+                try await session.moveIntoPlace(oldPath: temporaryRemotePath, newPath: remotePath, replacing: overwrite)
             }
             return try hashLocalFile(localURL)
         } catch {
@@ -524,7 +534,8 @@ public struct SFTPClient: Sendable {
             }
             try await session.close(handle: handle)
             closedHandle = true
-            try await session.rename(oldPath: tmpPath, newPath: path)
+            // Editor save of a file the user opened: replacing it is the intent.
+            try await session.replace(oldPath: tmpPath, newPath: path)
             return hasher.finalize().hexString
         } catch {
             if !closedHandle {
@@ -539,16 +550,27 @@ public struct SFTPClient: Sendable {
         }
     }
 
+    /// `overwrite` replaces an existing file at the destination and is for
+    /// uploads the user explicitly chose to overwrite; by default the upload
+    /// finalises without replacing anything and throws `SFTPTargetExistsError`
+    /// if the destination exists.
     @discardableResult
     public func uploadDirectory(
         localURL: URL,
         remotePath: String,
         chunkSize: Int = Self.defaultChunkSize,
+        overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return try await upload(localURL: localURL, remotePath: remotePath, chunkSize: chunkSize, progress: progress)
+            return try await upload(
+                localURL: localURL,
+                remotePath: remotePath,
+                chunkSize: chunkSize,
+                overwrite: overwrite,
+                progress: progress
+            )
         }
 
         let total = try localDirectoryByteCount(localURL)
@@ -566,7 +588,7 @@ public struct SFTPClient: Sendable {
                 try await ensureRemoteDirectory(destination)
             } else if values.isRegularFile == true {
                 let baseTransferred = transferred
-                try await upload(localURL: itemURL, remotePath: destination, chunkSize: chunkSize) { update in
+                try await upload(localURL: itemURL, remotePath: destination, chunkSize: chunkSize, overwrite: overwrite) { update in
                     progress(.init(bytesTransferred: baseTransferred + update.bytesTransferred, bytesTotal: total))
                 }
                 let count = try localByteCount(itemURL)
@@ -705,16 +727,7 @@ public struct SFTPClient: Sendable {
     }
 
     private func temporaryRemotePath(for remotePath: String) -> String {
-        let filename = remotePath.split(separator: "/").last.map(String.init) ?? "upload"
-        let tmpName = ".termex-tmp-\(UUID().uuidString)-\(filename)"
-        guard let slash = remotePath.lastIndex(of: "/") else {
-            return tmpName
-        }
-        let directory = String(remotePath[..<slash])
-        if directory.isEmpty {
-            return "/\(tmpName)"
-        }
-        return "\(directory)/\(tmpName)"
+        hiddenSiblingPath(for: remotePath, tag: "tmp")
     }
 
     private func join(remoteDirectory: String, name: String) -> String {
@@ -847,4 +860,19 @@ private extension Digest {
     var hexString: String {
         map { String(format: "%02x", $0) }.joined()
     }
+}
+
+/// A unique hidden path next to `remotePath`, such as `/dir/.termex-tmp-<uuid>-name`,
+/// so a rename between the two stays on one filesystem.
+func hiddenSiblingPath(for remotePath: String, tag: String) -> String {
+    let filename = remotePath.split(separator: "/").last.map(String.init) ?? "upload"
+    let hiddenName = ".termex-\(tag)-\(UUID().uuidString)-\(filename)"
+    guard let slash = remotePath.lastIndex(of: "/") else {
+        return hiddenName
+    }
+    let directory = String(remotePath[..<slash])
+    if directory.isEmpty {
+        return "/\(hiddenName)"
+    }
+    return "\(directory)/\(hiddenName)"
 }

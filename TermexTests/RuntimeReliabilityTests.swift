@@ -1546,7 +1546,7 @@ private actor RecordingSSHTransport {
                 await recordOpenShell()
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
-            disconnect: { [self] _, _, _ in
+            disconnect: { [self] _ in
                 await recordDisconnect()
             },
             startForward: { [self] _, _, _, _, _, _, _ in
@@ -1612,7 +1612,7 @@ private actor TrustProgressSSHTransport {
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 throw CancellationError()
             },
-            disconnect: { _, _, _ in },
+            disconnect: { _ in },
             startForward: { _, _, _, _, _, _, _ in
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
@@ -1633,7 +1633,7 @@ private actor ForwardRecoverySSHTransport {
             openShell: { _, _, _, _, _, _, _, _, _, _ in
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
-            disconnect: { _, _, _ in },
+            disconnect: { _ in },
             startForward: { [self] _, _, forward, _, _, _, _ in
                 await started(forward)
                 if await shouldFailStart(for: forward.bindPort) {
