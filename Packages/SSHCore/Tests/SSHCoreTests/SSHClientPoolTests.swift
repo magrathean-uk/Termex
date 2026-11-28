@@ -111,27 +111,77 @@ final class SSHClientPoolTests: XCTestCase {
         try await client.shutdown()
     }
 
-    func testShellDisconnectAfterReplacementReleasesOnlyItsOwnConnection() async throws {
+    func testOldTabDisconnectAfterNetworkResetLeavesNewShellOpen() async throws {
         let client = SSHClient()
         let factory = ConnectionFactory(host: host, gate: false)
         let key = key()
 
-        // A shell holds the first connection.
+        // Tab A opens a shell, then networking is disabled and re-enabled.
         let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        await client.recordShellLease(on: first, for: key)
-        // The transport drops; another holder (say SFTP) gets a replacement.
-        try await first.channel?.close()
-        let replacement = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let shellA = makeShell()
+        await client.registerShell(shellA, on: first, key: key)
+        await client.setNetworkConnectionsAllowed(false)
+        await client.setNetworkConnectionsAllowed(true)
 
-        // The shell's owner disconnects by route: only the shell's own lease may go.
-        await client.disconnect(host: host)
-        let tracked = await client.isTracked(replacement, for: key)
-        XCTAssertTrue(tracked)
-        XCTAssertTrue(replacement.isActive, "a shell disconnect must not close the replacement another holder uses")
-        let leases = await client.leaseCount(for: replacement)
+        // Tab B opens a new shell on a fresh connection for the same route.
+        let second = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let shellB = makeShell()
+        await client.registerShell(shellB, on: second, key: key)
+
+        // Tab A disconnects late: it must not touch tab B's connection.
+        await client.disconnect(shell: shellA)
+        XCTAssertTrue(second.isActive, "an old tab's disconnect must not close a new shell's transport")
+        let leases = await client.leaseCount(for: second)
         XCTAssertEqual(leases, 1)
+        try await client.shutdown()
+    }
+
+    func testReplacementTabDisconnectingFirstReleasesItsOwnConnection() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        // Tab A's shell sits on a connection that has dropped; tab B reconnects.
+        let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let shellA = makeShell()
+        await client.registerShell(shellA, on: first, key: key)
+        try await first.channel?.close()
+        let second = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let shellB = makeShell()
+        await client.registerShell(shellB, on: second, key: key)
+
+        // Tab B closes first: its own connection is released and closed.
+        await client.disconnect(shell: shellB)
+        let secondLeases = await client.leaseCount(for: second)
+        XCTAssertEqual(secondLeases, 0)
+        XCTAssertFalse(second.isActive, "tab B's connection must close when tab B leaves")
         let firstLeases = await client.leaseCount(for: first)
-        XCTAssertEqual(firstLeases, 0)
+        XCTAssertEqual(firstLeases, 1, "tab A still holds its own lease")
+
+        // Then tab A closes: only its own lease goes.
+        await client.disconnect(shell: shellA)
+        let firstAfter = await client.leaseCount(for: first)
+        XCTAssertEqual(firstAfter, 0)
+        try await client.shutdown()
+    }
+
+    func testShellCloseAndDisconnectReleaseOnce() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        // A shell and a forward (say) share one connection.
+        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let shell = makeShell()
+        await client.registerShell(shell, on: connection, key: key)
+
+        // The tab closes the shell, then disconnects it: one release in total.
+        await shell.close()
+        await client.disconnect(shell: shell)
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "the other holder's lease must survive")
+        XCTAssertTrue(connection.isActive)
         try await client.shutdown()
     }
 
@@ -143,11 +193,11 @@ final class SSHClientPoolTests: XCTestCase {
         // A shell and an SFTP open share one connection.
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
         _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let holder = await client.beginSFTPHolder()
+        let holder = await client.beginHolder(on: connection, key: key)
 
         // The SFTP open fails: the session close hook and the caller's catch both release.
-        await client.releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
-        await client.releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
+        await client.releaseHolder(holder)
+        await client.releaseHolder(holder)
 
         let leases = await client.leaseCount(for: connection)
         XCTAssertEqual(leases, 1, "the shell's lease must survive the SFTP double release")
@@ -257,6 +307,36 @@ final class SSHClientPoolTests: XCTestCase {
         try await client.shutdown()
     }
 
+    func testRetryAfterCancelJoinsAbandonedHandshake() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: true)
+        let key = key()
+
+        let first = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await factory.waitForAttempts(1)
+        first.cancel()
+        _ = try? await first.value
+
+        // An immediate retry while the abandoned handshake is still running joins it.
+        let retry = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let attempts = await factory.attempts
+        XCTAssertEqual(attempts, 1, "a retry must not start a second, overlapping handshake")
+        await factory.openGate()
+        let connection = try await retry.value
+        let made = await factory.made
+        XCTAssertEqual(made.count, 1)
+        XCTAssertTrue(connection === made[0])
+        XCTAssertTrue(connection.isActive)
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1)
+        try await client.shutdown()
+    }
+
     func testCancellingOnlyWaiterAbandonsConnect() async throws {
         let client = SSHClient()
         let factory = ConnectionFactory(host: host, gate: true)
@@ -287,6 +367,11 @@ final class SSHClientPoolTests: XCTestCase {
         XCTAssertFalse(fresh === made[0])
         try await client.shutdown()
     }
+}
+
+private func makeShell() -> SSHShellSession {
+    let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
+    return SSHShellSession(channel: EmbeddedChannel(), output: output, continuation: continuation)
 }
 
 private actor ConnectionFactory {

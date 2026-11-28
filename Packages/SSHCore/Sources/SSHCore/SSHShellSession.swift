@@ -11,6 +11,10 @@ public final class SSHShellSession: @unchecked Sendable {
     public let output: AsyncStream<[UInt8]>
     /// SSH server banner message received during authentication (if any)
     public var bannerMessage: String?
+    /// The pool lease this shell holds; set by SSHClient before the shell is returned.
+    var leaseHolder: UUID?
+    /// Releases that lease; called once when the shell closes.
+    var onClose: (@Sendable () async -> Void)?
 
     init(channel: Channel, output: AsyncStream<[UInt8]>, continuation: AsyncStream<[UInt8]>.Continuation) {
         self.channel = channel
@@ -58,5 +62,6 @@ public final class SSHShellSession: @unchecked Sendable {
         guard shouldClose else { return }
         outputContinuation.finish()
         try? await channel.close(mode: .all).get()
+        await onClose?()
     }
 }

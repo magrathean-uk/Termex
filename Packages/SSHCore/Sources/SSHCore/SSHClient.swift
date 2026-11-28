@@ -44,13 +44,12 @@ public actor SSHClient {
     private var connectionLeases: [UUID: ConnectionLease] = [:]
     /// At most one in-flight connect per route; concurrent callers wait on it.
     private var connectFlights: [ConnectionKey: ConnectFlight] = [:]
-    /// The connection each open shell holds a lease on, per route. Shells are
-    /// released through `disconnect(host:)`, which names only the route.
-    private var shellLeases: [ConnectionKey: [UUID]] = [:]
-    /// SFTP holders that still owe their release. A failed open releases from
-    /// both the session's close hook and the caller's catch; the holder id
-    /// makes the second one a no-op instead of stealing a sibling's lease.
-    private var sftpHolders: Set<UUID> = []
+    /// Shell and SFTP sessions that still owe one release, by holder id, with
+    /// the lease each took. A session can be released from more than one path
+    /// (its close, `disconnect(shell:)`, a failed open's catch); the holder id
+    /// makes every release after the first a no-op, so none can steal a
+    /// sibling's lease or release a connection the session never held.
+    private var holders: [UUID: (key: ConnectionKey, connectionID: UUID)] = [:]
     private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
     private var isShutdown = false
@@ -153,7 +152,7 @@ public actor SSHClient {
                     initialRows: initialRows
                 )
                 session.bannerMessage = connection.bannerMessage
-                recordShellLease(on: connection, for: key)
+                registerShell(session, on: connection, key: key)
                 return session
             } catch {
                 await releaseConnection(key, connectionID: connection.connectionID)
@@ -191,12 +190,12 @@ public actor SSHClient {
                 keepAliveInterval: keepAliveInterval,
                 progress: progress
             )
-            let holder = beginSFTPHolder()
+            let holder = beginHolder(on: connection, key: key)
             do {
                 progress?(.openingShell)
                 return try await openSFTPSession(on: connection, key: key, holder: holder, timeout: timeouts.shellChannelOpen)
             } catch {
-                await releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
+                await releaseHolder(holder)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
@@ -249,21 +248,13 @@ public actor SSHClient {
         }
     }
 
-    public func disconnect(
-        host: SSHHost,
-        proxyHops: [SSHProxyHop] = [],
-        forwardAgent: Bool = false
-    ) async {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
-        // Release a shell's lease on the connection that shell was opened on,
-        // never blindly on whatever is tracked now (it may be a replacement
-        // someone else holds). A shell left on a replaced or invalidated
-        // connection is the likelier caller, so its lease goes first.
-        guard var ids = shellLeases[key], !ids.isEmpty else { return }
-        let trackedID = connections[key]?.connectionID
-        let id = ids.remove(at: ids.firstIndex { $0 != trackedID } ?? ids.startIndex)
-        shellLeases[key] = ids.isEmpty ? nil : ids
-        await releaseConnection(key, connectionID: id)
+    /// Releases the connection lease `shell` took when it opened, and only
+    /// that one. Closing the shell does the same; whichever comes first
+    /// releases and the other is a no-op. A shell the pool already dropped
+    /// (network disabled, shutdown) releases nothing.
+    public func disconnect(shell: SSHShellSession) async {
+        guard let holder = shell.leaseHolder else { return }
+        await releaseHolder(holder)
     }
 
     public func setHostKeyValidator(_ validator: SSHHostKeyValidating?) {
@@ -777,7 +768,7 @@ public actor SSHClient {
 
                         let writer = SFTPChannelWriter(channel: childChannel)
                         let session = SFTPSession(writer: writer, channel: childChannel) {
-                            await self.releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
+                            await self.releaseHolder(holder)
                         }
                         let handler = SFTPChannelHandler(session: session) { result in
                             resumeOnce(result)
@@ -843,8 +834,8 @@ public actor SSHClient {
     /// in-flight connect for the route, which this call joins or starts. A
     /// connection is tracked only once established, so no caller sees or evicts
     /// a half-open entry and a failed connect never touches another caller's
-    /// connection. A cancelled caller leaves at once; the connect itself is
-    /// cancelled only when no caller is left waiting on it.
+    /// connection. A cancelled caller leaves at once; the handshake runs on
+    /// for any caller that joins later and is closed if nobody does.
     func pooledConnection(
         for key: ConnectionKey,
         keepAliveInterval: TimeInterval?,
@@ -899,7 +890,7 @@ public actor SSHClient {
 
     private func finishConnect(for key: ConnectionKey, flightID: UUID, result: Result<SSHConnection, Error>) async {
         guard let flight = connectFlights[key], flight.id == flightID else {
-            // Abandoned: every caller left, or all connections were dropped.
+            // Dropped with all connections (network disabled, shutdown).
             // Nobody owns the result, so it must not stay open.
             if case .success(let connection) = result {
                 await connection.close()
@@ -907,6 +898,11 @@ public actor SSHClient {
             return
         }
         connectFlights.removeValue(forKey: key)
+        if flight.waiters.isEmpty, case .success(let connection) = result {
+            // Abandoned by every caller and not rejoined: close it.
+            await connection.close()
+            return
+        }
         switch result {
         case .success(let connection):
             connections[key] = connection
@@ -926,12 +922,11 @@ public actor SSHClient {
               let waiter = flight.waiters.removeValue(forKey: waiterID)
         else { return }
         waiter.resume(throwing: CancellationError())
-        if flight.waiters.isEmpty {
-            flight.task?.cancel()
-            connectFlights.removeValue(forKey: key)
-        } else {
-            connectFlights[key] = flight
-        }
+        // An abandoned flight stays registered until its handshake finishes
+        // (NIO's connect and auth waits ignore task cancellation), so a caller
+        // retrying the route joins it instead of starting a second, overlapping
+        // handshake. If nobody is waiting when it lands, its result is closed.
+        connectFlights[key] = flight
     }
 
     /// Forgets every tracked and leased connection, fails in-flight connects,
@@ -947,8 +942,7 @@ public actor SSHClient {
         connections.removeAll()
         connectionLeases.removeAll()
         forwardLeases.removeAll()
-        shellLeases.removeAll()
-        sftpHolders.removeAll()
+        holders.removeAll()
         let flights = connectFlights.values
         connectFlights.removeAll()
         for flight in flights {
@@ -960,19 +954,22 @@ public actor SSHClient {
         return Array(all.values)
     }
 
-    func beginSFTPHolder() -> UUID {
+    /// Records a session's claim on the lease the pool already took for it.
+    func beginHolder(on connection: SSHConnection, key: ConnectionKey) -> UUID {
         let holder = UUID()
-        sftpHolders.insert(holder)
+        holders[holder] = (key, connection.connectionID)
         return holder
     }
 
-    func releaseSFTPHolder(_ holder: UUID, key: ConnectionKey, connectionID: UUID) async {
-        guard sftpHolders.remove(holder) != nil else { return }
-        await releaseConnection(key, connectionID: connectionID)
+    func releaseHolder(_ holder: UUID) async {
+        guard let lease = holders.removeValue(forKey: holder) else { return }
+        await releaseConnection(lease.key, connectionID: lease.connectionID)
     }
 
-    func recordShellLease(on connection: SSHConnection, for key: ConnectionKey) {
-        shellLeases[key, default: []].append(connection.connectionID)
+    func registerShell(_ shell: SSHShellSession, on connection: SSHConnection, key: ConnectionKey) {
+        let holder = beginHolder(on: connection, key: key)
+        shell.leaseHolder = holder
+        shell.onClose = { await self.releaseHolder(holder) }
     }
 
     func isTracked(_ connection: SSHConnection, for key: ConnectionKey) -> Bool {
