@@ -16,6 +16,15 @@ import XCTest
 /// existing test starts hanging because the cleanup packets never go out.
 /// This file pins the contract directly.
 final class SFTPBestEffortTests: XCTestCase {
+    func testBestEffortStopsWaitingAfterTimeout() async throws {
+        let started = Date()
+        await sftpBestEffort(timeoutNanoseconds: 100_000_000) {
+            // A cleanup reply that never arrives, ignoring cancellation.
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
     func testBestEffortRunsCleanupDespiteParentCancellation() async throws {
         let outcome = BestEffortOutcomeBox()
 

@@ -52,6 +52,10 @@ public struct SFTPClient: Sendable {
     }
 
     private let session: SFTPSession
+    /// How long a cancelled or failed transfer waits for its cleanup replies
+    /// (CLOSE, REMOVE). The packets are still sent; only the wait is bounded,
+    /// so a stalled SFTP subsystem cannot hold the caller forever.
+    public var cleanupTimeoutNanoseconds: UInt64 = sftpDefaultCleanupTimeoutNanoseconds
 
     public init(session: SFTPSession) {
         self.session = session
@@ -398,6 +402,7 @@ public struct SFTPClient: Sendable {
         localURL: URL,
         temporaryLocalURL: URL,
         resumeOffset: UInt64,
+        resumeFingerprint: SFTPResumeFingerprint? = nil,
         chunkSize: Int = Self.defaultChunkSize,
         inFlightWindow: Int = Self.defaultInFlightWindow,
         progress: @Sendable (Progress) -> Void = { _ in }
@@ -411,6 +416,18 @@ public struct SFTPClient: Sendable {
         var closedHandle = false
 
         do {
+            // The caller checked the offset against an earlier STAT; the file
+            // can still change before OPEN. Resume only while the opened file
+            // has the fingerprint the partial was started from, else restart.
+            var requestedOffset = resumeOffset
+            var remoteSize = attrs.size
+            if resumeOffset > 0, let resumeFingerprint {
+                let opened = try await session.fstat(handle: handle)
+                if opened.size != resumeFingerprint.size || opened.mtime != resumeFingerprint.modifiedTime {
+                    requestedOffset = 0
+                }
+                remoteSize = opened.size ?? remoteSize
+            }
             // Drop anything past the resume point so a fresh start (offset 0)
             // over a stale temp file, e.g. one left by a cancelled transfer,
             // does not append the whole file after the old partial bytes.
@@ -418,13 +435,13 @@ public struct SFTPClient: Sendable {
             // truncated since the offset was measured) cannot be resumed
             // without a zero-filled gap, so the download restarts from 0.
             let existingSize = try file.seekToEnd()
-            let startOffset = resumeOffset <= existingSize ? resumeOffset : 0
+            let startOffset = requestedOffset <= existingSize ? requestedOffset : 0
             try file.truncate(atOffset: startOffset)
             try file.seek(toOffset: startOffset)
             try await readChunks(
                 handle: handle,
                 startOffset: startOffset,
-                statSize: attrs.size,
+                statSize: remoteSize,
                 chunkSize: chunkSize,
                 window: inFlightWindow,
                 onChunk: { chunk in
@@ -829,9 +846,24 @@ public struct SFTPClient: Sendable {
     }
 
     private func bestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {
-        await sftpBestEffort(operation)
+        await sftpBestEffort(timeoutNanoseconds: cleanupTimeoutNanoseconds, operation)
     }
 }
+
+/// The remote file a partial download was started from. A nonzero resume
+/// offset is only honoured while the opened file still has this size and
+/// modification time.
+public struct SFTPResumeFingerprint: Equatable, Sendable {
+    public let size: UInt64
+    public let modifiedTime: UInt32
+
+    public init(size: UInt64, modifiedTime: UInt32) {
+        self.size = size
+        self.modifiedTime = modifiedTime
+    }
+}
+
+public let sftpDefaultCleanupTimeoutNanoseconds: UInt64 = 5_000_000_000
 
 /// Best-effort executor for SFTP cleanup work (close handle, remove tmp file,
 /// etc.) on the error path. Swallows any thrown error from `operation` so the
@@ -843,17 +875,51 @@ public struct SFTPClient: Sendable {
 /// transfer left behind). If we propagated the caller's cancellation into
 /// `operation`, every cancelled upload would leak its temp file on the
 /// remote. The unstructured Task isolates the cleanup from the caller's
-/// cancellation; `try?` swallows the `CancellationError` that bubbles out
-/// of `await Task.value` when the caller is cancelled, but the inner Task
-/// keeps running and the cleanup packets reach the server.
+/// cancellation, so the cleanup packets reach the server.
 ///
 /// Locked in by `SFTPBestEffortTests` so the next reader doesn't "fix" it
 /// back. Internal-not-private so the test can drive it directly without
 /// constructing a full SFTPClient + SFTPSession + writer chain.
-internal func sftpBestEffort(_ operation: @escaping @Sendable () async throws -> Void) async {
-    _ = try? await Task {
-        try await operation()
-    }.value
+///
+/// The wait for the cleanup is bounded by `timeoutNanoseconds`: the packets
+/// still go out, but a reply that never comes (a stalled SFTP subsystem on a
+/// live transport) cannot hold the cancelled transfer, and anything queued
+/// behind it, forever.
+internal func sftpBestEffort(
+    timeoutNanoseconds: UInt64 = sftpDefaultCleanupTimeoutNanoseconds,
+    _ operation: @escaping @Sendable () async throws -> Void
+) async {
+    let cleanup = Task { try await operation() }
+    let deadline = Task { try? await Task.sleep(nanoseconds: timeoutNanoseconds) }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let resume = ResumeOnce(continuation)
+        Task {
+            _ = try? await cleanup.value
+            resume()
+        }
+        Task {
+            await deadline.value
+            resume()
+        }
+    }
+    deadline.cancel()
+}
+
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func callAsFunction() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            defer { continuation = nil }
+            return continuation
+        }
+        pending?.resume()
+    }
 }
 
 private extension Digest {
