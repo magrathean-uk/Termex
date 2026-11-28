@@ -10,6 +10,9 @@ protocol TransferBackend: Sendable {
     func remoteExists(_ path: String) async throws -> Bool
     func remoteIsDirectory(_ path: String) async throws -> Bool
     func remoteFileSize(_ path: String) async throws -> UInt64?
+    /// Size and modification time of a remote file, or nil when it does not
+    /// exist or the backend cannot say (a partial download then restarts).
+    func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata?
     /// `overwrite` is true only when the user chose Overwrite for an existing
     /// target; otherwise finalising must not replace anything at `remoteFinal`.
     func uploadFile(
@@ -34,6 +37,7 @@ protocol TransferBackend: Sendable {
 
 extension TransferBackend {
     func removeRemoteTemporary(_ path: String) async {}
+    func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? { nil }
 }
 
 struct UploadTransferResult: Sendable {
@@ -149,6 +153,7 @@ final class TransferEngine {
 
     private(set) var active: [TransferRecord] = []
     private(set) var recent: [TransferRecord] = []
+    var isWorkerRunning: Bool { workerTask != nil }
 
     private let modelContext: ModelContext
     private let backendFactory: TransferBackendFactory
@@ -161,6 +166,12 @@ final class TransferEngine {
     private let notifyBackgroundRetry: @MainActor (Int) -> Void
     private var backend: (any TransferBackend)?
     private var workerTask: Task<Void, Never>?
+    /// Identifies the current worker so a stopped worker's cleanup leaves a
+    /// newer one alone.
+    private var workerID: UUID?
+    /// The last stopped worker; a new worker waits for it to unwind so two
+    /// workers never run transfers, or touch the shared backend, at once.
+    private var stoppingWorker: Task<Void, Never>?
     private var activeTransferTask: Task<TransferExecutionResult, Error>?
     private var backgroundRetryWorkItem: DispatchWorkItem?
 
@@ -300,9 +311,25 @@ final class TransferEngine {
 
     func startQueuedTransfers() {
         guard workerTask == nil else { return }
+        let id = UUID()
+        let previous = stoppingWorker
+        workerID = id
         workerTask = Task { [weak self] in
-            await self?.runQueue()
+            await previous?.value
+            await self?.runQueue(workerID: id)
         }
+    }
+
+    /// Pause and Cancel All: the worker stops at its next check and its
+    /// in-flight transfer is cancelled through the worker task.
+    private func stopWorker() {
+        activeTransferTask?.cancel()
+        workerTask?.cancel()
+        if let workerTask {
+            stoppingWorker = workerTask
+        }
+        workerTask = nil
+        workerID = nil
     }
 
     func cancel(recordID: UUID) {
@@ -349,9 +376,7 @@ final class TransferEngine {
             finish(record, state: .cancelled, reason: "userCancelled")
             moveToRecentIfFinal(record)
         }
-        activeTransferTask?.cancel()
-        workerTask?.cancel()
-        workerTask = nil
+        stopWorker()
         save()
         updateLivenessCount()
     }
@@ -369,9 +394,7 @@ final class TransferEngine {
                 record.resumeOffset = record.bytesTransferred
             }
         }
-        activeTransferTask?.cancel()
-        workerTask?.cancel()
-        workerTask = nil
+        stopWorker()
         save()
         updateLivenessCount()
         scheduleBackgroundRetryIfPossible()
@@ -390,16 +413,20 @@ final class TransferEngine {
         updateLivenessCount()
     }
 
-    private func runQueue() async {
-        defer {
-            workerTask = nil
-            updateLivenessCount()
-        }
-        while let next = active.first(where: { $0.state == .queued || $0.state == .retrying }) {
+    private func runQueue(workerID id: UUID) async {
+        while !Task.isCancelled,
+            let next = active.first(where: { $0.state == .queued || $0.state == .retrying }) {
             await runOne(next)
         }
-        await backend?.close()
+        if workerID == id {
+            workerTask = nil
+            workerID = nil
+        }
+        updateLivenessCount()
+        // A newer worker waits for this one, so the backend is still ours.
+        let finishedBackend = backend
         backend = nil
+        await finishedBackend?.close()
     }
 
     private func scheduleBackgroundRetryIfPossible() {
@@ -443,6 +470,11 @@ final class TransferEngine {
             moveToRecentIfFinal(record)
             return
         }
+        if rejectIfUnsafeDestination(record) {
+            save()
+            moveToRecentIfFinal(record)
+            return
+        }
 
         let transferBackend = backend ?? backendFactory(TransferBackendContext(
             host: host,
@@ -454,6 +486,8 @@ final class TransferEngine {
         ))
         backend = transferBackend
         record.state = record.retryCount > 0 ? .retrying : .running
+        // Only a pause during this run may mark it backgroundExpired.
+        record.failureReason = nil
         save()
         updateLivenessCount()
 
@@ -478,8 +512,7 @@ final class TransferEngine {
                 )
                 // The prompt can outlive the record: Cancel All, background
                 // expiry, or cancelling its row in Transfers while it waits.
-                try Task.checkCancellation()
-                guard record.state != .cancelled else { return }
+                try ensureStillWanted(record)
                 switch decision {
                 case .overwrite:
                     overwriteConsented = true
@@ -497,6 +530,7 @@ final class TransferEngine {
                 }
             }
 
+            try ensureStillWanted(record)
             let transferTask = try await makeTransferTask(
                 for: record,
                 backend: transferBackend,
@@ -507,7 +541,16 @@ final class TransferEngine {
             defer {
                 activeTransferTask = nil
             }
-            let execution = try await transferTask.value
+            if record.state == .cancelled {
+                transferTask.cancel()
+            }
+            // The transfer is an unstructured task: pass a pause or Cancel All
+            // through, including one that landed while it was being prepared.
+            let execution = try await withTaskCancellationHandler {
+                try await transferTask.value
+            } onCancel: {
+                transferTask.cancel()
+            }
 
             await Task.yield()
             record.sha256Local = execution.localHash
@@ -521,7 +564,9 @@ final class TransferEngine {
             case .toolUnavailable:
                 finish(record, state: .completedUnverified)
             }
-        } catch is CancellationError where record.failureReason == "backgroundExpired" {
+        } catch let error where record.failureReason == "backgroundExpired" && (error is CancellationError || Task.isCancelled) {
+            // Paused: whatever the interrupted transport threw, the record
+            // goes back to the queue instead of failing or retrying.
             if record.bytesTransferred > 0 && record.bytesTransferred < record.bytesTotal {
                 record.isResumable = true
                 record.resumeOffset = record.bytesTransferred
@@ -532,7 +577,7 @@ final class TransferEngine {
             save()
             updateLivenessCount()
             return
-        } catch is CancellationError {
+        } catch let error where error is CancellationError || Task.isCancelled || record.state == .cancelled {
             finish(record, state: .cancelled, reason: "userCancelled")
         } catch let mismatch as TransferIntegrityMismatch {
             record.sha256Local = mismatch.local
@@ -568,6 +613,14 @@ final class TransferEngine {
     }
 
     private static let maxConnectionRetries = 3
+
+    /// Pause and Cancel All cancel the worker; cancelling a row marks it.
+    private func ensureStillWanted(_ record: TransferRecord) throws {
+        try Task.checkCancellation()
+        if record.state == .cancelled {
+            throw CancellationError()
+        }
+    }
 
     nonisolated private static func isConnectionError(_ error: Error) -> Bool {
         if let sftpError = error as? SFTPError {
@@ -629,6 +682,48 @@ final class TransferEngine {
         record.resumeOffset = Int64(offset)
         record.bytesTransferred = Int64(offset)
         return offset
+    }
+
+    /// A partial is resumed only while the remote file still has the size and
+    /// modification time recorded when the partial was started. Otherwise
+    /// (changed, missing, or a partial with no fingerprint) the download
+    /// restarts from 0 with a fresh partial fingerprinted with the current
+    /// remote file. A stat error propagates so the partial is kept.
+    private func checkedDownloadResumeOffset(
+        _ offset: UInt64,
+        for record: TransferRecord,
+        temporaryLocal: URL,
+        backend: any TransferBackend
+    ) async throws -> UInt64 {
+        let remote = try await backend.remoteFileMetadata(record.remotePath)
+        if offset > 0, let remote, PartialDownloadFingerprint.read(at: temporaryLocal) == remote {
+            return offset
+        }
+        try? FileManager.default.removeItem(at: temporaryLocal)
+        record.resumeOffset = 0
+        record.bytesTransferred = 0
+        if let remote, FileManager.default.createFile(atPath: temporaryLocal.path, contents: nil) {
+            PartialDownloadFingerprint.write(remote, to: temporaryLocal)
+        }
+        return 0
+    }
+
+    /// Download destinations are built from SFTP entry names, which #34
+    /// checks by Unicode scalar. A record persisted before that check may
+    /// still hold a `.`, `..` or NUL component, so every component of the
+    /// destination is held to the same rule before it is used.
+    nonisolated static func isSafeDownloadDestination(_ path: String) -> Bool {
+        let components = path.unicodeScalars.split(separator: "/").map { String(String.UnicodeScalarView($0)) }
+        return !components.isEmpty && components.allSatisfy(SFTPClient.isSafeEntryName)
+    }
+
+    /// Fails a download whose destination breaks that rule; true if it did.
+    private func rejectIfUnsafeDestination(_ record: TransferRecord) -> Bool {
+        guard record.kind == .download, !Self.isSafeDownloadDestination(record.localPath) else { return false }
+        finish(record, state: .failed, reason: "unsafeDestination")
+        // Never resumed or retried into the unsafe path; the partial goes.
+        record.isResumable = false
+        return true
     }
 
     private func progressUpdater(for record: TransferRecord) -> @Sendable (UInt64, UInt64) -> Void {
@@ -727,7 +822,15 @@ final class TransferEngine {
         case .download:
             let temporaryLocal = URL(fileURLWithPath: record.temporaryPath ?? stableLocalTemporaryPath(for: record.localPath, id: record.id))
             record.temporaryPath = temporaryLocal.path
-            let resumeOffset = downloadResumeOffset(for: record, temporaryLocal: temporaryLocal)
+            var resumeOffset = downloadResumeOffset(for: record, temporaryLocal: temporaryLocal)
+            if !isDirectoryDownload {
+                resumeOffset = try await checkedDownloadResumeOffset(
+                    resumeOffset,
+                    for: record,
+                    temporaryLocal: temporaryLocal,
+                    backend: backend
+                )
+            }
             let localFinal = URL(fileURLWithPath: record.localPath)
             let remotePath = record.remotePath
             let progress = progressUpdater(for: record)
@@ -739,6 +842,8 @@ final class TransferEngine {
                     resumeOffset: resumeOffset,
                     progress: progress
                 )
+                // The fingerprint travelled with the partial into the final file.
+                PartialDownloadFingerprint.remove(from: localFinal)
                 // The download is already complete and renamed; a verifier
                 // transport failure must not fail the record.
                 let verification: IntegrityVerifier.Outcome
@@ -765,6 +870,12 @@ final class TransferEngine {
             .sorted { $0.createdAt < $1.createdAt }
         for record in active where record.state == .running || record.state == .retrying {
             record.state = record.isResumable ? .resumable : .queued
+        }
+        let unsafeRecords = active.filter { rejectIfUnsafeDestination($0) }
+        if !unsafeRecords.isEmpty {
+            active.removeAll { $0.state == .failed }
+            unsafeRecords.forEach(cleanupDownloadTempIfNeeded)
+            save()
         }
         let finalizedRecords = records
             .filter { $0.state != .queued && $0.state != .running && $0.state != .retrying && $0.state != .paused && $0.state != .resumable }
@@ -796,6 +907,8 @@ final class TransferEngine {
         activeTransferTask = nil
         workerTask?.cancel()
         workerTask = nil
+        workerID = nil
+        stoppingWorker = nil
         backend = nil
         active = []
         recent = []
@@ -1007,6 +1120,16 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
     func remoteFileSize(_ path: String) async throws -> UInt64? {
         do {
             return try await sftp().stat(path: path).size
+        } catch SFTPError.noSuchFile {
+            return nil
+        }
+    }
+
+    func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? {
+        do {
+            let attributes = try await sftp().stat(path: path)
+            guard let size = attributes.size else { return nil }
+            return RemoteFileMetadata(size: size, modifiedTime: attributes.mtime)
         } catch SFTPError.noSuchFile {
             return nil
         }
