@@ -53,8 +53,7 @@ struct ShellIntegrationInstaller {
     static func installCommand(rcPath: String, snippet: String) -> String {
         """
         set -e
-        TARGET=\(shellEscape(rcPath))
-        TARGET_EXPANDED=$(eval echo "$TARGET")
+        \(resolveTarget(rcPath))
         START_MARKER=\(shellEscape(ShellIntegrationSnippet.marker))
         mkdir -p "$(dirname "$TARGET_EXPANDED")"
         touch "$TARGET_EXPANDED"
@@ -70,8 +69,7 @@ struct ShellIntegrationInstaller {
     static func uninstallCommand(rcPath: String) -> String {
         """
         set -e
-        TARGET=\(shellEscape(rcPath))
-        TARGET_EXPANDED=$(eval echo "$TARGET")
+        \(resolveTarget(rcPath))
         START_MARKER=\(shellEscape(ShellIntegrationSnippet.marker))
         END_MARKER=\(shellEscape(ShellIntegrationSnippet.endMarker))
         if [ ! -f "$TARGET_EXPANDED" ]; then
@@ -86,6 +84,27 @@ struct ShellIntegrationInstaller {
         ' "$TARGET_EXPANDED" > "$TMP"
         mv "$TMP" "$TARGET_EXPANDED"
         echo "Removed"
+        """
+    }
+
+    /// Assigns the user-typed rc path to `TARGET` as one single-quoted literal and
+    /// resolves it to `TARGET_EXPANDED` without ever evaluating it as shell code.
+    /// A leading `~/`, `$HOME/` or `${HOME}/` becomes the remote `$HOME/`. A leading
+    /// variable reference the user plainly meant as one (`~`, `~user`, `$NAME`, `${...}`)
+    /// is refused rather than written as a literal directory. Every other path, including
+    /// ones containing `$(...)`, backticks or `;`, is a literal file name; a relative one
+    /// is anchored with `./` so it cannot be read as a command option.
+    private static func resolveTarget(_ rcPath: String) -> String {
+        """
+        TARGET=\(shellEscape(rcPath))
+        case "$TARGET" in
+          '~/'*) TARGET_EXPANDED="$HOME/${TARGET#??}" ;;
+          '$HOME/'*) TARGET_EXPANDED="$HOME/${TARGET#??????}" ;;
+          '${HOME}/'*) TARGET_EXPANDED="$HOME/${TARGET#????????}" ;;
+          '~'|'~'[!/]*|'$'[A-Za-z_]*|'${'*) echo 'Unsupported rc path: only ~/ and $HOME/ are expanded' >&2; exit 2 ;;
+          /*) TARGET_EXPANDED="$TARGET" ;;
+          *) TARGET_EXPANDED="./$TARGET" ;;
+        esac
         """
     }
 

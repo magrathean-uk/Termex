@@ -28,8 +28,6 @@ enum DiagnosticsArchiveBuilder {
     private static let bundleDirectoryName = "TermexDiagnostics"
     private static let bundleExtension = "termexdiag"
     private static let bundleRetention: TimeInterval = 7 * 24 * 60 * 60
-    private static let genericRedaction = "<redacted>"
-    private static let privateKeyRedaction = "<redacted-private-key>"
 
     static func buildArchive(for request: DiagnosticsArchiveRequest) throws -> URL {
         try cleanupGeneratedArchives(removeAll: false)
@@ -54,7 +52,7 @@ enum DiagnosticsArchiveBuilder {
         let redactedConnectionReport = request.connectionReport.map(redacted)
         let redactedTranscript = redacted(request.transcript)
         let crashDiagnostics = CrashDiagnosticsStore.shared.storedPayloadJSON()
-            .compactMap { redacted($0) }
+            .compactMap { redactedJSON($0) }
         let manifest = DiagnosticsArchiveManifest(
             generatedAt: Date(),
             scopeName: request.scopeName,
@@ -194,35 +192,19 @@ enum DiagnosticsArchiveBuilder {
         return Data(redacted(text).utf8)
     }
 
-    private static func redacted(_ text: String) -> String {
-        var output = text
-        output = replacing(
-            pattern: #"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#,
-            template: privateKeyRedaction,
-            in: output
-        )
-        output = replacing(
-            pattern: #"(?i)(authorization:\s*(?:bearer|basic)\s+)\S+"#,
-            template: "$1\(genericRedaction)",
-            in: output
-        )
-        output = replacing(
-            pattern: #"(?im)\b(cookie|set-cookie|x-api-key)(\s*:\s*)([^\r\n]+)"#,
-            template: "$1$2\(genericRedaction)",
-            in: output
-        )
-        output = replacing(
-            pattern: #"(?i)\b(password|passphrase|token|secret|api[-_]?key)(\s*[:=]\s*)([^\s]+)"#,
-            template: "$1$2\(genericRedaction)",
-            in: output
-        )
-        return output
+    /// Redacts a JSON blob as one compact line, so the redactor sees a line that parses as
+    /// JSON and stops each value at its string's closing quote; a pretty-printed member line
+    /// such as `"reason" : "Cookie: x",` is not JSON on its own and would be masked to its end.
+    private static func redactedJSON(_ data: Data) -> Data? {
+        guard let object = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed),
+              let compact = try? JSONSerialization.data(
+                  withJSONObject: object, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        else { return redacted(data) }
+        return redacted(compact)
     }
 
-    private static func replacing(pattern: String, template: String, in text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+    private static func redacted(_ text: String) -> String {
+        DiagnosticsRedactor.redact(text)
     }
 
     private static func filteredMirroredLogData(serverID: UUID?) -> Data? {
