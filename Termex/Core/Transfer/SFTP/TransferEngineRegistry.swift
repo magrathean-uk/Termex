@@ -23,6 +23,8 @@ final class TransferEngineRegistry {
     private(set) var overwritePrompt: OverwritePrompt?
     @ObservationIgnored private var queuedOverwritePrompts: [OverwritePrompt] = []
     private var engines: [String: TransferEngine] = [:]
+    /// Where new engines allow downloads to land; tests point it at a scratch folder.
+    @ObservationIgnored var downloadRoots: [URL] = TransferEngine.defaultDownloadRoots
 
     init() {
         configureLivenessCallbacks()
@@ -67,7 +69,8 @@ final class TransferEngineRegistry {
             livenessGuard: livenessGuard,
             isNetworkAvailable: { NetworkMonitor.shared.isConnected },
             notificationsEnabled: { true },
-            notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) }
+            notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) },
+            downloadRoots: downloadRoots
         )
         engines[id] = engine
         configureLivenessCallbacks()

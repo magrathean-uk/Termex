@@ -49,7 +49,12 @@ final class OverwritePromptQueueTests: XCTestCase {
             for: TransferRecord.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("overwrite-prompt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let registry = TransferEngineRegistry()
+        registry.downloadRoots = [directory]
         let engine = registry.engine(
             forServerID: UUID().uuidString,
             host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
@@ -57,10 +62,6 @@ final class OverwritePromptQueueTests: XCTestCase {
             modelContext: container.mainContext
         )
         defer { engine.testTearDown() }
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("overwrite-prompt-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         let destination = directory.appendingPathComponent("todo.md")
         try Data("keep".utf8).write(to: destination)
 

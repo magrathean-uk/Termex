@@ -121,20 +121,21 @@ final class DemoServerTests: XCTestCase {
             for: TransferRecord.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
+        let destinationFolder = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("Downloads", isDirectory: true)
         let engine = TransferEngine(
             serverID: "demo-engine-test",
             host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
             auth: .none,
             modelContext: container.mainContext,
             backendFactory: { _ in DemoTransferBackend() },
-            livenessGuard: LivenessGuard()
+            livenessGuard: LivenessGuard(),
+            downloadRoots: [destinationFolder]
         )
         defer { engine.testTearDown() }
-        let destinationFolder = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            .appendingPathComponent("Downloads", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: destinationFolder.deletingLastPathComponent()) }
-        let destination = destinationFolder.appendingPathComponent("site-backup.tar.gz")
+        let destination = destinationFolder.appendingPathComponent("site-backup-2026-09-30.tar.gz")
 
         engine.enqueueDownload(remotePath: "/home/demo/backups/site-backup-2026-09-30.tar.gz", to: destination)
         let deadline = Date().addingTimeInterval(10)
@@ -167,7 +168,9 @@ final class DemoServerTests: XCTestCase {
         )
         defer { engine.testTearDown() }
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-        let destination = downloads.appendingPathComponent("demo-registry-\(UUID().uuidString).md")
+        // A download lands directly in Downloads under its remote name.
+        let destination = downloads.appendingPathComponent("todo.md")
+        try? FileManager.default.removeItem(at: destination)
         defer { try? FileManager.default.removeItem(at: destination) }
 
         engine.enqueueDownload(remotePath: "/home/demo/notes/todo.md", to: destination)

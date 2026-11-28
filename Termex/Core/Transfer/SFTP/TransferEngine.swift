@@ -164,6 +164,8 @@ final class TransferEngine {
     private let isNetworkAvailable: @MainActor () -> Bool
     private let notificationsEnabled: @MainActor () -> Bool
     private let notifyBackgroundRetry: @MainActor (Int) -> Void
+    /// Folders a download may land in directly; see `isAllowedDownloadDestination`.
+    private let downloadRoots: [URL]
     private var backend: (any TransferBackend)?
     private var workerTask: Task<Void, Never>?
     /// Identifies the current worker so a stopped worker's cleanup leaves a
@@ -205,7 +207,8 @@ final class TransferEngine {
         backgroundRetryDelay: TimeInterval = 15,
         isNetworkAvailable: @escaping @MainActor () -> Bool = { true },
         notificationsEnabled: @escaping @MainActor () -> Bool = { false },
-        notifyBackgroundRetry: @escaping @MainActor (Int) -> Void = { _ in }
+        notifyBackgroundRetry: @escaping @MainActor (Int) -> Void = { _ in },
+        downloadRoots: [URL] = TransferEngine.defaultDownloadRoots
     ) {
         self.serverID = serverID
         self.host = host
@@ -223,6 +226,7 @@ final class TransferEngine {
         self.isNetworkAvailable = isNetworkAvailable
         self.notificationsEnabled = notificationsEnabled
         self.notifyBackgroundRetry = notifyBackgroundRetry
+        self.downloadRoots = downloadRoots
         livenessGuard.cancelAllActive = { [weak self] in
             self?.cancelAll()
         }
@@ -434,9 +438,11 @@ final class TransferEngine {
         }
         updateLivenessCount()
         // A newer worker waits for this one, so the backend is still ours.
+        // Closing it is not awaited: a close that never completes must not
+        // hold that newer worker (SSHCore bounds the transfer's own cleanup).
         let finishedBackend = backend
         backend = nil
-        await finishedBackend?.close()
+        Task { await finishedBackend?.close() }
     }
 
     private func scheduleBackgroundRetryIfPossible() {
@@ -626,6 +632,12 @@ final class TransferEngine {
 
     private static let maxConnectionRetries = 3
 
+    /// The Downloads folder the file browser and the download prompt use.
+    nonisolated static var defaultDownloadRoots: [URL] {
+        [FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory]
+    }
+
     /// Pause and Cancel All cancel the worker; cancelling a row marks it.
     private func ensureStillWanted(_ record: TransferRecord) throws {
         try Task.checkCancellation()
@@ -698,7 +710,8 @@ final class TransferEngine {
 
     /// A partial is resumed only while the remote file still has the size and
     /// modification time recorded when the partial was started. Otherwise
-    /// (changed, missing, or a partial with no fingerprint) the download
+    /// (changed, missing, no modification time, or a partial with no
+    /// fingerprint) the download
     /// restarts from 0 with a fresh partial fingerprinted with the current
     /// remote file. A stat error propagates so the partial is kept.
     private func checkedDownloadResumeOffset(
@@ -707,31 +720,65 @@ final class TransferEngine {
         temporaryLocal: URL,
         backend: any TransferBackend
     ) async throws -> UInt64 {
+        // Without a modification time a same-size change cannot be ruled
+        // out, so such a file is never fingerprinted or resumed.
         let remote = try await backend.remoteFileMetadata(record.remotePath)
-        if offset > 0, let remote, PartialDownloadFingerprint.read(at: temporaryLocal) == remote {
+        let fingerprint = remote?.modifiedTime == nil ? nil : remote
+        if offset > 0, let fingerprint, PartialDownloadFingerprint.read(at: temporaryLocal) == fingerprint {
             return offset
         }
         try? FileManager.default.removeItem(at: temporaryLocal)
         record.resumeOffset = 0
         record.bytesTransferred = 0
-        if let remote, FileManager.default.createFile(atPath: temporaryLocal.path, contents: nil) {
-            PartialDownloadFingerprint.write(remote, to: temporaryLocal)
+        if let fingerprint, FileManager.default.createFile(atPath: temporaryLocal.path, contents: nil) {
+            PartialDownloadFingerprint.write(fingerprint, to: temporaryLocal)
         }
         return 0
     }
 
-    /// Download destinations are built from SFTP entry names, which #34
-    /// checks by Unicode scalar. A record persisted before that check may
-    /// still hold a `.`, `..` or NUL component, so every component of the
-    /// destination is held to the same rule before it is used.
-    nonisolated static func isSafeDownloadDestination(_ path: String) -> Bool {
-        let components = path.unicodeScalars.split(separator: "/").map { String(String.UnicodeScalarView($0)) }
-        return !components.isEmpty && components.allSatisfy(SFTPClient.isSafeEntryName)
+    /// A download lands directly in one of `downloadRoots`, under the remote
+    /// file's name or the "name (n).ext" form Keep Both gives it. Every
+    /// component is also held to the #34 entry-name rule (split by Unicode
+    /// scalar). A record persisted before #34 may hold a `..` component, or a
+    /// listing name with a separator stored as a nested path; neither passes.
+    /// Directory downloads land the same way; their contents follow SSHCore.
+    private func isAllowedDownloadDestination(_ record: TransferRecord) -> Bool {
+        let components = Self.pathComponents(record.localPath)
+        guard let leaf = components.last, components.allSatisfy(SFTPClient.isSafeEntryName) else { return false }
+        let parent = Array(components.dropLast())
+        guard downloadRoots.contains(where: { Self.pathComponents($0.path) == parent }) else { return false }
+        return Self.isRenamedOrSameName(leaf, as: (record.remotePath as NSString).lastPathComponent)
+    }
+
+    nonisolated private static func pathComponents(_ path: String) -> [String] {
+        path.unicodeScalars.split(separator: "/").map { String(String.UnicodeScalarView($0)) }
+    }
+
+    /// True when `leaf` is `name`, or `name` after one or more Keep Both
+    /// renames (`renamedDownloadPath`: "base (n).ext", or a 6-character
+    /// suffix as the last resort).
+    nonisolated private static func isRenamedOrSameName(_ leaf: String, as name: String) -> Bool {
+        var candidate = leaf
+        for _ in 0..<8 {
+            if candidate == name { return true }
+            let url = URL(fileURLWithPath: candidate)
+            let ext = url.pathExtension
+            let base = url.deletingPathExtension().lastPathComponent
+            if ext.count == 6, name.hasPrefix(base) {
+                candidate = base
+                continue
+            }
+            guard base.hasSuffix(")"), let open = base.range(of: " (", options: .backwards) else { return false }
+            let digits = base[open.upperBound..<base.index(before: base.endIndex)]
+            guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+            candidate = String(base[..<open.lowerBound]) + (ext.isEmpty ? "" : ".\(ext)")
+        }
+        return false
     }
 
     /// Fails a download whose destination breaks that rule; true if it did.
     private func rejectIfUnsafeDestination(_ record: TransferRecord) -> Bool {
-        guard record.kind == .download, !Self.isSafeDownloadDestination(record.localPath) else { return false }
+        guard record.kind == .download, !isAllowedDownloadDestination(record) else { return false }
         finish(record, state: .failed, reason: "unsafeDestination")
         // Never resumed or retried into the unsafe path; the partial goes.
         record.isResumable = false
@@ -1227,11 +1274,17 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
 
         let session = try await sftpSession()
         let sftpClient = SFTPClient(session: session)
+        // SSHCore re-checks the fingerprint against the opened file, closing
+        // the window between the engine's STAT and the OPEN.
+        let fingerprint = PartialDownloadFingerprint.read(at: temporaryLocal).flatMap { metadata in
+            metadata.modifiedTime.map { SFTPResumeFingerprint(size: metadata.size, modifiedTime: $0) }
+        }
         return try await sftpClient.downloadResumable(
             remotePath: remote,
             localURL: localFinal,
             temporaryLocalURL: temporaryLocal,
-            resumeOffset: resumeOffset
+            resumeOffset: fingerprint == nil ? 0 : resumeOffset,
+            resumeFingerprint: fingerprint
         ) { update in
             progress(update.bytesTransferred, update.bytesTotal)
         }
