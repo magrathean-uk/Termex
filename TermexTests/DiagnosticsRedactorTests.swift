@@ -1,176 +1,218 @@
 import XCTest
 @testable import Termex
 
-/// Issue #31: redaction must cover the common secret formats, not only `key=value`.
+/// Issue #31: diagnostics redaction must not leak any secret kind it claims to cover,
+/// in any of the contexts a terminal transcript or log line puts it in (D22).
 ///
 /// Token-shaped fixtures are assembled from parts at runtime so the repository's
 /// secret scanner does not mistake them for real credentials.
 final class DiagnosticsRedactorTests: XCTestCase {
-    private struct Case {
+    // MARK: - Matrix
+
+    /// One generated input: the text to redact and the secret fragments that must vanish.
+    private struct Cell {
         let name: String
         let input: String
-        let leaked: [String]
-        let kept: [String]
+        let secrets: [String]
     }
 
-    private static let awsSecret = "wJalr" + "XUtnFEMI/K7MDENG/" + "bPxRfiCY" + "FAKEKEY"
-    private static let awsKeyID = "AK" + "IA" + "Q3EGRZ7W2XJ5K4LP"
-    private static let githubToken = "gh" + "p_" + String(repeating: "a1B2", count: 9)
-    private static let slackToken = "xo" + "xb-" + "123456789012-" + "abcdefghijkl"
-    private static let skToken = "s" + "k-" + String(repeating: "Zq9", count: 10)
-    private static let jwtPayload = "ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0"
-    private static let jwt = "ey" + "JhbGciOiJIUzI1NiJ9" + "." + jwtPayload + "." + "sigPart_0123456789abc"
-    private static let urlPassword = "s3cret" + "PW"
-    private static let keyBody = ["b3Blbn", "NzaC1r", "ZXkt", "djEAAAAA"].joined()
+    /// A secret placed in a statement, before the statement is wrapped in a context.
+    private struct Statement {
+        let name: String
+        let text: String
+        let secrets: [String]
+    }
+
     private static let begin = "-----BEGIN"
     private static let end = "-----END"
+    private static let auth = "Author" + "ization"
 
-    private let cases: [Case] = [
-        Case(name: "quoted json key", input: #"{"password":"hunter2","user":"bob"}"#,
-             leaked: ["hunter2"], kept: ["bob", "password"]),
-        Case(name: "quoted json key with space", input: #"{"api_key": "abc123xyz", "n": 1}"#,
-             leaked: ["abc123xyz"], kept: [#""n": 1"#]),
-        Case(name: "camel case json key", input: #"{"accessToken":"opaque-value-42"}"#,
-             leaked: ["opaque-value-42"], kept: ["accessToken"]),
-        Case(name: "escaped quote inside value", input: #"{"secret":"a\"b c","x":2}"#,
-             leaked: ["b c"], kept: [#""x":2"#]),
-        Case(name: "prefixed env var", input: "export AWS_SECRET_ACCESS_KEY=\(awsSecret)",
-             leaked: [awsSecret, "wJalr"], kept: ["export AWS_SECRET_ACCESS_KEY="]),
-        Case(name: "prefixed token var", input: "GITHUB_TOKEN=notagithubtoken next",
-             leaked: ["notagithubtoken"], kept: ["GITHUB_TOKEN", "next"]),
-        Case(name: "dotted properties key", input: "spring.datasource.password=letmein99",
-             leaked: ["letmein99"], kept: ["spring.datasource.password"]),
-        Case(name: "double quoted value with spaces", input: #"password: "two words here" ok"#,
-             leaked: ["two words here", "two", "words"], kept: ["ok"]),
-        Case(name: "single quoted value with spaces", input: "passphrase='correct horse battery' end",
-             leaked: ["correct horse", "battery"], kept: ["end"]),
-        Case(name: "plain key value", input: "password=letmein token: abc123",
-             leaked: ["letmein", "abc123"], kept: []),
-        Case(name: "url userinfo", input: "git clone https://alice:\(urlPassword)@example.com/repo.git",
-             leaked: [urlPassword], kept: ["example.com/repo.git", "alice"]),
-        Case(name: "url userinfo with empty user", input: "redis://:\(urlPassword)@cache:6379",
-             leaked: [urlPassword], kept: ["cache:6379"]),
-        Case(name: "json escaped inside a log line", input: #"body={\"password\":\"hunter2\"} sent"#,
-             leaked: ["hunter2"], kept: ["sent"]),
-        Case(name: "unterminated quoted value", input: #"password="abc def"#,
-             leaked: ["abc", "def"], kept: []),
-        Case(name: "long option with separate value", input: "mysql --password hunter2 -h db",
-             leaked: ["hunter2"], kept: ["-h db"]),
-        Case(name: "json authorization key", input: #"{"Author"# + #"ization": "Basic dXNlcjpwYXNz", "x": 1}"#,
-             leaked: ["dXNlcjpwYXNz"], kept: [#""x": 1"#]),
-        Case(name: "json cookie key", input: #"{"cookie": "sid=abc987"}"#,
-             leaked: ["abc987"], kept: []),
-        Case(name: "url userinfo with port", input: "postgres://svc:p4ss@db.internal:5432/app",
-             leaked: ["p4ss"], kept: ["db.internal:5432/app"]),
-        Case(name: "url password containing @", input: "redis://u:p@ss@cache:6379",
-             leaked: ["p@ss", "ss@"], kept: ["cache:6379"]),
-        Case(name: "complete private key then text",
-             input: "\(begin) RSA PRIVATE KEY-----\nAAAABBBB\nCCCCDDDD\n\(end) RSA PRIVATE KEY-----\nafter",
-             leaked: ["AAAABBBB", "CCCCDDDD"], kept: ["after"]),
-        Case(name: "truncated private key", input: "before\n\(begin) OPENSSH PRIVATE KEY-----\n\(keyBody)\nQyNTUxOQAAACD",
-             leaked: [keyBody, "QyNTUxOQAAACD"], kept: ["before"]),
-        Case(name: "pgp private key block",
-             input: "\(begin) PGP PRIVATE KEY BLOCK-----\nlQOYBF0\n\(end) PGP PRIVATE KEY BLOCK-----\ndone",
-             leaked: ["lQOYBF0"], kept: ["done"]),
-        Case(name: "private key inside escaped json",
-             input: #"{"key":""# + begin + #" EC PRIVATE KEY-----\nMHcCAQEE\n"# + end + #" EC PRIVATE KEY-----","id":7}"#,
-             leaked: ["MHcCAQEE"], kept: [#""id":7"#]),
-        Case(name: "authorization bearer header", input: "curl -H 'Author" + "ization: Bearer abc.def-123' https://x",
-             leaked: ["abc.def-123"], kept: ["https://x"]),
-        Case(name: "authorization token scheme", input: "Authorization: token \(githubToken)",
-             leaked: [githubToken], kept: []),
-        Case(name: "proxy authorization basic", input: "Proxy-Authorization: Basic dXNlcjpwYXNz",
-             leaked: ["dXNlcjpwYXNz"], kept: ["Proxy-Authorization"]),
-        Case(name: "bearer token outside header", input: "sent bearer \(jwtPayload) to server",
-             leaked: [jwtPayload], kept: ["server"]),
-        Case(name: "cookie header", input: "Cookie: session=xyz987\nnext line",
-             leaked: ["xyz987"], kept: ["next line"]),
-        Case(name: "aws access key id", input: "key id \(awsKeyID) used",
-             leaked: [awsKeyID], kept: ["used"]),
-        Case(name: "github token", input: "pushed with \(githubToken) ok",
-             leaked: [githubToken], kept: ["ok"]),
-        Case(name: "slack token", input: "hook \(slackToken)",
-             leaked: [slackToken], kept: ["hook"]),
-        Case(name: "sk style api key", input: "using \(skToken) now",
-             leaked: [skToken], kept: ["now"]),
-        Case(name: "jwt", input: "jwt \(jwt) end",
-             leaked: [jwtPayload, "sigPart"], kept: ["end"]),
+    /// Distinct secret bytes per statement, always containing a digit.
+    private static func secret(_ n: Int) -> String { "Qv\(n)k" + "Wm9z" }
+    /// A secret with an embedded double quote; both halves must vanish.
+    private static func quoted(_ n: Int) -> (value: String, parts: [String]) {
+        let a = "Ra\(n)Lp", b = "Tz\(n)Hd"
+        return (a + "\"" + b, [a, b])
+    }
+
+    private static func jsonString(_ text: String) -> String {
+        // JSONEncoder escapes "/" as "\/", like real log encoders do.
+        String(decoding: try! JSONEncoder().encode(text), as: UTF8.self)
+    }
+
+    private static func statements() -> [Statement] {
+        var out: [Statement] = []
+        var n = 0
+        func next() -> Int { n += 1; return n }
+
+        let keys = ["password", "passwd", "passphrase", "secret", "token", "api_key", "apiKey",
+                    "access_key", "secret_key", "private_key", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN",
+                    "accessToken", "spring.datasource.password"]
+        for key in keys {
+            var s = secret(next())
+            out.append(Statement(name: "\(key)=v", text: "\(key)=\(s)", secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "\(key): v", text: "\(key): \(s)", secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "\(key)='v'", text: "\(key)='\(s) x'", secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "\(key)=\"v\"", text: "\(key)=\"\(s) x\"", secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "json \(key)", text: "{\"\(key)\":\(jsonString(s)),\"n\":1}", secrets: [s]))
+            let q = quoted(next())
+            out.append(Statement(name: "json \(key) embedded quote",
+                                 text: "{\"\(key)\":\(jsonString(q.value)),\"n\":1}", secrets: q.parts))
+            let q2 = quoted(next())
+            out.append(Statement(name: "\(key)=\"v\\\"v\"",
+                                 text: "\(key)=\"\(q2.value.replacingOccurrences(of: "\"", with: "\\\""))\"",
+                                 secrets: q2.parts))
+        }
+
+        for option in ["--password", "--token", "--api-key"] {
+            var s = secret(next())
+            out.append(Statement(name: "\(option) v", text: "tool \(option) \(s) -v", secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "\(option) \"v\"", text: "tool \(option) \"\(s) x\" -v", secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "\(option) 'v'", text: "tool \(option) '\(s) x' -v", secrets: [s]))
+        }
+
+        typealias Header = (name: String, value: (String) -> String)
+        let headers: [Header] = [
+            (auth, { "Bearer \($0)" }),
+            (auth, { "Basic \($0)" }),
+            ("Proxy-\(auth)", { "Basic \($0)" }),
+            ("Cookie", { "sid=\($0); theme=dark" }),
+            ("Cookie", { "sid=\"\($0) x\"; theme=dark" }),
+            ("Set-Cookie", { "sid=\($0); Path=/; HttpOnly" }),
+            ("Set-Cookie", { "sid=\"\($0)\"; Path=/" }),
+            ("X-API-Key", { $0 }),
+            ("X-Auth-Token", { "\($0) extra" }),
+        ]
+        for header in headers {
+            var s = secret(next())
+            let line = "\(header.name): \(header.value(s))"
+            out.append(Statement(name: "header \(line)", text: line, secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "json header \(header.name)",
+                                 text: "{\(jsonString(header.name)):\(jsonString(header.value(s))),\"n\":1}",
+                                 secrets: [s]))
+            let q = quoted(next())
+            out.append(Statement(name: "header \(header.name) embedded quote",
+                                 text: "\(header.name): \(header.value(q.value))", secrets: q.parts))
+        }
+
+        var s = secret(next())
+        out.append(Statement(name: "url", text: "git clone https://alice:\(s)@example.com/repo.git", secrets: [s]))
+        s = secret(next())
+        out.append(Statement(name: "url empty user", text: "redis://:\(s)@cache:6379", secrets: [s]))
+        s = secret(next())
+        out.append(Statement(name: "url password with @", text: "redis://u:\(s)@x@cache:6379", secrets: [s, "@x@"]))
+        s = secret(next())
+        out.append(Statement(name: "bare bearer", text: "sent bearer \(s) to server", secrets: [s]))
+
+        let tokens = [
+            "aws": "AK" + "IA" + "Q3EGRZ7W2XJ5K4LP",
+            "github": "gh" + "p_" + String(repeating: "a1B2", count: 9),
+            "github pat": "github" + "_pat_" + String(repeating: "Ab3_", count: 6),
+            "gitlab": "gl" + "pat-" + String(repeating: "x9Y", count: 8),
+            "slack": "xo" + "xb-" + "123456789012-" + "abcdefghijkl",
+            "sk": "s" + "k-" + String(repeating: "Zq9", count: 10),
+            "stripe": "sk" + "_live_" + String(repeating: "P4r", count: 6),
+            "google": "AI" + "za" + String(repeating: "Gh7", count: 11) + "ab",
+            "jwt": "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0" + ".sigPart_0123456789abc",
+        ]
+        for (name, token) in tokens.sorted(by: { $0.key < $1.key }) {
+            out.append(Statement(name: "token \(name)", text: "using \(token) now", secrets: [token]))
+        }
+
+        for (label, closed) in [("complete", true), ("truncated", false)] {
+            let bodyA = "MIIEo\(next())wIBAAKCAQ", bodyB = "EAx\(next())Y2Vk"
+            var pem = "\(begin) RSA PRIVATE KEY-----\n\(bodyA)\n\(bodyB)"
+            if closed { pem += "\n\(end) RSA PRIVATE KEY-----" }
+            out.append(Statement(name: "pem \(label)", text: pem, secrets: [bodyA, bodyB]))
+        }
+        return out
+    }
+
+    /// The contexts a statement is placed in, each escaping the statement the way that
+    /// context requires (JSON encoding, `\"` in double quotes, `'\''` in single quotes).
+    private static let contexts: [(name: String, wrap: @Sendable (String) -> String)] = [
+        ("plain line", { $0 }),
+        ("JSON string value", { "{\"log\":\(jsonString($0)),\"n\":1}" }),
+        ("JSON string inside a JSON string", { "{\"outer\":\(jsonString("{\"log\":\(jsonString($0))}"))}" }),
+        ("single-quoted shell", { "echo '" + $0.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }),
+        ("double-quoted shell", {
+            "echo \"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }),
     ]
 
-    func testCommonSecretFormatsAreRedacted() {
-        for testCase in cases {
-            let output = DiagnosticsRedactor.redact(testCase.input)
-            for secret in testCase.leaked {
-                XCTAssertFalse(output.contains(secret), "\(testCase.name): leaked '\(secret)' in '\(output)'")
-            }
-            for text in testCase.kept {
-                XCTAssertTrue(output.contains(text), "\(testCase.name): lost '\(text)' in '\(output)'")
+    private static func cells() -> [Cell] {
+        statements().flatMap { statement in
+            contexts.map { context in
+                Cell(name: "\(statement.name) in \(context.name)", input: context.wrap(statement.text),
+                     secrets: statement.secrets)
             }
         }
     }
 
-    /// Quoted values lose only the characters inside the quotes, and unquoted values stop
-    /// at their delimiter: every other byte of the line is kept exactly.
-    func testRedactionKeepsSurroundingStructure() {
+    private static func parsesAsJSON(_ text: String) -> Bool {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil
+    }
+
+    func testMatrixNeverLeaksAndKeepsJSONParseable() {
+        let cells = Self.cells()
+        XCTAssertGreaterThan(cells.count, 300)
+        for cell in cells {
+            let output = DiagnosticsRedactor.redact(cell.input)
+            for secret in cell.secrets {
+                XCTAssertFalse(output.contains(secret), "\(cell.name): leaked \(secret) in \(output)")
+            }
+            if Self.parsesAsJSON(cell.input) {
+                XCTAssertTrue(Self.parsesAsJSON(output), "\(cell.name): JSON no longer parses: \(output)")
+            }
+        }
+    }
+
+    func testMatrixRedactionIsIdempotent() {
+        for cell in Self.cells() {
+            let once = DiagnosticsRedactor.redact(cell.input)
+            XCTAssertEqual(DiagnosticsRedactor.redact(once), once, cell.name)
+        }
+    }
+
+    // MARK: - The two round-2 review cases, exact output
+
+    func testQuotedCookieInsideJSONStringIsRedactedToTheClosingQuote() {
+        let input = #"{"log":"Cookie: sid=\"s3ss10n\"; theme=dark","n":1}"#
+        XCTAssertEqual(DiagnosticsRedactor.redact(input), #"{"log":"Cookie: <redacted>","n":1}"#)
+    }
+
+    func testEscapedQuoteInNestedJSONPasswordIsPartOfTheValue() {
+        let input = #"{"log":"{\"password\":\"ab\\\"cd\",\"n\":1}"}"#
+        XCTAssertEqual(DiagnosticsRedactor.redact(input), #"{"log":"{\"password\":<redacted>"}"#)
+    }
+
+    // MARK: - Structure is kept where the end is unambiguous
+
+    func testUnambiguousValuesKeepTheirSurroundings() {
         let r = DiagnosticsRedactor.generic
-        let auth = "Author" + "ization"
         let cases: [(input: String, expected: String)] = [
-            (#"{"cookie": "sid=abc987"}"#, #"{"cookie": "\#(r)"}"#),
-            (#"body={\"password\":\"hunter2\"} sent"#, #"body={\"password\":\"\#(r)\"} sent"#),
             (#"{"password":"hunter2","user":"bob"}"#, #"{"password":"\#(r)","user":"bob"}"#),
             (#"{"secret":"a\"b c","x":2}"#, #"{"secret":"\#(r)","x":2}"#),
-            (#"{"token":12345,"n":1}"#, #"{"token":\#(r),"n":1}"#),
-            ("password=ab12,user=x;next", "password=\(r),user=x;next"),
             ("passphrase='a b' end", "passphrase='\(r)' end"),
-            (#"password="abc def"#, #"password="\#(r)"#),
-            (#"mysql --password "a b" -h db"#, #"mysql --password "\#(r)" -h db"#),
+            ("password=ab12 next", "password=\(r) next"),
             ("curl -H 'Cookie: a=b; c=d' https://x", "curl -H 'Cookie: \(r)' https://x"),
-            ("Cookie: session=xyz987; HttpOnly", "Cookie: \(r)"),
-            (#"{"\#(auth)": "Basic dXNlcjpwYXNz", "x": 1}"#, #"{"\#(auth)": "Basic \#(r)", "x": 1}"#),
-            (#"{\"cookie\":\"sid=abc987\",\"n\":1}"#, #"{\"cookie\":\"\#(r)\",\"n\":1}"#),
-            // Quotes, backslashes and separators inside a value are part of the value.
-            (#"Set-Cookie: sid="abc 123"; Path=/"#, "Set-Cookie: \(r)"),
-            ("Cookie: n=O'Brien; sid=s3cr3t", "Cookie: \(r)"),
-            (#"curl -H 'Cookie: a="x y"' https://x"#, "curl -H 'Cookie: \(r)' https://x"),
-            (#"\#(auth): Digest username="bob", response="ab12""#, "\(auth): Digest \(r)"),
-            ("password=ab,cd next", "password=\(r) next"),
-            ("password=pa'ss next", "password=\(r) next"),
-            (#"password=p\w next"#, "password=\(r) next"),
-            ("password=<hunter2 next", "password=\(r) next"),
-            (#"password=\hunter2 next"#, "password=\(r) next"),
-            ("GET /cb?token=ab&cd HTTP/1.1", "GET /cb?token=\(r) HTTP/1.1"),
-            ("GET /cb?token=ab12&x=1", "GET /cb?token=\(r)&x=1"),
-            (#"mysql --password "abc def"#, #"mysql --password "\#(r)"#),
-            ("ssh-tool --access-key AK1234 -v", "ssh-tool --access-key \(r) -v"),
+            ("\(Self.auth): Bearer abc123", "\(Self.auth): Bearer \(r)"),
+            ("Cookie: session=xyz987\nnext line", "Cookie: \(r)\nnext line"),
+            ("mysql --password hunter2 -h db", "mysql --password \(r) -h db"),
         ]
         for (input, expected) in cases {
             XCTAssertEqual(DiagnosticsRedactor.redact(input), expected)
         }
     }
 
-    func testRedactedJSONAndEscapedJSONStillParse() throws {
-        let json = #"{"cookie": "sid=abc987", "log": "{\"password\":\"hunter2\",\"n\":1}", "x": [1]}"#
-        let output = DiagnosticsRedactor.redact(json)
-
-        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
-        XCTAssertEqual(outer["cookie"] as? String, DiagnosticsRedactor.generic)
-        let log = try XCTUnwrap(outer["log"] as? String)
-        let inner = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(log.utf8)) as? [String: Any])
-        XCTAssertEqual(inner["password"] as? String, DiagnosticsRedactor.generic)
-        XCTAssertEqual(inner["n"] as? Int, 1)
-        XCTAssertFalse(output.contains("abc987"))
-        XCTAssertFalse(output.contains("hunter2"))
-    }
-
-    func testRedactedJSONStaysValid() throws {
-        let json = #"{"token":"abc123","nested":{"client_secret":"x y"},"count":2}"#
-        let output = DiagnosticsRedactor.redact(json)
-
-        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
-        XCTAssertEqual(parsed["token"] as? String, DiagnosticsRedactor.generic)
-        XCTAssertEqual(parsed["count"] as? Int, 2)
-        XCTAssertFalse(output.contains("abc123"))
-    }
+    // MARK: - False positives
 
     func testOrdinaryOutputIsUntouched() {
         let lines = [
@@ -180,10 +222,16 @@ final class DiagnosticsRedactorTests: XCTestCase {
             "the bearer of bad news",
             "Secrets: 3 loaded",
             "https://example.com:8443/path?q=1",
+            #"{"user":"bob","count":2,"tags":["a","b"]}"#,
+            "it's fine, don't worry",
         ]
         for line in lines {
             XCTAssertEqual(DiagnosticsRedactor.redact(line), line)
         }
+    }
+
+    func testShellQuoteEscapeIsPartOfTheValue() {
+        XCTAssertEqual(DiagnosticsRedactor.redact(#"echo 'password=ab'\''cd' next"#), "echo 'password=<redacted>' next")
     }
 
     func testEmptyPromptDoesNotSwallowTheNextLine() {
@@ -191,22 +239,18 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertEqual(DiagnosticsRedactor.redact(text), text)
     }
 
-    func testRedactionIsIdempotent() {
-        for testCase in cases {
-            let once = DiagnosticsRedactor.redact(testCase.input)
-            XCTAssertEqual(DiagnosticsRedactor.redact(once), once, testCase.name)
-        }
-    }
+    // MARK: - Archive
 
     @MainActor
     func testArchiveTranscriptIsRedacted() throws {
         defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
+        let keyBody = ["b3Blbn", "NzaC1r", "ZXkt", "djEAAAAA"].joined()
         let transcript = """
         $ cat config.json
         {"password":"hunter2"}
         $ cat id
         \(Self.begin) OPENSSH PRIVATE KEY-----
-        \(Self.keyBody)
+        \(keyBody)
         """
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
@@ -219,7 +263,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
         let written = try String(contentsOf: archiveURL.appendingPathComponent("transcript.txt"), encoding: .utf8)
 
         XCTAssertFalse(written.contains("hunter2"))
-        XCTAssertFalse(written.contains(Self.keyBody))
+        XCTAssertFalse(written.contains(keyBody))
         XCTAssertTrue(written.contains("$ cat config.json"))
     }
 }
