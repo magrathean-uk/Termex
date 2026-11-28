@@ -278,7 +278,8 @@ public actor SFTPSession {
     ///
     /// Uses `posix-rename@openssh.com` when the server advertises it. Otherwise
     /// (SFTP v3, where RENAME refuses an existing target) it tries a plain
-    /// RENAME and, only if that fails while a non-directory target exists,
+    /// RENAME and, only if that fails while a target known not to be a
+    /// directory exists,
     /// moves the target aside, renames into place and removes the backup. The
     /// original is never deleted before the new file is in place: if the swap
     /// fails it is renamed back, and if even that fails the error names where
@@ -298,7 +299,7 @@ public actor SFTPSession {
         } catch let error as SFTPError {
             guard case .serverFailure = error,
                   let attrs = try? await lstat(path: newPath),
-                  (attrs.permissions ?? 0) & 0o170000 != 0o040000
+                  attrs.permissions != nil, !attrs.isDirectory
             else { throw error }
         }
         // Once the original starts moving it must be finished or restored, so
@@ -326,8 +327,10 @@ public actor SFTPSession {
         } catch {
             do {
                 try await rename(oldPath: backup, newPath: newPath)
-            } catch {
-                throw SFTPError.serverFailure(message: "Replace failed; the original file was kept at \(backup)")
+            } catch let restoreError {
+                throw SFTPError.serverFailure(
+                    message: "Replace failed (\(error)); restoring the original also failed (\(restoreError)), so it was kept at \(backup)"
+                )
             }
             throw error
         }

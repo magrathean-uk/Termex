@@ -44,6 +44,13 @@ public actor SSHClient {
     private var connectionLeases: [UUID: ConnectionLease] = [:]
     /// At most one in-flight connect per route; concurrent callers wait on it.
     private var connectFlights: [ConnectionKey: ConnectFlight] = [:]
+    /// The connection each open shell holds a lease on, per route. Shells are
+    /// released through `disconnect(host:)`, which names only the route.
+    private var shellLeases: [ConnectionKey: [UUID]] = [:]
+    /// SFTP holders that still owe their release. A failed open releases from
+    /// both the session's close hook and the caller's catch; the holder id
+    /// makes the second one a no-op instead of stealing a sibling's lease.
+    private var sftpHolders: Set<UUID> = []
     private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
     private var isShutdown = false
@@ -146,6 +153,7 @@ public actor SSHClient {
                     initialRows: initialRows
                 )
                 session.bannerMessage = connection.bannerMessage
+                recordShellLease(on: connection, for: key)
                 return session
             } catch {
                 await releaseConnection(key, connectionID: connection.connectionID)
@@ -183,11 +191,12 @@ public actor SSHClient {
                 keepAliveInterval: keepAliveInterval,
                 progress: progress
             )
+            let holder = beginSFTPHolder()
             do {
                 progress?(.openingShell)
-                return try await openSFTPSession(on: connection, key: key, timeout: timeouts.shellChannelOpen)
+                return try await openSFTPSession(on: connection, key: key, holder: holder, timeout: timeouts.shellChannelOpen)
             } catch {
-                await releaseConnection(key, connectionID: connection.connectionID)
+                await releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
@@ -246,8 +255,15 @@ public actor SSHClient {
         forwardAgent: Bool = false
     ) async {
         let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
-        guard let connection = connections[key] else { return }
-        await releaseConnection(key, connectionID: connection.connectionID)
+        // Release a shell's lease on the connection that shell was opened on,
+        // never blindly on whatever is tracked now (it may be a replacement
+        // someone else holds). A shell left on a replaced or invalidated
+        // connection is the likelier caller, so its lease goes first.
+        guard var ids = shellLeases[key], !ids.isEmpty else { return }
+        let trackedID = connections[key]?.connectionID
+        let id = ids.remove(at: ids.firstIndex { $0 != trackedID } ?? ids.startIndex)
+        shellLeases[key] = ids.isEmpty ? nil : ids
+        await releaseConnection(key, connectionID: id)
     }
 
     public func setHostKeyValidator(_ validator: SSHHostKeyValidating?) {
@@ -733,7 +749,7 @@ public actor SSHClient {
         }
     }
 
-    private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, timeout: TimeInterval) async throws -> SFTPSession {
+    private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, holder: UUID, timeout: TimeInterval) async throws -> SFTPSession {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
         }
@@ -761,7 +777,7 @@ public actor SSHClient {
 
                         let writer = SFTPChannelWriter(channel: childChannel)
                         let session = SFTPSession(writer: writer, channel: childChannel) {
-                            await self.releaseConnection(key, connectionID: connection.connectionID)
+                            await self.releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
                         }
                         let handler = SFTPChannelHandler(session: session) { result in
                             resumeOnce(result)
@@ -931,6 +947,8 @@ public actor SSHClient {
         connections.removeAll()
         connectionLeases.removeAll()
         forwardLeases.removeAll()
+        shellLeases.removeAll()
+        sftpHolders.removeAll()
         let flights = connectFlights.values
         connectFlights.removeAll()
         for flight in flights {
@@ -940,6 +958,21 @@ public actor SSHClient {
             }
         }
         return Array(all.values)
+    }
+
+    func beginSFTPHolder() -> UUID {
+        let holder = UUID()
+        sftpHolders.insert(holder)
+        return holder
+    }
+
+    func releaseSFTPHolder(_ holder: UUID, key: ConnectionKey, connectionID: UUID) async {
+        guard sftpHolders.remove(holder) != nil else { return }
+        await releaseConnection(key, connectionID: connectionID)
+    }
+
+    func recordShellLease(on connection: SSHConnection, for key: ConnectionKey) {
+        shellLeases[key, default: []].append(connection.connectionID)
     }
 
     func isTracked(_ connection: SSHConnection, for key: ConnectionKey) -> Bool {

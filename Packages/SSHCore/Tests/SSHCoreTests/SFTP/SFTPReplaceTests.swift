@@ -69,7 +69,7 @@ final class SFTPReplaceTests: XCTestCase {
         guard case .lstat(let l1, "/d/file") = try await writer.nextPacket() else {
             return XCTFail("Expected LSTAT of target")
         }
-        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1)))
+        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1, permissions: 0o100644)))
         // 3. original moved aside (never deleted up front)
         guard case .rename(let r2, "/d/file", let backup) = try await writer.nextPacket() else {
             return XCTFail("Expected target moved to backup")
@@ -98,7 +98,7 @@ final class SFTPReplaceTests: XCTestCase {
         guard case .rename(let r1, _, _) = try await writer.nextPacket() else { return XCTFail("rename") }
         await session.receive(.status(requestID: r1, code: .failure, message: "exists", language: ""))
         guard case .lstat(let l1, _) = try await writer.nextPacket() else { return XCTFail("lstat") }
-        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1)))
+        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1, permissions: 0o100644)))
         guard case .rename(let r2, "/d/file", let backup) = try await writer.nextPacket() else { return XCTFail("backup") }
         await session.receive(.status(requestID: r2, code: .ok, message: "", language: ""))
         guard case .rename(let r3, "/d/.tmp", "/d/file") = try await writer.nextPacket() else { return XCTFail("final") }
@@ -146,19 +146,22 @@ final class SFTPReplaceTests: XCTestCase {
         XCTAssertEqual(extra, 0, "nothing may be moved when the target does not exist")
     }
 
-    func testReplaceRethrowsWhenTargetIsDirectory() async throws {
-        let writer = ReplaceWriter()
-        let session = SFTPSession(writer: writer)
-        try await initialize(session, writer: writer, extensions: [:])
+    func testReplaceRethrowsWhenTargetIsDirectoryOrOfUnknownType() async throws {
+        // A directory, or attributes without a file type, is never moved aside.
+        for attrs in [SFTPFileAttributes(permissions: 0o040755), SFTPFileAttributes(size: 1)] {
+            let writer = ReplaceWriter()
+            let session = SFTPSession(writer: writer)
+            try await initialize(session, writer: writer, extensions: [:])
 
-        let task = Task { try await session.replace(oldPath: "/d/.tmp", newPath: "/d/dir") }
-        guard case .rename(let r1, _, _) = try await writer.nextPacket() else { return XCTFail("rename") }
-        await session.receive(.status(requestID: r1, code: .failure, message: "is dir", language: ""))
-        guard case .lstat(let l1, _) = try await writer.nextPacket() else { return XCTFail("lstat") }
-        await session.receive(.attrs(requestID: l1, attrs: .init(permissions: 0o040755)))
-        await XCTAssertThrowsServerFailure(task, message: "is dir")
-        let extra = await writer.pendingCount
-        XCTAssertEqual(extra, 0, "a directory target is never moved aside")
+            let task = Task { try await session.replace(oldPath: "/d/.tmp", newPath: "/d/dir") }
+            guard case .rename(let r1, _, _) = try await writer.nextPacket() else { return XCTFail("rename") }
+            await session.receive(.status(requestID: r1, code: .failure, message: "is dir", language: ""))
+            guard case .lstat(let l1, _) = try await writer.nextPacket() else { return XCTFail("lstat") }
+            await session.receive(.attrs(requestID: l1, attrs: attrs))
+            await XCTAssertThrowsServerFailure(task, message: "is dir")
+            let extra = await writer.pendingCount
+            XCTAssertEqual(extra, 0)
+        }
     }
 
     func testReplaceFinishesSwapWhenCallerIsCancelledMidway() async throws {
@@ -170,7 +173,7 @@ final class SFTPReplaceTests: XCTestCase {
         guard case .rename(let r1, _, _) = try await writer.nextPacket() else { return XCTFail("rename") }
         await session.receive(.status(requestID: r1, code: .failure, message: "exists", language: ""))
         guard case .lstat(let l1, _) = try await writer.nextPacket() else { return XCTFail("lstat") }
-        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1)))
+        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1, permissions: 0o100644)))
         guard case .rename(let r2, "/d/file", let backup) = try await writer.nextPacket() else { return XCTFail("backup") }
         // The caller gives up while the original is being moved aside.
         task.cancel()
@@ -194,7 +197,7 @@ final class SFTPReplaceTests: XCTestCase {
         guard case .rename(let r1, _, _) = try await writer.nextPacket() else { return XCTFail("rename") }
         await session.receive(.status(requestID: r1, code: .failure, message: "exists", language: ""))
         guard case .lstat(let l1, _) = try await writer.nextPacket() else { return XCTFail("lstat") }
-        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1)))
+        await session.receive(.attrs(requestID: l1, attrs: .init(size: 1, permissions: 0o100644)))
         guard case .rename(let r2, _, let backup) = try await writer.nextPacket() else { return XCTFail("backup") }
         await session.receive(.status(requestID: r2, code: .ok, message: "", language: ""))
         guard case .rename(let r3, _, _) = try await writer.nextPacket() else { return XCTFail("final") }

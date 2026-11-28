@@ -111,6 +111,50 @@ final class SSHClientPoolTests: XCTestCase {
         try await client.shutdown()
     }
 
+    func testShellDisconnectAfterReplacementReleasesOnlyItsOwnConnection() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        // A shell holds the first connection.
+        let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        await client.recordShellLease(on: first, for: key)
+        // The transport drops; another holder (say SFTP) gets a replacement.
+        try await first.channel?.close()
+        let replacement = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+
+        // The shell's owner disconnects by route: only the shell's own lease may go.
+        await client.disconnect(host: host)
+        let tracked = await client.isTracked(replacement, for: key)
+        XCTAssertTrue(tracked)
+        XCTAssertTrue(replacement.isActive, "a shell disconnect must not close the replacement another holder uses")
+        let leases = await client.leaseCount(for: replacement)
+        XCTAssertEqual(leases, 1)
+        let firstLeases = await client.leaseCount(for: first)
+        XCTAssertEqual(firstLeases, 0)
+        try await client.shutdown()
+    }
+
+    func testFailedSFTPOpenReleasesItsLeaseOnlyOnce() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        // A shell and an SFTP open share one connection.
+        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let holder = await client.beginSFTPHolder()
+
+        // The SFTP open fails: the session close hook and the caller's catch both release.
+        await client.releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
+        await client.releaseSFTPHolder(holder, key: key, connectionID: connection.connectionID)
+
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "the shell's lease must survive the SFTP double release")
+        XCTAssertTrue(connection.isActive)
+        try await client.shutdown()
+    }
+
     func testReleasingLeaseOnEvictedDeadConnectionLeavesReplacementOpen() async throws {
         let client = SSHClient()
         let factory = ConnectionFactory(host: host, gate: false)
@@ -185,6 +229,31 @@ final class SSHClientPoolTests: XCTestCase {
         XCTAssertEqual(made.count, 1)
         let leases = await client.leaseCount(for: connection)
         XCTAssertEqual(leases, 1, "the cancelled joiner must not hold a lease")
+        try await client.shutdown()
+    }
+
+    func testDisablingNetworkDuringConnectFailsWaitersAndClosesLateResult() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: true)
+        let key = key()
+
+        let task = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await factory.waitForAttempts(1)
+        await client.setNetworkConnectionsAllowed(false)
+        do {
+            _ = try await task.value
+            XCTFail("Expected connectionsDisabled")
+        } catch SSHCoreError.connectionsDisabled {}
+
+        await factory.openGate()
+        try await factory.waitForMade(1)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let made = await factory.made
+        let tracked = await client.isTracked(made[0], for: key)
+        XCTAssertFalse(tracked)
+        XCTAssertFalse(made[0].isActive, "a connect that lands after the pool was dropped must be closed")
         try await client.shutdown()
     }
 

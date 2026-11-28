@@ -22,12 +22,12 @@ public enum SFTPPacketType: UInt8, Sendable {
     case rename = 18
     case readlink = 19
     case symlink = 20
-    case extended = 200
     case status = 101
     case handle = 102
     case data = 103
     case name = 104
     case attrs = 105
+    case extended = 200
 }
 
 public struct SFTPOpenFlags: OptionSet, Hashable, Sendable {
@@ -70,6 +70,11 @@ public struct SFTPFileAttributes: Hashable, Sendable {
     }
 
     public static let empty = SFTPFileAttributes()
+
+    /// True when the permissions carry the directory file type.
+    var isDirectory: Bool {
+        (permissions ?? 0) & 0o170000 == 0o040000
+    }
 
     static let sizeFlag: UInt32 = 0x0000_0001
     static let uidGidFlag: UInt32 = 0x0000_0002
