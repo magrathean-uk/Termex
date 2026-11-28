@@ -24,8 +24,8 @@ Full stop of 27 Nov 15:03 lifted 22:15 GMT: the herd sequences Termex again (DEC
 |---|---|---|---|---|
 | 1 | archive-import (ImportPlan core) | #23 #25a #27a | claude-4 opus high | MERGED #49 a657e57 (27 Nov 23:50; five Codex rounds, PASS at dda9503; D16-D21); #23 closed, #25/#27 remainder in 6.3 |
 | 1 | terminal-paste | #21 | claude-1 opus high | MERGED #50 ca42ac2 (28 Nov 00:10; five Codex rounds, PASS at 4a7e1d2; D16, D17); #21 closed, follow-up #48 |
-| 1 | sshcore | #29 #32 | claude-4 opus high | running r4 since 28 Nov 00:15 (brief-r4.md, rebased on ca42ac2) |
-| 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP committed unverified; queued; resume with brief-r3.md (account by quota) |
+| 1 | sshcore | #29 #32 | claude-4 opus high | MERGED #52 e648867 (28 Nov 01:40; three Codex rounds, PASS at 39bbc73); #29 #32 closed, follow-up #51 |
+| 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 opus high | running r4 since 28 Nov 01:45 (brief-r4.md; rebases onto e648867 itself) |
 | 1 | security-small | #24 #31 #44 | claude-3 sonnet high | paused (G, 25 Nov: Mac out of memory); WIP left uncommitted (gitleaks flags fake test secrets); queued; resume with brief-r3.md (account by quota) |
 | 1 | release-script | #46 | codex terra high | merged 852a27b after Opus BLOCK then PASS; #46 closed |
 | 2 | import-preview UI + known_hosts/ssh_config on ImportPlan | #25b #41 #45 | after archive-import | queued |
