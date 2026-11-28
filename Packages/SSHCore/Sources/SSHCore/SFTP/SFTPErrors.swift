@@ -69,3 +69,38 @@ public struct SFTPTargetExistsError: Error, Equatable, Sendable, CustomStringCon
 
     public var errorDescription: String? { description }
 }
+
+extension SFTPError: LocalizedError {
+    /// UI code shows `localizedDescription`, so each case carries its own
+    /// detail (server message, path, version) rather than a bare error code.
+    public var errorDescription: String? {
+        switch self {
+        case .invalidPacket:
+            return "The SFTP server sent a malformed packet."
+        case .unsupportedVersion(let received):
+            return "The SFTP server speaks protocol version \(received); Termex supports version 3."
+        case .subsystemUnavailable:
+            return "The server does not offer the SFTP subsystem."
+        case .unexpectedPacket:
+            return "The SFTP server sent an unexpected reply."
+        case .channelClosed:
+            return "The SFTP channel closed."
+        case .endOfFile:
+            return "Reached the end of the remote file."
+        case .noSuchFile(let path):
+            return path.map { "No such file or directory: \($0)" } ?? "No such file or directory."
+        case .permissionDenied(let path):
+            return path.map { "Permission denied: \($0)" } ?? "Permission denied."
+        case .serverFailure(let message):
+            return message.isEmpty ? "The SFTP server reported a failure." : message
+        case .badMessage:
+            return "The SFTP server rejected a request as malformed."
+        case .noConnection:
+            return "There is no SFTP connection."
+        case .connectionLost:
+            return "The SFTP connection was lost."
+        case .operationUnsupported:
+            return "The SFTP server does not support this operation."
+        }
+    }
+}

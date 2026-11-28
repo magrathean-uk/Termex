@@ -971,6 +971,12 @@ public actor SSHClient {
         let holder = beginHolder(on: connection, key: key)
         shell.leaseHolder = holder
         shell.onClose = { await self.releaseHolder(holder) }
+        // A shell whose channel closes without close() (remote exit, EOF,
+        // channel error, parent closing) must still give its lease back. The
+        // holder is one-shot, so this and close()/disconnect release once.
+        shell.closeFuture.whenComplete { _ in
+            Task { await self.releaseHolder(holder) }
+        }
     }
 
     func isTracked(_ connection: SSHConnection, for key: ConnectionKey) -> Bool {

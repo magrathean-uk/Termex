@@ -15,6 +15,9 @@ public final class SSHShellSession: @unchecked Sendable {
     var leaseHolder: UUID?
     /// Releases that lease; called once when the shell closes.
     var onClose: (@Sendable () async -> Void)?
+    /// Completes when the shell's channel closes for any reason: explicit
+    /// close, remote exit/EOF, a channel error or the parent connection closing.
+    var closeFuture: EventLoopFuture<Void> { channel.closeFuture }
 
     init(channel: Channel, output: AsyncStream<[UInt8]>, continuation: AsyncStream<[UInt8]>.Continuation) {
         self.channel = channel

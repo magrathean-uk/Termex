@@ -118,14 +118,14 @@ final class SSHClientPoolTests: XCTestCase {
 
         // Tab A opens a shell, then networking is disabled and re-enabled.
         let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let shellA = makeShell()
+        let shellA = try await makeShell()
         await client.registerShell(shellA, on: first, key: key)
         await client.setNetworkConnectionsAllowed(false)
         await client.setNetworkConnectionsAllowed(true)
 
         // Tab B opens a new shell on a fresh connection for the same route.
         let second = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let shellB = makeShell()
+        let shellB = try await makeShell()
         await client.registerShell(shellB, on: second, key: key)
 
         // Tab A disconnects late: it must not touch tab B's connection.
@@ -143,11 +143,11 @@ final class SSHClientPoolTests: XCTestCase {
 
         // Tab A's shell sits on a connection that has dropped; tab B reconnects.
         let first = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let shellA = makeShell()
+        let shellA = try await makeShell()
         await client.registerShell(shellA, on: first, key: key)
         try await first.channel?.close()
         let second = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let shellB = makeShell()
+        let shellB = try await makeShell()
         await client.registerShell(shellB, on: second, key: key)
 
         // Tab B closes first: its own connection is released and closed.
@@ -173,12 +173,61 @@ final class SSHClientPoolTests: XCTestCase {
         // A shell and a forward (say) share one connection.
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
         _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let shell = makeShell()
+        let shell = try await makeShell()
         await client.registerShell(shell, on: connection, key: key)
 
         // The tab closes the shell, then disconnects it: one release in total.
         await shell.close()
         await client.disconnect(shell: shell)
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "the other holder's lease must survive")
+        XCTAssertTrue(connection.isActive)
+        try await client.shutdown()
+    }
+
+    func testRemoteShellExitReleasesLeaseAndClosesIdleConnection() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let (shell, child) = try await makeShellWithChannel()
+        await client.registerShell(shell, on: connection, key: key)
+
+        // The remote shell exits: its child channel closes, nobody calls close().
+        try await child.close()
+
+        let released = try await eventually { await client.leaseCount(for: connection) == 0 }
+        XCTAssertTrue(released, "remote exit must release the shell's lease")
+        let tracked = await client.isTracked(connection, for: key)
+        XCTAssertFalse(tracked)
+        let closed = try await eventually { !connection.isActive }
+        XCTAssertTrue(closed, "the idle connection closes with its last lease")
+
+        // The tab's later explicit close and disconnect are no-ops.
+        await shell.close()
+        await client.disconnect(shell: shell)
+        try await client.shutdown()
+    }
+
+    func testExplicitCloseAfterRemoteShellExitDoesNotReleaseAgain() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: false)
+        let key = key()
+
+        // A shell and another holder (say SFTP) share one connection.
+        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        let (shell, child) = try await makeShellWithChannel()
+        await client.registerShell(shell, on: connection, key: key)
+
+        try await child.close()
+        let released = try await eventually { await client.leaseCount(for: connection) == 1 }
+        XCTAssertTrue(released, "remote exit must release the shell's lease")
+
+        await shell.close()
+        await client.disconnect(shell: shell)
+        try await Task.sleep(nanoseconds: 50_000_000)
         let leases = await client.leaseCount(for: connection)
         XCTAssertEqual(leases, 1, "the other holder's lease must survive")
         XCTAssertTrue(connection.isActive)
@@ -373,9 +422,25 @@ final class SSHClientPoolTests: XCTestCase {
     }
 }
 
-private func makeShell() -> SSHShellSession {
+/// A shell over a connected, thread-safe testing channel standing in for its SSH child channel.
+private func makeShellWithChannel() async throws -> (SSHShellSession, NIOAsyncTestingChannel) {
+    let channel = NIOAsyncTestingChannel()
+    try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
     let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-    return SSHShellSession(channel: EmbeddedChannel(), output: output, continuation: continuation)
+    return (SSHShellSession(channel: channel, output: output, continuation: continuation), channel)
+}
+
+private func makeShell() async throws -> SSHShellSession {
+    try await makeShellWithChannel().0
+}
+
+/// Polls an actor-isolated condition for up to two seconds.
+private func eventually(_ condition: () async -> Bool) async throws -> Bool {
+    for _ in 0..<200 {
+        if await condition() { return true }
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    return await condition()
 }
 
 private actor ConnectionFactory {
@@ -434,10 +499,11 @@ private actor ConnectionFactory {
                 }
             }
         }
-        let loop = EmbeddedEventLoop()
-        let connection = SSHConnection(host: host, group: loop)
-        let channel = EmbeddedChannel(loop: loop)
-        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).get()
+        // NIOAsyncTestingChannel is thread-safe; EmbeddedChannel may only be
+        // used from the thread that made it, which actor hops do not honour.
+        let channel = NIOAsyncTestingChannel()
+        let connection = SSHConnection(host: host, group: channel.eventLoop)
+        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
         connection.channel = channel
         made.append(connection)
         return connection
