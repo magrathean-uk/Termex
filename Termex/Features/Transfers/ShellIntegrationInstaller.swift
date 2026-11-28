@@ -89,16 +89,17 @@ struct ShellIntegrationInstaller {
 
     /// Assigns the user-typed rc path to `TARGET` as one single-quoted literal and
     /// resolves it to `TARGET_EXPANDED` without ever evaluating it as shell code:
-    /// only a leading `~` or `$HOME` is replaced with the remote `$HOME`, and a
+    /// a leading `~/`, `$HOME/` or `${HOME}/` becomes the remote `$HOME`, other `~` or
+    /// `$` prefixes are refused rather than written as literal directories, and a
     /// relative path is anchored with `./` so it cannot be read as a command option.
     private static func resolveTarget(_ rcPath: String) -> String {
         """
         TARGET=\(shellEscape(rcPath))
         case "$TARGET" in
-          '~') TARGET_EXPANDED="$HOME" ;;
           '~/'*) TARGET_EXPANDED="$HOME/${TARGET#??}" ;;
-          '$HOME') TARGET_EXPANDED="$HOME" ;;
           '$HOME/'*) TARGET_EXPANDED="$HOME/${TARGET#??????}" ;;
+          '${HOME}/'*) TARGET_EXPANDED="$HOME/${TARGET#????????}" ;;
+          '~'*|'$'*) echo 'Unsupported rc path: only ~/ and $HOME/ are expanded' >&2; exit 2 ;;
           /*) TARGET_EXPANDED="$TARGET" ;;
           *) TARGET_EXPANDED="./$TARGET" ;;
         esac

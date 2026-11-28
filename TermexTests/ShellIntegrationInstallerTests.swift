@@ -52,9 +52,10 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         let cases: [(rcPath: String, expected: String)] = [
             ("~/.zshrc", ".zshrc"),
             ("$HOME/.bashrc", ".bashrc"),
+            ("${HOME}/.profile", ".profile"),
+            ("~/.config/fish/config.fish", ".config/fish/config.fish"),
             (absolute, "abs/profile"),
             ("-rf", "-rf"),
-            ("~user/.rc", "~user/.rc"),
         ]
         for (rcPath, expected) in cases {
             let file = home.appendingPathComponent(expected)
@@ -76,6 +77,15 @@ final class ShellIntegrationInstallerTests: XCTestCase {
 
             XCTAssertFalse(FileManager.default.fileExists(atPath: pwned.path), "\(rcPath.debugDescription) ran a command")
         }
+    }
+
+    func testUnsupportedPrefixesAreRefusedNotWrittenLiterally() throws {
+        let home = try makeHome()
+        for rcPath in ["~user/.rc", "~", "$XDG_CONFIG_HOME/rc", "$HOME"] {
+            try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet), home: home), 2, rcPath)
+            try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: rcPath), home: home), 2, rcPath)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [])
     }
 
     func testPathWithShellSyntaxIsWrittenLiterally() throws {

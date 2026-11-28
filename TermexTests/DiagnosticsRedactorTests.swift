@@ -48,6 +48,18 @@ final class DiagnosticsRedactorTests: XCTestCase {
              leaked: ["letmein", "abc123"], kept: []),
         Case(name: "url userinfo", input: "git clone https://alice:\(urlPassword)@example.com/repo.git",
              leaked: [urlPassword], kept: ["example.com/repo.git", "alice"]),
+        Case(name: "url userinfo with empty user", input: "redis://:\(urlPassword)@cache:6379",
+             leaked: [urlPassword], kept: ["cache:6379"]),
+        Case(name: "json escaped inside a log line", input: #"body={\"password\":\"hunter2\"} sent"#,
+             leaked: ["hunter2"], kept: ["sent"]),
+        Case(name: "unterminated quoted value", input: #"password="abc def"#,
+             leaked: ["abc", "def"], kept: []),
+        Case(name: "long option with separate value", input: "mysql --password hunter2 -h db",
+             leaked: ["hunter2"], kept: ["-h db"]),
+        Case(name: "json authorization key", input: #"{"Author"# + #"ization": "Basic dXNlcjpwYXNz", "x": 1}"#,
+             leaked: ["dXNlcjpwYXNz"], kept: [#""x": 1"#]),
+        Case(name: "json cookie key", input: #"{"cookie": "sid=abc987"}"#,
+             leaked: ["abc987"], kept: []),
         Case(name: "url userinfo with port", input: "postgres://svc:p4ss@db.internal:5432/app",
              leaked: ["p4ss"], kept: ["db.internal:5432/app"]),
         Case(name: "url password containing @", input: "redis://u:p@ss@cache:6379",
@@ -95,6 +107,16 @@ final class DiagnosticsRedactorTests: XCTestCase {
                 XCTAssertTrue(output.contains(text), "\(testCase.name): lost '\(text)' in '\(output)'")
             }
         }
+    }
+
+    func testRedactedJSONStaysValid() throws {
+        let json = #"{"token":"abc123","nested":{"client_secret":"x y"},"count":2}"#
+        let output = DiagnosticsRedactor.redact(json)
+
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
+        XCTAssertEqual(parsed["token"] as? String, DiagnosticsRedactor.generic)
+        XCTAssertEqual(parsed["count"] as? Int, 2)
+        XCTAssertFalse(output.contains("abc123"))
     }
 
     func testOrdinaryOutputIsUntouched() {
