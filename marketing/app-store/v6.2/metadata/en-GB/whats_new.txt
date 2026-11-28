@@ -1,0 +1,7 @@
+Termex 6.2 is a reliability and security update.
+
+- Pasted text can no longer carry hidden terminal control sequences, and Force Line Mode now handles pastes, special keys and terminal replies correctly.
+- Importing a Termex archive never removes a saved password or replaces a host key you already trust, and the summary lists anything it skipped.
+- Saving or overwriting a file over SFTP works on more servers, and an upload never replaces a file you did not choose to overwrite.
+- Pausing or cancelling transfers stops the queue, and a resumed download starts again if the file changed on the server.
+- Passwords are saved more safely, diagnostics hide more kinds of secrets, and connections are shared correctly between tabs.
