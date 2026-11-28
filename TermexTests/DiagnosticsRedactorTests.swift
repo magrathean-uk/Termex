@@ -29,6 +29,8 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
     /// Distinct secret bytes per statement, always containing a digit.
     private static func secret(_ n: Int) -> String { "Qv\(n)k" + "Wm9z" }
+    /// A secret that starts with the redaction marker's prefix but is not a marker (D23).
+    private static func markerLike(_ n: Int) -> String { "<redacted" + secret(n) }
     /// A secret with an embedded double quote; both halves must vanish.
     private static func quoted(_ n: Int) -> (value: String, parts: [String]) {
         let a = "Ra\(n)Lp", b = "Tz\(n)Hd"
@@ -63,6 +65,10 @@ final class DiagnosticsRedactorTests: XCTestCase {
             out.append(Statement(name: "json \(key) embedded quote",
                                  text: "{\"\(key)\":\(jsonString(q.value)),\"n\":1}", secrets: q.parts))
             let q2 = quoted(next())
+            s = secret(next())
+            out.append(Statement(name: "\(key)=marker-prefixed v", text: "\(key)=\(markerLike(n))", secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "\(key)=\"marker-prefixed v\"", text: "\(key)=\"\(markerLike(n)) x\"", secrets: [s]))
             out.append(Statement(name: "\(key)=\"v\\\"v\"",
                                  text: "\(key)=\"\(q2.value.replacingOccurrences(of: "\"", with: "\\\""))\"",
                                  secrets: q2.parts))
@@ -100,6 +106,9 @@ final class DiagnosticsRedactorTests: XCTestCase {
             out.append(Statement(name: "json header \(header.name)",
                                  text: "{\(jsonString(header.name)):\(jsonString(header.value(s))),\"n\":1}",
                                  secrets: [s]))
+            s = secret(next())
+            out.append(Statement(name: "header \(header.name) marker-prefixed",
+                                 text: "\(header.name): \(header.value(markerLike(n)))", secrets: [s]))
             let q = quoted(next())
             out.append(Statement(name: "header \(header.name) embedded quote",
                                  text: "\(header.name): \(header.value(q.value))", secrets: q.parts))
@@ -154,6 +163,10 @@ final class DiagnosticsRedactorTests: XCTestCase {
         ("JSON string value", { "{\"log\":\(jsonString($0)),\"n\":1}" }),
         ("JSON string inside a JSON string", { "{\"outer\":\(jsonString("{\"log\":\(jsonString($0))}"))}" }),
         ("single-quoted shell", { "echo '" + $0.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }),
+        // A stray or unbalanced quote earlier on the line puts the quote tracker out of
+        // step; string context is not certain there (D23).
+        ("stray double quote earlier", { "size 15\" " + $0 }),
+        ("unbalanced single quote earlier", { "note 'x " + $0 }),
         ("double-quoted shell", {
             "echo \"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }),
@@ -214,7 +227,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
             (#"{"secret":"a\"b c","x":2}"#, #"{"secret":"\#(r)","x":2}"#),
             ("passphrase='a b' end", "passphrase='\(r)' end"),
             ("password=ab12 next", "password=\(r) next"),
-            ("curl -H 'Cookie: a=b; c=d' https://x", "curl -H 'Cookie: \(r)' https://x"),
+            ("curl -H Cookie:a=b https://x", "curl -H Cookie:\(r)"),
             ("\(Self.auth): Bearer abc123", "\(Self.auth): Bearer \(r)"),
             ("Cookie: session=xyz987\nnext line", "Cookie: \(r)\nnext line"),
             ("mysql --password hunter2 -h db", "mysql --password \(r) -h db"),
@@ -275,7 +288,39 @@ final class DiagnosticsRedactorTests: XCTestCase {
     }
 
     func testShellQuoteEscapeIsPartOfTheValue() {
-        XCTAssertEqual(DiagnosticsRedactor.redact(#"echo 'password=ab'\''cd' next"#), "echo 'password=<redacted>' next")
+        XCTAssertEqual(DiagnosticsRedactor.redact(#"password='ab'\''cd' next"#), "password='<redacted>' next")
+    }
+
+    // MARK: - Round 4 (D23): string context is trusted only when it is certain
+
+    func testStrayQuoteBeforeHeaderMasksToTheLineEnd() {
+        XCTAssertEqual(DiagnosticsRedactor.redact(#"size 15" Cookie: sid="Kb4nP7"; theme=dark"#),
+                       #"size 15" Cookie: <redacted>"#)
+        XCTAssertEqual(DiagnosticsRedactor.redact("note 'x \(Self.auth): Basic 'Kb4nP8' tail"),
+                       "note 'x \(Self.auth): Basic <redacted>")
+    }
+
+    func testShellQuotedHeaderIsNotCertainSoMasksToTheLineEnd() {
+        XCTAssertEqual(DiagnosticsRedactor.redact("curl -H 'Cookie: a=b; c=d' https://x"), "curl -H 'Cookie: <redacted>")
+        XCTAssertEqual(DiagnosticsRedactor.redact(#"echo 'password=ab'\''cd' next"#), "echo 'password=<redacted>")
+    }
+
+    func testHeaderInsideAJSONLineRunsToTheStringsClosingQuote() {
+        let input = #"{"msg":"size 15\" Cookie: sid=\"Kb4nP9\"","n":1}"#
+        XCTAssertEqual(DiagnosticsRedactor.redact(input), #"{"msg":"size 15\" Cookie: <redacted>","n":1}"#)
+    }
+
+    func testValueStartingWithTheMarkerPrefixIsRedacted() {
+        let cases: [(input: String, expected: String)] = [
+            (#"password="<redactedPw9x""#, #"password="<redacted>""#),
+            (#"password="<redacted> Pw9x""#, #"password="<redacted>""#),
+            ("password=<redacted>Pw9x next", "password=<redacted> next"),
+            ("Cookie: <redacted>; sid=Pw9x", "Cookie: <redacted>"),
+            (#"{"token":"<redacted-private-key>Pw9x"}"#, #"{"token":"<redacted>"}"#),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(DiagnosticsRedactor.redact(input), expected, input)
+        }
     }
 
     func testEmptyPromptDoesNotSwallowTheNextLine() {

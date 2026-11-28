@@ -10,11 +10,16 @@ import Foundation
 ///    to the closing quote of the enclosing quoted string, else to the end of the line.
 /// 2. A quote ends a value only when preceded by an even number of backslashes (zero
 ///    included); a quote after an odd number is part of the value, at any JSON depth.
-/// 3. A header value (Cookie, Set-Cookie, Authorization, Proxy-Authorization, X-API-Key,
-///    X-Auth-Token) inside a quoted string runs to that string's closing quote; outside
-///    one it runs to the end of the line.
-///    A header value starting with a quote is a quoted string only after a quoted name
-///    (`"Cookie": "..."`); on a header line it is rule 3's plain case.
+/// 3. String context is trusted only when it is certain (D23): the line has no quote
+///    before the name, or the whole line parses as JSON. Then a value inside a quoted
+///    string runs at most to that string's closing quote. Otherwise (a stray or unbalanced
+///    quote, a shell-quoted command) the value runs to the end of the line.
+/// 4. A quoted name (`"Cookie": "..."`, `'password' => '...'`) makes a quoted value that
+///    string, ended by rule 2, whatever the line around it. Otherwise a header value
+///    (Cookie, Set-Cookie, Authorization, Proxy-Authorization, X-API-Key, X-Auth-Token)
+///    runs to the enclosing string's closing quote under rule 3, else to the end of the
+///    line, even when it starts with a quote.
+/// 5. A value is skipped as already redacted only when it is exactly a marker.
 ///
 /// Every replacement is a marker that no rule touches again, so redaction is idempotent.
 enum DiagnosticsRedactor {
@@ -33,7 +38,7 @@ enum DiagnosticsRedactor {
     private enum ValueKind {
         /// Ends at whitespace, at the enclosing string's closing quote, or at the line end.
         case word
-        /// Ends at the enclosing string's closing quote, or at the line end (rule 3).
+        /// Ends at the enclosing string's closing quote (when certain), or at the line end.
         case header
     }
 
@@ -105,8 +110,7 @@ enum DiagnosticsRedactor {
     private static let singleQuote = UInt16(UInt8(ascii: "'"))
     private static let openBrace = UInt16(UInt8(ascii: "{"))
     private static let openBracket = UInt16(UInt8(ascii: "["))
-    /// The prefix both markers share; a value that starts with it is already redacted.
-    private static let markerStart = Array(generic.dropLast().utf16)
+    private static let markers = [Array(generic.utf16), Array(privateKey.utf16)]
 
     private static func redactValues(in text: String, after prefix: NSRegularExpression, kind: ValueKind) -> String {
         let chars = Array(text.utf16)
@@ -117,23 +121,32 @@ enum DiagnosticsRedactor {
         output.reserveCapacity(chars.count)
         var copied = 0
         var quotes = QuoteTracker()
-        // Line and enclosing-string ends are cached across matches so a long line with many
-        // matches is scanned once, not once per match.
+        // Line facts and enclosing-string ends are cached across matches so a long line
+        // with many matches is scanned (and JSON-parsed) once, not once per match.
+        var lineStart = 0
         var lineEnd = -1
+        var lineIsJSON: Bool?
         var outer: (quote: UInt16, end: Int)?
         for match in matches where match.range.location >= copied {
-            let start = match.range.location + match.range.length
+            let nameStart = match.range.location
+            let start = nameStart + match.range.length
+            _ = quotes.state(at: nameStart, in: chars)
+            let quoteBeforeName = quotes.sawQuoteOnLine
             var enclosing = quotes.state(at: start, in: chars)
-            // A real (unescaped) quote of the enclosing kind inside the name means the name is
-            // quoted itself, so the tracker is out of step with this line (a stray quote such
-            // as 15" earlier): the value is not enclosed.
-            if let quote = enclosing, closingQuote(quote, in: chars, from: match.range.location, to: start) != nil {
-                enclosing = nil
-            }
             if start > lineEnd {
+                lineStart = (chars[..<start].lastIndex(where: isNewline) ?? -1) + 1
                 lineEnd = chars[start...].firstIndex(where: isNewline) ?? chars.count
+                lineIsJSON = nil
                 outer = nil
             }
+            // Rule 3: string context from the tracker is certain only on a line with no quote
+            // before the name, or on a line that is JSON.
+            var certain = !quoteBeforeName
+            if !certain {
+                if lineIsJSON == nil { lineIsJSON = parsesAsJSON(chars[lineStart..<lineEnd]) }
+                certain = lineIsJSON == true
+            }
+            if !certain { enclosing = nil }
             var outerEnd = lineEnd
             if let quote = enclosing {
                 if let cached = outer, cached.quote == quote, start <= cached.end {
@@ -143,9 +156,9 @@ enum DiagnosticsRedactor {
                     outer = (quote, outerEnd)
                 }
             }
-            let quotedName = chars[match.range.location..<start].contains(where: isQuote)
-            guard let value = valueRange(in: chars, from: start, enclosing: enclosing, outerEnd: outerEnd,
-                                         quotable: kind == .word || quotedName, kind: kind) else { continue }
+            let quotable = isQuotedName(chars, from: nameStart, to: start) || (kind == .word && certain)
+            guard let value = valueRange(in: chars, from: start, outerEnd: outerEnd, quotable: quotable,
+                                         stopAtSpace: kind == .word && certain) else { continue }
             output += chars[copied..<value.lowerBound]
             output += generic.utf16
             copied = value.upperBound
@@ -155,39 +168,44 @@ enum DiagnosticsRedactor {
     }
 
     /// The range to replace for a value starting at `start`, or nil when there is nothing
-    /// to redact (empty, or already a marker). `enclosing` is the quote of the string the
-    /// value sits in, if any; `outerEnd` is where that string closes (rule 1's bound), else
-    /// the line end. `quotable` says whether a leading quote opens a quoted value.
+    /// to redact (empty, or exactly a marker). `outerEnd` is where the enclosing string
+    /// closes when that is certain, else the line end. `quotable` says whether a leading
+    /// quote opens a quoted value; `stopAtSpace` whether an unquoted value ends at a space.
     private static func valueRange(
-        in s: [UInt16], from start: Int, enclosing: UInt16?, outerEnd: Int, quotable: Bool, kind: ValueKind
+        in s: [UInt16], from start: Int, outerEnd: Int, quotable: Bool, stopAtSpace: Bool
     ) -> Range<Int>? {
-        // `'\''` inside a single-quoted string is an escaped quote opening a nested value.
-        if enclosing == singleQuote, isShellQuoteEscape(s, at: start) { return start..<outerEnd }
-
+        var range = start..<outerEnd
         var i = start
         while i < outerEnd, s[i] == backslash { i += 1 }
         if quotable, i < outerEnd, isQuote(s[i]) {
-            guard (i - start).isMultiple(of: 2) else {
-                // An escaped quote: the value is a string nested inside the enclosing one,
-                // and its escaped quotes are part of it (rule 2), so it runs to outerEnd.
-                return start..<outerEnd
+            // An escaped quote opens a string nested inside the enclosing one, and its escaped
+            // quotes are part of it (rule 2), so it runs to outerEnd. A plain quoted value
+            // loses only its contents when its closing quote comes before outerEnd; an
+            // unterminated one runs to outerEnd.
+            if (i - start).isMultiple(of: 2), let close = closingQuote(s[i], in: s, from: i + 1, to: outerEnd) {
+                range = i + 1..<close
             }
-            // A quoted value: only its contents are replaced when its closing quote is found
-            // before outerEnd; an unterminated one runs to outerEnd.
-            let content = i + 1
-            if startsWithMarker(s, at: content) { return nil }
-            guard let close = closingQuote(s[i], in: s, from: content, to: outerEnd) else { return start..<outerEnd }
-            return content < close ? content..<close : nil
+        } else if stopAtSpace, start < outerEnd, s[start] != openBrace, s[start] != openBracket,
+                  let space = s[start..<outerEnd].firstIndex(where: isSpace) {
+            // A word value that opens an object or array has no clear end (rule 1).
+            range = start..<space
         }
+        if range.isEmpty || markers.contains(where: { s[range].elementsEqual($0) }) { return nil }
+        return range
+    }
 
-        if startsWithMarker(s, at: start) { return nil }
-        var end = outerEnd
-        // A word value that opens an object or array has no clear end (rule 1).
-        if kind == .word, start < end, s[start] != openBrace, s[start] != openBracket,
-           let space = s[start..<end].firstIndex(where: isSpace) {
-            end = space
-        }
-        return start < end ? start..<end : nil
+    /// Whether the matched name is quoted: the separator holds a quote, and the same quote
+    /// (possibly escaped) opens the name, skipping any longer-name prefix (`"db_password"`).
+    private static func isQuotedName(_ s: [UInt16], from nameStart: Int, to end: Int) -> Bool {
+        guard let quote = s[nameStart..<end].first(where: isQuote) else { return false }
+        var k = nameStart - 1
+        while k >= 0, isNameCharacter(s[k]) { k -= 1 }
+        return k >= 0 && s[k] == quote
+    }
+
+    private static func parsesAsJSON(_ line: ArraySlice<UInt16>) -> Bool {
+        let data = Data(String(decoding: line, as: UTF16.self).utf8)
+        return (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) != nil
     }
 
     /// The first `quote` in `from..<to` preceded by an even number of backslashes. Inside a
@@ -216,18 +234,19 @@ enum DiagnosticsRedactor {
             && s[j + 3] == singleQuote
     }
 
-    private static func startsWithMarker(_ s: [UInt16], at index: Int) -> Bool {
-        s.count - index >= markerStart.count && s[index..<index + markerStart.count].elementsEqual(markerStart)
-    }
-
     private static func isQuote(_ c: UInt16) -> Bool { c == doubleQuote || c == singleQuote }
     private static func isNewline(_ c: UInt16) -> Bool { c == 10 || c == 13 }
     private static func isSpace(_ c: UInt16) -> Bool { c == 32 || c == 9 }
+    private static func isNameCharacter(_ c: UInt16) -> Bool {
+        (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) || "_.-".utf16.contains(c)
+    }
 
     /// Tracks, left to right, whether a position is inside a quoted string on its line,
     /// using rule 2. A `'` opens a string only at a token boundary, so apostrophes in
     /// prose ("don't") are not strings. Positions must be queried in increasing order.
     private struct QuoteTracker {
+        /// Whether a quote opened or closed a string earlier on the current line.
+        private(set) var sawQuoteOnLine = false
         private var position = 0
         private var open: UInt16?
         private var run = 0
@@ -239,12 +258,14 @@ enum DiagnosticsRedactor {
                 if DiagnosticsRedactor.isNewline(c) {
                     open = nil
                     run = 0
+                    sawQuoteOnLine = false
                 } else if c == DiagnosticsRedactor.backslash {
                     run += 1
                 } else {
                     if DiagnosticsRedactor.isQuote(c), run.isMultiple(of: 2) {
                         if let quote = open {
                             if quote == c {
+                                sawQuoteOnLine = true
                                 if DiagnosticsRedactor.isShellQuoteEscape(s, at: position), position + 3 < target {
                                     position += 3
                                 } else {
@@ -253,6 +274,7 @@ enum DiagnosticsRedactor {
                             }
                         } else if c == DiagnosticsRedactor.doubleQuote || opensString(after: previous) {
                             open = c
+                            sawQuoteOnLine = true
                         }
                     }
                     run = 0
