@@ -80,37 +80,59 @@ public final class UTF8StreamDecoder {
 }
 
 /// Shared ANSI/OSC stripping logic used by paste sanitisation.
+///
+/// Understands the ECMA-48 forms an ESC can introduce:
+/// - CSI: `ESC [` parameters (0x30-0x3F), intermediates (0x20-0x2F), final (0x40-0x7E).
+/// - OSC: `ESC ]` ... BEL or ST; DCS/SOS/PM/APC (`ESC P`, `X`, `^`, `_`) ... ST. An unterminated string
+///   swallows the rest of the input.
+/// - SS2/SS3: `ESC N` / `ESC O` plus exactly one printable character (application-mode keys such as
+///   `ESC O A`); a control byte after them is kept as text.
+/// - Everything else: `ESC` + intermediates (0x20-0x2F) + one final (0x30-0x7E), for example the
+///   `ESC ( B` charset designator in xterm's `sgr0`, `ESC # 8`, `ESC 7`, `ESC c`.
+/// An ESC with no intermediates followed by anything else (a control byte, another ESC, a non-ASCII byte)
+/// is dropped on its own, so that byte is handled as if it stood alone. Intermediates and CSI
+/// parameters are consumed with their sequence even when the final byte is invalid; nothing is emitted
+/// from a half-parsed sequence, and no ESC byte ever reaches the output.
 public enum ANSITextSanitizer {
     public static func stripEscapeSequences(from bytes: ArraySlice<UInt8>) -> [UInt8] {
         var output: [UInt8] = []
         output.reserveCapacity(bytes.count)
         var i = bytes.startIndex
-        while i < bytes.endIndex {
-            if bytes[i] == 0x1B {
-                i += 1
-                guard i < bytes.endIndex else { break }
-                switch bytes[i] {
-                case 0x5B: // CSI sequence: ESC [
-                    i += 1
-                    while i < bytes.endIndex && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
-                    while i < bytes.endIndex && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
-                    if i < bytes.endIndex { i += 1 }
-                case 0x5D: // OSC sequence: ESC ] ... BEL or ST
-                    i += 1
-                    while i < bytes.endIndex && bytes[i] != 0x07 && !(bytes[i] == 0x1B && i + 1 < bytes.endIndex && bytes[i + 1] == 0x5C) {
-                        i += 1
-                    }
-                    if i < bytes.endIndex && bytes[i] == 0x07 {
-                        i += 1
-                    } else if i + 1 < bytes.endIndex {
-                        i += 2
-                    }
-                default:
-                    i += 1
-                }
-            } else {
+        let end = bytes.endIndex
+        while i < end {
+            guard bytes[i] == 0x1B else {
                 output.append(bytes[i])
                 i += 1
+                continue
+            }
+            i += 1
+            guard i < end else { break }
+            switch bytes[i] {
+            case 0x5B: // CSI
+                i += 1
+                while i < end && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
+                while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
+                if i < end && bytes[i] >= 0x40 && bytes[i] <= 0x7E { i += 1 }
+            case 0x5D, 0x50, 0x58, 0x5E, 0x5F: // OSC, DCS, SOS, PM, APC
+                let acceptsBEL = bytes[i] == 0x5D
+                i += 1
+                while i < end {
+                    if acceptsBEL && bytes[i] == 0x07 {
+                        i += 1
+                        break
+                    }
+                    if bytes[i] == 0x1B && i + 1 < end && bytes[i + 1] == 0x5C {
+                        i += 2
+                        break
+                    }
+                    i += 1
+                }
+            case 0x4E, 0x4F: // SS2, SS3: exactly one following character
+                i += 1
+                if i < end && bytes[i] >= 0x20 && bytes[i] <= 0x7E { i += 1 }
+            default:
+                while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
+                if i < end && bytes[i] >= 0x30 && bytes[i] <= 0x7E { i += 1 }
             }
         }
         return output
@@ -129,12 +151,23 @@ public enum PasteSanitizer {
     }
 }
 
-/// Wraps pasted text using xterm bracketed paste delimiters.
+/// Encodes pasted text for the session using xterm bracketed paste delimiters.
+///
+/// Use `encodePaste` for clipboard text. `wrap` sanitises by default so a paste can never carry its own
+/// `ESC[201~` and end the bracket early.
 public enum BracketedPaste {
     public static let startSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x30, 0x7E] // ESC [ 200 ~
     public static let endSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x31, 0x7E]   // ESC [ 201 ~
 
-    public static func wrap(_ bytes: ArraySlice<UInt8>, sanitize: Bool = false) -> [UInt8] {
+    /// Encodes pasted text for the session. Escape sequences are always stripped, so the paste can
+    /// neither end the bracket early (`ESC[201~`) nor inject control sequences, bracketed or not.
+    /// Pass `bracketed` from the terminal's current bracketed-paste mode.
+    public static func encodePaste(_ text: String, bracketed: Bool) -> [UInt8] {
+        let bytes = Array(text.utf8)
+        return bracketed ? wrap(bytes[...]) : PasteSanitizer.sanitize(bytes[...])
+    }
+
+    public static func wrap(_ bytes: ArraySlice<UInt8>, sanitize: Bool = true) -> [UInt8] {
         let payload = sanitize ? PasteSanitizer.sanitize(bytes) : Array(bytes)
         var wrapped: [UInt8] = []
         wrapped.reserveCapacity(startSequence.count + payload.count + endSequence.count)
@@ -142,5 +175,69 @@ public enum BracketedPaste {
         wrapped.append(contentsOf: payload)
         wrapped.append(contentsOf: endSequence)
         return wrapped
+    }
+}
+
+/// One clipboard paste, as the terminal view hands it to the session.
+///
+/// `bracketed` is the terminal's bracketed-paste mode (2004) at the moment of the paste.
+public struct TerminalPaste: Equatable, Sendable {
+    public let text: String
+    public let bracketed: Bool
+
+    public init(text: String, bracketed: Bool) {
+        self.text = text
+        self.bracketed = bracketed
+    }
+
+    /// The pasted text with every escape sequence stripped (no ESC byte survives).
+    public var sanitizedBytes: [UInt8] {
+        PasteSanitizer.sanitize(Array(text.utf8)[...])
+    }
+
+    /// The bytes to send to the session right away: sanitised, and bracketed when `bracketed`.
+    public var encoded: [UInt8] {
+        BracketedPaste.encodePaste(text, bracketed: bracketed)
+    }
+}
+
+/// Forwards bytes from the terminal view to the session unchanged.
+///
+/// SwiftTerm routes everything through its delegate's `send`: typed text, arrow and function keys,
+/// shortcuts, and terminal replies (DA/CPR). None of that is a paste, so nothing here wraps or strips.
+/// Clipboard pastes come in through `paste(_:)` instead.
+public struct TerminalInputForwarder {
+    private let shouldForward: ((ArraySlice<UInt8>) -> Bool)?
+    private let onInput: (ArraySlice<UInt8>) -> Void
+    private let onPaste: ((TerminalPaste) -> Bool)?
+
+    public init(
+        shouldForward: ((ArraySlice<UInt8>) -> Bool)?,
+        onPaste: ((TerminalPaste) -> Bool)? = nil,
+        onInput: @escaping (ArraySlice<UInt8>) -> Void
+    ) {
+        self.shouldForward = shouldForward
+        self.onPaste = onPaste
+        self.onInput = onInput
+    }
+
+    public func send(_ data: ArraySlice<UInt8>) {
+        guard shouldForward?(data) ?? true else { return }
+        onInput(data)
+    }
+
+    /// Hands a paste to `onPaste` when one is set, so the session can treat it differently from typed
+    /// input (the app holds it in Force Line Mode); otherwise sends its encoded bytes like any other
+    /// input. `shouldForward` sees the encoded bytes either way. Returns true when the paste was sent
+    /// to the session now, false when it was dropped or held for later.
+    @discardableResult
+    public func paste(_ paste: TerminalPaste) -> Bool {
+        let encoded = paste.encoded
+        guard shouldForward?(encoded[...]) ?? true else { return false }
+        guard let onPaste else {
+            onInput(encoded[...])
+            return true
+        }
+        return onPaste(paste)
     }
 }

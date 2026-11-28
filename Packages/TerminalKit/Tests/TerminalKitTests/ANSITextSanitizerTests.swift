@@ -12,7 +12,7 @@ final class ANSITextSanitizerTests: XCTestCase {
         XCTAssertEqual(ANSITextSanitizer.stripEscapeSequences(from: input[...]), Array("hi".utf8))
     }
 
-    func testBracketedPasteWrapsPayloadWithoutSanitisingByDefault() {
+    func testBracketedPasteWrapsPayload() {
         let payload = Array("echo hi".utf8)
         let wrapped = BracketedPaste.wrap(payload[...])
         XCTAssertEqual(Array(wrapped.prefix(6)), BracketedPaste.startSequence)

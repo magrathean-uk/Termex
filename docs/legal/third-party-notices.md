@@ -38,13 +38,16 @@ software developed by Niels Provos. Those notices stay with that source.
 ## Modified SwiftTerm
 
 `Packages/SwiftTerm` is a modified copy of SwiftTerm 1.20.0 (commit `5d14406`,
-https://github.com/migueldeicaza/SwiftTerm). Seven files under `Sources/SwiftTerm` differ
-from that release: `Terminal.swift`, `Apple/TerminalViewDelegate.swift`,
+https://github.com/migueldeicaza/SwiftTerm). Eight files under `Sources/SwiftTerm` differ
+from that release: `Terminal.swift`, `Apple/AppleTerminalView.swift`,
+`Apple/TerminalViewDelegate.swift`,
 `Apple/Metal/MetalBufferingMode.swift`, `Apple/Metal/MetalTerminalRenderer.swift`,
 `Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift` and
 `iOS/iOSTerminalView.swift`. The package manifest, the sample app and the README also
-differ, and some upstream development tools are not included. `Packages/SwiftTerm/LICENSE`
-is the release's licence text.
+differ, and some upstream development tools are not included. Termex changes to the sources
+are marked `// Termex patch:` where they are made (for example, `AppleTerminalView.swift` makes
+`queuePendingDisplay` public and adds `noteUserInput(sent:)` so Termex's paste keeps SwiftTerm's
+input side effects). `Packages/SwiftTerm/LICENSE` is the release's licence text.
 
 ## Material inside SwiftTerm
 

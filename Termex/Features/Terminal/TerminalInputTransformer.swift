@@ -1,4 +1,5 @@
 import Foundation
+import TerminalKit
 
 enum TerminalModifierMode: Equatable {
     case inactive
@@ -18,7 +19,8 @@ struct TerminalInputModifierState: Equatable {
 
     private(set) var ctrlMode: TerminalModifierMode = .inactive
     private(set) var altMode: TerminalModifierMode = .inactive
-    private var lineModeBuffer: [UInt8] = []
+    private var pendingLine = PendingLine()
+    private var encodedEnterSubmitted = false
 
     mutating func activate(_ modifier: Modifier, lock: Bool = false) {
         switch modifier {
@@ -36,26 +38,364 @@ struct TerminalInputModifierState: Equatable {
         return current.isActive ? .inactive : .armed
     }
 
+    /// True once after Force Line Mode sent the pending line on an Enter key sent as a sequence
+    /// (`SS3 M`, kitty `CSI 13 u` / `CSI 57414 u` press). SwiftTerm's OSC 133 submission scanner sees
+    /// the key's bytes before they reach the router but does not recognise every encoding (kitty keypad
+    /// Enter), so the session reports the submission itself (`TerminalController.noteLineSubmitted`).
+    mutating func takeEncodedEnterSubmission() -> Bool {
+        defer { encodedEnterSubmitted = false }
+        return encodedEnterSubmitted
+    }
+
+    /// Force Line Mode: hold what the user types and pastes locally until Enter.
+    ///
+    /// Typed bytes:
+    /// - CR or LF sends the pending line followed by that byte (`PendingLine.take`). So does an Enter key
+    ///   sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` with any modifiers, kitty keypad
+    ///   Enter): the pending line goes first, then the key's own bytes, so the remote still sees the key
+    ///   it asked for. Only a press counts: a kitty Enter release (event 3) is forwarded unchanged
+    ///   without touching the line, and a repeat (event 2) is dropped.
+    /// - DEL or BS deletes the last pending byte; any other control byte (including a lone ESC, the
+    ///   Esc key, and the ESC that starts Alt+printable) clears the pending line and is sent at once.
+    /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
+    ///   leading ESC from the armed toolbar Alt key, in 7-bit or 8-bit (C1) form. A byte 0x80-0x9F that
+    ///   continues a UTF-8 character in the same chunk is text, never C1. Cursor, editing and function keys are dropped and
+    ///   the pending line is kept: a local line has no remote cursor to move. Every other complete
+    ///   sequence (terminal replies such as CPR, DA, DSR, OSC and DCS answers) is sent unchanged at once
+    ///   and the pending line is kept. `ESC [ 200 ~` ... `ESC [ 201 ~` in the bytes (a paste delivered
+    ///   as input by a view without a paste handler) is treated like `appendLineModePaste`.
+    /// - Anything else joins the pending line.
     mutating func appendLineMode(_ bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
         var output: [UInt8] = []
-        for byte in bytes {
+        var i = bytes.startIndex
+        let end = bytes.endIndex
+        while i < end {
+            let byte = bytes[i]
+            if LineModeEscape.isIntroducer(byte), let unit = LineModeEscape.parse(bytes, at: i) {
+                switch unit.kind {
+                case .key, .pasteEnd:
+                    i = unit.end
+                case .enter:
+                    output.append(contentsOf: pendingLine.take())
+                    output.append(contentsOf: bytes[i..<unit.end])
+                    encodedEnterSubmitted = true
+                    i = unit.end
+                case .reply:
+                    output.append(contentsOf: bytes[i..<unit.end])
+                    i = unit.end
+                case .pasteStart:
+                    let close = LineModeEscape.firstIndex(of: BracketedPaste.endSequence, in: bytes, from: unit.end) ?? end
+                    pendingLine.appendPasted(PasteSanitizer.sanitize(bytes[unit.end..<close]), bracketed: true)
+                    i = min(close + BracketedPaste.endSequence.count, end)
+                }
+                continue
+            }
+            i += 1
             switch byte {
             case 0x0D, 0x0A:
-                output.append(contentsOf: lineModeBuffer)
+                output.append(contentsOf: pendingLine.take())
                 output.append(byte)
-                lineModeBuffer.removeAll(keepingCapacity: true)
             case 0x7F, 0x08:
-                if !lineModeBuffer.isEmpty {
-                    lineModeBuffer.removeLast()
-                }
-            case 0x00 ... 0x1F, 0x1B:
-                lineModeBuffer.removeAll(keepingCapacity: true)
+                pendingLine.deleteLast()
+            case 0x00 ... 0x1F:
+                pendingLine.clear()
                 output.append(byte)
             default:
-                lineModeBuffer.append(byte)
+                pendingLine.appendTyped(byte)
+                // A UTF-8 lead byte takes its continuation bytes with it, so one in 0x80-0x9F (the
+                // second byte of U+015B is 0x9B) is never read as a C1 control.
+                var continuations = byte >= 0xF0 ? 3 : byte >= 0xE0 ? 2 : byte >= 0xC0 ? 1 : 0
+                while continuations > 0, i < end, bytes[i] & 0xC0 == 0x80 {
+                    pendingLine.appendTyped(bytes[i])
+                    i += 1
+                    continuations -= 1
+                }
             }
         }
         return output[output.startIndex...]
+    }
+
+    /// Force Line Mode: a clipboard paste joins the pending line as text, embedded CR and LF included,
+    /// and nothing is sent until the user presses Enter. Escape sequences are stripped here, so the
+    /// paste can neither inject control sequences nor forge the bracket's end marker.
+    mutating func appendLineModePaste(_ paste: TerminalPaste) {
+        pendingLine.appendPasted(paste.sanitizedBytes, bracketed: paste.bracketed)
+    }
+}
+
+/// Force Line Mode's locally held line, as runs of typed and pasted bytes in order.
+///
+/// On Enter typed runs are sent as typed. A pasted run is sent inside one `ESC[200~` ... `ESC[201~`
+/// pair when the terminal had bracketed paste on at the time of the paste, so the remote still sees a
+/// paste; consecutive pastes share one pair, and text typed between pastes splits them into separate
+/// pairs (as separate pastes would be outside line mode). Pasted bytes carry no ESC, so the end marker
+/// cannot be forged.
+struct PendingLine: Equatable {
+    private struct Run: Equatable {
+        var bytes: [UInt8]
+        /// nil for typed text; for pasted text, whether it is sent bracketed.
+        var pasteBracketed: Bool?
+    }
+
+    private var runs: [Run] = []
+
+    var isEmpty: Bool { runs.isEmpty }
+
+    mutating func appendTyped(_ byte: UInt8) {
+        append([byte], pasteBracketed: nil)
+    }
+
+    mutating func appendPasted(_ bytes: [UInt8], bracketed: Bool) {
+        append(bytes, pasteBracketed: bracketed)
+    }
+
+    private mutating func append(_ bytes: [UInt8], pasteBracketed: Bool?) {
+        guard !bytes.isEmpty else { return }
+        if let last = runs.indices.last, runs[last].pasteBracketed == pasteBracketed {
+            runs[last].bytes.append(contentsOf: bytes)
+        } else {
+            runs.append(Run(bytes: bytes, pasteBracketed: pasteBracketed))
+        }
+    }
+
+    /// Deletes the last character, typed or pasted: a whole UTF-8 sequence (continuation bytes and their
+    /// lead byte), so the remote never gets half a character. A run left empty goes too, so it sends no
+    /// empty bracket.
+    mutating func deleteLast() {
+        guard let last = runs.indices.last else { return }
+        var continuations = 0
+        while continuations < 3, let byte = runs[last].bytes.last, byte & 0xC0 == 0x80 {
+            runs[last].bytes.removeLast()
+            continuations += 1
+        }
+        if let byte = runs[last].bytes.last, continuations == 0 || byte >= 0xC0 {
+            runs[last].bytes.removeLast()
+        }
+        if runs[last].bytes.isEmpty {
+            runs.removeLast()
+        }
+    }
+
+    mutating func clear() {
+        runs.removeAll()
+    }
+
+    /// The bytes to send for the line, and an empty pending line.
+    mutating func take() -> [UInt8] {
+        var output: [UInt8] = []
+        for run in runs {
+            if run.pasteBracketed == true {
+                output.append(contentsOf: BracketedPaste.wrap(run.bytes[...]))
+            } else {
+                output.append(contentsOf: run.bytes)
+            }
+        }
+        runs.removeAll()
+        return output
+    }
+}
+
+/// Splits terminal input into whole escape sequences: ECMA-48 CSI, SS3, OSC and DCS/SOS/PM/APC, in their
+/// 7-bit (`ESC [`, `ESC O`, `ESC ]`, `ESC P` ...) and 8-bit C1 forms (0x9B, 0x8F, 0x9D, 0x90 ...;
+/// SwiftTerm sends replies that way after S8C1T, as single raw bytes, not UTF-8 encoded). Force Line
+/// Mode uses it to drop keys and forward replies; `TerminalInputTransformer` uses it so armed toolbar
+/// modifiers skip replies. SS2 (`ESC N`) is not a key or a reply SwiftTerm sends, so it takes the
+/// lone-ESC rule.
+enum LineModeEscape {
+    enum Kind: Equatable {
+        /// Cursor, editing or function key, or a kitty Enter repeat: dropped in line mode.
+        case key
+        /// An Enter key press sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` /
+        /// `CSI 57414 u` with no event type or event type 1): in line mode it sends the pending line,
+        /// then its own bytes.
+        case enter
+        /// Any other complete sequence, mostly terminal replies (also a kitty Enter release): forwarded
+        /// unchanged.
+        case reply
+        case pasteStart
+        case pasteEnd
+    }
+
+    /// `ESC [ ... final` keys, by final byte: arrows A-D, keypad begin E, End F, Home H, F1/F2/F4 with
+    /// modifiers P Q S, Shift+Tab Z. `CSI ... R` is always a cursor-position report (decision D17:
+    /// it wins over the identical Shift+F3/F15 encoding).
+    private static let csiKeyFinals: Set<UInt8> = Set("ABCDEFHPQSZ".utf8)
+    /// `ESC O final` keys: arrows, End, Home, F1-F4. Keypad Enter (`M`) is `.enter`.
+    private static let ss3KeyFinals: Set<UInt8> = Set("ABCDFHPQRS".utf8)
+    /// `ESC [ n ~` and `ESC [ n ; m ~` keys: Home 1/7, Insert 2, Delete 3, End 4/8, PageUp 5,
+    /// PageDown 6, F1-F12.
+    private static let tildeKeyCodes: Set<Int> = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24]
+    /// Kitty keyboard protocol key codes for Enter and keypad Enter (`CSI code [; modifiers] u`).
+    private static let kittyEnterCodes: Set<Int> = [13, 57414]
+
+    /// True when `byte` can start a sequence: ESC, or a C1 control (0x80-0x9F). Callers must not pass a
+    /// UTF-8 continuation byte, which shares that range; this is tracked within one input chunk only,
+    /// which holds because SwiftTerm sends whole characters.
+    static func isIntroducer(_ byte: UInt8) -> Bool {
+        byte == 0x1B || (byte >= 0x80 && byte <= 0x9F)
+    }
+
+    /// The complete sequence starting at `start` (an ESC or C1 byte), or nil when there is none (a lone
+    /// ESC, Alt+printable, Alt+`[` or a truncated or unterminated sequence). One extra leading ESC (Alt)
+    /// is part of the unit and does not change its kind: Alt plus a key is still a key, Alt plus a paste
+    /// marker still a paste marker, and any other Alt-prefixed sequence is forwarded whole.
+    static func parse(_ bytes: ArraySlice<UInt8>, at start: Int) -> (end: Int, kind: Kind)? {
+        if bytes[start] == 0x1B, start + 1 < bytes.endIndex, let inner = sequence(in: bytes, at: start + 1) {
+            return inner
+        }
+        return sequence(in: bytes, at: start)
+    }
+
+    /// True when `bytes` is nothing but complete `.reply` units (not keys, Enter keys or paste markers;
+    /// an Alt-prefixed reply counts), which is how the terminal's own answers (CPR, DA, DSR, OSC and DCS
+    /// replies) reach the input path.
+    static func isReplyOnly(_ bytes: ArraySlice<UInt8>) -> Bool {
+        var i = bytes.startIndex
+        guard i < bytes.endIndex else { return false }
+        while i < bytes.endIndex {
+            guard isIntroducer(bytes[i]), let unit = parse(bytes, at: i), unit.kind == .reply else { return false }
+            i = unit.end
+        }
+        return true
+    }
+
+    private static func sequence(in bytes: ArraySlice<UInt8>, at start: Int) -> (end: Int, kind: Kind)? {
+        let end = bytes.endIndex
+        let introducer: UInt8
+        let body: Int
+        let isC1: Bool
+        switch bytes[start] {
+        case 0x1B:
+            guard start + 1 < end else { return nil }
+            introducer = bytes[start + 1]
+            body = start + 2
+            isC1 = false
+        case 0x80 ... 0x9F:
+            introducer = bytes[start] - 0x40 // C1 0x9B is ESC [, 0x8F is ESC O, and so on
+            body = start + 1
+            isC1 = true
+        default:
+            return nil
+        }
+        guard body < end else { return nil }
+        switch introducer {
+        case 0x5B:
+            return controlSequence(in: bytes, from: body)
+        case 0x4F:
+            // Final byte 0x40-0x7E only (the paste sanitiser also strips a printable below 0x40), so
+            // Alt+O followed by a control byte, such as `ESC O CR`, stays Alt+O plus Enter.
+            let final = bytes[body]
+            guard final >= 0x40 && final <= 0x7E else { return nil }
+            if final == 0x4D {
+                return (body + 1, .enter)
+            }
+            return (body + 1, ss3KeyFinals.contains(final) ? .key : .reply)
+        case 0x5D, 0x50, 0x58, 0x5E, 0x5F:
+            // OSC also ends at BEL. A C1-introduced string also ends at C1 ST (0x9C) outside a UTF-8
+            // character; a 7-bit one only at ESC \.
+            let acceptsBEL = introducer == 0x5D
+            var i = body
+            while i < end {
+                if bytes[i] >= 0xC0 {
+                    // A UTF-8 character in the payload: its continuation bytes (0x9C among them) are text.
+                    let length = bytes[i] >= 0xF0 ? 4 : bytes[i] >= 0xE0 ? 3 : 2
+                    i += 1
+                    var remaining = length - 1
+                    while remaining > 0, i < end, bytes[i] & 0xC0 == 0x80 {
+                        i += 1
+                        remaining -= 1
+                    }
+                    continue
+                }
+                if acceptsBEL && bytes[i] == 0x07 {
+                    return (i + 1, .reply)
+                }
+                if isC1 && bytes[i] == 0x9C {
+                    return (i + 1, .reply)
+                }
+                if bytes[i] == 0x1B && i + 1 < end && bytes[i + 1] == 0x5C {
+                    return (i + 2, .reply)
+                }
+                i += 1
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func controlSequence(in bytes: ArraySlice<UInt8>, from body: Int) -> (end: Int, kind: Kind)? {
+        let end = bytes.endIndex
+        var i = body
+        while i < end && bytes[i] >= 0x30 && bytes[i] <= 0x3F { i += 1 }
+        let parameters = bytes[body..<i]
+        let intermediatesStart = i
+        while i < end && bytes[i] >= 0x20 && bytes[i] <= 0x2F { i += 1 }
+        let hasIntermediates = i > intermediatesStart
+        guard i < end, bytes[i] >= 0x40 && bytes[i] <= 0x7E else { return nil }
+        let final = bytes[i]
+        let next = i + 1
+        if final == 0x4D, parameters.isEmpty, !hasIntermediates {
+            // X10 mouse report: CSI M plus three raw bytes.
+            return next + 3 <= end ? (next + 3, .reply) : nil
+        }
+        guard !hasIntermediates, parameters.allSatisfy({ $0 >= 0x30 && $0 <= 0x3B }) else {
+            // A private marker (`?`, `>`, `<`, `=`) or intermediates: never a key.
+            return (next, .reply)
+        }
+        let code = leadingNumber(parameters)
+        switch final {
+        case 0x7E:
+            if parameters.elementsEqual("200".utf8) { return (next, .pasteStart) }
+            if parameters.elementsEqual("201".utf8) { return (next, .pasteEnd) }
+            return (next, code.map(tildeKeyCodes.contains) == true ? .key : .reply)
+        case 0x75:
+            // Kitty key report. An Enter press acts as Enter; other keys (printable reports in
+            // report-all mode) are forwarded as they are (issue #48).
+            guard code.map(kittyEnterCodes.contains) == true else { return (next, .reply) }
+            switch kittyEventType(parameters) {
+            case 3:
+                // Release: the remote turned event reporting on and pairs it with the press, so it is
+                // forwarded, but it is not a new Enter and must not send text typed since the press.
+                return (next, .reply)
+            case 2:
+                // Repeat: an auto-repeated Enter press. Sending it would make the remote see Enter
+                // while the held line stays local, and it must not send the line either, so it is dropped.
+                return (next, .key)
+            default:
+                return (next, .enter)
+            }
+        default:
+            return (next, csiKeyFinals.contains(final) ? .key : .reply)
+        }
+    }
+
+    /// Kitty event type: the second sub-parameter of the modifiers field (`CSI code ; mods : event u`);
+    /// nil when absent, which means a press.
+    private static func kittyEventType(_ parameters: ArraySlice<UInt8>) -> Int? {
+        let fields = parameters.split(separator: 0x3B, omittingEmptySubsequences: false)
+        guard fields.count > 1 else { return nil }
+        let modifiers = fields[1].split(separator: 0x3A, omittingEmptySubsequences: false)
+        guard modifiers.count > 1 else { return nil }
+        return Int(String(decoding: modifiers[1], as: UTF8.self))
+    }
+
+    /// The first parameter, before any `;` or `:`; nil when it is empty.
+    private static func leadingNumber(_ parameters: ArraySlice<UInt8>) -> Int? {
+        let digits = parameters.prefix { $0 != 0x3B && $0 != 0x3A }
+        return Int(String(decoding: digits, as: UTF8.self))
+    }
+
+    static func firstIndex(of needle: [UInt8], in bytes: ArraySlice<UInt8>, from start: Int) -> Int? {
+        guard !needle.isEmpty, bytes.endIndex - start >= needle.count else { return nil }
+        var i = start
+        while i + needle.count <= bytes.endIndex {
+            if bytes[i..<(i + needle.count)].elementsEqual(needle) {
+                return i
+            }
+            i += 1
+        }
+        return nil
     }
 }
 
@@ -65,6 +405,9 @@ enum TerminalInputTransformer {
         state: inout TerminalInputModifierState
     ) -> ArraySlice<UInt8> {
         guard !input.isEmpty else { return input }
+        // The terminal's own replies (CPR, DA, DSR, OSC and DCS answers) arrive on the input path but are
+        // not keys: an armed toolbar modifier neither changes them nor is used up by them.
+        guard !LineModeEscape.isReplyOnly(input) else { return input }
 
         var transformed = input
         var didConsumeCtrl = false
@@ -131,6 +474,21 @@ enum TerminalInputRouter {
         let transformed = TerminalInputTransformer.transform(slice, state: &state)
         guard settings.forceLineMode else { return transformed }
         return state.appendLineMode(transformed)
+    }
+
+    /// A clipboard paste from the terminal view (see `TerminalPaste`).
+    static func applyPaste(
+        _ paste: TerminalPaste,
+        state: inout TerminalInputModifierState,
+        settings: TerminalRuntimeSettings
+    ) -> ArraySlice<UInt8> {
+        guard settings.forceLineMode else {
+            // Unchanged from typed input: sent at once, through the same modifiers and Delete mapping.
+            let encoded = paste.encoded
+            return applyTypedInput(encoded[...], state: &state, settings: settings)
+        }
+        state.appendLineModePaste(paste)
+        return []
     }
 
     static func applyExtraKey(

@@ -81,6 +81,7 @@ struct TerminalSurfaceView: View {
                     onOpenLink: handleOpenLink,
                     onScroll: { _ in },
                     shouldForwardInput: viewModel.shouldForwardTerminalInput,
+                    onPaste: handleTerminalPaste,
                     onInput: handleTerminalInput,
                     onResize: viewModel.resize
                 )
@@ -317,6 +318,17 @@ struct TerminalSurfaceView: View {
     private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
         let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState, settings: runtimeSettings)
         viewModel.send(transformed)
+        if modifierState.takeEncodedEnterSubmission() {
+            viewModel.terminalController.noteLineSubmitted()
+        }
+    }
+
+    /// Returns true when the paste went to the session now (false in Force Line Mode, which holds it).
+    private func handleTerminalPaste(_ paste: TerminalPaste) -> Bool {
+        let bytes = TerminalInputRouter.applyPaste(paste, state: &modifierState, settings: runtimeSettings)
+        guard !bytes.isEmpty else { return false }
+        viewModel.send(bytes)
+        return true
     }
 
     private func focusTerminalKeyboard() {
