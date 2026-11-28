@@ -417,8 +417,9 @@ public struct SFTPClient: Sendable {
 
         do {
             // The caller checked the offset against an earlier STAT; the file
-            // can still change before OPEN. Resume only while the opened file
-            // has the fingerprint the partial was started from, else restart.
+            // can still change before OPEN. Given the fingerprint the partial
+            // was started from, resume only while the opened file matches it,
+            // else restart. (Without one, the offset is trusted as before.)
             var requestedOffset = resumeOffset
             var remoteSize = attrs.size
             if resumeOffset > 0, let resumeFingerprint {
@@ -863,6 +864,7 @@ public struct SFTPResumeFingerprint: Equatable, Sendable {
     }
 }
 
+/// Default bound on waiting for best-effort cleanup replies (5 s).
 public let sftpDefaultCleanupTimeoutNanoseconds: UInt64 = 5_000_000_000
 
 /// Best-effort executor for SFTP cleanup work (close handle, remove tmp file,

@@ -661,6 +661,7 @@ final class TransferEngineTests: XCTestCase {
             "/dl/sub/x",
             "/elsewhere/x",
             "/dl/other.bin",
+            "/dl/x.zzzzzz",
         ]
         for (index, unsafePath) in unsafePaths.enumerated() {
             let container = try ModelContainer(
@@ -689,8 +690,15 @@ final class TransferEngineTests: XCTestCase {
                 unsafe.isResumable = true
                 unsafe.bytesTransferred = 3
             }
+            // A typed `~` download whose remote path was resolved on its first run.
+            let home = TransferRecord(
+                serverID: "server-unsafe", kind: .download,
+                localPath: "/dl/~", remotePath: "/home/user", bytesTotal: 0,
+                createdAt: Date(timeIntervalSince1970: 1.7)
+            )
             context.insert(safe)
             context.insert(renamed)
+            context.insert(home)
             context.insert(unsafe)
             try context.save()
             let unsafeID = unsafe.id
@@ -709,7 +717,7 @@ final class TransferEngineTests: XCTestCase {
 
             XCTAssertEqual(
                 engine.active.map(\.localPath),
-                ["/dl/safe..bin", "/dl/report (2).txt"],
+                ["/dl/safe..bin", "/dl/report (2).txt", "/dl/~"],
                 "\(unsafePath.debugDescription) stayed queued"
             )
             let rejected = try XCTUnwrap(engine.recent.first { $0.id == unsafeID }, unsafePath.debugDescription)

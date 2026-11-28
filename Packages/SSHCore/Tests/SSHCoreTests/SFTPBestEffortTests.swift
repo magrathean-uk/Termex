@@ -14,7 +14,8 @@ import XCTest
 /// implicitly relies on this; if a future "simplification" replaces the
 /// `Task { ... }` wrapper with a direct `try? await operation()`, that
 /// existing test starts hanging because the cleanup packets never go out.
-/// This file pins the contract directly.
+/// This file pins the contract directly, along with the bound on how long
+/// the caller waits for a cleanup reply that never comes.
 final class SFTPBestEffortTests: XCTestCase {
     func testBestEffortStopsWaitingAfterTimeout() async throws {
         let started = Date()

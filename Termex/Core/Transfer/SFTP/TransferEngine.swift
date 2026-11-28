@@ -632,7 +632,8 @@ final class TransferEngine {
 
     private static let maxConnectionRetries = 3
 
-    /// The Downloads folder the file browser and the download prompt use.
+    /// The same folder TerminalScreen.downloadsDirectory and the file
+    /// browser's default destination resolve to; keep them in step.
     nonisolated static var defaultDownloadRoots: [URL] {
         [FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory]
@@ -711,9 +712,9 @@ final class TransferEngine {
     /// A partial is resumed only while the remote file still has the size and
     /// modification time recorded when the partial was started. Otherwise
     /// (changed, missing, no modification time, or a partial with no
-    /// fingerprint) the download
-    /// restarts from 0 with a fresh partial fingerprinted with the current
-    /// remote file. A stat error propagates so the partial is kept.
+    /// fingerprint) the download restarts from 0 with a fresh partial
+    /// fingerprinted with the current remote file. A stat error propagates
+    /// so the partial is kept.
     private func checkedDownloadResumeOffset(
         _ offset: UInt64,
         for record: TransferRecord,
@@ -747,7 +748,10 @@ final class TransferEngine {
         guard let leaf = components.last, components.allSatisfy(SFTPClient.isSafeEntryName) else { return false }
         let parent = Array(components.dropLast())
         guard downloadRoots.contains(where: { Self.pathComponents($0.path) == parent }) else { return false }
-        return Self.isRenamedOrSameName(leaf, as: (record.remotePath as NSString).lastPathComponent)
+        // A typed `~` download keeps its folder name after runOne resolves the
+        // remote path to the home directory.
+        let remoteNames = [(record.remotePath as NSString).lastPathComponent, "~"]
+        return remoteNames.contains { Self.isRenamedOrSameName(leaf, as: $0) }
     }
 
     nonisolated private static func pathComponents(_ path: String) -> [String] {
@@ -759,12 +763,14 @@ final class TransferEngine {
     /// suffix as the last resort).
     nonisolated private static func isRenamedOrSameName(_ leaf: String, as name: String) -> Bool {
         var candidate = leaf
+        // Each retry that meets an existing file can rename once more; a few
+        // layers are plenty, and the bound keeps a hostile name cheap.
         for _ in 0..<8 {
             if candidate == name { return true }
             let url = URL(fileURLWithPath: candidate)
             let ext = url.pathExtension
             let base = url.deletingPathExtension().lastPathComponent
-            if ext.count == 6, name.hasPrefix(base) {
+            if ext.count == 6, ext.allSatisfy(\.isHexDigit) {
                 candidate = base
                 continue
             }
