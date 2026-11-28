@@ -47,7 +47,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
         let keys = ["password", "passwd", "passphrase", "secret", "token", "api_key", "apiKey",
                     "access_key", "secret_key", "private_key", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN",
-                    "accessToken", "spring.datasource.password"]
+                    "accessToken", "spring.datasource.password", "api-key", "access-key"]
         for key in keys {
             var s = secret(next())
             out.append(Statement(name: "\(key)=v", text: "\(key)=\(s)", secrets: [s]))
@@ -68,7 +68,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
                                  secrets: q2.parts))
         }
 
-        for option in ["--password", "--token", "--api-key"] {
+        for option in ["--password", "--token", "--api-key", "--secret", "--passphrase", "--private-key"] {
             var s = secret(next())
             out.append(Statement(name: "\(option) v", text: "tool \(option) \(s) -v", secrets: [s]))
             s = secret(next())
@@ -81,9 +81,12 @@ final class DiagnosticsRedactorTests: XCTestCase {
         let headers: [Header] = [
             (auth, { "Bearer \($0)" }),
             (auth, { "Basic \($0)" }),
+            (auth, { "Token \($0)" }),
+            (auth, { "Digest username=\"bob\", response=\"\($0)\"" }),
             ("Proxy-\(auth)", { "Basic \($0)" }),
             ("Cookie", { "sid=\($0); theme=dark" }),
             ("Cookie", { "sid=\"\($0) x\"; theme=dark" }),
+            ("Cookie", { "\"theme=dark\"; sid=\($0)" }),
             ("Set-Cookie", { "sid=\($0); Path=/; HttpOnly" }),
             ("Set-Cookie", { "sid=\"\($0)\"; Path=/" }),
             ("X-API-Key", { $0 }),
@@ -113,12 +116,16 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
         let tokens = [
             "aws": "AK" + "IA" + "Q3EGRZ7W2XJ5K4LP",
+            "aws session": "AS" + "IA" + "Q3EGRZ7W2XJ5K4LQ",
+            "github oauth": "gh" + "o_" + String(repeating: "c3D4", count: 9),
             "github": "gh" + "p_" + String(repeating: "a1B2", count: 9),
             "github pat": "github" + "_pat_" + String(repeating: "Ab3_", count: 6),
             "gitlab": "gl" + "pat-" + String(repeating: "x9Y", count: 8),
             "slack": "xo" + "xb-" + "123456789012-" + "abcdefghijkl",
+            "slack user": "xo" + "xp-" + "210987654321-" + "lkjihgfedcba",
             "sk": "s" + "k-" + String(repeating: "Zq9", count: 10),
             "stripe": "sk" + "_live_" + String(repeating: "P4r", count: 6),
+            "stripe restricted": "rk" + "_test_" + String(repeating: "R5s", count: 6),
             "google": "AI" + "za" + String(repeating: "Gh7", count: 11) + "ab",
             "jwt": "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0" + ".sigPart_0123456789abc",
         ]
@@ -126,11 +133,16 @@ final class DiagnosticsRedactorTests: XCTestCase {
             out.append(Statement(name: "token \(name)", text: "using \(token) now", secrets: [token]))
         }
 
-        for (label, closed) in [("complete", true), ("truncated", false)] {
-            let bodyA = "MIIEo\(next())wIBAAKCAQ", bodyB = "EAx\(next())Y2Vk"
-            var pem = "\(begin) RSA PRIVATE KEY-----\n\(bodyA)\n\(bodyB)"
-            if closed { pem += "\n\(end) RSA PRIVATE KEY-----" }
-            out.append(Statement(name: "pem \(label)", text: pem, secrets: [bodyA, bodyB]))
+        let pemKinds = ["RSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "EC PRIVATE KEY", "ENCRYPTED PRIVATE KEY",
+                        "PGP PRIVATE KEY BLOCK"]
+        for kind in pemKinds {
+            for (label, closed) in [("complete", true), ("truncated", false)] {
+                let bodyA = "MIIEo\(next())wIBAAKCAQ", bodyB = "EAx\(next())Y2Vk"
+                // A backslash before a line break must not stop the block.
+                var pem = "\(begin) \(kind)-----\n\(bodyA)\\\n\(bodyB)"
+                if closed { pem += "\n\(end) \(kind)-----" }
+                out.append(Statement(name: "pem \(kind) \(label)", text: pem, secrets: [bodyA, bodyB]))
+            }
         }
         return out
     }
@@ -162,7 +174,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
     func testMatrixNeverLeaksAndKeepsJSONParseable() {
         let cells = Self.cells()
-        XCTAssertGreaterThan(cells.count, 300)
+        XCTAssertGreaterThan(cells.count, 900)
         for cell in cells {
             let output = DiagnosticsRedactor.redact(cell.input)
             for secret in cell.secrets {
@@ -181,7 +193,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
         }
     }
 
-    // MARK: - The two round-2 review cases, exact output
+    // MARK: - Values that contain escaped quotes, exact output
 
     func testQuotedCookieInsideJSONStringIsRedactedToTheClosingQuote() {
         let input = #"{"log":"Cookie: sid=\"s3ss10n\"; theme=dark","n":1}"#
@@ -228,6 +240,38 @@ final class DiagnosticsRedactorTests: XCTestCase {
         for line in lines {
             XCTAssertEqual(DiagnosticsRedactor.redact(line), line)
         }
+    }
+
+    func testHeaderLineValueStartingWithAQuoteRunsToTheEndOfTheLine() {
+        XCTAssertEqual(DiagnosticsRedactor.redact(#"Cookie: "theme=dark"; sid=abc123"#), "Cookie: <redacted>")
+    }
+
+    func testManySecretsOnOneLongLineStayLinear() {
+        let line = "{\"log\":\"" + String(repeating: "token=a1b2 ", count: 50_000) + "\"}"
+        let started = Date()
+        let output = DiagnosticsRedactor.redact(line)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        XCTAssertFalse(output.contains("a1b2"))
+    }
+
+    func testLensFindingsRoundThree() {
+        let cases: [(input: String, leaked: String)] = [
+            (#"15" monitor {"token":"Ab3cD4"}"#, "Ab3cD4"),          // stray quote earlier on the line
+            ("postgres://u:pa'ss9@h/db", "pa'ss9"),                  // ' is legal in URL userinfo
+            ("--db-password Hn7tr2 -v", "Hn7tr2"),                  // option name with a prefix
+            ("--client-secret Cs8xq2", "Cs8xq2"),
+            ("'password' => 'Rb4yz1'", "Rb4yz1"),                    // Ruby/PHP hash syntax
+            (#"{"secret": {"k": "Nv5ob1"}}"#, "Nv5ob1"),             // a secret holding an object
+        ]
+        for (input, leaked) in cases {
+            XCTAssertFalse(DiagnosticsRedactor.redact(input).contains(leaked), input)
+        }
+    }
+
+    func testLongTruncatedPrivateKeyIsRedacted() {
+        let body = String(repeating: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkw\n", count: 40_000)
+        let output = DiagnosticsRedactor.redact("x \(Self.begin) RSA PRIVATE KEY-----\n" + body)
+        XCTAssertEqual(output, "x <redacted-private-key>")
     }
 
     func testShellQuoteEscapeIsPartOfTheValue() {

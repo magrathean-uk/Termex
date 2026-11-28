@@ -2,7 +2,10 @@ import Foundation
 
 /// Scrubs known secret formats from text before it goes into a diagnostics archive.
 ///
-/// Rules (D22):
+/// Self-delimiting formats (PEM blocks, URL passwords, bare bearer tokens, known token
+/// shapes) are replaced by regex. For named values (`key=value`, `--key value`, credential
+/// headers) a regex finds where the value starts and `valueRange` decides where it ends:
+///
 /// 1. Never leak beats keeping structure. Where a value's end is ambiguous, redact more:
 ///    to the closing quote of the enclosing quoted string, else to the end of the line.
 /// 2. A quote ends a value only when preceded by an even number of backslashes (zero
@@ -10,8 +13,9 @@ import Foundation
 /// 3. A header value (Cookie, Set-Cookie, Authorization, Proxy-Authorization, X-API-Key,
 ///    X-Auth-Token) inside a quoted string runs to that string's closing quote; outside
 ///    one it runs to the end of the line.
+///    A header value starting with a quote is a quoted string only after a quoted name
+///    (`"Cookie": "..."`); on a header line it is rule 3's plain case.
 ///
-/// Regexes only find where a secret value starts; `valueRange` decides where it ends.
 /// Every replacement is a marker that no rule touches again, so redaction is idempotent.
 enum DiagnosticsRedactor {
     static let generic = "<redacted>"
@@ -23,9 +27,8 @@ enum DiagnosticsRedactor {
         #"password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key"#
 
     /// The end of a key or header name: an optional closing quote (escaped to any JSON
-    /// depth), then `:` (or `=` for keys) and spaces.
-    private static let keySeparator = #"\\*["']?[ \t]*[:=][ \t]*"#
-    private static let headerSeparator = #"\\*["']?[ \t]*:[ \t]*"#
+    /// depth), then one of `marks` and spaces.
+    private static func separator(_ marks: String) -> String { #"\\*["']?[ \t]*"# + marks + #"[ \t]*"# }
 
     private enum ValueKind {
         /// Ends at whitespace, at the enclosing string's closing quote, or at the line end.
@@ -44,22 +47,26 @@ enum DiagnosticsRedactor {
     private static let rules: [Rule] = [
         // PEM private keys. A key cut off before its END line runs to the closing quote of
         // the string it sits in (base64 never contains a quote), else to the end of the text.
-        .pattern(regex(#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----(?:[^"\\]|\\.)*?"# +
-                       #"(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|(?=")|\z)"#), privateKey),
+        // Possessive, so a long truncated key cannot exhaust the regex backtracking stack.
+        .pattern(regex(#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----(?:[^"\\-]+|\\.|-(?!----END ))*+"# +
+                       #"(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----)?"#, options: .dotMatchesLineSeparators),
+                 privateKey),
         // Password in URL userinfo: scheme://user:password@host, slashes possibly JSON-escaped.
-        .pattern(regex(#"(?i)\b([a-z][a-z0-9+.-]{0,31}:(?:\\*/){2}(?:[^\s/:@"'\\]|\\.)*:)(?:[^\s/"'\\]|\\.)*@"#),
+        // `'` is legal in userinfo; `"` is not (it must be %22), so a raw `"` ends the URL.
+        .pattern(regex(#"(?i)\b([a-z][a-z0-9+.-]{0,31}:(?:\\*/){2}(?:[^\s/:@"\\]|\\.)*:)(?:[^\s/"\\]|\\.)*@"#),
                  "$1\(generic)@"),
         // Authorization headers, keeping a plain scheme word.
-        .value(regex(#"(?i)\b(?:proxy-)?authorization"# + headerSeparator +
+        .value(regex(#"(?i)\b(?:proxy-)?authorization"# + separator(":") +
                      #"(?:(?:bearer|basic|token|digest)[ \t]+)?"#), .header),
-        .value(regex(#"(?i)\b(?:set-cookie|cookie|x-api-key|x-auth-token)"# + headerSeparator), .header),
+        .value(regex(#"(?i)\b(?:set-cookie|cookie|x-api-key|x-auth-token)"# + separator(":")), .header),
         // A bearer token anywhere else (must contain a digit, so "bearer of news" survives).
         .pattern(regex(#"(?i)\b(bearer[ \t]+)(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{8,}"#), "$1\(generic)"),
-        // key=value, key: value, "key": "value". A name right after "/" is a file path
+        // key=value, key: value, "key": "value", 'key' => 'value'. A name right after "/" is a file path
         // ("/etc/passwd: Permission denied"), not a key.
-        .value(regex("(?i)(?<!/)(?:\(secretKeyNames))" + keySeparator), .word),
-        // Options followed by a separate value: --password hunter2. A next option is not a value.
-        .value(regex("(?i)--(?:\(secretKeyNames))[ \\t]+(?![-\\s])"), .word),
+        .value(regex(#"(?i)(?<!/)(?:"# + secretKeyNames + ")" + separator("(?:=>|[:=])")), .word),
+        // Options followed by a separate value: --password hunter2, --db-password x. A next
+        // option is not a value.
+        .value(regex(#"(?i)--[A-Za-z0-9_-]*?(?:"# + secretKeyNames + #")[ \t]+(?![-\s])"#), .word),
         // Well-known token formats that are secrets on their own.
         .pattern(regex([
             #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#,                          // AWS access key ID
@@ -75,8 +82,8 @@ enum DiagnosticsRedactor {
     ]
 
     /// The patterns are constants covered by tests; a typo should fail loudly.
-    private static func regex(_ pattern: String) -> NSRegularExpression {
-        try! NSRegularExpression(pattern: pattern)
+    private static func regex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: pattern, options: options)
     }
 
     static func redact(_ text: String) -> String {
@@ -96,7 +103,10 @@ enum DiagnosticsRedactor {
     private static let backslash = UInt16(UInt8(ascii: "\\"))
     private static let doubleQuote = UInt16(UInt8(ascii: "\""))
     private static let singleQuote = UInt16(UInt8(ascii: "'"))
-    private static let markerStart = Array("<redacted".utf16)
+    private static let openBrace = UInt16(UInt8(ascii: "{"))
+    private static let openBracket = UInt16(UInt8(ascii: "["))
+    /// The prefix both markers share; a value that starts with it is already redacted.
+    private static let markerStart = Array(generic.dropLast().utf16)
 
     private static func redactValues(in text: String, after prefix: NSRegularExpression, kind: ValueKind) -> String {
         let chars = Array(text.utf16)
@@ -107,10 +117,35 @@ enum DiagnosticsRedactor {
         output.reserveCapacity(chars.count)
         var copied = 0
         var quotes = QuoteTracker()
+        // Line and enclosing-string ends are cached across matches so a long line with many
+        // matches is scanned once, not once per match.
+        var lineEnd = -1
+        var outer: (quote: UInt16, end: Int)?
         for match in matches where match.range.location >= copied {
             let start = match.range.location + match.range.length
-            let enclosing = quotes.state(at: start, in: chars)
-            guard let value = valueRange(in: chars, from: start, enclosing: enclosing, kind: kind) else { continue }
+            var enclosing = quotes.state(at: start, in: chars)
+            // A real (unescaped) quote of the enclosing kind inside the name means the name is
+            // quoted itself, so the tracker is out of step with this line (a stray quote such
+            // as 15" earlier): the value is not enclosed.
+            if let quote = enclosing, closingQuote(quote, in: chars, from: match.range.location, to: start) != nil {
+                enclosing = nil
+            }
+            if start > lineEnd {
+                lineEnd = chars[start...].firstIndex(where: isNewline) ?? chars.count
+                outer = nil
+            }
+            var outerEnd = lineEnd
+            if let quote = enclosing {
+                if let cached = outer, cached.quote == quote, start <= cached.end {
+                    outerEnd = cached.end
+                } else {
+                    outerEnd = closingQuote(quote, in: chars, from: start, to: lineEnd) ?? lineEnd
+                    outer = (quote, outerEnd)
+                }
+            }
+            let quotedName = chars[match.range.location..<start].contains(where: isQuote)
+            guard let value = valueRange(in: chars, from: start, enclosing: enclosing, outerEnd: outerEnd,
+                                         quotable: kind == .word || quotedName, kind: kind) else { continue }
             output += chars[copied..<value.lowerBound]
             output += generic.utf16
             copied = value.upperBound
@@ -121,18 +156,17 @@ enum DiagnosticsRedactor {
 
     /// The range to replace for a value starting at `start`, or nil when there is nothing
     /// to redact (empty, or already a marker). `enclosing` is the quote of the string the
-    /// value sits in, if any.
-    private static func valueRange(in s: [UInt16], from start: Int, enclosing: UInt16?, kind: ValueKind) -> Range<Int>? {
-        let lineEnd = s[start...].firstIndex(where: isNewline) ?? s.count
-        // Where the enclosing string closes (rule 1's outer bound), else the line end.
-        let outerEnd = enclosing.flatMap { closingQuote($0, in: s, from: start, to: lineEnd) } ?? lineEnd
-
+    /// value sits in, if any; `outerEnd` is where that string closes (rule 1's bound), else
+    /// the line end. `quotable` says whether a leading quote opens a quoted value.
+    private static func valueRange(
+        in s: [UInt16], from start: Int, enclosing: UInt16?, outerEnd: Int, quotable: Bool, kind: ValueKind
+    ) -> Range<Int>? {
         // `'\''` inside a single-quoted string is an escaped quote opening a nested value.
         if enclosing == singleQuote, isShellQuoteEscape(s, at: start) { return start..<outerEnd }
 
         var i = start
         while i < outerEnd, s[i] == backslash { i += 1 }
-        if i < outerEnd, isQuote(s[i]) {
+        if quotable, i < outerEnd, isQuote(s[i]) {
             guard (i - start).isMultiple(of: 2) else {
                 // An escaped quote: the value is a string nested inside the enclosing one,
                 // and its escaped quotes are part of it (rule 2), so it runs to outerEnd.
@@ -148,7 +182,9 @@ enum DiagnosticsRedactor {
 
         if startsWithMarker(s, at: start) { return nil }
         var end = outerEnd
-        if kind == .word, let space = s[start..<end].firstIndex(where: isSpace) {
+        // A word value that opens an object or array has no clear end (rule 1).
+        if kind == .word, start < end, s[start] != openBrace, s[start] != openBracket,
+           let space = s[start..<end].firstIndex(where: isSpace) {
             end = space
         }
         return start < end ? start..<end : nil
