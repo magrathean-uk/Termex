@@ -35,13 +35,35 @@ enum LocalSecureStore {
         ]
     }
 
-    /// Save data to secure storage
-    static func save(id: String, data: Data) throws {
-        var query = keychainQuery(for: id)
-        SecItemDelete(query as CFDictionary)
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(query as CFDictionary, nil)
+    /// The Keychain calls `save` needs, injectable so tests can force failures.
+    struct KeychainOperations: Sendable {
+        var add: @Sendable (_ attributes: CFDictionary) -> OSStatus
+        var update: @Sendable (_ query: CFDictionary, _ attributes: CFDictionary) -> OSStatus
+
+        static let live = KeychainOperations(
+            add: { SecItemAdd($0, nil) },
+            update: { SecItemUpdate($0, $1) }
+        )
+    }
+
+    /// Save data to secure storage.
+    ///
+    /// Updates the existing item in place and only adds when none exists, so a failed
+    /// save never removes the previous secret. A concurrent save that adds the item
+    /// between our update and add surfaces as a duplicate, which we resolve by updating.
+    static func save(id: String, data: Data, keychain: KeychainOperations = .live) throws {
+        let query = keychainQuery(for: id)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        var status = keychain.update(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = keychain.add(query.merging(attributes) { $1 } as CFDictionary)
+            if status == errSecDuplicateItem {
+                status = keychain.update(query as CFDictionary, attributes as CFDictionary)
+            }
+        }
         guard status == errSecSuccess else {
             logger.error("Keychain save failed for '\(id)': OSStatus \(status)")
             throw LocalStoreError.saveFailed(status)
