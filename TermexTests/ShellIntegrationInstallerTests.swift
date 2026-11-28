@@ -72,16 +72,33 @@ final class ShellIntegrationInstallerTests: XCTestCase {
             let home = try makeHome()
             let pwned = home.appendingPathComponent("pwned")
 
-            _ = try run(ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet), home: home)
-            _ = try run(ShellIntegrationInstaller.uninstallCommand(rcPath: rcPath), home: home)
+            try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet), home: home), 0, rcPath)
+            try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: rcPath), home: home), 0, rcPath)
 
             XCTAssertFalse(FileManager.default.fileExists(atPath: pwned.path), "\(rcPath.debugDescription) ran a command")
         }
     }
 
-    func testUnsupportedPrefixesAreRefusedNotWrittenLiterally() throws {
+    /// Issue #44 acceptance: a name containing `;` or `$(...)` is a literal file name,
+    /// including one that starts with `$(`, `$;` or a backtick.
+    func testShellSyntaxNamesInstallAndUninstallAsLiteralFiles() throws {
+        for name in ["$(touch pwned)", "`touch pwned`", "a;touch pwned", "$;x", "$1rc", "x$(touch pwned)"] {
+            let home = try makeHome()
+            let file = home.appendingPathComponent(name)
+
+            try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: name, snippet: snippet), home: home), 0, name)
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(ShellIntegrationSnippet.marker), name)
+
+            try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: name), home: home), 0, name)
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(ShellIntegrationSnippet.marker), name)
+
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [name], "\(name) ran a command")
+        }
+    }
+
+    func testVariableAndUserPrefixesAreRefused() throws {
         let home = try makeHome()
-        for rcPath in ["~user/.rc", "~", "$XDG_CONFIG_HOME/rc", "$HOME"] {
+        for rcPath in ["~user/.rc", "~", "$XDG_CONFIG_HOME/rc", "${XDG_CONFIG_HOME}/rc", "$_x/rc", "$HOME", "${HOME}"] {
             try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet), home: home), 2, rcPath)
             try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: rcPath), home: home), 2, rcPath)
         }
