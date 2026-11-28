@@ -128,6 +128,20 @@ final class DiagnosticsRedactorTests: XCTestCase {
             ("Cookie: session=xyz987; HttpOnly", "Cookie: \(r)"),
             (#"{"\#(auth)": "Basic dXNlcjpwYXNz", "x": 1}"#, #"{"\#(auth)": "Basic \#(r)", "x": 1}"#),
             (#"{\"cookie\":\"sid=abc987\",\"n\":1}"#, #"{\"cookie\":\"\#(r)\",\"n\":1}"#),
+            // Quotes, backslashes and separators inside a value are part of the value.
+            (#"Set-Cookie: sid="abc 123"; Path=/"#, "Set-Cookie: \(r)"),
+            ("Cookie: n=O'Brien; sid=s3cr3t", "Cookie: \(r)"),
+            (#"curl -H 'Cookie: a="x y"' https://x"#, "curl -H 'Cookie: \(r)' https://x"),
+            (#"\#(auth): Digest username="bob", response="ab12""#, "\(auth): Digest \(r)"),
+            ("password=ab,cd next", "password=\(r) next"),
+            ("password=pa'ss next", "password=\(r) next"),
+            (#"password=p\w next"#, "password=\(r) next"),
+            ("password=<hunter2 next", "password=\(r) next"),
+            (#"password=\hunter2 next"#, "password=\(r) next"),
+            ("GET /cb?token=ab&cd HTTP/1.1", "GET /cb?token=\(r) HTTP/1.1"),
+            ("GET /cb?token=ab12&x=1", "GET /cb?token=\(r)&x=1"),
+            (#"mysql --password "abc def"#, #"mysql --password "\#(r)"#),
+            ("ssh-tool --access-key AK1234 -v", "ssh-tool --access-key \(r) -v"),
         ]
         for (input, expected) in cases {
             XCTAssertEqual(DiagnosticsRedactor.redact(input), expected)

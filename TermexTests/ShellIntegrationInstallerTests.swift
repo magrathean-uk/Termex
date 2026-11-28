@@ -59,10 +59,10 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         ]
         for (rcPath, expected) in cases {
             let file = home.appendingPathComponent(expected)
-            try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet), home: home), 0)
+            try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet), home: home), 0, rcPath)
             XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(ShellIntegrationSnippet.marker), rcPath)
 
-            try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: rcPath), home: home), 0)
+            try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: rcPath), home: home), 0, rcPath)
             XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(ShellIntegrationSnippet.marker), rcPath)
         }
     }
