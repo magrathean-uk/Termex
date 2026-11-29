@@ -57,7 +57,7 @@ struct SecretInventory: Equatable {
     }
 
     static func forServer(_ server: ServerProfile, keys: [KeyRecord]) -> Self {
-        let keyLookup = Dictionary(uniqueKeysWithValues: keys.map { ($0.keychainID, $0) })
+        let keyLookup = Dictionary(keys.map { ($0.keychainID, $0) }, uniquingKeysWith: { first, _ in first })
         var entries = ownedEntries(for: server)
 
         for keyID in server.preferredKeyIDs {

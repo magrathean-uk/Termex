@@ -67,7 +67,7 @@ enum SSHConfigImportSupport {
     }
 
     static func exportConfig(servers: [ServerProfile]) -> String {
-        let serverByID = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+        let serverByID = Dictionary(servers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return servers
             .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
             .map { server in

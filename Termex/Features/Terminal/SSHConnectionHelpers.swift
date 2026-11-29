@@ -56,7 +56,7 @@ func makeAgentProvider(
     let certificates =
         (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)])))
         ?? []
-    let certificateLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
+    let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
     let entries = buildAgentEntries(
         records: records,

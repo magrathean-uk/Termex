@@ -1517,7 +1517,7 @@ struct OnboardingView: View {
     }
 
     private func attachedCertificateNames(for key: KeyRecord) -> [String] {
-        let lookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
+        let lookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return key.certificateIDs.compactMap { lookup[$0]?.displayName }
     }
 
@@ -2382,7 +2382,7 @@ private enum OnboardingSSHProbe {
         let keys = (try? modelContext.fetch(FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
         let certificates =
             (try? modelContext.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
-        let certificateLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
+        let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let keyResult = await keyResolver.loadKeyMaterials(
             records: keys,
             certificateLookup: certificateLookup,

@@ -433,7 +433,7 @@ func resolveAuthentication(
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
     let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
-    let certificateLookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
+    let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let defaultKeyID = await MainActor.run { AppSettings.shared.defaultKeyID }
     let preferredIDs = preferredKeyIDs(
         from: config,
@@ -666,7 +666,7 @@ func orderedKeyRecords(
     identitiesOnly: Bool,
     preferredKeyIDs: [String]
 ) -> [KeyRecord] {
-    let lookup = Dictionary(uniqueKeysWithValues: records.map { ($0.keychainID, $0) })
+    let lookup = Dictionary(records.map { ($0.keychainID, $0) }, uniquingKeysWith: { first, _ in first })
     var seen = Set<String>()
     var ordered: [KeyRecord] = []
 

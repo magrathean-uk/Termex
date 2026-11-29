@@ -838,7 +838,7 @@ struct EditServerView: View {
     }
 
     private func attachedCertificateNames(for key: KeyRecord) -> [String] {
-        let lookup = Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) })
+        let lookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return key.certificateIDs.compactMap { lookup[$0]?.displayName }
     }
 
