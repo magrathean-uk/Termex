@@ -13,64 +13,51 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 ## 3. State
 | Branch | Merged | Pushed | Notes |
 |---|---|---|---|
-| main | n/a | yes | df02877: 6.1 (24) plus the four reviewed `ai-review/*` fixes (d10bc55) and docs; GitHub Release v6.1 deleted, tag kept (D11) |
+| main | n/a | yes | c596618 plus docs: 6.2 (25) shipped to App Review |
+| fix/63-import-trust | no | no | #25 pasted known_hosts remainder, #41; claude-4 opus high |
+| fix/63-session-engine | no | no | #26 #38; claude-3 opus high |
+| fix/63-file-browser | no | no | #42 #43; codex2 terra high |
+| fix/63-configkit | no | no | #45; claude-2 sonnet (small) |
 
-App Store: 6.2 (25) UPLOADED 28 Nov 2026 05:50 GMT from v6.2 (22e28f0) via release_to_asc.sh --skip-metadata-sync (key via op-cached; gate D24 green). ASC version 6.2 created (PREPARE_FOR_SUBMISSION, manual release), What's New, promo text and review notes set from marketing/app-store/v6.2; build 25 VALID and attached (export compliance: exempt, ITSAppUsesNonExemptEncryption false). SUBMITTED for App Review 28 Nov 05:55 GMT on G's word (D25, submission 7e4a104a): WAITING_FOR_REVIEW, manual release. After approval, releasing it needs G's word (or a Production autopilot section). Archive kept at /Volumes/4TB/dev/assets/Termex/releases/Termex-6.2-25.xcarchive; job notes in ~/dev/records/Termex/6.2/jobs/. Next: 6.3 = wave 2 (#25b #41 #45, #26 #38, #40 #27b, #30 #33 #42 #43) plus #48 #51. Before that, 6.1 was `READY_FOR_DISTRIBUTION` and downloadable (checked 25 Nov 2026 with `asc versions list --app 6759266993 --profile magrathean-recovery`; that keychain profile is the read route, the default `asc` profile points at a missing .p8). 6.1 has passed review and is released.
+App Store: 6.2 (25) SUBMITTED for App Review 28 Nov 05:55 GMT (D25, submission 7e4a104a), manual release; releasing after approval needs G's word (no Production autopilot section). Archive /Volumes/4TB/dev/assets/Termex/releases/Termex-6.2-25.xcarchive; 6.2 records in ~/dev/records/Termex/6.2/. Read route for ASC: `asc ... --profile magrathean-recovery`.
 
-Next: build 6.3 = wave 2 (#25b #41 #45, #26 #38, #40 #27b, #30 #33 #42 #43) plus #48 #51 as sliced waves (DEC-048: pieces of about 30 minutes tagged `BOLYKI_JOB_SIZE=small`, longer ones `medium`, Xcode/simulator gate `large`); lean testing, one gate on the final commit; no ASC upload or submission without G's word. Handed to dev-autopilot by the herd, 29 Nov 2026.
+6.3 (autopilot, D26): wave 1 launched 29 Nov 12:53 GMT. Worktrees `/Volumes/4TB/dev/work/worktrees/Termex/63-<task>`; jobs `/Volumes/4TB/dev/work/jobs/Termex/63-<task>/` (brief.md, result.md; run-job outdir `run/`); briefs mirrored in ~/dev/records/Termex/6.3/briefs/; ledger ~/dev/records/Termex/6.3/runs.tsv. Integrator: the autopilot lead. Per piece: focused tests through hostload; Tier A pieces (import-trust, session-engine) get a codex2 Sol high review before merge, file-browser a Claude Opus review, configkit a review of the merged commit; then one full gate (~/dev/records/Termex/6.2/bin/release-gate.sh pattern) on the merged batch.
 
-PRs #34-#37 squash-merged 25 Nov 2026 (#37 tmux `~/` directory, #36 SFTP receive buffer, #35 download temp truncate with restart-from-0 guard, #34 unsafe SFTP entry names by Unicode scalar). No open PRs; main is the only branch. Each had a Codex Tier A review (#35 and #34 BLOCK then fixed, re-check PASS), full SSHCore suite green (88 tests), `Termex (Dev)` simulator build succeeded.
-Full stop of 27 Nov 15:03 lifted 22:15 GMT: the herd sequences Termex again (DEC-046), one active project, one worker and one build at a time, never the `codex` account; report finishing or blocking to the herd in one message. 6.2 scope = wave 1 only (D19). Before that: release 6.2 (hardening, D12) RESUMED 27 Nov 07:00 GMT on G's word ("termex: resuem at a slot, and upload to asc."; D15). No Xcode build or simulator run until `hostload status` shows load under 24 and no TTS or porn waiter (herd, 27 Nov 14:51; tonight is the realistic slot). Load rule (G via herd, 27 Nov 14:50: "codex takes porn, codex(my codex), TTS takes priority. all others wait in line in peace."): until G says otherwise, at most ONE headless worker and one build at a time; before any launch read `hostload status` and do not launch while a TTS (taste-*, client-portal*) or porn job waits; everything through hostload, no prio- labels, no retry loops, no messages about slots. Reviews: OpenAI quota low (codex 2% to 1 Dec, codex2 ~20% to 29 Nov 08:26); Sol high, re-reviews scoped to fixed findings and new diff. Upload to ASC when the gate passes; no App Review submission (no Production autopilot section). Report progress to G in the lead chat; tell the herd once when the upload is done or blocked. Worktrees `$CLEAN_DEV_WORK/worktrees/Termex/62-<task>` on `fix/62-<task>` from 9ebc184; jobs `$CLEAN_DEV_WORK/jobs/Termex/62-<task>/run` (run-job outdir; brief.md, result.md); briefs mirrored in `~/dev/records/Termex/6.2/briefs/`; ledger `~/dev/records/Termex/6.2/runs.tsv`. Integrator: this lead chat.
+| Wave | Task | Issues | Status |
+|---|---|---|---|
+| 1 | import-trust | #25 remainder, #41 | running |
+| 1 | session-engine | #26 #38 | running |
+| 1 | file-browser | #42 #43 | running |
+| 1 | configkit | #45 | running |
+| 2 | connection | #33 (Tier A) | queued |
+| 2 | paywall | #30 | queued |
+| 2 | data-maintenance | #40 #27b | queued |
+| 2 | line-mode toolbar | #48 (Tier A, after session-engine) | queued |
+| 2 | sshcore late shell | #51 (Tier A) | queued |
 
-| Wave | Task | Issues | Account / model | Status |
-|---|---|---|---|---|
-| 1 | archive-import (ImportPlan core) | #23 #25a #27a | claude-4 opus high | MERGED #49 a657e57 (27 Nov 23:50; five Codex rounds, PASS at dda9503; D16-D21); #23 closed, #25/#27 remainder in 6.3 |
-| 1 | terminal-paste | #21 | claude-1 opus high | MERGED #50 ca42ac2 (28 Nov 00:10; five Codex rounds, PASS at 4a7e1d2; D16, D17); #21 closed, follow-up #48 |
-| 1 | sshcore | #29 #32 | claude-4 opus high | MERGED #52 e648867 (28 Nov 01:40; three Codex rounds, PASS at 39bbc73); #29 #32 closed, follow-up #51 |
-| 1 | transfer-engine | #39, resume check, persisted unsafe names | claude-4 opus high | MERGED #53 4d892f4 (28 Nov 03:27; three Codex rounds, PASS at 2759cbe); #39 closed |
-| 1 | security-small | #24 #31 #44 | claude-4 opus high | MERGED #54 ed44829 (28 Nov 05:27; four Codex rounds, PASS at b08b962; D22, D23); #24 #31 #44 closed |
-| 1 | release-script | #46 | codex terra high | merged 852a27b after Opus BLOCK then PASS; #46 closed |
-| 2 | import-preview UI + known_hosts/ssh_config on ImportPlan | #25b #41 #45 | after archive-import | queued |
-| 2 | session-engine | #26 #38 | | queued |
-| 2 | data-maintenance | #40 #27b | | queued |
-| 2 | connection + paywall + file browser | #33, #30, #42 #43 | | queued |
+Next: merge wave 1 as reviews pass, launch wave 2 pieces as slots free, full gate on the batch, then 6.3 version bump and archive; ASC upload and submission wait for G's word.
 
-Each branch: three Sonnet lens checks by its author, then a Codex Sol xhigh review on the frozen commit (Claude Opus xhigh for codex-authored), then serial merge here. Then: version 6.2 (25), full gate, archive; ASC upload and submission wait for G's word to this chat (no Production autopilot section).
-Uncommitted work in the main checkout: none.
-Archived (bundle `$CLEAN_DEV_WORK/bundles/Termex/Termex-refs-2026-11-25.bundle`, mirrored in `~/dev/records/Termex/bundles/`): `marketing/site-capture-fixtures-20261116` (website screenshot capture fixes), `security-review` (2026-10-11 review doc).
+Quick gate: the touched package's `swift test` and the touched TermexTests classes (`-only-testing`) through hostload; full gate once per merged batch.
+
+Reviews keep finding (paste into every coding brief):
+1. The fix lands on one path but not its sibling.
+2. Cancellation, timeout and late-completion paths unhandled.
+3. Case- or spelling-sensitive host, user or name matching.
+4. Partial failure that loses data.
+5. Tests that pass without the fix.
+6. Ambiguous input treated as safe.
+7. Duplicate ids trapping or dropped silently.
 
 ## 4. Open backlog
+- 6.3 issues: #25 (remainder), #26, #27 (remainder), #30, #33, #38, #40, #41, #42, #43, #45, #48, #51; #47 lows only when trivial and in a file already changed.
 - Release URL migration noted in commit 38d5b3d (next release).
 - Restore the marketing capture-fixture branch from the bundle if website screenshots are needed again.
-- Follow-up from #34: a download queued before the fix with an unsafe name keeps its persisted destination (`TransferEngine` restores records as stored).
-- Follow-up from #35: retrying a resumable download does not check that the remote file is unchanged since the partial was written (`downloadResumeOffset`; predates the PRs).
-- Open GitHub issues, all valid on main d10bc55, none implemented (label `ai-review`):
-  - #21 terminal paste: bracketed paste can be ended by pasted text; key sequences treated as pastes (high)
-  - #23 archive import deletes existing Keychain secrets when the archive has none
-  - #24 `LocalSecureStore.save` deletes the old secret before adding the new one
-  - #25 archive and known_hosts imports silently replace trusted host keys
-  - #26 `updateForwardStatus` can crash when a forward is removed during a status check
-  - #27 duplicate model ids crash `Dictionary(uniqueKeysWithValues:)` in import and startup maintenance
-  - #29 SFTP overwrite and editor save use a v3 RENAME that fails when the target exists
-  - #30 free two-server limit bypassed via Tailnet import and Shared Servers
-  - #31 diagnostics redaction misses common secret formats in exported transcripts
-  - #32 `SSHClient` connection pool: concurrent connects and invalidation orphan or close the wrong connection
-  - #33 agent forwarding toggle and default ignored unless ssh_config sets `ForwardAgent`
-  - #38 terminal reconnect: stale connection task cleanup overwrites the new session's state
-  - #39 `TransferEngine.runQueue` ignores cancellation, so pausing does not stop the queue
-  - #40 `repairDanglingReferences` can clear references whose CloudKit records have not synced yet
-  - #41 ProxyJump import can link to the wrong saved profile (user and port never narrow the match)
-  - #42 remote file browser: swipe delete and Delete Selected have no confirmation
-  - #43 remote file browser: rename and new folder accept names with `/` or `..`
-  - #44 `ShellIntegrationInstaller` runs `eval` on the user-typed rc path
-  - #45 ssh_config `Include` glob matches dotfiles and directories; a missing directory fails the import
-  - #46 `release_to_asc.sh` deletes caller-supplied paths and exits 1 after success with `--ipa-path`
-  - #47 low-severity review backlog (checklist)
+- Live VM matrix of run_full_feature_gate.sh needs the lab VMs (/Volumes/4TB/dev/lab/termex-vms missing; D24).
 
 ## 5. Next 3 actions
-1. Get G's word on 6.2 as a hardening release built from the open issues (#21, #23, #24, #25, #44 first; idea: one preview-then-apply import covering #23, #25, #27, #41).
-2. Run `dev-autopilot disable termex` before starting work; fix branches one module each, about 500 changed lines, three Sonnet lens checks then Tier A review on the other provider.
-3. Verify every fix locally before pushing (SSHCore `swift test`, `Termex (Dev)` build); hosted CI is off.
+1. Wait for wave 1 jobs (`.done` in each run/ outdir); review per D26; merge.
+2. Launch wave 2 pieces (#33, #30, #40/#27b, #51; #48 after session-engine merges).
+3. Full gate on the merged batch; bump to 6.3 (26) and archive; ASC upload on G's word.
 
 ## 6. Hard rules
 - Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; nothing on GitHub that needs billing (bolyki-dev DEC-030). Gates run locally (package `swift test`, `Termex (Dev)` build).
