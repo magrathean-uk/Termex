@@ -13,32 +13,32 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 ## 3. State
 | Branch | Merged | Pushed | Notes |
 |---|---|---|---|
-| main | n/a | yes | 153f30e #45 configkit merged; 6.2 (25) in App Review |
-| fix/63-file-browser | no | no | ec89110 #42 #43, review PASS; in verify run2 |
-| fix/63-paywall-fix | no | no | stacked on fix/63-paywall: d16b2b1 #30 + review fixes (D29, D31 closed); in verify run2 |
-| fix/63-connection | no | no | 9df49de #33, review PASS + M1 fold-in (D30); in verify run2 |
-| fix/63-data-maintenance | no | no | 373cf04 #40 #27b, review fixes checked, residual accepted (D32, D34); in verify run2 if ready |
-| fix/63-session-engine | no | no | WIP c7e86fa #26 #38; verify run2 finishes it; then codex2 Sol review |
-| fix/63-import-trust | no | no | 65c6427 + review fix piece running (D33, claude-3); then targeted check + next verify |
-| fix/63-sshcore-late-shell | no | no | de30ec0 #51, SSHCore 137 green; codex2 Sol xhigh review running |
+| main | n/a | yes | f214ca2 #51 merged; 153f30e #45; 6.2 (25) in App Review |
+| fix/63-file-browser | no | no | ec89110 #42 #43, review PASS; verify run3 |
+| fix/63-paywall-fix | no | no | d16b2b1 #30 (stacked on fix/63-paywall), review closed D31; verify run3 |
+| fix/63-connection | no | no | 9df49de #33, review PASS + M1 (D30); verify run3 |
+| fix/63-data-maintenance | no | no | 373cf04 #40 #27b, review closed D34; verify run3 |
+| fix/63-import-trust | no | no | 6aa6c78 #25 #41, review closed D37; verify run3 |
+| fix/63-session-engine | no | no | WIP c7e86fa #26 #38; verify run3 finishes it (last); then codex2 Sol review |
 
 App Store: 6.2 (25) SUBMITTED for App Review 28 Nov 05:55 GMT (D25, submission 7e4a104a), manual release; releasing after approval needs G's word (no Production autopilot section). Archive /Volumes/4TB/dev/assets/Termex/releases/Termex-6.2-25.xcarchive; 6.2 records in ~/dev/records/Termex/6.2/. ASC read route: `asc ... --profile magrathean-recovery`.
 
 6.3 (autopilot, D26-D28). Worktrees `/Volumes/4TB/dev/work/worktrees/Termex/63-<task>` (verify worktree `63-verify`, detached; review worktrees `review-63-<task>`); jobs `/Volumes/4TB/dev/work/jobs/Termex/63-<task>/` (brief.md, result.md, run-job outdirs); briefs ~/dev/records/Termex/6.3/briefs/; ledger ~/dev/records/Termex/6.3/runs.tsv. Long jobs: Bash run_in_background with a 2 h timeout.
-Running at 16:40 GMT (children of autopilot run 20261129T155740Z; may end with it): `63-verify/run2` (claude-3, queued for the single large agent slot held by trackex; brief re-pointed per D33), `63-import-trust-fix/run` (claude-3), `review-63-sshcore-late-shell/run` (codex2). A run with no `.done` exit 0 is re-sliced from its branch and result.md, never rerun unchanged.
+Running at 17:45 GMT (child of autopilot run 20261129T155740Z; may end with it): `63-verify/run3` (claude-3 opus, large slot from 17:38, 90 min cap; order file-browser, paywall-fix, connection, data-maintenance, import-trust, session-engine; result table in 63-verify/result.md updated per branch). If it died, relaunch from its brief with the branches still unverified. Large agent slot is contended (trackex held it 15:57-17:38): use BOLYKI_AGENT_GATE_WAIT 4000.
 
 | Wave | Task | Issues | Status |
 |---|---|---|---|
 | 1 | configkit | #45 | MERGED 153f30e |
-| 1 | import-trust | #25 remainder, #41 | review BLOCK, fix piece running (D33) |
-| 1 | session-engine | #26 #38 | verify run2 finishing; then codex2 Sol review (Tier A) |
-| 1 | file-browser | #42 #43 | review PASS; merge after verify green |
-| 1 | paywall | #30 | review fixed on fix/63-paywall-fix (D29, D31); merge after verify |
-| 2 | connection | #33 (Tier A) | review PASS + M1 fold-in; merge after verify |
-| 2 | data-maintenance | #40 #27b | review fixed, residual accepted (D34); merge after verify |
-| 2 | sshcore late shell | #51 (Tier A) | green; codex2 Sol review running |
+| 1 | import-trust | #25 remainder, #41 | review closed (D33, D35, D37); verify run3 |
+| 1 | session-engine | #26 #38 | verify run3 finishing; then codex2 Sol review (Tier A) |
+| 1 | file-browser | #42 #43 | review PASS; verify run3 |
+| 1 | paywall | #30 | review closed on fix/63-paywall-fix (D29, D31); verify run3 |
+| 2 | connection | #33 (Tier A) | review PASS + M1 (D30); verify run3 |
+| 2 | data-maintenance | #40 #27b | review closed (D32, D34); verify run3 |
+| 2 | sshcore late shell | #51 (Tier A) | MERGED f214ca2, closed |
 | 2 | line-mode toolbar | #48 (Tier A) | after session-engine merges |
 | 2 | dup-id remainder | #27c (mechanical, D29) | after import-trust and connection merge |
+| - | #55, #56 | filed from reviews | unscheduled: need G to add to 6.3 (D38) |
 
 Next: read 63-verify/result.md; merge file-browser once green; reviews for import-trust, session-engine (codex2 Sol), paywall (codex2); wave-2 results: second verify run over their test classes, reviews (#33 Claude Opus, #51 codex2 Sol, data-maintenance codex2); merges; #48; full gate once on the batch; 6.3 (26) bump and archive; ASC upload and submission wait for G's word.
 
@@ -60,9 +60,9 @@ Reviews keep finding (paste into every coding brief):
 - Live VM matrix of run_full_feature_gate.sh needs the lab VMs (/Volumes/4TB/dev/lab/termex-vms missing; D24).
 
 ## 5. Next 3 actions
-1. Read 63-verify/result.md (run2); merge green reviewed branches (file-browser, paywall-fix, connection, data-maintenance) in one batch; session-engine to codex2 Sol review.
-2. import-trust fix: targeted check (fix diff only), then the next verify run with session-engine leftovers; #51 review triage and merge (package-only, its own swift test is the gate).
-3. #48 and #27c pieces; full gate once on the batch; 6.3 (26) bump and archive; ASC upload on G's word. Deferred list (DEC-050 mediums/lows): D29-D34 entries plus #55 (unscheduled, needs G to schedule).
+1. Read 63-verify/result.md (run3); merge each green, reviewed branch (squash, issue number in subject, close the issue, remove its worktrees); session-engine to codex2 Sol review once green.
+2. #48 after session-engine; #27c mechanical piece after import-trust and connection merge.
+3. Full gate once on the merged batch (packages, TermexTests, non-live UI; ~/dev/records/Termex/6.2/bin/release-gate.sh pattern); 6.3 (26) bump and archive; ASC upload on G's word. Deferred list: D29-D38 lows/mediums.
 
 ## 6. Hard rules
 - Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; nothing on GitHub that needs billing (bolyki-dev DEC-030). Gates run locally (package `swift test`, `Termex (Dev)` build).
