@@ -545,9 +545,220 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let exported = KnownHostsImportExport.exportKnownHosts(records)
 
         XCTAssertEqual(first.imported, 2)
-        XCTAssertEqual(second.updated, 2)
+        XCTAssertEqual(second, KnownHostsImportExport.Summary(imported: 0, unchanged: 2, skipped: 0))
         XCTAssertTrue(exported.contains("prod.example.com ssh-ed25519 \(publicBlob) prod"))
         XCTAssertTrue(exported.contains("[jump.example.com]:2200 ssh-ed25519 \(publicBlob)"))
+    }
+
+    /// Issue #25: a pasted known_hosts file never replaces a trusted key. The endpoint match is
+    /// case-insensitive (as the archive path and KnownHostsStore are), a differing key is a
+    /// conflict, an identical key is a no-op and a new endpoint is added in the store's format.
+    @MainActor
+    func testKnownHostsImportNeverReplacesTrustedKeyAndReportsConflicts() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        // KnownHostsStore.fingerprintDetails format: padded base64 of the SHA-256 of the key blob.
+        func storeFingerprint(_ blob: Data) -> String {
+            "SHA256:\(Data(SHA256.hash(data: blob)).base64EncodedString())"
+        }
+        let prodTrusted = Data("prod-trusted".utf8)
+        let otherTrusted = Data("other-trusted".utf8)
+        let jumpKey = Data("jump-key".utf8)
+        let newKey = Data("new-key".utf8)
+        context.insert(KnownHostRecord(hostname: "Prod.Example.com", port: 22, keyFingerprint: storeFingerprint(prodTrusted), keyType: "ssh-ed25519"))
+        context.insert(KnownHostRecord(hostname: "other.example.com", port: 22, keyFingerprint: storeFingerprint(otherTrusted), keyType: "ssh-ed25519"))
+        context.insert(KnownHostRecord(hostname: "jump.example.com", port: 2200, keyFingerprint: storeFingerprint(jumpKey), keyType: "ssh-ed25519"))
+        try context.save()
+
+        let text = """
+        prod.example.com ssh-ed25519 \(Data("prod-rotated".utf8).base64EncodedString())
+        other.example.com ssh-ed25519 \(Data("other-rotated".utf8).base64EncodedString())
+        [JUMP.example.com]:2200 ssh-ed25519 \(jumpKey.base64EncodedString())
+        new.example.com ssh-ed25519 \(newKey.base64EncodedString())
+        """
+        let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+        let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+        func record(_ host: String, _ port: Int) -> [KnownHostRecord] {
+            records.filter { $0.endpointKey == KnownHostRecord.endpointKey(hostname: host, port: port) }
+        }
+
+        XCTAssertEqual(records.count, 4)
+        XCTAssertEqual(record("prod.example.com", 22).map(\.keyFingerprint), [storeFingerprint(prodTrusted)])
+        XCTAssertEqual(record("other.example.com", 22).map(\.keyFingerprint), [storeFingerprint(otherTrusted)])
+        XCTAssertEqual(record("jump.example.com", 2200).map(\.keyFingerprint), [storeFingerprint(jumpKey)])
+        XCTAssertEqual(record("new.example.com", 22).map(\.keyFingerprint), [storeFingerprint(newKey)])
+        XCTAssertEqual(
+            summary,
+            KnownHostsImportExport.Summary(
+                imported: 1,
+                unchanged: 1,
+                skipped: 0,
+                conflicts: ["prod.example.com:22", "other.example.com:22"]
+            )
+        )
+        XCTAssertTrue(summary.message.contains("2 conflicts not applied"))
+        XCTAssertTrue(summary.message.contains("prod.example.com:22, other.example.com:22"))
+        XCTAssertFalse(summary.message.contains("updated"))
+
+        // Re-importing the same text changes nothing and reports the same conflicts.
+        let again = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+        XCTAssertEqual(again.unchanged, 2)
+        XCTAssertEqual(again.conflicts, ["prod.example.com:22", "other.example.com:22"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 4)
+    }
+
+    /// Two pasted lines for one new endpoint with different keys of one type: the first is trusted,
+    /// the second is a conflict, never a silent overwrite. Another key type for a pinned endpoint is
+    /// a conflict too (review F7). Patterns and markers are skipped.
+    @MainActor
+    func testKnownHostsImportTreatsSecondDifferentKeyInPasteAsConflict() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        let first = Data("first".utf8)
+        context.insert(KnownHostRecord(hostname: "old.example.com", port: 22, keyFingerprint: "SHA256:old", keyType: "ssh-ed25519"))
+        try context.save()
+        let text = """
+        fresh.example.com ssh-ed25519 \(first.base64EncodedString())
+        FRESH.example.com ssh-ed25519 \(Data("second".utf8).base64EncodedString())
+        fresh.example.com ssh-rsa \(Data("rsa".utf8).base64EncodedString())
+        old.example.com ssh-rsa \(Data("old-rsa".utf8).base64EncodedString())
+        *.example.com ssh-ed25519 \(first.base64EncodedString())
+        @revoked fresh.example.com ssh-ed25519 \(first.base64EncodedString())
+        """
+
+        let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+        let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+
+        XCTAssertEqual(
+            summary,
+            KnownHostsImportExport.Summary(
+                imported: 1,
+                unchanged: 0,
+                skipped: 2,
+                conflicts: ["FRESH.example.com:22", "fresh.example.com:22", "old.example.com:22"]
+            )
+        )
+        XCTAssertTrue(summary.message.contains("3 conflicts not applied"))
+        XCTAssertTrue(summary.message.contains("FRESH.example.com:22, old.example.com:22."))
+        XCTAssertEqual(
+            Set(records.map(\.keyFingerprint)),
+            ["SHA256:old", "SHA256:\(Data(SHA256.hash(data: first)).base64EncodedString())"]
+        )
+    }
+
+    /// Review F2: a malformed bracketed endpoint is refused and reported, never pinned to port 22.
+    @MainActor
+    func testKnownHostsImportRefusesMalformedEndpoints() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        let key = Data("db-key".utf8).base64EncodedString()
+        let text = """
+        [db.example.com]:oops ssh-ed25519 \(key)
+        [db.example.com] ssh-ed25519 \(key)
+        [db.example.com]:70000 ssh-ed25519 \(key)
+        [db.example.com:2222 ssh-ed25519 \(key)
+        []:2222 ssh-ed25519 \(key)
+        db.example.com:2222 ssh-ed25519 \(key)
+        [db.example.com]:2222 ssh-ed25519 \(key)
+        ::1 ssh-ed25519 \(key)
+        """
+
+        let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+        let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+
+        XCTAssertEqual(summary.imported, 2)
+        XCTAssertEqual(summary.refused, [
+            "[db.example.com]:oops",
+            "[db.example.com]",
+            "[db.example.com]:70000",
+            "[db.example.com:2222",
+            "[]:2222",
+            "db.example.com:2222",
+        ])
+        XCTAssertTrue(summary.message.contains("6 lines refused, malformed host or port: [db.example.com]:oops"))
+        XCTAssertEqual(
+            Set(records.map { "\($0.hostname):\($0.port)" }),
+            ["db.example.com:2222", "::1:22"]
+        )
+        XCTAssertFalse(records.contains { $0.hostname == "db.example.com" && $0.port == 22 })
+    }
+
+    /// Review F6: a legacy pin stored as unpadded SHA-256 (the old pasted importer's format) and a
+    /// pasted identical key are the same key: a no-op, not a conflict, and the stored pin is moved
+    /// to the padded form KnownHostsStore compares at connect.
+    @MainActor
+    func testKnownHostsImportTreatsUnpaddedLegacyPinAsUnchangedAndMigratesIt() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        let blob = Data("legacy-key".utf8)
+        let padded = "SHA256:\(Data(SHA256.hash(data: blob)).base64EncodedString())"
+        let unpadded = padded.trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        XCTAssertNotEqual(padded, unpadded)
+        context.insert(KnownHostRecord(hostname: "legacy.example.com", port: 22, keyFingerprint: unpadded, keyType: "ssh-ed25519"))
+        try context.save()
+
+        let summary = try KnownHostsImportExport.importKnownHosts(
+            text: "Legacy.example.com ssh-ed25519 \(blob.base64EncodedString())",
+            context: context
+        )
+        let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+
+        XCTAssertEqual(summary, KnownHostsImportExport.Summary(imported: 0, unchanged: 1, skipped: 0))
+        XCTAssertEqual(records.map(\.keyFingerprint), [padded])
+        XCTAssertEqual(ImportPlan.hostKeyAction(trustedFingerprint: unpadded, incomingFingerprint: padded), .unchanged)
+        XCTAssertNotEqual(
+            ImportPlan.hostKeyAction(trustedFingerprint: unpadded, incomingFingerprint: "SHA256:other"),
+            .unchanged
+        )
+    }
+
+    /// Review F8: when the save fails, nothing of the import stays pending: a later save commits
+    /// neither the new pin nor the legacy-pin migration, and a retry imports cleanly.
+    @MainActor
+    func testKnownHostsImportFailedSaveLeavesNothingPending() throws {
+        struct SaveFailed: Error {}
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        let legacyBlob = Data("legacy-key".utf8)
+        let padded = "SHA256:\(Data(SHA256.hash(data: legacyBlob)).base64EncodedString())"
+        let unpadded = padded.trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        context.insert(KnownHostRecord(hostname: "legacy.example.com", port: 22, keyFingerprint: unpadded, keyType: "ssh-ed25519"))
+        try context.save()
+        let text = """
+        legacy.example.com ssh-ed25519 \(legacyBlob.base64EncodedString())
+        new.example.com ssh-ed25519 \(Data("new-key".utf8).base64EncodedString())
+        """
+
+        XCTAssertThrowsError(
+            try KnownHostsImportExport.importKnownHosts(text: text, context: context, save: { _ in throw SaveFailed() })
+        ) { error in
+            XCTAssertTrue(error is SaveFailed)
+        }
+        try context.save()
+        var records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+        XCTAssertEqual(records.map(\.hostname), ["legacy.example.com"])
+        XCTAssertEqual(records.map(\.keyFingerprint), [unpadded])
+
+        let retry = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+        records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+        XCTAssertEqual(retry, KnownHostsImportExport.Summary(imported: 1, unchanged: 1, skipped: 0))
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(records.first { $0.hostname == "legacy.example.com" }?.keyFingerprint, padded)
     }
 
     func testOfflineRemoteFileCacheUsesStableSafeNames() {

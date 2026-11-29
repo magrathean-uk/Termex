@@ -7,6 +7,33 @@ enum SSHConfigImportSupport {
             .compactMap(mapPortForward)
     }
 
+    /// What an imported ProxyJump means for the form's jump host selection.
+    enum JumpHostResolution: Equatable, Sendable {
+        /// The config names no jump host.
+        case noProxyJump
+        /// The first hop matches this saved profile.
+        case resolved(UUID)
+        /// The config names a first hop that matches no saved profile; the token is kept for the message.
+        case unresolved(String)
+
+        /// Shown when an imported ProxyJump cannot be linked, so the old selection is never kept silently.
+        var unresolvedMessage: String? {
+            guard case .unresolved(let token) = self else { return nil }
+            return "ProxyJump \(token) does not match a saved server, so the jump host was cleared. Choose one before saving."
+        }
+    }
+
+    static func jumpHostResolution(from proxyJump: [String], availableServers: [ServerProfile]) -> JumpHostResolution {
+        guard let firstHop = proxyJump.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !firstHop.isEmpty else {
+            return .noProxyJump
+        }
+        if let id = resolveJumpHostID(from: proxyJump, availableServers: availableServers) {
+            return .resolved(id)
+        }
+        return .unresolved(firstHop)
+    }
+
     static func resolveJumpHostID(from proxyJump: [String], availableServers: [ServerProfile]) -> UUID? {
         guard let firstHop = proxyJump.first?.trimmingCharacters(in: .whitespacesAndNewlines),
               !firstHop.isEmpty else {
@@ -15,15 +42,27 @@ enum SSHConfigImportSupport {
 
         let parsed = parseProxyJumpToken(firstHop)
         let normalizedHost = parsed.host.lowercased()
-
-        return availableServers.first(where: { server in
-            let nameMatches = server.name.lowercased() == normalizedHost
-                || server.displayName.lowercased() == normalizedHost
-                || server.hostname.lowercased() == normalizedHost
-            let endpointMatches = server.hostname.lowercased() == normalizedHost
-                && (parsed.user == nil || server.username.lowercased() == parsed.user!.lowercased())
+        // Usernames are case-sensitive (the runtime ProxyJump path uses them verbatim); hostnames
+        // and profile names are not.
+        func userAndPortAgree(_ server: ServerProfile) -> Bool {
+            (parsed.user == nil || server.username == parsed.user)
                 && (parsed.port == nil || server.port == parsed.port)
-            return nameMatches || endpointMatches
+        }
+
+        // An endpoint match (hostname plus the ProxyJump user and port when given) wins; a
+        // name-only match is the fallback. Equal candidates keep the first-match order.
+        if let endpointMatch = availableServers.first(where: { server in
+            server.hostname.lowercased() == normalizedHost && userAndPortAgree(server)
+        }) {
+            return endpointMatch.id
+        }
+        // Fallback by explicit profile name only (never displayName, which is the hostname for a
+        // nameless profile), and only when every user and port the token states agrees with the
+        // profile: a contradicting profile is never linked by guess.
+        return availableServers.first(where: { server in
+            !server.name.isEmpty
+                && server.name.lowercased() == normalizedHost
+                && userAndPortAgree(server)
         })?.id
     }
 

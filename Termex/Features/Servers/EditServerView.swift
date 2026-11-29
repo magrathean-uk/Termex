@@ -97,6 +97,8 @@ struct EditServerView: View {
     @State private var sshfpCheck: Bool
     @State private var agentForwarding: Bool
     @State private var selectedJumpHostID: UUID?
+    /// Set by an unresolved ProxyJump import; Save is refused until the user picks a jump host or Direct (D35).
+    @State private var jumpHostChoiceMessage: String?
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
     @State private var showingServerLimitAlert = false
@@ -452,11 +454,21 @@ struct EditServerView: View {
                 }
 
                 Section("Jump Host") {
-                    Picker("Connect via", selection: $selectedJumpHostID) {
+                    Picker("Connect via", selection: Binding(
+                        get: { selectedJumpHostID },
+                        set: { selectedJumpHostID = $0; jumpHostChoiceMessage = nil }
+                    )) {
                         Text("Direct Connection").tag(nil as UUID?)
                         ForEach(availableJumpHosts) { host in
                             Text(host.displayName).tag(host.id as UUID?)
                         }
+                    }
+
+                    if let choiceMessage = jumpHostChoiceMessage {
+                        Label(choiceMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.orange)
+                        Button("Connect directly") { jumpHostChoiceMessage = nil }
                     }
 
                     if let jumpHostValidationMessage {
@@ -592,6 +604,11 @@ struct EditServerView: View {
 
         if let transportUnavailableMessage {
             errorMessage = transportUnavailableMessage
+            return
+        }
+
+        if let jumpHostChoiceMessage {
+            errorMessage = jumpHostChoiceMessage
             return
         }
 
@@ -731,11 +748,21 @@ struct EditServerView: View {
             portForwards = configForwards
         }
 
-        if let jumpID = SSHConfigImportSupport.resolveJumpHostID(
+        let jumpResolution = SSHConfigImportSupport.jumpHostResolution(
             from: host.proxyJump,
             availableServers: availableJumpHosts
-        ) {
+        )
+        switch jumpResolution {
+        case .resolved(let jumpID):
             selectedJumpHostID = jumpID
+            jumpHostChoiceMessage = nil
+        case .unresolved:
+            // Never keep the previous jump host for a config that names another one.
+            selectedJumpHostID = nil
+            errorMessage = jumpResolution.unresolvedMessage
+            jumpHostChoiceMessage = jumpResolution.unresolvedMessage
+        case .noProxyJump:
+            jumpHostChoiceMessage = nil
         }
 
         if !host.identityFiles.isEmpty, authMode == .password {

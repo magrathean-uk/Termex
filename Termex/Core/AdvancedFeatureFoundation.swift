@@ -473,43 +473,131 @@ enum CommandPaletteIndex {
 enum KnownHostsImportExport {
     struct Summary: Equatable, Sendable {
         var imported: Int = 0
-        var updated: Int = 0
+        var unchanged: Int = 0
         var skipped: Int = 0
+        /// One "host:port" label per line whose key (fingerprint or key type) differs from the
+        /// trusted key; never applied.
+        var conflicts: [String] = []
+        /// The host field of each line refused for a malformed host or port; never guessed.
+        var refused: [String] = []
+
+        var message: String {
+            var text = "Imported \(imported), unchanged \(unchanged), skipped \(skipped)."
+            if !conflicts.isEmpty {
+                let noun = conflicts.count == 1 ? "conflict" : "conflicts"
+                text += " \(conflicts.count) \(noun) not applied, the key differs from the trusted key: \(Self.uniqueHosts(conflicts))."
+            }
+            if !refused.isEmpty {
+                let noun = refused.count == 1 ? "line" : "lines"
+                text += " \(refused.count) \(noun) refused, malformed host or port: \(Self.uniqueHosts(refused))."
+            }
+            return text
+        }
+
+        private static func uniqueHosts(_ labels: [String]) -> String {
+            var seen = Set<String>()
+            return labels.filter { seen.insert($0.lowercased()).inserted }.joined(separator: ", ")
+        }
     }
 
-    static func importKnownHosts(text: String, context: ModelContext) throws -> Summary {
+    private struct ParsedEntry {
+        var hostname: String
+        var port: Int
+        var keyType: String
+        var fingerprint: String
+        var publicKeyLine: String
+    }
+
+    private enum ParsedLine {
+        /// Blank line or comment.
+        case ignored
+        /// Hashed host, marker, pattern or undecodable key: names no single importable endpoint.
+        case unsupported
+        /// A host field whose bracketed form or port is malformed.
+        case malformedEndpoint(String)
+        case entry(ParsedEntry)
+    }
+
+    /// Applies the archive restore rule (`TermexArchiveRestorePolicy.resolveKnownHost`): a trusted
+    /// key is never replaced. The same key for a trusted endpoint (any hostname case) is a no-op,
+    /// a different key or key type is reported as a conflict and skipped, and a new endpoint is added.
+    /// `save` is injectable so tests can force a failed save; on failure nothing stays pending.
+    static func importKnownHosts(
+        text: String,
+        context: ModelContext,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> Summary {
+        let policy = TermexArchiveRestorePolicy()
+        let stored = try context.fetch(FetchDescriptor<KnownHostRecord>())
+        var trusted = policy.prepareKnownHosts(stored).state
+        let storedByID = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var inserted: [KnownHostRecord] = []
+        var migrated: [(record: KnownHostRecord, fingerprint: String)] = []
         var summary = Summary()
         for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            guard let parsed = parseKnownHostLine(line) else {
-                if !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !line.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#") {
-                    summary.skipped += 1
-                }
+            let parsed: ParsedEntry
+            switch parseKnownHostLine(line) {
+            case .ignored:
                 continue
+            case .unsupported:
+                summary.skipped += 1
+                continue
+            case .malformedEndpoint(let hostField):
+                summary.refused.append(hostField)
+                continue
+            case .entry(let entry):
+                parsed = entry
             }
-            let hostname = parsed.hostname
-            let port = parsed.port
-            let descriptor = FetchDescriptor<KnownHostRecord>(
-                predicate: #Predicate { $0.hostname == hostname && $0.port == port }
+            let incoming = ArchivedKnownHost(
+                id: UUID(),
+                hostname: parsed.hostname,
+                port: parsed.port,
+                keyFingerprint: parsed.fingerprint,
+                keyType: parsed.keyType,
+                createdAt: Date()
             )
-            if let existing = try context.fetch(descriptor).first {
-                existing.keyType = parsed.keyType
-                existing.keyFingerprint = parsed.fingerprint
-                existing.publicKeyLine = parsed.publicKeyLine
-                summary.updated += 1
-            } else {
-                context.insert(
-                    KnownHostRecord(
-                        hostname: parsed.hostname,
-                        port: parsed.port,
-                        keyFingerprint: parsed.fingerprint,
-                        keyType: parsed.keyType,
-                        publicKeyLine: parsed.publicKeyLine
-                    )
+            let label = "\(parsed.hostname):\(parsed.port)"
+            switch policy.resolveKnownHost(incoming, state: trusted) {
+            case .insert:
+                let record = KnownHostRecord(
+                    id: incoming.id,
+                    hostname: parsed.hostname,
+                    port: parsed.port,
+                    keyFingerprint: parsed.fingerprint,
+                    keyType: parsed.keyType,
+                    publicKeyLine: parsed.publicKeyLine,
+                    createdAt: incoming.createdAt
                 )
+                context.insert(record)
+                inserted.append(record)
+                trusted.recordTrusted(TermexArchiveTrustedHost(record))
                 summary.imported += 1
+            case .unchanged(let host):
+                // A legacy pin stored as unpadded base64 is the same key: store it in the padded
+                // form KnownHostsStore compares at connect, so the pin works again.
+                if let record = storedByID[host.id], record.keyFingerprint != parsed.fingerprint {
+                    migrated.append((record, record.keyFingerprint))
+                    record.keyFingerprint = parsed.fingerprint
+                    var updated = host
+                    updated.keyFingerprint = parsed.fingerprint
+                    trusted.recordTrusted(updated)
+                }
+                summary.unchanged += 1
+            case .skipConflict:
+                // A different fingerprint, including another key type for a pinned endpoint (#25).
+                summary.conflicts.append(label)
             }
         }
-        try context.save()
+        do {
+            try save(context)
+        } catch {
+            // Undo only this import's changes; a full rollback would drop unrelated pending edits.
+            inserted.forEach { context.delete($0) }
+            for (record, fingerprint) in migrated {
+                record.keyFingerprint = fingerprint
+            }
+            throw error
+        }
         return summary
     }
 
@@ -529,33 +617,61 @@ enum KnownHostsImportExport {
             .joined(separator: "\n")
     }
 
-    private static func parseKnownHostLine(_ line: String) -> (hostname: String, port: Int, keyType: String, fingerprint: String, publicKeyLine: String)? {
+    private static func parseKnownHostLine(_ line: String) -> ParsedLine {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return .ignored }
         let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        // Hashed hosts, @cert-authority/@revoked markers and host patterns name no single endpoint.
         guard parts.count >= 3,
               !parts[0].hasPrefix("|"),
-              let endpoint = parseEndpoint(parts[0]),
-              Data(base64Encoded: parts[2]) != nil
+              !parts[0].hasPrefix("@"),
+              !parts[0].contains(where: { "*?!".contains($0) })
+        else {
+            return .unsupported
+        }
+        guard let endpoint = parseEndpoint(parts[0]) else {
+            return .malformedEndpoint(parts[0])
+        }
+        guard let publicBlob = Data(base64Encoded: parts[2]) else {
+            return .unsupported
+        }
+        // Same format as KnownHostsStore (padded base64), so the trust check matches imported keys.
+        let fingerprint = "SHA256:\(Data(SHA256.hash(data: publicBlob)).base64EncodedString())"
+        let keyLine = "\(parts[1]) \(parts[2])" + (parts.count > 3 ? " \(parts.dropFirst(3).joined(separator: " "))" : "")
+        return .entry(ParsedEntry(
+            hostname: endpoint.hostname,
+            port: endpoint.port,
+            keyType: parts[1],
+            fingerprint: fingerprint,
+            publicKeyLine: keyLine
+        ))
+    }
+
+    /// The first host of the field. `[host]:port` must carry a decimal port from 1 to 65535;
+    /// any other bracketed form, or stray brackets, is malformed (nil) rather than port 22.
+    private static func parseEndpoint(_ value: String) -> (hostname: String, port: Int)? {
+        let firstHost = value.split(separator: ",", omittingEmptySubsequences: false).first.map(String.init) ?? value
+        if firstHost.hasPrefix("[") {
+            guard let end = firstHost.firstIndex(of: "]") else { return nil }
+            let host = String(firstHost[firstHost.index(after: firstHost.startIndex)..<end])
+            let suffix = firstHost[firstHost.index(after: end)...]
+            guard !host.isEmpty, !host.contains("["), suffix.hasPrefix(":") else { return nil }
+            let digits = suffix.dropFirst()
+            guard !digits.isEmpty, digits.count <= 5,
+                  digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let port = Int(digits), (1...65535).contains(port)
+            else {
+                return nil
+            }
+            return (host, port)
+        }
+        // A bare "host:port" is not known_hosts syntax (IPv6 literals carry two or more colons).
+        guard !firstHost.isEmpty, !firstHost.contains("["), !firstHost.contains("]"),
+              firstHost.filter({ $0 == ":" }).count != 1
         else {
             return nil
         }
-        let publicBlob = Data(base64Encoded: parts[2]) ?? Data()
-        let fingerprint = "SHA256:\(Data(SHA256.hash(data: publicBlob)).base64EncodedString().trimmingCharacters(in: CharacterSet(charactersIn: "=")))"
-        let keyLine = "\(parts[1]) \(parts[2])" + (parts.count > 3 ? " \(parts.dropFirst(3).joined(separator: " "))" : "")
-        return (endpoint.hostname, endpoint.port, parts[1], fingerprint, keyLine)
-    }
-
-    private static func parseEndpoint(_ value: String) -> (hostname: String, port: Int)? {
-        let firstHost = value.split(separator: ",").first.map(String.init) ?? value
-        if firstHost.hasPrefix("["),
-           let end = firstHost.firstIndex(of: "]") {
-            let host = String(firstHost[firstHost.index(after: firstHost.startIndex)..<end])
-            let suffix = firstHost[firstHost.index(after: end)...]
-            let port = suffix.hasPrefix(":") ? Int(suffix.dropFirst()) : nil
-            return host.isEmpty ? nil : (host, port ?? 22)
-        }
-        return firstHost.isEmpty ? nil : (firstHost, 22)
+        return (firstHost, 22)
     }
 }
 

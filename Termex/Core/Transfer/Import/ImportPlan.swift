@@ -210,11 +210,22 @@ struct ImportPlan: Equatable, Sendable {
         return grouped
     }
 
+    /// "SHA256:" fingerprints with base64 padding stripped, so a legacy unpadded pin and the padded
+    /// form KnownHostsStore writes compare equal. Other formats are returned unchanged.
+    static func canonicalFingerprint(_ fingerprint: String) -> String {
+        guard fingerprint.hasPrefix("SHA256:") else { return fingerprint }
+        var body = Substring(fingerprint.dropFirst("SHA256:".count))
+        while body.hasSuffix("=") { body = body.dropLast() }
+        return "SHA256:" + body
+    }
+
     /// The shared trust rule for host keys: the same key is unchanged, a different key
     /// for an endpoint that is already trusted is a conflict, never a silent update.
     static func hostKeyAction(trustedFingerprint: String?, incomingFingerprint: String) -> Action {
         guard let trustedFingerprint else { return .add }
-        guard trustedFingerprint != incomingFingerprint else { return .unchanged }
+        guard canonicalFingerprint(trustedFingerprint) != canonicalFingerprint(incomingFingerprint) else {
+            return .unchanged
+        }
         return .conflict(.hostKeyChanged(
             trustedFingerprint: trustedFingerprint,
             incomingFingerprint: incomingFingerprint

@@ -87,6 +87,7 @@ struct KnownHostsView: View {
             try modelContext.save()
         } catch {
             Log.general.error("Failed to save known hosts: \(error.localizedDescription, privacy: .private)")
+            message = error.localizedDescription
         }
     }
 
@@ -100,7 +101,7 @@ struct KnownHostsView: View {
             }
             let text = try String(contentsOf: url, encoding: .utf8)
             let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: modelContext)
-            message = "Imported \(summary.imported), updated \(summary.updated), skipped \(summary.skipped)."
+            message = summary.message
         } catch {
             message = error.localizedDescription
         }

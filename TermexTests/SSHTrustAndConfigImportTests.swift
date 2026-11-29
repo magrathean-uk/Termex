@@ -619,6 +619,98 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
     }
 
+    /// Issue #41: the ProxyJump user and port narrow the match; an endpoint match beats a
+    /// name-only match, which is still the fallback for a bare alias.
+    func testResolveJumpHostIDPrefersEndpointMatchOverNameOnlyMatch() {
+        let rootID = UUID(uuidString: "44444444-4444-4444-4444-444444444441")!
+        let jumpID = UUID(uuidString: "44444444-4444-4444-4444-444444444442")!
+        let aliasID = UUID(uuidString: "44444444-4444-4444-4444-444444444443")!
+        let servers = [
+            ServerProfile(id: aliasID, name: "bastion.example.com", hostname: "10.0.0.9", port: 22, username: "ops"),
+            ServerProfile(id: rootID, name: "Bastion root", hostname: "bastion.example.com", port: 22, username: "root"),
+            ServerProfile(id: jumpID, name: "Bastion jump", hostname: "Bastion.Example.com", port: 2222, username: "Jump"),
+        ]
+
+        func resolve(_ token: String, _ candidates: [ServerProfile] = servers) -> UUID? {
+            SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: candidates)
+        }
+
+        // Same hostname, user and port pick the matching profile (case-insensitive host, exact user).
+        XCTAssertEqual(resolve("Jump@bastion.example.com:2222"), jumpID)
+        XCTAssertEqual(resolve("Jump@BASTION.example.com:2222"), jumpID)
+        XCTAssertNil(resolve("jump@bastion.example.com:2222"))
+        XCTAssertEqual(resolve("root@bastion.example.com"), rootID)
+        XCTAssertEqual(resolve("bastion.example.com:2222"), jumpID)
+        // A bare hostname with an endpoint match beats the earlier profile that only shares the name.
+        XCTAssertEqual(resolve("bastion.example.com"), rootID)
+        // A bare alias still resolves by name when nothing matches the endpoint.
+        XCTAssertEqual(resolve("Bastion jump"), jumpID)
+        // The name fallback never links a profile whose user or port contradicts the token.
+        XCTAssertNil(resolve("nobody@bastion.example.com:2022"))
+        XCTAssertNil(resolve("ops@bastion.example.com:2022"))
+        XCTAssertEqual(resolve("ops@bastion.example.com:22", [servers[0]]), aliasID)
+        XCTAssertEqual(resolve("bastion.example.com", [servers[0]]), aliasID)
+        // Equal endpoint candidates keep the first-match order.
+        let twinID = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+        let twins = [
+            ServerProfile(id: twinID, name: "Twin A", hostname: "twin.example.com", port: 22, username: "deploy"),
+            ServerProfile(name: "Twin B", hostname: "twin.example.com", port: 22, username: "deploy"),
+        ]
+        XCTAssertEqual(resolve("deploy@twin.example.com", twins), twinID)
+        // A hostname match whose user or port differs is not linked by guess.
+        let lone = [ServerProfile(name: "Lone", hostname: "lone.example.com", port: 22, username: "bob")]
+        XCTAssertNil(resolve("alice@lone.example.com:2222", lone))
+        XCTAssertNil(resolve("lone.example.com:2222", lone))
+    }
+
+    /// Review F3/F4: usernames are case-sensitive, and a nameless profile is never matched through
+    /// its displayName (the hostname) when the token's user or port contradicts it.
+    func testResolveJumpHostIDComparesUserExactlyAndSkipsDisplayNameFallback() {
+        let upperID = UUID(uuidString: "55555555-5555-5555-5555-555555555551")!
+        let lowerID = UUID(uuidString: "55555555-5555-5555-5555-555555555552")!
+        let accounts = [
+            ServerProfile(id: upperID, name: "Upper", hostname: "bastion.example.com", port: 2222, username: "Deploy"),
+            ServerProfile(id: lowerID, name: "Lower", hostname: "bastion.example.com", port: 2222, username: "deploy"),
+        ]
+        XCTAssertEqual(
+            SSHConfigImportSupport.resolveJumpHostID(from: ["deploy@bastion.example.com:2222"], availableServers: accounts),
+            lowerID
+        )
+        XCTAssertEqual(
+            SSHConfigImportSupport.resolveJumpHostID(from: ["Deploy@bastion.example.com:2222"], availableServers: accounts),
+            upperID
+        )
+
+        let nameless = [ServerProfile(name: "", hostname: "db.example.com", port: 22, username: "bob")]
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["alice@db.example.com"], availableServers: nameless))
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["db.example.com:2200"], availableServers: nameless))
+        XCTAssertEqual(
+            SSHConfigImportSupport.resolveJumpHostID(from: ["bob@DB.example.com"], availableServers: nameless),
+            nameless[0].id
+        )
+    }
+
+    /// Review F5: a ProxyJump that matches no saved profile is reported as unresolved (the forms
+    /// then clear the old selection), distinct from a config with no ProxyJump at all.
+    func testJumpHostResolutionReportsUnresolvedProxyJump() {
+        let jumpID = UUID(uuidString: "66666666-6666-6666-6666-666666666661")!
+        let servers = [ServerProfile(id: jumpID, name: "Jump", hostname: "jump.example.com", port: 22, username: "ops")]
+
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: [], availableServers: servers), .noProxyJump)
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: ["  "], availableServers: servers), .noProxyJump)
+        XCTAssertEqual(
+            SSHConfigImportSupport.jumpHostResolution(from: ["ops@jump.example.com"], availableServers: servers),
+            .resolved(jumpID)
+        )
+        let unresolved = SSHConfigImportSupport.jumpHostResolution(
+            from: ["root@other.example.com:2200"],
+            availableServers: servers
+        )
+        XCTAssertEqual(unresolved, .unresolved("root@other.example.com:2200"))
+        XCTAssertEqual(unresolved.unresolvedMessage?.contains("root@other.example.com:2200"), true)
+        XCTAssertNil(SSHConfigImportSupport.JumpHostResolution.resolved(jumpID).unresolvedMessage)
+    }
+
     func testSSHConfigExportKeepsSecretsOutAndIncludesForwards() {
         let jumpID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
         let jump = ServerProfile(

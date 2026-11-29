@@ -126,6 +126,8 @@ struct OnboardingView: View {
 
     @State private var portForwards: [PortForwardConfig] = []
 
+    /// Set by an unresolved ProxyJump import; cleared only by an explicit jump-host choice (D35).
+    @State private var jumpHostChoiceMessage: String?
     @State private var jumpHostMode: JumpHostMode = UITestBootstrap.autoOpenJumpHostSetup ? .custom : .direct
     @State private var selectedJumpHostID: UUID?
     @State private var usePersistentTmux = false
@@ -645,7 +647,13 @@ struct OnboardingView: View {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
                     jumpHostMode = mode
                 }
+                // Direct and Create are explicit choices; Existing waits for the picker below.
+                if mode != .existing { jumpHostChoiceMessage = nil }
             }
+        }
+
+        if let jumpHostChoiceMessage {
+            OnboardingInlineNotice(text: jumpHostChoiceMessage, kind: .warning)
         }
 
         switch jumpHostMode {
@@ -658,7 +666,10 @@ struct OnboardingView: View {
             if availableJumpHosts.isEmpty {
                 OnboardingInlineNotice(text: "No existing servers found. Choose Create.", kind: .warning)
             } else {
-                Picker("Use Existing Server", selection: $selectedJumpHostID) {
+                Picker("Use Existing Server", selection: Binding(
+                    get: { selectedJumpHostID },
+                    set: { selectedJumpHostID = $0; jumpHostChoiceMessage = nil }
+                )) {
                     ForEach(availableJumpHosts) { host in
                         Text(host.displayName).tag(host.id as UUID?)
                     }
@@ -1112,6 +1123,10 @@ struct OnboardingView: View {
     }
 
     private func validateJumpHost() -> Bool {
+        if let jumpHostChoiceMessage {
+            errorMessage = jumpHostChoiceMessage
+            return false
+        }
         switch jumpHostMode {
         case .direct:
             return true
@@ -1318,12 +1333,24 @@ struct OnboardingView: View {
             portForwards = configForwards
         }
 
-        if let jumpID = SSHConfigImportSupport.resolveJumpHostID(
+        let jumpResolution = SSHConfigImportSupport.jumpHostResolution(
             from: host.proxyJump,
             availableServers: availableJumpHosts
-        ) {
+        )
+        switch jumpResolution {
+        case .resolved(let jumpID):
             jumpHostMode = .existing
             selectedJumpHostID = jumpID
+            jumpHostChoiceMessage = nil
+        case .unresolved:
+            // Never keep the previous jump host for a config that names another one. Direct, not
+            // an empty existing selection: validateJumpHost would fill that with the first server.
+            jumpHostMode = .direct
+            selectedJumpHostID = nil
+            errorMessage = jumpResolution.unresolvedMessage
+            jumpHostChoiceMessage = jumpResolution.unresolvedMessage
+        case .noProxyJump:
+            jumpHostChoiceMessage = nil
         }
 
         if !host.identityFiles.isEmpty, authMode == .password {
