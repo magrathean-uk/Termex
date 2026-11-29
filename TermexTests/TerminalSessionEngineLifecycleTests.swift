@@ -1,0 +1,799 @@
+import NIOCore
+import SSHCore
+import SwiftData
+import XCTest
+@testable import Termex
+
+/// Lifecycle races in TerminalSessionEngine: forward status refresh (#26) and
+/// stale connection-task cleanup after a quick disconnect and reconnect (#38).
+@MainActor
+final class TerminalSessionEngineLifecycleTests: XCTestCase {
+    private let firstForward = SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000)
+    private let secondForward = SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 9090, targetHost: "127.0.0.1", targetPort: 4000)
+
+    // MARK: - #26 forward status refresh
+
+    func testStoppingForwardDuringStatusCheckDoesNotCrashOrMisapplyStatus() async throws {
+        let (engine, transport, _, _) = try await connectedSSHEngine()
+        _ = await engine.startForward(firstForward, source: .manual)
+        _ = await engine.startForward(secondForward, source: .manual)
+        await transport.gateChecks(onPort: 8080)
+
+        let refresh = Task { await engine.updateForwardStatus() }
+        let suspended = await eventually { await transport.gatedCheckCount() == 1 }
+        XCTAssertTrue(suspended)
+
+        let stopped = try XCTUnwrap(engine.activeForwards.first { $0.forward.bindPort == 8080 })
+        await engine.stopForward(stopped)
+        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [9090])
+
+        await transport.releaseChecks()
+        await refresh.value
+
+        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [9090])
+        XCTAssertEqual(engine.activeForwards.first?.status, .inactive)
+        engine.disconnect()
+    }
+
+    func testStatusRefreshAppliesResultsByForwardIdentityWhenForwardIsReplaced() async throws {
+        let (engine, transport, _, _) = try await connectedSSHEngine()
+        _ = await engine.startForward(firstForward, source: .manual)
+        _ = await engine.startForward(secondForward, source: .manual)
+        await transport.gateChecks(onPort: 8080)
+
+        let refresh = Task { await engine.updateForwardStatus() }
+        let suspended = await eventually { await transport.gatedCheckCount() == 1 }
+        XCTAssertTrue(suspended)
+
+        // Retry replaces the 8080 row with a new forward while its check is suspended.
+        let original = try XCTUnwrap(engine.activeForwards.first { $0.forward.bindPort == 8080 })
+        let retried = await engine.retryForward(original)
+        let replacement = try XCTUnwrap(retried)
+
+        await transport.releaseChecks()
+        await refresh.value
+
+        XCTAssertEqual(engine.activeForwards.count, 2)
+        XCTAssertFalse(engine.activeForwards.contains { $0.id == original.id })
+        let second = try XCTUnwrap(engine.activeForwards.first { $0.forward.bindPort == 9090 })
+        XCTAssertEqual(second.status, .inactive)
+        let replaced = try XCTUnwrap(engine.activeForwards.first { $0.id == replacement.id })
+        XCTAssertEqual(replaced.status, .active, "the replacement was not part of this refresh")
+        engine.disconnect()
+    }
+
+    func testStatusRefreshDoesNotStartWhileOneIsInFlight() async throws {
+        let (engine, transport, _, _) = try await connectedSSHEngine()
+        _ = await engine.startForward(firstForward, source: .manual)
+        await transport.gateChecks(onPort: 8080)
+
+        let first = Task { await engine.updateForwardStatus() }
+        let suspended = await eventually { await transport.gatedCheckCount() == 1 }
+        XCTAssertTrue(suspended)
+
+        let second = Task { await engine.updateForwardStatus() }
+        let overlapped = await eventually(timeout: 0.5) { await transport.checkCount() > 1 }
+        XCTAssertFalse(overlapped, "a second refresh started while the first was in flight")
+
+        await transport.releaseChecks()
+        await first.value
+        await second.value
+        engine.disconnect()
+    }
+
+    // MARK: - #38 stale connection cleanup
+
+    func testLateCleanupOfCancelledConnectionKeepsNewSessionConnected() async throws {
+        let openGate = Gate()
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.holdOpen(attempt: 0, until: openGate)
+
+        engine.start(using: context)
+        let firstOpenStarted = await eventually { driver.openCount() == 1 }
+        XCTAssertTrue(firstOpenStarted)
+
+        engine.disconnect()
+        engine.start(using: context)
+        let reconnected = await eventually { engine.isConnected && engine.connectionPhase == .connected }
+        XCTAssertTrue(reconnected)
+        let newSession = try XCTUnwrap(driver.session(attempt: 1))
+
+        // The first attempt's open completes only now; its task was cancelled.
+        await openGate.open()
+        let staleClosed = await eventually { driver.session(attempt: 0)?.isClosed == true }
+        XCTAssertTrue(staleClosed)
+
+        let dropped = await eventually(timeout: 1.0) { !engine.isConnected || engine.connectionPhase != .connected }
+        XCTAssertFalse(dropped, "the cancelled attempt's cleanup tore down the new session")
+        engine.send(ArraySlice(Array("pwd\r".utf8)))
+        let delivered = await eventually { newSession.sentText.contains("pwd") }
+        XCTAssertTrue(delivered, "input no longer reaches the new session")
+        XCTAssertFalse(newSession.isClosed)
+        engine.disconnect()
+    }
+
+    func testQuickLocalReconnectKeepsNewSessionConnected() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
+        server.connectionTransport = .local
+        let driver = LifecycleDriverState()
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: .live,
+            localSessionFactory: { _ in driver.makeNextSession() }
+        )
+
+        engine.start(using: context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+
+        engine.disconnect()
+        engine.start(using: context)
+        XCTAssertTrue(engine.isConnected)
+        XCTAssertEqual(driver.openCount(), 2)
+
+        let dropped = await eventually(timeout: 1.0) { !engine.isConnected }
+        XCTAssertFalse(dropped, "the old line session's cleanup tore down the new session")
+        let newSession = try XCTUnwrap(driver.session(attempt: 1))
+        engine.send(ArraySlice(Array("ls\r".utf8)))
+        let delivered = await eventually { newSession.sentText.contains("ls") }
+        XCTAssertTrue(delivered)
+        engine.disconnect()
+    }
+
+    func testLateDisconnectTeardownKeepsNewConnectionForwardsAndCredentials() async throws {
+        let closeGate = Gate()
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config])
+        await transport.setActiveBindPorts([8080])
+        await transport.setBindConflicts(true)
+        driver.holdClose(attempt: 0, until: closeGate)
+
+        engine.start(using: context)
+        let restored = await eventually {
+            engine.isConnected && engine.activeForwards.count == 1 && engine.activeForwards.first?.status == .active
+        }
+        XCTAssertTrue(restored)
+
+        engine.disconnect()
+        engine.start(using: context)
+        let reconnected = await eventually {
+            engine.isConnected
+                && driver.openCount() == 2
+                && engine.activeForwards.count == 1
+                && engine.activeForwards.first?.status == .active
+                && engine.transferConnectionContext != nil
+        }
+        XCTAssertTrue(reconnected)
+
+        // The old session finishes closing only now.
+        await closeGate.open()
+        let oldClosed = await eventually { driver.session(attempt: 0)?.isClosed == true }
+        XCTAssertTrue(oldClosed)
+
+        let lost = await eventually(timeout: 1.0) {
+            engine.activeForwards.isEmpty || engine.transferConnectionContext == nil
+        }
+        XCTAssertFalse(lost, "the old disconnect teardown wiped the new connection's forwards or credentials")
+        engine.disconnect()
+    }
+
+
+    // MARK: - Tier A review blockers (D42)
+
+    func testShellEOFThenTabCloseStopsForwardHandle() async throws {
+        let (engine, transport, driver, _) = try await connectedSSHEngine()
+        let startedForward = await engine.startForward(firstForward, source: .manual)
+        let started = try XCTUnwrap(startedForward)
+
+        driver.session(attempt: 0)?.endOutput()
+        let marked = await eventually { engine.activeForwards.first?.status == .inactive }
+        XCTAssertTrue(marked)
+
+        engine.disconnect()
+        let stopped = await eventually { await transport.stoppedHandleIDs().contains(started.handle.id) }
+        XCTAssertTrue(stopped, "closing the tab after shell EOF dropped the forward row without stopping its handle")
+        let released = await eventually { await transport.heldPortCount() == 0 }
+        XCTAssertTrue(released)
+    }
+
+    func testReconnectAfterShellEOFStopsOldHandleAndRestoresForward() async throws {
+        let (engine, transport, driver, context) = try await connectedSSHEngine()
+        await transport.setBindConflicts(true)
+        let startedForward = await engine.startForward(firstForward, source: .manual)
+        let started = try XCTUnwrap(startedForward)
+
+        driver.session(attempt: 0)?.endOutput()
+        let marked = await eventually { engine.activeForwards.first?.status == .inactive }
+        XCTAssertTrue(marked)
+
+        engine.requestReconnect(using: context)
+        let restored = await eventually(timeout: 4) {
+            driver.openCount() == 2
+                && engine.activeForwards.count == 1
+                && engine.activeForwards.first?.status == .active
+                && engine.activeForwards.first?.id != started.id
+        }
+        XCTAssertTrue(restored, "reconnect discarded the old handle instead of stopping it, so the port stayed held")
+        let stoppedIDs = await transport.stoppedHandleIDs()
+        XCTAssertTrue(stoppedIDs.contains(started.handle.id))
+        engine.disconnect()
+    }
+
+    func testManualForwardStartCompletingAfterDisconnectAndReconnectIsStopped() async throws {
+        let (engine, transport, driver, context) = try await connectedSSHEngine()
+        await transport.gateStarts(onPort: 8080)
+        let pending = Task { await engine.startForward(firstForward, source: .manual) }
+        let suspended = await eventually { await transport.gatedStartCount() == 1 }
+        XCTAssertTrue(suspended)
+
+        engine.disconnect()
+        engine.start(using: context)
+        let reconnected = await eventually { engine.isConnected && driver.openCount() == 2 }
+        XCTAssertTrue(reconnected)
+
+        await transport.releaseStarts()
+        let result = await pending.value
+        XCTAssertNil(result, "a start that completed after disconnect was handed back as live")
+        XCTAssertTrue(engine.activeForwards.isEmpty, "the late handle was appended to the new connection")
+        let lateHandles = await transport.startedHandles()
+        let late = try XCTUnwrap(lateHandles.first { $0.boundPort == 8080 })
+        let stopped = await eventually { await transport.stoppedHandleIDs().contains(late.id) }
+        XCTAssertTrue(stopped, "the late handle was never stopped")
+        engine.disconnect()
+    }
+
+    func testTmuxFailureStopsRestoredForwardThatCompletesAfterDetach() async throws {
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config], persistentTmux: true)
+        await transport.gateStarts(onPort: 8080)
+        // Keep the failed shell open so the connection task (and its restore)
+        // stays alive: only the tmux failure's own detach is under test.
+        let closeGate = Gate()
+        driver.holdClose(attempt: 0, until: closeGate)
+
+        engine.start(using: context)
+        let restoring = await eventually { await transport.gatedStartCount() == 1 && driver.session(attempt: 0) != nil }
+        XCTAssertTrue(restoring)
+
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.tmuxMissing.marker + "\r\n")
+        let failed = await eventually { engine.lifecycleState == .failed }
+        XCTAssertTrue(failed)
+
+        await transport.releaseStarts()
+        let late = await eventually { await transport.startedHandles().contains { $0.boundPort == 8080 } }
+        XCTAssertTrue(late)
+        let restoredHandles = await transport.startedHandles()
+        let handle = try XCTUnwrap(restoredHandles.first { $0.boundPort == 8080 })
+        let stopped = await eventually { await transport.stoppedHandleIDs().contains(handle.id) }
+        XCTAssertTrue(stopped, "the restore's forward escaped the tmux failure teardown")
+        XCTAssertTrue(engine.activeForwards.isEmpty)
+        await closeGate.open()
+        engine.disconnect()
+    }
+
+    func testReconnectRequestCancelledByDisconnectNeverStartsAttempt() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+
+        engine.requestReconnect(using: context)
+        engine.disconnect()
+
+        let reopened = await eventually(timeout: 1.0) { driver.openCount() > 1 }
+        XCTAssertFalse(reopened, "a reconnect cancelled by disconnect still started an SSH attempt")
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertNil(engine.transferConnectionContext)
+    }
+
+    func testStalePassphraseRequestDoesNotStealCurrentPrompt() async throws {
+        let (engine, _, _, context) = try await connectedSSHEngine()
+        let staleGeneration = engine.connectionGeneration
+        engine.disconnect()
+        engine.start(using: context)
+        let reconnected = await eventually { engine.isConnected }
+        XCTAssertTrue(reconnected)
+        let currentGeneration = engine.connectionGeneration
+        XCTAssertNotEqual(staleGeneration, currentGeneration)
+
+        let keyB = KeyPrompt(keychainID: "lifecycle-b-\(UUID().uuidString)", displayName: "B")
+        defer { KeyUnlockCache.shared.clear(id: keyB.keychainID) }
+        let current = Task { await engine.requestPassphrase(for: keyB, generation: currentGeneration) }
+        let prompted = await eventually { engine.passphrasePrompt?.keychainID == keyB.keychainID }
+        XCTAssertTrue(prompted)
+
+        let keyA = KeyPrompt(keychainID: "lifecycle-a-\(UUID().uuidString)", displayName: "A")
+        let stale = await engine.requestPassphrase(for: keyA, generation: staleGeneration)
+        XCTAssertNil(stale, "a stale attempt must fail out")
+        XCTAssertEqual(engine.passphrasePrompt?.keychainID, keyB.keychainID, "the stale attempt replaced the current prompt")
+
+        engine.passphraseEntry = "hunter2"
+        engine.submitPassphrase()
+        let answer = await current.value
+        XCTAssertEqual(answer, "hunter2")
+        engine.disconnect()
+    }
+
+    func testCancelledPassphraseRequestOnlyCancelsItsOwnPrompt() async throws {
+        let (engine, _, _, _) = try await connectedSSHEngine()
+        let generation = engine.connectionGeneration
+        let keyA = KeyPrompt(keychainID: "lifecycle-a-\(UUID().uuidString)", displayName: "A")
+        let keyB = KeyPrompt(keychainID: "lifecycle-b-\(UUID().uuidString)", displayName: "B")
+        defer { KeyUnlockCache.shared.clear(id: keyB.keychainID) }
+
+        let first = Task { await engine.requestPassphrase(for: keyA, generation: generation) }
+        let prompted = await eventually { engine.passphrasePrompt?.keychainID == keyA.keychainID }
+        XCTAssertTrue(prompted)
+
+        // A's cancellation callback is queued on the main actor; B's prompt is
+        // installed before it runs, and the submit is queued after it.
+        first.cancel()
+        let submitter = Task { @MainActor in
+            engine.passphraseEntry = "secret-b"
+            engine.submitPassphrase()
+        }
+        let answer = await engine.requestPassphrase(for: keyB, generation: generation)
+        await submitter.value
+        let firstAnswer = await first.value
+
+        XCTAssertNil(firstAnswer)
+        XCTAssertEqual(answer, "secret-b", "A's cancellation callback cancelled B's prompt")
+        engine.disconnect()
+    }
+
+    func testPassphraseEntryIsClearedOnSubmitCancelAndDisconnect() async throws {
+        let (engine, _, _, _) = try await connectedSSHEngine()
+        let generation = engine.connectionGeneration
+        let ids = (0..<3).map { "lifecycle-entry-\($0)-\(UUID().uuidString)" }
+        defer { ids.forEach { KeyUnlockCache.shared.clear(id: $0) } }
+
+        let submitted = Task { await engine.requestPassphrase(for: KeyPrompt(keychainID: ids[0], displayName: "S"), generation: generation) }
+        var prompted = await eventually { engine.passphrasePrompt?.keychainID == ids[0] }
+        XCTAssertTrue(prompted)
+        engine.passphraseEntry = "plain-1"
+        engine.submitPassphrase()
+        let submittedAnswer = await submitted.value
+        XCTAssertEqual(submittedAnswer, "plain-1")
+        XCTAssertEqual(engine.passphraseEntry, "", "submit left the plaintext passphrase in the entry")
+
+        let cancelled = Task { await engine.requestPassphrase(for: KeyPrompt(keychainID: ids[1], displayName: "C"), generation: generation) }
+        prompted = await eventually { engine.passphrasePrompt?.keychainID == ids[1] }
+        XCTAssertTrue(prompted)
+        engine.passphraseEntry = "plain-2"
+        engine.cancelPassphrase()
+        let cancelledAnswer = await cancelled.value
+        XCTAssertNil(cancelledAnswer)
+        XCTAssertEqual(engine.passphraseEntry, "", "cancel left the plaintext passphrase in the entry")
+
+        let dropped = Task { await engine.requestPassphrase(for: KeyPrompt(keychainID: ids[2], displayName: "D"), generation: generation) }
+        prompted = await eventually { engine.passphrasePrompt?.keychainID == ids[2] }
+        XCTAssertTrue(prompted)
+        engine.passphraseEntry = "plain-3"
+        engine.disconnect()
+        let droppedAnswer = await dropped.value
+        XCTAssertNil(droppedAnswer)
+        XCTAssertNil(engine.passphrasePrompt)
+        XCTAssertEqual(engine.passphraseEntry, "", "disconnect left the plaintext passphrase in the entry")
+    }
+
+    func testQuickReconnectRestoresFixedPortForwardAfterOldListenerStops() async throws {
+        let closeGate = Gate()
+        let stopGate = Gate()
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config])
+        await transport.setBindConflicts(true)
+        driver.holdClose(attempt: 0, until: closeGate)
+
+        engine.start(using: context)
+        let restored = await eventually { engine.activeForwards.first?.status == .active }
+        XCTAssertTrue(restored)
+        let old = try XCTUnwrap(engine.activeForwards.first)
+
+        await transport.holdStops(until: stopGate)
+        engine.disconnect()
+        engine.start(using: context)
+        // The old shell is still closing and the old listener's stop is still
+        // pending: the new connection is up, its restore must wait.
+        let waiting = await eventually {
+            let held = await transport.heldStopCount()
+            return engine.isConnected && driver.openCount() == 2 && held == 1
+        }
+        XCTAssertTrue(waiting, "the old forward's stop did not start while the old shell was closing")
+        XCTAssertFalse(engine.activeForwards.contains { $0.status == .error }, "restore bound the port the old listener holds")
+
+        await stopGate.open()
+        let rebound = await eventually {
+            engine.activeForwards.count == 1
+                && engine.activeForwards.first?.status == .active
+                && engine.activeForwards.first?.id != old.id
+        }
+        XCTAssertTrue(rebound, "the fixed-port forward was not restored after the old listener stopped")
+        await closeGate.open()
+        engine.disconnect()
+    }
+
+    // MARK: - Targeted check blockers (D48)
+
+    func testRestoreStopsWaitingForStuckOldStopAndRetriesPortWhenItCompletes() async throws {
+        let stopGate = Gate()
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config])
+        await transport.setBindConflicts(true)
+        engine.forwardStopWaitLimit = .milliseconds(200)
+
+        engine.start(using: context)
+        let restored = await eventually { engine.activeForwards.first?.status == .active }
+        XCTAssertTrue(restored)
+        let old = try XCTUnwrap(engine.activeForwards.first)
+
+        // The old listener's stop never answers (a silent peer).
+        await transport.holdStops(until: stopGate)
+        engine.disconnect()
+        engine.start(using: context)
+        let gaveUp = await eventually {
+            engine.isConnected && driver.openCount() == 2 && engine.activeForwards.first?.status == .error
+        }
+        XCTAssertTrue(gaveUp, "restore waited without bound on a stop that never finished")
+
+        await stopGate.open()
+        let rebound = await eventually {
+            engine.activeForwards.count == 1
+                && engine.activeForwards.first?.status == .active
+                && engine.activeForwards.first?.id != old.id
+        }
+        XCTAssertTrue(rebound, "the forward left in error was not retried when the old stop finally completed")
+        engine.disconnect()
+    }
+
+    func testManualStartDuringShellOpenSurvivesRestoreAndIsNotDuplicated() async throws {
+        let openGate = Gate()
+        let configs = [
+            PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000),
+            PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 9090, targetAddress: "127.0.0.1", targetPort: 4000),
+        ]
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: configs)
+        driver.holdOpen(attempt: 0, until: openGate)
+        await transport.gateStarts(onPort: 8080)
+
+        engine.start(using: context)
+        let opening = await eventually { driver.openCount() == 1 }
+        XCTAssertTrue(opening)
+        // Credentials are cached before the shell opens, so the Forwards sheet can start one now.
+        let manual = Task { await engine.startForward(firstForward, source: .manual) }
+        let pending = await eventually { await transport.gatedStartCount() == 1 }
+        XCTAssertTrue(pending)
+
+        await openGate.open()
+        let restored = await eventually {
+            engine.activeForwards.contains { $0.forward.bindPort == 9090 && $0.status == .active }
+        }
+        XCTAssertTrue(restored)
+
+        await transport.releaseStarts()
+        let result = await manual.value
+        XCTAssertNotNil(result, "restore invalidated a start on its own live connection")
+        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort).sorted(), [8080, 9090], "restore duplicated or dropped the in-flight forward")
+        XCTAssertTrue(engine.activeForwards.allSatisfy { $0.status == .active })
+        let handles8080 = await transport.startedHandles().filter { $0.boundPort == 8080 }
+        XCTAssertEqual(handles8080.count, 1, "restore started the in-flight forward a second time")
+        let stoppedIDs = await transport.stoppedHandleIDs()
+        XCTAssertFalse(handles8080.contains { stoppedIDs.contains($0.id) }, "the manual forward's own listener was stopped")
+        engine.disconnect()
+    }
+
+    func testStaleStartReleasingFixedPortRetriesReplacementRowInError() async throws {
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config])
+        await transport.setBindConflicts(true)
+        // The old restore binds the socket, then stalls before the handle reaches the engine.
+        await transport.gateStarts(onPort: 8080, afterBind: true)
+
+        engine.start(using: context)
+        let bound = await eventually { await transport.gatedStartCount() == 1 }
+        XCTAssertTrue(bound)
+        let oldHandles = await transport.startedHandles()
+        let old = try XCTUnwrap(oldHandles.first)
+
+        engine.disconnect()
+        engine.start(using: context)
+        let blocked = await eventually {
+            engine.isConnected && driver.openCount() == 2 && engine.activeForwards.first?.status == .error
+        }
+        XCTAssertTrue(blocked, "the replacement restore should have hit the port the stale start still holds")
+
+        await transport.releaseStarts()
+        let recovered = await eventually {
+            engine.activeForwards.count == 1 && engine.activeForwards.first?.status == .active
+        }
+        XCTAssertTrue(recovered, "the replacement row stayed in error after the stale start released the port")
+        let stoppedIDs = await transport.stoppedHandleIDs()
+        XCTAssertTrue(stoppedIDs.contains(old.id), "the stale handle was never stopped")
+        engine.disconnect()
+    }
+
+    func testRetryPendingOnStopAcrossReconnectDoesNotStartOnReplacement() async throws {
+        let stopGate = Gate()
+        let (engine, transport, driver, context) = try await connectedSSHEngine()
+        let startedForward = await engine.startForward(firstForward, source: .manual)
+        let row = try XCTUnwrap(startedForward)
+
+        await transport.holdStops(until: stopGate)
+        let retry = Task { await engine.retryForward(row) }
+        let held = await eventually { await transport.heldStopCount() == 1 }
+        XCTAssertTrue(held)
+
+        engine.disconnect()
+        engine.start(using: context)
+        let reconnected = await eventually { engine.isConnected && driver.openCount() == 2 }
+        XCTAssertTrue(reconnected)
+
+        await stopGate.open()
+        let result = await retry.value
+        XCTAssertNil(result, "a Retry from the old connection started on the replacement")
+        XCTAssertFalse(engine.activeForwards.contains { $0.forward.bindPort == 8080 })
+        let handles8080 = await transport.startedHandles().filter { $0.boundPort == 8080 }
+        XCTAssertEqual(handles8080.count, 1)
+        engine.disconnect()
+    }
+
+    // MARK: - Helpers
+
+    private func makeSSHEngine(
+        portForwards: [PortForwardConfig] = [],
+        persistentTmux: Bool = false
+    ) throws -> (TerminalSessionEngine, ForwardCheckTransport, LifecycleDriverState, ModelContext) {
+        let context = ModelContext(try makeContainer())
+        let passwordID = "lifecycle-\(UUID().uuidString)"
+        let server = ServerProfile(name: "Lifecycle", hostname: "example.com", username: "deploy", passwordKeychainID: passwordID)
+        server.portForwards = portForwards
+        server.usePersistentTmux = persistentTmux
+        context.insert(server)
+        try context.save()
+
+        let secureStore = LifecycleSecureStore()
+        secureStore.seed(id: passwordID, data: Data("secret".utf8))
+        let transport = ForwardCheckTransport()
+        let driver = LifecycleDriverState()
+        let registry = TerminalTransportRegistry(sshDriver: AnyTerminalTransportDriver(LifecycleSSHDriver(state: driver)))
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: transport.adapter,
+            transportRegistry: registry,
+            secureStore: secureStore.adapter
+        )
+        return (engine, transport, driver, context)
+    }
+
+    private func connectedSSHEngine() async throws -> (TerminalSessionEngine, ForwardCheckTransport, LifecycleDriverState, ModelContext) {
+        let made = try makeSSHEngine()
+        made.0.start(using: made.3)
+        let connected = await eventually { made.0.connectionPhase == .connected }
+        XCTAssertTrue(connected)
+        return made
+    }
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self, KnownHostRecord.self, Workplace.self, Snippet.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        return try ModelContainer(for: schema, configurations: [configuration])
+    }
+
+    private func eventually(timeout: TimeInterval = 2, _ condition: @MainActor () async -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await condition()
+    }
+}
+
+/// A one-shot latch: `wait()` suspends until `open()`.
+private actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters = []
+        pending.forEach { $0.resume() }
+    }
+}
+
+private struct ForwardBindConflict: Error {}
+
+/// SSH transport stub whose forward checks can be held suspended for one bind port.
+private actor ForwardCheckTransport {
+    private var activeBindPorts: Set<Int> = []
+    private var gatedPort: Int?
+    private var gate = Gate()
+    private var checks = 0
+    private var gatedChecks = 0
+    private var bindConflicts = false
+    private var heldPorts: [Int: UUID] = [:]
+    private var started: [SSHForwardHandle] = []
+    private var stopped: [UUID] = []
+    private var startGatePort: Int?
+    private var startGateAfterBind = false
+    private var startGate = Gate()
+    private var gatedStarts = 0
+    private var stopGate: Gate?
+    private var heldStops = 0
+
+    nonisolated var adapter: SSHTransportAdapter {
+        SSHTransportAdapter(
+            openShell: { _, _, _, _, _, _, _, _, _, _ in throw ChannelError.ioOnClosedChannel },
+            disconnect: { _ in },
+            startForward: { [self] _, _, forward, _, _, _, _ in try await start(forward) },
+            stopForward: { [self] _, handle in await stop(handle) },
+            checkForward: { [self] _, handle in await check(handle) },
+            setNetworkPolicy: { _ in }
+        )
+    }
+
+    func setActiveBindPorts(_ ports: Set<Int>) { activeBindPorts = ports }
+    func setBindConflicts(_ enabled: Bool) { bindConflicts = enabled }
+    /// Holds the next start on `port` (one-shot), before or after its bind.
+    func gateStarts(onPort port: Int, afterBind: Bool = false) {
+        startGatePort = port
+        startGateAfterBind = afterBind
+        startGate = Gate()
+    }
+    func releaseStarts() async { startGatePort = nil; await startGate.open() }
+    func gatedStartCount() -> Int { gatedStarts }
+    func holdStops(until gate: Gate) { stopGate = gate }
+    func heldStopCount() -> Int { heldStops }
+    func startedHandles() -> [SSHForwardHandle] { started }
+    func stoppedHandleIDs() -> [UUID] { stopped }
+    func heldPortCount() -> Int { heldPorts.count }
+
+    /// Models a listener: with bind conflicts on, a port stays held until its
+    /// handle is stopped, and a second bind on it fails.
+    private func start(_ forward: SSHForward) async throws -> SSHForwardHandle {
+        let gated = startGatePort == forward.bindPort
+        if gated {
+            startGatePort = nil
+            gatedStarts += 1
+            if !startGateAfterBind { await startGate.wait() }
+        }
+        if bindConflicts, heldPorts[forward.bindPort] != nil {
+            throw ForwardBindConflict()
+        }
+        let handle = SSHForwardHandle(id: UUID(), boundAddress: forward.bindAddress, boundPort: forward.bindPort)
+        heldPorts[forward.bindPort] = handle.id
+        started.append(handle)
+        if gated, startGateAfterBind { await startGate.wait() }
+        return handle
+    }
+
+    private func stop(_ handle: SSHForwardHandle) async {
+        if let stopGate {
+            heldStops += 1
+            await stopGate.wait()
+        }
+        stopped.append(handle.id)
+        if let port = handle.boundPort, heldPorts[port] == handle.id {
+            heldPorts[port] = nil
+        }
+    }
+    func gateChecks(onPort port: Int) { gatedPort = port; gate = Gate() }
+    func releaseChecks() async { gatedPort = nil; await gate.open() }
+    func checkCount() -> Int { checks }
+    func gatedCheckCount() -> Int { gatedChecks }
+
+    private func check(_ handle: SSHForwardHandle) async -> Bool {
+        checks += 1
+        if let gatedPort, handle.boundPort == gatedPort {
+            gatedChecks += 1
+            await gate.wait()
+        }
+        return activeBindPorts.contains(handle.boundPort ?? -1)
+    }
+}
+
+private final class LifecycleDriverState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opens = 0
+    private var sessions: [Int: LifecycleSession] = [:]
+    private var openGates: [Int: Gate] = [:]
+    private var closeGates: [Int: Gate] = [:]
+
+    func holdOpen(attempt: Int, until gate: Gate) { lock.withLock { openGates[attempt] = gate } }
+    func holdClose(attempt: Int, until gate: Gate) { lock.withLock { closeGates[attempt] = gate } }
+    func openCount() -> Int { lock.withLock { opens } }
+    func session(attempt: Int) -> LifecycleSession? { lock.withLock { sessions[attempt] } }
+
+    func beginOpen() -> (attempt: Int, gate: Gate?) {
+        lock.withLock {
+            defer { opens += 1 }
+            return (opens, openGates[opens])
+        }
+    }
+
+    func makeSession(attempt: Int) -> LifecycleSession {
+        lock.withLock {
+            let session = LifecycleSession(closeGate: closeGates[attempt])
+            sessions[attempt] = session
+            return session
+        }
+    }
+
+    func makeNextSession() -> LifecycleSession {
+        makeSession(attempt: beginOpen().attempt)
+    }
+}
+
+private struct LifecycleSSHDriver: TerminalTransportDriver {
+    let kind: ConnectionTransport = .ssh
+    let state: LifecycleDriverState
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        let (attempt, gate) = state.beginOpen()
+        progress?(.connectingTransport)
+        progress?(.authenticating)
+        // Ignores cancellation on purpose, like a handshake that cannot be interrupted.
+        await gate?.wait()
+        progress?(.openingShell)
+        return state.makeSession(attempt: attempt)
+    }
+}
+
+private final class LifecycleSession: TerminalTransportSession, @unchecked Sendable {
+    let output: AsyncStream<[UInt8]>
+    var bannerMessage: String? { nil }
+    private let continuation: AsyncStream<[UInt8]>.Continuation
+    private let closeGate: Gate?
+    private let lock = NSLock()
+    private var closed = false
+    private var sent = Data()
+
+    init(closeGate: Gate?) {
+        let (stream, continuation) = AsyncStream.makeStream(of: [UInt8].self)
+        output = stream
+        self.continuation = continuation
+        self.closeGate = closeGate
+        continuation.yield(Array("~$ ".utf8))
+    }
+
+    var isClosed: Bool { lock.withLock { closed } }
+
+    /// Server output, and a server-side shell exit (EOF) without a client close.
+    func emit(_ text: String) { continuation.yield(Array(text.utf8)) }
+    func endOutput() { continuation.finish() }
+    var sentText: String { lock.withLock { String(decoding: sent, as: UTF8.self) } }
+
+    func send(_ data: Data) async throws { lock.withLock { sent.append(data) } }
+    func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {}
+
+    func close() async {
+        await closeGate?.wait()
+        continuation.finish()
+        lock.withLock { closed = true }
+    }
+}
+
+private final class LifecycleSecureStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: Data] = [:]
+
+    func seed(id: String, data: Data) { lock.withLock { storage[id] = data } }
+
+    var adapter: SecureStoreAdapter {
+        SecureStoreAdapter(
+            read: { [self] id in lock.withLock { storage[id] } },
+            presenceStatus: { [self] id in lock.withLock { storage[id] == nil ? .missing : .present } },
+            save: { [self] id, data in lock.withLock { storage[id] = data } },
+            saveSensitive: { [self] id, data in lock.withLock { storage[id] = data } },
+            delete: { [self] id in lock.withLock { _ = storage.removeValue(forKey: id) } }
+        )
+    }
+}
