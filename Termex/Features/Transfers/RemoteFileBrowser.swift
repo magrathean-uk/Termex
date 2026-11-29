@@ -47,6 +47,18 @@ struct RemoteBrowserChmodResult: Equatable {
     var failedCount: Int
 }
 
+enum RemoteBrowserPendingDeletion {
+    case single(SFTPClient.DirectoryEntry)
+    case selection(Set<String>)
+
+    var title: String {
+        switch self {
+        case .single(let entry): return "Delete \(entry.filename)?"
+        case .selection(let paths): return "Delete \(paths.count) selected item(s)?"
+        }
+    }
+}
+
 @MainActor @Observable
 final class RemoteFileBrowserViewModel {
     private let backend: any RemoteFileBrowserBackend
@@ -59,6 +71,7 @@ final class RemoteFileBrowserViewModel {
     private(set) var entries: [SFTPClient.DirectoryEntry] = []
     private(set) var isLoading = false
     var errorMessage: String?
+    var pendingDeletion: RemoteBrowserPendingDeletion?
     /// Confirms queued uploads and downloads; progress lives in Transfers.
     private(set) var transferNotice: String?
 
@@ -95,8 +108,7 @@ final class RemoteFileBrowserViewModel {
     }
 
     func createFolder(named name: String) async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = validatedName(name) else { return }
         do {
             try await backend.createDirectory(path: join(currentPath, trimmed))
             await load()
@@ -106,8 +118,7 @@ final class RemoteFileBrowserViewModel {
     }
 
     func rename(_ entry: SFTPClient.DirectoryEntry, to name: String) async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = validatedName(name) else { return }
         do {
             try await backend.rename(oldPath: entry.path, newPath: join(currentPath, trimmed))
             await load()
@@ -412,6 +423,16 @@ final class RemoteFileBrowserViewModel {
         }
     }
 
+    private func validatedName(_ name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Scalar-based, like listings: a "/" fused into a grapheme cluster (ZWJ, combining mark) still counts.
+        guard !trimmed.isEmpty, SFTPClient.isSafeEntryName(trimmed) else {
+            errorMessage = "Enter a name that is not empty and contains no slash or NUL. Dot and dot-dot are not valid names."
+            return nil
+        }
+        return trimmed
+    }
+
     private func join(_ directory: String, _ name: String) -> String {
         if directory == "/" {
             return "/\(name)"
@@ -572,7 +593,7 @@ struct RemoteFileBrowserSheet: View {
                             }
                             .swipeActions {
                                 Button(role: .destructive) {
-                                    Task { await viewModel.delete(entry) }
+                                    viewModel.pendingDeletion = .single(entry)
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
@@ -641,11 +662,7 @@ struct RemoteFileBrowserSheet: View {
                 ToolbarItem(placement: .bottomBar) {
                     if isEditing {
                         Button(role: .destructive) {
-                            let selectedPaths = selectedEntryPaths
-                            Task {
-                                let result = await viewModel.deleteEntries(matching: selectedPaths)
-                                selectedEntryPaths = result.failedPaths
-                            }
+                            viewModel.pendingDeletion = .selection(selectedEntryPaths)
                         } label: {
                             Label("Delete Selected", systemImage: "trash")
                         }
@@ -671,6 +688,31 @@ struct RemoteFileBrowserSheet: View {
             }
             .task {
                 await viewModel.load()
+            }
+            .confirmationDialog(
+                viewModel.pendingDeletion?.title ?? "Delete",
+                isPresented: Binding(
+                    get: { viewModel.pendingDeletion != nil },
+                    set: { if !$0 { viewModel.pendingDeletion = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: viewModel.pendingDeletion
+            ) { pending in
+                Button("Delete", role: .destructive) {
+                    switch pending {
+                    case .single(let entry):
+                        Task { await viewModel.delete(entry) }
+                    case .selection(let paths):
+                        let directory = viewModel.currentPath
+                        Task {
+                            let result = await viewModel.deleteEntries(matching: paths)
+                            if viewModel.currentPath == directory && selectedEntryPaths == paths {
+                                selectedEntryPaths = result.failedPaths
+                            }
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) { viewModel.pendingDeletion = nil }
             }
             .alert("Remote Files", isPresented: Binding(
                 get: { viewModel.errorMessage != nil },
