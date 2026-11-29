@@ -175,4 +175,53 @@ final class SSHConfigKitTests: XCTestCase {
 
         XCTAssertEqual(host.user, "end")
     }
+
+    private func makeTempDir() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    func testGlobIncludeIgnoresDotfilesAndSubdirectories() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dir = directory.appendingPathComponent("dir", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("sub", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try "Host a\n  User ua\n".write(to: dir.appendingPathComponent("a.conf"), atomically: true, encoding: .utf8)
+        try "garbage\0binary".write(to: dir.appendingPathComponent(".DS_Store"), atomically: true, encoding: .utf8)
+        let configURL = directory.appendingPathComponent("config")
+        try "Include dir/*\n".write(to: configURL, atomically: true, encoding: .utf8)
+
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        XCTAssertEqual(try XCTUnwrap(resolver.resolve(host: "a")).user, "ua")
+    }
+
+    func testGlobIncludeOfMissingDirectoryIsIgnored() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configURL = directory.appendingPathComponent("config")
+        try "Include missing/*\nHost b\n  User ub\n".write(to: configURL, atomically: true, encoding: .utf8)
+
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        XCTAssertEqual(try XCTUnwrap(resolver.resolve(host: "b")).user, "ub")
+    }
+
+    func testGlobIncludeWithLeadingDotPatternMatchesDotfile() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dir = directory.appendingPathComponent("dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try "Host d\n  User ud\n".write(to: dir.appendingPathComponent(".hidden.conf"), atomically: true, encoding: .utf8)
+        try "Host v\n  User uv\n".write(to: dir.appendingPathComponent("visible.conf"), atomically: true, encoding: .utf8)
+        let configURL = directory.appendingPathComponent("config")
+        try "Include dir/.*\n".write(to: configURL, atomically: true, encoding: .utf8)
+
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        XCTAssertEqual(try XCTUnwrap(resolver.resolve(host: "d")).user, "ud")
+        XCTAssertNil(resolver.resolve(host: "v")?.user)
+    }
 }

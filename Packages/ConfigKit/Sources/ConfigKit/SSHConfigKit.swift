@@ -330,8 +330,11 @@ private func resolveIncludes(_ paths: [String], baseURL: URL) throws -> [URL] {
         if standardized.path.contains("*") || standardized.path.contains("?") {
             let matches = try globMatch(patternURL: standardized)
             results.append(contentsOf: matches)
-        } else if fileManager.fileExists(atPath: standardized.path) {
-            results.append(standardized)
+        } else {
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: standardized.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                results.append(standardized)
+            }
         }
     }
     return results
@@ -341,9 +344,20 @@ private func globMatch(patternURL: URL) throws -> [URL] {
     let fileManager = FileManager.default
     let directory = patternURL.deletingLastPathComponent()
     let pattern = patternURL.lastPathComponent
-    let files = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    // Like OpenSSH glob(3): a missing or unreadable directory simply has no matches.
+    guard let files = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+        return []
+    }
     return files
-        .filter { wildcardMatch(pattern: pattern, value: $0.lastPathComponent) }
+        .filter { url in
+            let name = url.lastPathComponent
+            // Wildcards never match a leading "." unless the pattern itself starts with one.
+            if name.hasPrefix(".") && !pattern.hasPrefix(".") { return false }
+            guard wildcardMatch(pattern: pattern, value: name) else { return false }
+            // fileExists follows symlinks, so links to regular files still count.
+            var isDirectory: ObjCBool = false
+            return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
         .map(canonicalFileURL)
 }
