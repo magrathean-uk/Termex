@@ -46,15 +46,20 @@ enum ConnectionResolver {
             keyResolver: resolver,
             secureStore: secureStore
         )
-        let passphraseLookup = await MainActor.run { KeyUnlockCache.shared.allPassphrases() }
-        let agentProvider = makeAgentProvider(
-            config: config,
-            context: context,
-            passphraseLookup: passphraseLookup,
-            secureStore: secureStore,
-            securityKeyProvider: securityKeyProvider
-        )
         let forwardAgent = snapshot.agentForwardingOverride ?? config?.forwardAgent ?? agentForwardingDefault
+        let agentProvider: AgentIdentityProvider?
+        if forwardAgent {
+            let passphraseLookup = await MainActor.run { KeyUnlockCache.shared.allPassphrases() }
+            agentProvider = makeAgentProvider(
+                forwardAgent: forwardAgent,
+                context: context,
+                passphraseLookup: passphraseLookup,
+                secureStore: secureStore,
+                securityKeyProvider: securityKeyProvider
+            )
+        } else {
+            agentProvider = nil
+        }
         let host = SSHHost(
             hostname: config?.hostName ?? snapshot.hostname,
             port: config?.port ?? snapshot.port,

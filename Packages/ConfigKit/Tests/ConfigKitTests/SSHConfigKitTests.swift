@@ -46,6 +46,43 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(host.serverAliveCountMax, 3)
     }
 
+    func testUnsetOverridesStayNilInsteadOfLibraryDefaults() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let configURL = directory.appendingPathComponent("config")
+        try """
+        Host plain
+          HostName plain.example.com
+
+        Host set
+          ForwardAgent no
+          IdentitiesOnly no
+          IdentityFile ~/.ssh/set_key
+
+        Host *
+          ForwardAgent yes
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        let plain = try XCTUnwrap(resolver.resolve(host: "plain"))
+        XCTAssertNil(plain.identitiesOnly)
+        XCTAssertEqual(plain.identityFiles, [])
+        XCTAssertEqual(plain.forwardAgent, true, "Host * applies")
+
+        let set = try XCTUnwrap(resolver.resolve(host: "set"))
+        XCTAssertEqual(set.forwardAgent, false, "first matching block wins")
+        XCTAssertEqual(set.identitiesOnly, false)
+        XCTAssertEqual(set.identityFiles, [("~/.ssh/set_key" as NSString).expandingTildeInPath])
+
+        let unmatched = try XCTUnwrap(resolver.resolve(host: "other.example.com"))
+        XCTAssertEqual(unmatched.forwardAgent, true)
+        XCTAssertNil(unmatched.identitiesOnly)
+        XCTAssertEqual(unmatched.identityFiles, [])
+    }
+
     func testResolveAllHostsParsesIPv6BindAddresses() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -223,5 +260,60 @@ final class SSHConfigKitTests: XCTestCase {
         let resolver = try SSHConfigLoader().load(from: configURL)
         XCTAssertEqual(try XCTUnwrap(resolver.resolve(host: "d")).user, "ud")
         XCTAssertNil(resolver.resolve(host: "v")?.user)
+    }
+
+    // #33 check finding 1: OpenSSH separates Host patterns with tabs too.
+    func testTabSeparatedHostPatternsMatchLikeOpenSSH() throws {
+        let resolver = try loadConfig("Host prod\tstaging\n\tForwardAgent no\n")
+        XCTAssertEqual(resolver.resolve(host: "prod")?.forwardAgent, false)
+        XCTAssertEqual(resolver.resolve(host: "staging")?.forwardAgent, false)
+    }
+
+    // #33 check finding 2: SshConfig cannot parse Match, so ForwardAgent is refused, not guessed.
+    func testMatchBlockResolvesForwardAgentNoForEveryHost() throws {
+        let resolver = try loadConfig("""
+        Host first
+          User deploy
+        Match host prod
+          ForwardAgent no
+        Host prod
+          HostName prod.example.com
+          ForwardAgent yes
+        """)
+        XCTAssertEqual(resolver.resolve(host: "prod")?.forwardAgent, false)
+        XCTAssertEqual(resolver.resolve(host: "first")?.forwardAgent, false)
+        XCTAssertEqual(resolver.resolve(host: "prod")?.hostName, "prod.example.com")
+    }
+
+    // #33 final check (D47): CRLF line endings must not hide a Match block.
+    func testMatchBlockWithCRLFLineEndingsResolvesForwardAgentNo() throws {
+        let resolver = try loadConfig("Host prod\r\n  User deploy\r\nMatch host other\r\n  ForwardAgent yes\r\n")
+        XCTAssertEqual(resolver.resolve(host: "prod")?.forwardAgent, false)
+    }
+
+    // #33 final check (D47): only Host lines lose their tabs; a tab inside a quoted path is kept.
+    func testTabInsideQuotedIdentityFileIsKept() throws {
+        let resolver = try loadConfig("Host prod\n  IdentityFile \"/tmp/keys/deploy\tkey\"\n")
+        XCTAssertEqual(resolver.resolve(host: "prod")?.identityFiles, ["/tmp/keys/deploy\tkey"])
+    }
+
+    // #33 check findings 3/4: identityFiles stays explicit-only; key matching gets OpenSSH defaults.
+    func testDefaultIdentityNamesOnlyForKeyMatching() throws {
+        let resolver = try loadConfig("Host prod\n  HostName prod.example.com\n")
+        let host = try XCTUnwrap(resolver.resolve(host: "prod"))
+        XCTAssertEqual(host.identityFiles, [])
+        XCTAssertEqual(
+            host.identityFilesForKeyMatching.map { URL(fileURLWithPath: $0).lastPathComponent },
+            ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_dsa"]
+        )
+        let explicit = try XCTUnwrap(try loadConfig("Host prod\n  IdentityFile ~/.ssh/prod_key\n").resolve(host: "prod"))
+        XCTAssertEqual(explicit.identityFilesForKeyMatching.map { URL(fileURLWithPath: $0).lastPathComponent }, ["prod_key"])
+    }
+
+    private func loadConfig(_ text: String) throws -> SSHConfigResolver {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try SSHConfigLoader().load(from: url)
     }
 }

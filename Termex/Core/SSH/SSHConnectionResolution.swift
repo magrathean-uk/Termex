@@ -554,8 +554,8 @@ func resolveProxyHops(
             secureStore: secureStore
         )
         failures.append(contentsOf: jumpOutcome.unlockFailures)
-        let forwardAgent = jumpConfig?.forwardAgent ?? false
-        hops.append(SSHProxyHop(host: jumpHost, authentication: jumpOutcome.auth, forwardAgent: forwardAgent))
+        // Hops only carry direct-tcpip channels, so the agent is never offered to a jump host (#33 review M1).
+        hops.append(SSHProxyHop(host: jumpHost, authentication: jumpOutcome.auth, forwardAgent: false))
     }
 
     guard let config, !config.proxyJump.isEmpty else { return (hops, failures) }
@@ -583,12 +583,12 @@ func resolveProxyHops(
             )
             failures.append(contentsOf: hopOutcome.unlockFailures)
             let host = SSHHost(hostname: hostname, port: port, username: username)
-            let forwardAgent = hopConfig?.forwardAgent ?? false
-            hops.append(SSHProxyHop(host: host, authentication: hopOutcome.auth, forwardAgent: forwardAgent))
+            hops.append(SSHProxyHop(host: host, authentication: hopOutcome.auth, forwardAgent: false))
             continue
         }
 
-        let hasIdentityFiles = !(configHost?.identityFiles.isEmpty ?? true)
+        // OpenSSH's default identity names apply when no IdentityFile is set (#33).
+        let hasIdentityFiles = !(configHost?.identityFilesForKeyMatching.isEmpty ?? true)
         guard hasIdentityFiles else {
             throw AuthResolutionError.missingProxyJumpCredentials(hostname)
         }
@@ -609,8 +609,7 @@ func resolveProxyHops(
         if !hopMaterials.isEmpty {
             let auth: SSHAuthentication = .keys(hopMaterials)
             let host = SSHHost(hostname: hostname, port: port, username: username)
-            let forwardAgent = configHost?.forwardAgent ?? false
-            hops.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: forwardAgent))
+            hops.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: false))
             continue
         }
         if let unlockFailureName = keyResult.unlockFailures.first?.displayName {
@@ -694,8 +693,9 @@ func orderedKeyRecords(
 }
 
 func matchingImportedKeyIDs(for config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
-    guard let config, !config.identityFiles.isEmpty else { return [] }
-    let basenames = Set(config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent })
+    // Explicit IdentityFile entries, else OpenSSH's default names, as ssh does (#33).
+    guard let config, !config.identityFilesForKeyMatching.isEmpty else { return [] }
+    let basenames = Set(config.identityFilesForKeyMatching.map { URL(fileURLWithPath: $0).lastPathComponent })
     return records.compactMap { record in
         if basenames.contains(record.name) || basenames.contains(record.displayName) {
             return record.keychainID

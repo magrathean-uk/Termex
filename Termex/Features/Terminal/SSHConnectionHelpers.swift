@@ -44,13 +44,13 @@ func authSummary(_ auth: SSHAuthentication) -> String {
 }
 
 func makeAgentProvider(
-    config: ResolvedHostConfig?,
+    forwardAgent: Bool,
     context: ModelContext,
     passphraseLookup: [String: String],
     secureStore: SecureStoreAdapter = .live,
     securityKeyProvider: (any OpenSSHSecurityKeySignProvider)? = nil
 ) -> AgentIdentityProvider? {
-    guard config?.forwardAgent ?? false else { return nil }
+    guard forwardAgent else { return nil }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
     let certificates =

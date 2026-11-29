@@ -58,6 +58,21 @@ public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public extension ResolvedHostConfig {
+    /// OpenSSH's default IdentityFile list (ssh_config(5)), tried when no matching block sets
+    /// IdentityFile. Not part of identityFiles, which stays explicit-only so password servers are
+    /// not forced to key auth; used only to match imported keys by filename (#33).
+    static let openSSHDefaultIdentityFiles: [String] = [
+        "~/.ssh/id_rsa", "~/.ssh/id_ecdsa", "~/.ssh/id_ecdsa_sk",
+        "~/.ssh/id_ed25519", "~/.ssh/id_ed25519_sk", "~/.ssh/id_dsa"
+    ].map { ($0 as NSString).expandingTildeInPath }
+
+    /// Explicit IdentityFile entries when present, else OpenSSH's defaults. Key matching only.
+    var identityFilesForKeyMatching: [String] {
+        identityFiles.isEmpty ? Self.openSSHDefaultIdentityFiles : identityFiles
+    }
+}
+
 public struct SSHForwardSpec: Identifiable, Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case local
@@ -105,15 +120,54 @@ public enum SSHConfigError: Error, LocalizedError {
 
 public struct SSHConfigResolver {
     private let config: ssh.Config
+    private let containsMatchBlock: Bool
 
-    public init(config: ssh.Config) {
+    /// containsMatchBlock: the source text has a Match block, which SshConfig does not parse
+    /// (it folds Match and its directives into the preceding Host). Matching is then ambiguous,
+    /// so ForwardAgent from the config resolves to no for every host (#33).
+    public init(config: ssh.Config, containsMatchBlock: Bool = false) {
         self.config = config
+        self.containsMatchBlock = containsMatchBlock
     }
 
     public func resolve(host: String) -> ResolvedHostConfig? {
         guard !host.isEmpty else { return nil }
         let properties = config.resolve(for: host)
-        return resolvedHostConfig(host: host, properties: properties)
+        var explicit = explicitOverrides(for: host)
+        if containsMatchBlock {
+            explicit.forwardAgent = .no
+        }
+        return resolvedHostConfig(
+            host: host,
+            properties: properties,
+            explicit: explicit
+        )
+    }
+
+    /// SshConfig merges every lookup over `ssh.Properties.defaults` (IdentitiesOnly no,
+    /// ForwardAgent no, six default IdentityFile paths), so a host that never sets them looks as
+    /// if it did. Termex treats these as optional overrides of the server profile and the app
+    /// defaults, so read them only from the Host blocks that actually match (#33).
+    private func explicitOverrides(for host: String) -> ExplicitHostOverrides {
+        var overrides = ExplicitHostOverrides()
+        for candidate in config.hosts {
+            let candidateProperties = candidate.properties
+            guard candidateProperties.identityFile != nil
+                || candidateProperties.identitiesOnly != nil
+                || candidateProperties.forwardAgent != nil
+            else { continue }
+            // Host.match is internal to SshConfig; probe it through the public resolve with a
+            // sentinel, so matching stays identical to the library's own.
+            var probe = candidateProperties
+            probe.hostKeyAlias = matchProbeSentinel
+            let resolved = ssh.Config(ssh.Host(candidate.alias, probe)).resolve(for: host)
+            guard resolved.hostKeyAlias == matchProbeSentinel else { continue }
+            // First matching block wins, as in OpenSSH and SshConfig's own merge.
+            overrides.identityFile = overrides.identityFile ?? candidateProperties.identityFile
+            overrides.identitiesOnly = overrides.identitiesOnly ?? candidateProperties.identitiesOnly
+            overrides.forwardAgent = overrides.forwardAgent ?? candidateProperties.forwardAgent
+        }
+        return overrides
     }
 
     public func resolveAllHosts() -> [ResolvedHostConfig] {
@@ -126,9 +180,9 @@ public struct SSHConfigLoader {
     public init() {}
 
     public func load(from url: URL) throws -> SSHConfigResolver {
-        let expanded = try expandedContents(from: url)
+        let expanded = normalizedWhitespace(try expandedContents(from: url))
         let config = try ssh.Config.parse(expanded)
-        return SSHConfigResolver(config: config)
+        return SSHConfigResolver(config: config, containsMatchBlock: containsMatchBlock(expanded))
     }
 
     public func expandedContents(from url: URL) throws -> String {
@@ -144,9 +198,45 @@ public struct SSHConfigLoader {
 
 // MARK: - Private Helpers
 
-private func resolvedHostConfig(host: String, properties: ssh.Properties) -> ResolvedHostConfig {
+private let matchProbeSentinel = "termex.configkit.match-probe"
+
+/// OpenSSH splits keywords and arguments on spaces and tabs; SshConfig only on spaces, so a
+/// tab between Host patterns would make the whole list one pattern (#33). Only Host lines are
+/// rewritten: a tab inside another value (a quoted IdentityFile path) is kept as written.
+private func normalizedWhitespace(_ contents: String) -> String {
+    contents.components(separatedBy: "\n").map { line in
+        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+        guard let keyword = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" }).first,
+              keyword.lowercased() == "host" else {
+            return line
+        }
+        return line.replacingOccurrences(of: "\t", with: " ")
+    }.joined(separator: "\n")
+}
+
+private func containsMatchBlock(_ contents: String) -> Bool {
+    contents.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).contains { rawLine in
+        let stripped = stripComments(from: String(rawLine)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let keyword = stripped.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" }).first else {
+            return false
+        }
+        return keyword.lowercased() == "match"
+    }
+}
+
+private struct ExplicitHostOverrides {
+    var identityFile: [String]?
+    var identitiesOnly: ssh.YesNo?
+    var forwardAgent: ssh.ForwardAgent?
+}
+
+private func resolvedHostConfig(
+    host: String,
+    properties: ssh.Properties,
+    explicit: ExplicitHostOverrides
+) -> ResolvedHostConfig {
     let forwardAgent: Bool? = {
-        switch properties.forwardAgent {
+        switch explicit.forwardAgent {
         case .yes?, .socket?, .environmentVariable?:
             return true
         case .no?:
@@ -174,8 +264,8 @@ private func resolvedHostConfig(host: String, properties: ssh.Properties) -> Res
         hostName: properties.hostname ?? host,
         user: properties.user,
         port: properties.port.map { Int($0) },
-        identityFiles: (properties.identityFile ?? []).map(expandTilde),
-        identitiesOnly: properties.identitiesOnly.map { $0 == .yes },
+        identityFiles: (explicit.identityFile ?? []).map(expandTilde),
+        identitiesOnly: explicit.identitiesOnly.map { $0 == .yes },
         forwardAgent: forwardAgent,
         proxyJump: properties.proxyJump ?? [],
         localForwards: localForwards,
