@@ -14,13 +14,14 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 | Branch | Merged | Pushed | Notes |
 |---|---|---|---|
 | main | n/a | yes | 413304c #25 #41, 439bf63 #40 #27b, 710a5b5 #30, 3ee3445 #42 #43, f214ca2 #51, 153f30e #45; 6.2 (25) in App Review |
-| fix/63-connection | no | no | 9df49de #33, review PASS; verify RED: agent-only key still read when forwarding resolves off (63-verify/result.md); needs a small fix piece |
-| fix/63-session-engine | no | no | c7e86fa #26 #38 GREEN (47 tests, red on main shown); needs codex2 Sol review (Tier A) |
+| fix/63-connection | no | no | 9df49de #33, review PASS; verify RED; fix piece 63-connection-fix2 (claude-4) running |
+| fix/63-session-engine | no | no | c7e86fa #26 #38 GREEN (47 tests); codex2 Sol review running (review-63-session-engine) |
+| fix/63-line-mode | no | no | #48 (Tier A) from fefebd5; claude-2 opus high running (63-line-mode) |
 
 App Store: 6.2 (25) SUBMITTED for App Review 28 Nov 05:55 GMT (D25, submission 7e4a104a), manual release; releasing after approval needs G's word (no Production autopilot section). Archive /Volumes/4TB/dev/assets/Termex/releases/Termex-6.2-25.xcarchive; 6.2 records in ~/dev/records/Termex/6.2/. ASC read route: `asc ... --profile magrathean-recovery`.
 
 6.3 (autopilot, D26-D28). Worktrees `/Volumes/4TB/dev/work/worktrees/Termex/63-<task>` (verify worktree `63-verify`, detached; review worktrees `review-63-<task>`); jobs `/Volumes/4TB/dev/work/jobs/Termex/63-<task>/` (brief.md, result.md, run-job outdirs); briefs ~/dev/records/Termex/6.3/briefs/; ledger ~/dev/records/Termex/6.3/runs.tsv. Long jobs: Bash run_in_background with a 2 h timeout.
-Running: nothing (verify run3 ended 18:54 GMT, exit 0).
+Running (autopilot run 20261129T185825Z, D41): /Volumes/4TB/dev/work/jobs/Termex/review-63-session-engine/run (codex2), /Volumes/4TB/dev/work/jobs/Termex/63-connection-fix2/run (claude-4), /Volumes/4TB/dev/work/jobs/Termex/63-line-mode/run (claude-2).
 
 | Wave | Task | Issues | Status |
 |---|---|---|---|
