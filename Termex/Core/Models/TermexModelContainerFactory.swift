@@ -31,6 +31,10 @@ enum TermexModelContainerFactory {
         try sharedResult.get()
     }
 
+    /// The sync mode this process opened the shared store with; a settings toggle
+    /// only takes effect on relaunch. Read by the startup repair (#40).
+    static let launchSyncMode = SyncMode.current
+
     static func makeContainer(syncMode: SyncMode) throws -> ModelContainer {
         let configuration = ModelConfiguration(
             "SyncedData",
@@ -50,6 +54,8 @@ enum TermexModelContainerFactory {
     }
 
     private static let sharedResult: Result<ModelContainer, Error> = Result {
-        try makeContainer(syncMode: SyncMode.current)
+        // Observe before the store opens so the first CloudKit import is seen (#40).
+        CloudKitImportMonitor.start()
+        return try makeContainer(syncMode: launchSyncMode)
     }
 }

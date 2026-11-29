@@ -12,6 +12,9 @@ struct AppDataMaintenanceResult {
     var removedWorkplaceServerReferences = 0
     var removedKeyCertificateReferences = 0
     var failedStaleRunningTransfers = 0
+    /// References that look dangling but were kept because iCloud sync may still be
+    /// delivering their targets (#40). Not a mutation.
+    var deferredDanglingReferences = 0
     var missingLocalSecrets: [MissingLocalSecretReference] = []
 
     var didMutate: Bool {
@@ -107,6 +110,106 @@ struct MissingLocalSecretReference: Hashable, Identifiable {
     }
 }
 
+/// Decides when the startup repair may remove a reference whose target record is
+/// missing from the local store (#40).
+///
+/// With iCloud sync off the local store is the whole truth, so a missing target is
+/// dangling and is removed at once. With sync on, a referring record can arrive
+/// before its target during the initial or an in-progress CloudKit import. A
+/// dangling reference is then removed only when all of these hold:
+/// - `importState` is settled: an import succeeded in this launch and none is running;
+/// - the reference was already dangling in an earlier launch (the `ledger`);
+/// - that first sighting is at least `minimumAge` old.
+/// Until then it is kept and recorded in `ledger`; a reference whose target arrives
+/// drops out of the ledger.
+struct DanglingReferencePolicy {
+    static let defaultMinimumAge: TimeInterval = 24 * 60 * 60
+    /// Identifies this process, so a relaunch is a new launch but scene
+    /// re-activations within one process are not.
+    static let processLaunchID = UUID()
+
+    var syncEnabled: Bool
+    var ledger: DanglingReferenceLedger
+    var launchID: UUID = DanglingReferencePolicy.processLaunchID
+    var now: Date = .now
+    var minimumAge: TimeInterval = DanglingReferencePolicy.defaultMinimumAge
+    /// CloudKit import activity; the default (nothing seen) removes nothing with sync on.
+    var importState: CloudKitImportState = .unknown
+
+    /// Sync counts as on when this process's store was opened with CloudKit or the
+    /// persisted setting asks for it (a mid-session toggle applies on relaunch).
+    @MainActor
+    static var live: DanglingReferencePolicy {
+        let syncEnabled = SyncMode.current == .appleCloud
+            || TermexModelContainerFactory.launchSyncMode == .appleCloud
+        return DanglingReferencePolicy(
+            syncEnabled: syncEnabled,
+            ledger: .standard,
+            importState: CloudKitImportMonitor.shared.state
+        )
+    }
+}
+
+/// Persisted first sightings of dangling references, keyed by a reference string.
+struct DanglingReferenceLedger {
+    struct Sighting: Codable, Equatable {
+        var firstSeen: Date
+        var launchID: UUID
+    }
+
+    static let defaultsKey = "appDataMaintenance.pendingDanglingReferences"
+    static var standard: DanglingReferenceLedger { DanglingReferenceLedger(defaults: .standard) }
+
+    let defaults: UserDefaults
+
+    /// An unreadable ledger reads as empty: removal is only delayed, never forced.
+    func load() -> [String: Sighting] {
+        guard let data = defaults.data(forKey: Self.defaultsKey) else { return [:] }
+        return (try? JSONDecoder().decode([String: Sighting].self, from: data)) ?? [:]
+    }
+
+    func store(_ sightings: [String: Sighting]) {
+        if sightings.isEmpty {
+            defaults.removeObject(forKey: Self.defaultsKey)
+        } else if let data = try? JSONEncoder().encode(sightings) {
+            defaults.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+/// One repair run's view of the policy: answers whether each dangling reference may
+/// go now and collects the ones kept for the ledger.
+private struct DanglingReferenceGate {
+    let policy: DanglingReferencePolicy
+    let previous: [String: DanglingReferenceLedger.Sighting]
+    private(set) var kept: [String: DanglingReferenceLedger.Sighting] = [:]
+    /// Distinct references kept; duplicate record copies share one entry.
+    var deferred: Int { kept.count }
+
+    init(policy: DanglingReferencePolicy) {
+        self.policy = policy
+        previous = policy.syncEnabled ? policy.ledger.load() : [:]
+    }
+
+    mutating func mayRemove(_ reference: String) -> Bool {
+        guard policy.syncEnabled else { return true }
+        let sighting = previous[reference]
+            ?? DanglingReferenceLedger.Sighting(firstSeen: policy.now, launchID: policy.launchID)
+        if policy.importState.isSettled,
+           sighting.launchID != policy.launchID,
+           policy.now.timeIntervalSince(sighting.firstSeen) >= policy.minimumAge {
+            return true
+        }
+        kept[reference] = sighting
+        return false
+    }
+
+    /// Keeps only references still dangling; sync off clears any leftover ledger.
+    func persist() {
+        policy.ledger.store(policy.syncEnabled ? kept : [:])
+    }
+}
+
 enum ServerGraphValidator {
     static func createsCycle(serverID: UUID?, selectedJumpHostID: UUID?, in servers: [ServerProfile]) -> Bool {
         guard let selectedJumpHostID else { return false }
@@ -184,9 +287,11 @@ enum AppDataMaintenance {
 
     static func repairDanglingReferences(
         in context: ModelContext,
-        secureStore: SecureStoreAdapter = .live
+        secureStore: SecureStoreAdapter = .live,
+        policy: DanglingReferencePolicy = .live
     ) throws -> AppDataMaintenanceResult {
         var result = AppDataMaintenanceResult()
+        var gate = DanglingReferenceGate(policy: policy)
         result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context)
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
@@ -198,9 +303,20 @@ enum AppDataMaintenance {
         let validKeyIDs = Set(keys.map(\.keychainID))
         let validCertificateIDs = Set(certificates.map(\.id))
 
+        // A dangling id the gate keeps for now joins the record's allowed set, so the
+        // existing retain-only helpers leave it in place.
+        func allowed<ID: Hashable>(_ ids: [ID], valid: Set<ID>, reference: (ID) -> String) -> Set<ID> {
+            var allowed = valid
+            for id in ids where !valid.contains(id) && !gate.mayRemove(reference(id)) {
+                allowed.insert(id)
+            }
+            return allowed
+        }
+
         for key in keys {
             let existing = key.certificateIDs
-            let filtered = existing.filter { validCertificateIDs.contains($0) }
+            let keep = allowed(existing, valid: validCertificateIDs) { "key-cert:\(key.id)>\($0)" }
+            let filtered = existing.filter { keep.contains($0) }
             let removed = existing.count - filtered.count
             if removed > 0 {
                 key.certificateIDs = filtered
@@ -209,25 +325,36 @@ enum AppDataMaintenance {
         }
 
         for server in servers {
-            result.removedKeyReferences += server.retainOnlyPreferredKeyIDs(validKeyIDs)
-            result.removedCertificateReferences += server.retainOnlyPreferredCertificateIDs(validCertificateIDs)
+            result.removedKeyReferences += server.retainOnlyPreferredKeyIDs(
+                allowed(server.preferredKeyIDs, valid: validKeyIDs) { "server-key:\(server.id)>\($0)" }
+            )
+            result.removedCertificateReferences += server.retainOnlyPreferredCertificateIDs(
+                allowed(server.preferredCertificateIDs, valid: validCertificateIDs) { "server-cert:\(server.id)>\($0)" }
+            )
 
             if let jumpHostID = server.jumpHostID, !validServerIDs.contains(jumpHostID) {
-                server.jumpHostID = nil
-                result.removedJumpHostReferences += 1
+                if gate.mayRemove("jump:\(server.id)>\(jumpHostID)") {
+                    server.jumpHostID = nil
+                    result.removedJumpHostReferences += 1
+                }
                 continue
             }
 
+            // A cycle can be a half-delivered edit from another device, so it waits too.
             if let jumpHostID = server.jumpHostID,
-               ServerGraphValidator.createsCycle(serverID: server.id, selectedJumpHostID: jumpHostID, in: servers) {
+               ServerGraphValidator.createsCycle(serverID: server.id, selectedJumpHostID: jumpHostID, in: servers),
+               gate.mayRemove("jump-cycle:\(server.id)>\(jumpHostID)") {
                 server.jumpHostID = nil
                 result.removedJumpHostCycles += 1
             }
         }
 
         for workplace in workplaces {
-            result.removedWorkplaceServerReferences += workplace.retainOnlyServerIDs(validServerIDs)
+            result.removedWorkplaceServerReferences += workplace.retainOnlyServerIDs(
+                allowed(workplace.serverIDs, valid: validServerIDs) { "workplace:\(workplace.id)>\($0)" }
+            )
         }
+        result.deferredDanglingReferences = gate.deferred
 
         result.missingLocalSecrets = SecretInventory.catalog(
             servers: servers,
@@ -237,6 +364,13 @@ enum AppDataMaintenance {
         if result.didMutate {
             try context.save()
             maintenanceLog.info("Repaired persisted app data: \(result.summary, privacy: .public)")
+        }
+        // After the save: if it throws, the old ledger stays and the removal is retried.
+        gate.persist()
+        if result.deferredDanglingReferences > 0 {
+            maintenanceLog.info(
+                "Kept \(result.deferredDanglingReferences, privacy: .public) dangling references while iCloud sync settles"
+            )
         }
 
         if result.hasMissingLocalSecrets {

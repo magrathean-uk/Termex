@@ -1,0 +1,377 @@
+import Foundation
+import SwiftData
+import XCTest
+@testable import Termex
+
+/// #40: with iCloud sync on, the startup repair must not clear references whose
+/// targets may still be arriving; with sync off it repairs at once as before.
+@MainActor
+final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suiteName = ""
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let day: TimeInterval = 24 * 60 * 60
+
+    override func setUp() async throws {
+        try await super.setUp()
+        suiteName = "AppDataMaintenanceSyncDeferralTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        try await super.tearDown()
+    }
+
+    private struct Fixture {
+        let context: ModelContext
+        let server: ServerProfile
+        let key: KeyRecord
+        let workplace: Workplace
+        let missingServerID: UUID
+        let missingKeyID: String
+        let missingCertificateID: UUID
+    }
+
+    /// One record per reference kind, each pointing at a target not in the store.
+    private func makeDanglingFixture() throws -> Fixture {
+        let context = try ArchiveImportFixture.makeContext()
+        let missingServerID = UUID()
+        let missingKeyID = "missing-key"
+        let missingCertificateID = UUID()
+        let server = ServerProfile(name: "App", hostname: "app.example", username: "deploy", jumpHostID: missingServerID)
+        server.preferredKeyIDs = [missingKeyID]
+        server.preferredCertificateIDs = [missingCertificateID]
+        let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "present-key")
+        key.certificateIDs = [missingCertificateID]
+        let workplace = Workplace(name: "Work")
+        workplace.serverIDs = [server.id, missingServerID]
+        context.insert(server)
+        context.insert(key)
+        context.insert(workplace)
+        try context.save()
+        return Fixture(
+            context: context, server: server, key: key, workplace: workplace,
+            missingServerID: missingServerID, missingKeyID: missingKeyID, missingCertificateID: missingCertificateID
+        )
+    }
+
+    /// Imports default to settled so the launch/age rules are tested on their own;
+    /// the import-state tests below pass other states.
+    private func policy(
+        sync: Bool, launch: UUID, at now: Date, imports: CloudKitImportState = .settled
+    ) -> DanglingReferencePolicy {
+        DanglingReferencePolicy(
+            syncEnabled: sync,
+            ledger: DanglingReferenceLedger(defaults: defaults),
+            launchID: launch,
+            now: now,
+            importState: imports
+        )
+    }
+
+    private func repair(_ fixture: Fixture, _ policy: DanglingReferencePolicy) throws -> AppDataMaintenanceResult {
+        try AppDataMaintenance.repairDanglingReferences(
+            in: fixture.context, secureStore: ArchiveImportMemoryStore().adapter, policy: policy
+        )
+    }
+
+    private func assertAllReferencesKept(_ fixture: Fixture, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID, file: file, line: line)
+        XCTAssertEqual(fixture.server.preferredKeyIDs, [fixture.missingKeyID], file: file, line: line)
+        XCTAssertEqual(fixture.server.preferredCertificateIDs, [fixture.missingCertificateID], file: file, line: line)
+        XCTAssertEqual(fixture.key.certificateIDs, [fixture.missingCertificateID], file: file, line: line)
+        XCTAssertEqual(fixture.workplace.serverIDs, [fixture.server.id, fixture.missingServerID], file: file, line: line)
+    }
+
+    private func assertAllDanglingReferencesRemoved(
+        _ fixture: Fixture, _ result: AppDataMaintenanceResult, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertNil(fixture.server.jumpHostID, file: file, line: line)
+        XCTAssertEqual(fixture.server.preferredKeyIDs, [], file: file, line: line)
+        XCTAssertEqual(fixture.server.preferredCertificateIDs, [], file: file, line: line)
+        XCTAssertEqual(fixture.key.certificateIDs, [], file: file, line: line)
+        XCTAssertEqual(fixture.workplace.serverIDs, [fixture.server.id], file: file, line: line)
+        XCTAssertEqual(result.removedJumpHostReferences, 1, file: file, line: line)
+        XCTAssertEqual(result.removedKeyReferences, 1, file: file, line: line)
+        XCTAssertEqual(result.removedCertificateReferences, 1, file: file, line: line)
+        XCTAssertEqual(result.removedKeyCertificateReferences, 1, file: file, line: line)
+        XCTAssertEqual(result.removedWorkplaceServerReferences, 1, file: file, line: line)
+    }
+
+    func testSyncOnKeepsEveryDanglingReferenceWhileImportMayBeRunning() throws {
+        let fixture = try makeDanglingFixture()
+
+        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
+
+        assertAllReferencesKept(fixture)
+        XCTAssertFalse(result.didMutate)
+        XCTAssertEqual(result.deferredDanglingReferences, 5)
+        XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 5)
+    }
+
+    func testSyncOnKeepsReferencesAcrossReactivationsOfOneLaunch() throws {
+        let fixture = try makeDanglingFixture()
+        let launch = UUID()
+
+        _ = try repair(fixture, policy(sync: true, launch: launch, at: start))
+        let result = try repair(fixture, policy(sync: true, launch: launch, at: start + 3 * day))
+
+        assertAllReferencesKept(fixture)
+        XCTAssertFalse(result.didMutate)
+    }
+
+    func testSyncOnKeepsReferencesOnAQuickRelaunch() throws {
+        let fixture = try makeDanglingFixture()
+
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
+        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + 60 * 60))
+
+        assertAllReferencesKept(fixture)
+        XCTAssertFalse(result.didMutate)
+    }
+
+    func testSyncOnRemovesReferencesStillDanglingOnALaterLaunch() throws {
+        let fixture = try makeDanglingFixture()
+
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
+        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + day + 1))
+
+        assertAllDanglingReferencesRemoved(fixture, result)
+        XCTAssertEqual(result.deferredDanglingReferences, 0)
+        XCTAssertTrue(DanglingReferenceLedger(defaults: defaults).load().isEmpty)
+    }
+
+    func testSyncOnKeepsEverythingWhileAnImportIsInProgressEvenAfterTheWindow() throws {
+        let fixture = try makeDanglingFixture()
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
+
+        let importing = CloudKitImportState(importInProgress: true, importSucceededThisLaunch: true)
+        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + 3 * day, imports: importing))
+
+        assertAllReferencesKept(fixture)
+        XCTAssertFalse(result.didMutate)
+        XCTAssertEqual(result.deferredDanglingReferences, 5)
+        XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 5, "first sightings survive")
+    }
+
+    func testSyncOnKeepsEverythingWithoutASuccessfulImportThisLaunch() throws {
+        let fixture = try makeDanglingFixture()
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
+
+        for state in [CloudKitImportState.unknown, CloudKitImportState(importInProgress: true)] {
+            let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + 3 * day, imports: state))
+            assertAllReferencesKept(fixture)
+            XCTAssertFalse(result.didMutate)
+        }
+    }
+
+    func testSyncOnRemovesAfterASucceededImportWhenDanglingAcrossLaunches() throws {
+        let fixture = try makeDanglingFixture()
+        // First sighting while the initial import is still running.
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start, imports: .init(importInProgress: true)))
+
+        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + day + 1, imports: .settled))
+
+        assertAllDanglingReferencesRemoved(fixture, result)
+        XCTAssertTrue(DanglingReferenceLedger(defaults: defaults).load().isEmpty)
+    }
+
+    func testSyncOffIgnoresImportState() throws {
+        let fixture = try makeDanglingFixture()
+
+        let result = try repair(fixture, policy(sync: false, launch: UUID(), at: start, imports: .init(importInProgress: true)))
+
+        assertAllDanglingReferencesRemoved(fixture, result)
+    }
+
+    func testSyncOnForgetsAReferenceWhoseTargetArrives() throws {
+        let fixture = try makeDanglingFixture()
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
+
+        let jumpHost = ServerProfile(id: fixture.missingServerID, name: "Jump", hostname: "jump.example", username: "deploy")
+        fixture.context.insert(jumpHost)
+        try fixture.context.save()
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start + day + 1))
+        XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID)
+        XCTAssertNil(DanglingReferenceLedger(defaults: defaults).load().keys.first { $0.hasPrefix("jump:") })
+
+        // The target goes away again: that is a new sighting, not the old one.
+        fixture.context.delete(jumpHost)
+        try fixture.context.save()
+        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + 2 * day + 2))
+        XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID)
+        XCTAssertEqual(result.removedJumpHostReferences, 0)
+    }
+
+    func testSyncOnKeepsAJumpHostCycleOnFirstSighting() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let firstID = UUID()
+        let secondID = UUID()
+        let first = ServerProfile(id: firstID, name: "A", hostname: "a.example", username: "u", jumpHostID: secondID)
+        let second = ServerProfile(id: secondID, name: "B", hostname: "b.example", username: "u", jumpHostID: firstID)
+        context.insert(first)
+        context.insert(second)
+        try context.save()
+        let fixturePolicy = policy(sync: true, launch: UUID(), at: start)
+
+        let result = try AppDataMaintenance.repairDanglingReferences(
+            in: context, secureStore: ArchiveImportMemoryStore().adapter, policy: fixturePolicy
+        )
+
+        XCTAssertEqual(result.removedJumpHostCycles, 0)
+        XCTAssertEqual(first.jumpHostID, secondID)
+        XCTAssertEqual(second.jumpHostID, firstID)
+
+        let later = try AppDataMaintenance.repairDanglingReferences(
+            in: context, secureStore: ArchiveImportMemoryStore().adapter,
+            policy: policy(sync: true, launch: UUID(), at: start + day + 1)
+        )
+        XCTAssertEqual(later.removedJumpHostCycles, 1, "one break clears the cycle")
+        XCTAssertEqual([first.jumpHostID, second.jumpHostID].compactMap { $0 }.count, 1)
+    }
+
+    func testSyncOffRemovesDanglingReferencesAtOnceAndClearsTheLedger() throws {
+        let fixture = try makeDanglingFixture()
+        DanglingReferenceLedger(defaults: defaults).store([
+            "jump:stale": .init(firstSeen: start, launchID: UUID())
+        ])
+
+        let result = try repair(fixture, policy(sync: false, launch: UUID(), at: start))
+
+        assertAllDanglingReferencesRemoved(fixture, result)
+        XCTAssertEqual(result.deferredDanglingReferences, 0)
+        XCTAssertNil(defaults.data(forKey: DanglingReferenceLedger.defaultsKey))
+    }
+}
+
+/// #40: the monitor turns CloudKit import events into the state the repair reads.
+@MainActor
+final class CloudKitImportMonitorTests: XCTestCase {
+    func testStartsUnknownAndSettlesOnlyAfterASuccessfulImportEnds() {
+        let monitor = CloudKitImportMonitor()
+        let first = UUID()
+        let second = UUID()
+        XCTAssertEqual(monitor.state, .unknown)
+        XCTAssertFalse(monitor.state.isSettled)
+
+        monitor.record(.init(id: first, ended: false, succeeded: false))
+        XCTAssertTrue(monitor.state.importInProgress)
+
+        monitor.record(.init(id: first, ended: true, succeeded: false))
+        XCTAssertFalse(monitor.state.importInProgress)
+        XCTAssertFalse(monitor.state.isSettled, "a failed import does not settle")
+
+        monitor.record(.init(id: second, ended: false, succeeded: false))
+        monitor.record(.init(id: second, ended: true, succeeded: true))
+        XCTAssertTrue(monitor.state.isSettled)
+
+        monitor.record(.init(id: UUID(), ended: false, succeeded: false))
+        XCTAssertFalse(monitor.state.isSettled, "a new import unsettles the store")
+    }
+
+    func testOverlappingImportsAndAStaleStartAreHandled() {
+        let monitor = CloudKitImportMonitor()
+        let first = UUID()
+        let second = UUID()
+        monitor.record(.init(id: first, ended: false, succeeded: false))
+        monitor.record(.init(id: second, ended: false, succeeded: false))
+        monitor.record(.init(id: first, ended: true, succeeded: true))
+        XCTAssertTrue(monitor.state.importInProgress, "second import still running")
+
+        monitor.record(.init(id: second, ended: true, succeeded: true))
+        monitor.record(.init(id: second, ended: false, succeeded: false))
+        XCTAssertFalse(monitor.state.importInProgress, "a start after its own end is ignored")
+        XCTAssertTrue(monitor.state.isSettled)
+    }
+}
+
+/// #27 remainder: synced stores can hold several records with one id (CloudKit has
+/// no unique constraints). No AppDataMaintenance path may trap on them or drop a copy.
+@MainActor
+final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
+    func testEveryMaintenancePathToleratesDuplicateSyncedIDs() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let serverID = UUID()
+        let keyID = UUID()
+        let certificateID = UUID()
+        let workplaceID = UUID()
+        let missingServerID = UUID()
+
+        for name in ["Server copy A", "Server copy B"] {
+            let server = ServerProfile(
+                id: serverID, name: name, hostname: "dup.example", username: "deploy",
+                passwordKeychainID: "password-\(name)", jumpHostID: missingServerID
+            )
+            server.preferredKeyIDs = ["dup-key", "missing-key"]
+            server.preferredCertificateIDs = [certificateID]
+            context.insert(server)
+        }
+        for name in ["Key copy A", "Key copy B"] {
+            let key = KeyRecord(id: keyID, name: name, keyType: "ed25519", keychainID: "dup-key")
+            key.certificateIDs = [certificateID, UUID()]
+            context.insert(key)
+        }
+        for name in ["Cert copy A", "Cert copy B"] {
+            context.insert(CertificateRecord(id: certificateID, name: name, certType: "user", publicKeyData: Data([1])))
+        }
+        for name in ["Work copy A", "Work copy B"] {
+            let workplace = Workplace(id: workplaceID, name: name)
+            workplace.serverIDs = [serverID, missingServerID]
+            context.insert(workplace)
+        }
+        for index in 0..<2 {
+            let transfer = TransferRecord(
+                serverID: serverID.uuidString, kind: .upload,
+                localPath: "/local/\(index)", remotePath: "/remote/\(index)", bytesTotal: 1
+            )
+            transfer.state = .running
+            context.insert(transfer)
+        }
+        try context.save()
+
+        XCTAssertEqual(try migrateStaleRunningTransfers(in: context), 2)
+
+        let suites = ["dup-sync-on-\(UUID())", "dup-sync-off-\(UUID())"]
+        defer { suites.forEach { UserDefaults.standard.removePersistentDomain(forName: $0) } }
+        let store = ArchiveImportMemoryStore()
+        let deferred = try AppDataMaintenance.repairDanglingReferences(
+            in: context, secureStore: store.adapter,
+            policy: DanglingReferencePolicy(
+                syncEnabled: true,
+                ledger: DanglingReferenceLedger(defaults: try XCTUnwrap(UserDefaults(suiteName: suites[0])))
+            )
+        )
+        XCTAssertFalse(deferred.didMutate)
+        // Both copies share each reference: one ledger entry per distinct reference
+        // (jump, server-key, workplace, and each key copy's own missing certificate).
+        XCTAssertEqual(deferred.deferredDanglingReferences, 5)
+
+        let result = try AppDataMaintenance.repairDanglingReferences(
+            in: context, secureStore: store.adapter,
+            policy: DanglingReferencePolicy(
+                syncEnabled: false,
+                ledger: DanglingReferenceLedger(defaults: try XCTUnwrap(UserDefaults(suiteName: suites[1])))
+            )
+        )
+        XCTAssertEqual(result.removedJumpHostReferences, 2)
+        XCTAssertEqual(result.removedKeyReferences, 2)
+        XCTAssertEqual(result.removedCertificateReferences, 0)
+        XCTAssertEqual(result.removedKeyCertificateReferences, 2)
+        XCTAssertEqual(result.removedWorkplaceServerReferences, 2)
+
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(servers.count, 2, "no copy dropped")
+        XCTAssertEqual(servers.map(\.preferredKeyIDs), [["dup-key"], ["dup-key"]])
+        XCTAssertEqual(servers.map(\.preferredCertificateIDs), [[certificateID], [certificateID]])
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        XCTAssertEqual(keys.map(\.certificateIDs), [[certificateID], [certificateID]])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CertificateRecord>()).count, 2)
+        let workplaces = try context.fetch(FetchDescriptor<Workplace>())
+        XCTAssertEqual(workplaces.map(\.serverIDs), [[serverID], [serverID]])
+        XCTAssertEqual(Set(result.missingLocalSecrets.map(\.recordName)), ["Server copy A", "Server copy B", "Key copy A", "Key copy B"])
+
+        XCTAssertEqual(try AppDataMaintenance.deleteTransferRecords(for: serverID, in: context), 2)
+    }
+}
