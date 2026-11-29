@@ -14,6 +14,7 @@ struct TailnetImportView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var errorMessage: String?
     @State private var summaryMessage: String?
+    @State private var hitServerLimit = false
     @State private var isLoading = false
     @State private var isImporting = false
 
@@ -58,6 +59,13 @@ struct TailnetImportView: View {
                 if let errorMessage {
                     Text(errorMessage)
                         .foregroundStyle(.red)
+                }
+                if hitServerLimit {
+                    Button("See Full Access") {
+                        dismiss()
+                        PaywallPresenter.shared.requestUpgradeAfterSheetDismissal(for: .unlimitedServers)
+                    }
+                    .accessibilityIdentifier("tailnet.upgrade")
                 }
             }
             .navigationTitle("Import Tailnet")
@@ -145,6 +153,7 @@ struct TailnetImportView: View {
     private func importSelected() {
         isImporting = true
         errorMessage = nil
+        hitServerLimit = false
         defer { isImporting = false }
 
         do {
@@ -155,18 +164,25 @@ struct TailnetImportView: View {
                 existingServers: servers
             )
             let selected = candidates.filter { selectedIDs.contains($0.id) && !$0.isDuplicate }
-            for candidate in selected {
-                modelContext.insert(ServerProfile(
-                    name: candidate.name,
-                    hostname: candidate.hostname,
-                    port: candidate.port,
-                    username: candidate.username,
-                    authModeRaw: AuthMode.auto.rawValue
-                ))
-            }
-            try modelContext.save()
-            summaryMessage = "\(selected.count) servers imported."
+            // Whole batch or nothing: a free user whose selection exceeds the remaining
+            // allowance imports none and is offered the upgrade.
+            let imported = try ServerProfileWriter.insertImported(
+                selected.map {
+                    ServerProfile(
+                        name: $0.name,
+                        hostname: $0.hostname,
+                        port: $0.port,
+                        username: $0.username,
+                        authModeRaw: AuthMode.auto.rawValue
+                    )
+                },
+                context: modelContext
+            )
+            summaryMessage = "\(imported) servers imported."
             selectedIDs = []
+        } catch let error as ServerProfileWriterError {
+            if case .serverLimitReached = error { hitServerLimit = true }
+            errorMessage = error.localizedDescription
         } catch {
             errorMessage = error.localizedDescription
         }

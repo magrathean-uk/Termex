@@ -17,6 +17,7 @@ struct ContentGate: View {
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
     @State private var onboardingSaveError: String?
+    @State private var showingOnboardingServerLimit = false
     @State private var lastStartupMaintenanceSignature = ""
     @State private var startupMaintenanceAlert: StartupMaintenanceAlert?
 
@@ -86,6 +87,14 @@ struct ContentGate: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(onboardingSaveError ?? "Try saving the server again.")
+        }
+        .alert("Server Limit Reached", isPresented: $showingOnboardingServerLimit) {
+            Button("See Full Access") {
+                paywallPresenter.requestUpgradeAfterSheetDismissal(for: .unlimitedServers)
+            }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text(PremiumFeature.unlimitedServers.upgradeReason)
         }
         .onChange(of: paywallPresenter.requestedFeature) { _, feature in
             showPaywall = feature != nil
@@ -217,6 +226,8 @@ struct ContentGate: View {
             hasPendingDraft: pendingOnboardingServer != nil
         ) {
         case .stayOnboarding:
+            // A server-limit refusal already raised its own alert; the draft stays either way.
+            guard !showingOnboardingServerLimit else { return }
             onboardingSaveError = "Your server details are still here. Try saving again."
         case .enterRoot(let serverID):
             onboardingTerminalServerID = serverID
@@ -245,6 +256,11 @@ struct ContentGate: View {
             pendingOnboardingServer = nil
             Log.sessionDebug("onboarding createPendingOnboardingServerIfNeeded created server id=\(serverID.uuidString)")
             return serverID
+        } catch ServerProfileWriterError.serverLimitReached {
+            // Keep the draft and stay in onboarding (D29): offer Full Access, then the user can
+            // save again after upgrading, or keep editing.
+            showingOnboardingServerLimit = true
+            return nil
         } catch {
             Log.general.error("Failed to save onboarding server: \(error.localizedDescription, privacy: .private)")
             return nil

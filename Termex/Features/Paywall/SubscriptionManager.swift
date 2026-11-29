@@ -19,6 +19,9 @@ final class SubscriptionManager {
     private(set) var products: [Product] = []
     private(set) var isLoading = false
     private(set) var didLoadProducts = false
+    /// True once a StoreKit entitlement refresh has completed. Until then a non-Pro `status`
+    /// only means "not loaded yet", not confirmed free access.
+    private(set) var hasSettledEntitlement = false
     var errorMessage: String?
 
     var isDemoMode = false {
@@ -56,12 +59,13 @@ final class SubscriptionManager {
 
     var hasAccess: Bool { isPro }
 
-    func isEntitled(to feature: PremiumFeature) -> Bool {
-        FreemiumPolicy.isEntitled(to: feature, isPro: isPro)
+    /// Server-limit state for `ServerProfileWriter`: never enforced before entitlement settles.
+    var serverLimitAccess: ServerLimitAccess {
+        ServerLimitAccess(isPro: isPro, entitlementSettled: hasSettledEntitlement)
     }
 
-    func canAddServer(currentServerCount: Int) -> Bool {
-        FreemiumPolicy.canAddServer(isPro: isPro, currentServerCount: currentServerCount)
+    func isEntitled(to feature: PremiumFeature) -> Bool {
+        FreemiumPolicy.isEntitled(to: feature, isPro: isPro)
     }
 
     init() {
@@ -231,6 +235,7 @@ final class SubscriptionManager {
         status = nextStatus.hasAccess(at: Date()) ? nextStatus : .inactive
         hasClaimedTrial = claimedTrial
         hasLegacySubscription = legacySubscription
+        hasSettledEntitlement = true
         UserDefaults.standard.set(claimedTrial, forKey: Self.trialClaimedKey)
         if let data = try? JSONEncoder().encode(status) {
             UserDefaults.standard.set(data, forKey: Self.entitlementCacheKey)

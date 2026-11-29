@@ -1,7 +1,9 @@
+import SwiftData
 import SwiftUI
 
 struct SharedServersView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     @State private var discovery = SharedServerDiscovery()
     @State private var seedToSave: ServerDraftSeed?
 
@@ -188,7 +190,12 @@ struct SharedServersView: View {
 
             if service.canSave {
                 Button("Save") {
-                    seedToSave = service.serverSeed
+                    // The writer enforces the free limit; this avoids a form that would be refused.
+                    if ServerProfileWriter.hasRoom(context: modelContext) {
+                        seedToSave = service.serverSeed
+                    } else {
+                        PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
+                    }
                 }
                 .font(TermexDesign.Typography.chromeTitle)
                 .buttonStyle(.borderless)

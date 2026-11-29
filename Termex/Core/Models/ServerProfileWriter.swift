@@ -15,6 +15,8 @@ enum ServerProfileWriterError: LocalizedError, Equatable {
     case invalidPortForward
     case invalidJumpHost(String)
     case unavailableTransport(String)
+    /// Free tier cannot hold `requested` more servers; `remaining` slots are left.
+    case serverLimitReached(requested: Int, remaining: Int)
 
     var errorDescription: String? {
         switch self {
@@ -34,22 +36,91 @@ enum ServerProfileWriterError: LocalizedError, Equatable {
             return message
         case .unavailableTransport(let message):
             return message
+        case .serverLimitReached(let requested, let remaining):
+            if requested <= 1 || remaining <= 0 {
+                return PremiumFeature.unlimitedServers.upgradeReason
+            }
+            return "The free plan has room for \(remaining) more server\(remaining == 1 ? "" : "s"), but this adds \(requested). Upgrade to Full Access, or import fewer."
         }
     }
 }
 
 @MainActor
 enum ServerProfileWriter {
+    // MARK: Free-tier server limit
+    //
+    // Every path that creates a saved server goes through `save(mode: .insert)` or
+    // `insertImported`, which both call `requireRoom`. Views only pre-check
+    // (`hasRoom`) to avoid sending the user through a form that will be refused.
+    // All of them read the same `ServerLimitAccess`: only a settled non-Pro state refuses (D29).
+
+    /// Whether `count` more servers fit under the free-tier limit (always true unless the
+    /// limit is enforced, i.e. settled non-Pro).
+    static func hasRoom(
+        forNew count: Int = 1,
+        context: ModelContext,
+        access: ServerLimitAccess = SubscriptionManager.shared.serverLimitAccess
+    ) -> Bool {
+        guard access.enforcesLimit else { return true }
+        guard let current = try? context.fetchCount(FetchDescriptor<ServerProfile>()) else { return false }
+        return FreemiumPolicy.remainingServerSlots(isPro: false, currentServerCount: current) >= count
+    }
+
+    /// Servers an insert creates: the server itself plus a custom jump host (onboarding) that
+    /// does not already exist, since `resolveJumpHostID` saves that as a server too.
+    private static func newServerCount(for draft: OnboardingServerDraft, context: ModelContext) throws -> Int {
+        guard let jump = draft.customJumpHost else { return 1 }
+        let host = normalizedRequired(jump.hostname)
+        let username = normalizedRequired(jump.username)
+        let port = jump.port
+        let existing = try context.fetchCount(FetchDescriptor<ServerProfile>(
+            predicate: #Predicate { $0.hostname == host && $0.port == port && $0.username == username }
+        ))
+        return existing > 0 ? 1 : 2
+    }
+
+    private static func requireRoom(forNew count: Int, context: ModelContext, access: ServerLimitAccess) throws {
+        guard access.enforcesLimit else { return }
+        let current = try context.fetchCount(FetchDescriptor<ServerProfile>())
+        let remaining = FreemiumPolicy.remainingServerSlots(isPro: false, currentServerCount: current)
+        guard remaining >= count else {
+            throw ServerProfileWriterError.serverLimitReached(requested: count, remaining: remaining)
+        }
+    }
+
+    /// Inserts already-built profiles (Tailnet import, Quick Connect) as one batch. The whole
+    /// batch is refused when it does not fit the free allowance; nothing is inserted then.
+    @discardableResult
+    static func insertImported(
+        _ profiles: [ServerProfile],
+        context: ModelContext,
+        access: ServerLimitAccess = SubscriptionManager.shared.serverLimitAccess,
+        commit: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> Int {
+        guard !profiles.isEmpty else { return 0 }
+        try requireRoom(forNew: profiles.count, context: context, access: access)
+        do {
+            profiles.forEach { context.insert($0) }
+            try commit(context)
+            return profiles.count
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
     @discardableResult
     static func save(
         _ draft: OnboardingServerDraft,
         mode: ServerProfileWriterMode,
         context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
+        access: ServerLimitAccess = SubscriptionManager.shared.serverLimitAccess,
         commit: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> UUID {
         switch mode {
         case .insert:
+            try requireRoom(forNew: newServerCount(for: draft, context: context), context: context, access: access)
             return try insert(draft, context: context, secureStore: secureStore, commit: commit)
         case .update(let server):
             return try update(draft, server: server, context: context, secureStore: secureStore, commit: commit)

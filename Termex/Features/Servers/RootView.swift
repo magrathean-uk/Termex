@@ -721,7 +721,7 @@ struct RootView: View {
 
     /// Free-tier gate for adding a saved server.
     private func requestAddServer() {
-        if subscriptionManager.canAddServer(currentServerCount: servers.count) {
+        if ServerProfileWriter.hasRoom(context: modelContext) {
             showingAddServer = true
         } else {
             PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
@@ -747,14 +747,7 @@ struct RootView: View {
             return
         }
 
-        // Quick Connect creates a saved server, so it counts against the limit.
-        guard subscriptionManager.canAddServer(currentServerCount: servers.count) else {
-            quickConnectInput = ""
-            showingQuickConnect = false
-            PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
-            return
-        }
-
+        // Quick Connect creates a saved server, so the writer counts it against the limit.
         let server = ServerProfile(
             name: request.hostname,
             hostname: request.hostname,
@@ -762,13 +755,16 @@ struct RootView: View {
             username: username,
             authModeRaw: AuthMode.auto.rawValue
         )
-        modelContext.insert(server)
         do {
-            try modelContext.save()
+            try ServerProfileWriter.insertImported([server], context: modelContext)
             quickConnectInput = ""
             routeServerCache[server.id] = server
             RootRoutePersistence.save(.server(server.id))
             path.append(Route.server(server.id))
+        } catch ServerProfileWriterError.serverLimitReached {
+            quickConnectInput = ""
+            showingQuickConnect = false
+            PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
         } catch {
             quickConnectError = "Could not save quick connect target."
             showingQuickConnect = true

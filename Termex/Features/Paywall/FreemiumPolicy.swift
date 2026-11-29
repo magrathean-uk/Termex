@@ -41,6 +41,27 @@ enum PremiumFeature: String, CaseIterable, Sendable {
     }
 }
 
+/// Whether the free-tier server limit applies right now (D29). An entitlement that is unknown or
+/// still loading never refuses (fail open); only a settled non-Pro state enforces the limit.
+enum ServerLimitAccess: Equatable, Sendable {
+    /// Pro, trial or demo: no limit.
+    case unlimited
+    /// StoreKit has not finished its first entitlement refresh: do not refuse.
+    case pendingEntitlement
+    /// Settled non-Pro: the free limit applies.
+    case freeTier
+
+    init(isPro: Bool, entitlementSettled: Bool) {
+        if isPro {
+            self = .unlimited
+        } else {
+            self = entitlementSettled ? .freeTier : .pendingEntitlement
+        }
+    }
+
+    var enforcesLimit: Bool { self == .freeTier }
+}
+
 /// Pure entitlement rules — kept free of `SubscriptionManager` and the DEBUG
 /// override so the freemium logic is deterministically testable.
 enum FreemiumPolicy {
@@ -53,6 +74,24 @@ enum FreemiumPolicy {
 
     /// Whether another server may be saved given the current count.
     static func canAddServer(isPro: Bool, currentServerCount: Int) -> Bool {
-        isPro || currentServerCount < freeServerLimit
+        remainingServerSlots(isPro: isPro, currentServerCount: currentServerCount) >= 1
+    }
+
+    /// Servers that may still be saved (`Int.max` for Pro).
+    static func remainingServerSlots(isPro: Bool, currentServerCount: Int) -> Int {
+        isPro ? Int.max : max(0, freeServerLimit - currentServerCount)
+    }
+}
+
+extension PaywallPresenter {
+    /// The paywall sheet is hosted by the app shell, so it cannot appear over a sheet that is
+    /// still up. Call this right after dismissing the sheet that was refused.
+    func requestUpgradeAfterSheetDismissal(for feature: PremiumFeature) {
+        Task { @MainActor [self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            // The user may have upgraded in the meantime.
+            guard !SubscriptionManager.shared.isEntitled(to: feature) else { return }
+            requestUpgrade(for: feature)
+        }
     }
 }

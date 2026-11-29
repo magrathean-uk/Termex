@@ -321,7 +321,12 @@ struct TerminalWorkspaceView: View {
 
     private var addServerButton: some View {
         Button("Add Server", systemImage: "server.rack") {
-            showingAddServer = true
+            // The writer enforces the free limit; this avoids a form that would be refused.
+            if ServerProfileWriter.hasRoom(context: modelContext) {
+                showingAddServer = true
+            } else {
+                PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
+            }
         }
     }
 }
