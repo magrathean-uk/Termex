@@ -144,18 +144,21 @@ public actor SSHClient {
             )
             do {
                 progress?(.openingShell)
-                let session = try await openShellSession(
-                    on: connection,
-                    host: host,
-                    timeout: timeouts.shellChannelOpen,
-                    initialColumns: initialColumns,
-                    initialRows: initialRows
-                )
-                session.bannerMessage = connection.bannerMessage
-                registerShell(session, on: connection, key: key)
-                return session
+                guard let channel = connection.channel, channel.isActive else {
+                    await releaseConnection(key, connectionID: connection.connectionID)
+                    throw SSHCoreError.connectionLost
+                }
+                let slot = ChildChannelSlot()
+                return try await openLeasedShell(on: connection, key: key, timeout: timeouts.shellChannelOpen, slot: slot) {
+                    try await self.createShellSession(
+                        on: channel,
+                        host: host,
+                        slot: slot,
+                        initialColumns: initialColumns,
+                        initialRows: initialRows
+                    )
+                }
             } catch {
-                await releaseConnection(key, connectionID: connection.connectionID)
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
@@ -670,18 +673,51 @@ public actor SSHClient {
         return (channel, authBox.bannerMessage)
     }
 
-    private func openShellSession(
+    /// Opens a shell on `connection`, whose pool lease the caller already
+    /// took, and registers it with the pool. On any failure the lease is
+    /// released here, so the caller must not release it again.
+    /// A shell that finishes opening after the timeout or the caller's cancel
+    /// is closed at once and never registered; `slot` closes its child
+    /// channel even if no session was built yet.
+    func openLeasedShell(
         on connection: SSHConnection,
-        host: SSHHost,
+        key: ConnectionKey,
         timeout: TimeInterval,
-        initialColumns: Int = 80,
-        initialRows: Int = 24
+        slot: ChildChannelSlot,
+        open: @escaping @Sendable () async throws -> SSHShellSession
     ) async throws -> SSHShellSession {
-        guard let channel = connection.channel, channel.isActive else {
-            throw SSHCoreError.connectionLost
+        do {
+            let session = try await withTimeout(
+                seconds: timeout,
+                onAbandon: { slot.abandon() },
+                discardLate: { await $0.close() },
+                operation: open
+            )
+            // Won the race, but the caller was cancelled before it could
+            // take the shell: close it rather than hand a lease to nobody.
+            // The close is fired, not awaited: a peer that delays its
+            // CHANNEL_CLOSE reply must not hold the lease, which the catch
+            // below releases at once.
+            if Task.isCancelled {
+                Task { await session.close() }
+                throw CancellationError()
+            }
+            session.bannerMessage = connection.bannerMessage
+            registerShell(session, on: connection, key: key)
+            return session
+        } catch {
+            await releaseConnection(key, connectionID: connection.connectionID)
+            throw error
         }
+    }
 
-        return try await withTimeout(seconds: timeout) {
+    func createShellSession(
+        on channel: Channel,
+        host: SSHHost,
+        slot: ChildChannelSlot,
+        initialColumns: Int,
+        initialRows: Int
+    ) async throws -> SSHShellSession {
             try await withCheckedThrowingContinuation { continuation in
                 let resumeLock = NSLock()
                 nonisolated(unsafe) var didResume = false
@@ -698,11 +734,18 @@ public actor SSHClient {
                     let promise = channel.eventLoop.makePromise(of: Channel.self)
                     
                     nonisolated(unsafe) var outputContinuation: AsyncStream<[UInt8]>.Continuation?
-                    
+                    // Built by the initializer, handed out only once NIOSSH
+                    // activates the child, i.e. the peer confirmed CHANNEL_OPEN.
+                    // Both run on the parent's event loop.
+                    nonisolated(unsafe) var built: SSHShellSession?
+
                     sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
                         guard case .session = channelType else {
                             outputContinuation?.finish()
                             return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                        }
+                        guard slot.adopt(childChannel) else {
+                            return childChannel.eventLoop.makeFailedFuture(CancellationError())
                         }
 
                         let outputStream = AsyncStream<[UInt8]> { continuation in
@@ -721,23 +764,28 @@ public actor SSHClient {
                         )
 
                         return childChannel.pipeline.addHandler(handler).map {
-                            let session = SSHShellSession(
+                            built = SSHShellSession(
                                 channel: childChannel,
                                 output: outputStream,
                                 continuation: continuation
                             )
-                            resumeOnce(.success(session))
                         }.flatMapError { error in
                             outputContinuation?.finish()
                             return childChannel.eventLoop.makeFailedFuture(error)
                         }
                     }
-                    return promise.futureResult
-                }.whenFailure { error in
-                    resumeOnce(.failure(error))
+                    // Success is the activation (CHANNEL_OPEN_CONFIRMATION), not
+                    // the initializer finishing: a late or missing confirmation
+                    // stays inside the open's timeout.
+                    return promise.futureResult.flatMapThrowing { _ -> SSHShellSession in
+                        guard let session = built else { throw SSHCoreError.invalidChannel }
+                        built = nil
+                        return session
+                    }
+                }.whenComplete { result in
+                    resumeOnce(result)
                 }
             }
-        }
     }
 
     private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, holder: UUID, timeout: TimeInterval) async throws -> SFTPSession {
@@ -745,7 +793,12 @@ public actor SSHClient {
             throw SSHCoreError.connectionLost
         }
 
-        return try await withTimeout(seconds: timeout) {
+        let slot = ChildChannelSlot()
+        return try await withTimeout(
+            seconds: timeout,
+            onAbandon: { slot.abandon() },
+            discardLate: { await $0.close() }
+        ) {
             try await withCheckedThrowingContinuation { continuation in
                 let resumeLock = NSLock()
                 nonisolated(unsafe) var didResume = false
@@ -764,6 +817,9 @@ public actor SSHClient {
                     sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
                         guard case .session = channelType else {
                             return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                        }
+                        guard slot.adopt(childChannel) else {
+                            return childChannel.eventLoop.makeFailedFuture(CancellationError())
                         }
 
                         let writer = SFTPChannelWriter(channel: childChannel)
@@ -791,7 +847,8 @@ public actor SSHClient {
             throw SSHCoreError.connectionLost
         }
 
-        return try await withTimeout(seconds: timeout) {
+        let slot = ChildChannelSlot()
+        return try await withTimeout(seconds: timeout, onAbandon: { slot.abandon() }) {
             try await withCheckedThrowingContinuation { continuation in
                 let resumeLock = NSLock()
                 nonisolated(unsafe) var didResume = false
@@ -810,6 +867,9 @@ public actor SSHClient {
                     sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
                         guard case .session = channelType else {
                             return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
+                        }
+                        guard slot.adopt(childChannel) else {
+                            return childChannel.eventLoop.makeFailedFuture(CancellationError())
                         }
 
                         let handler = ExecCollectingHandler(command: command) { result in
@@ -924,9 +984,9 @@ public actor SSHClient {
         }
         // Abandoned: forget it, so a retry runs its own handshake with its own
         // credentials (a joiner would inherit the cancelled caller's auth, and
-        // a stalled proxy hop would block every retry). NIO's connect and auth
-        // waits ignore cancellation, so the old handshake may still overlap the
-        // retry until it ends; its late result is then closed by finishConnect.
+        // a stalled proxy hop would block every retry). NIO's TCP connect ignores
+        // cancellation, so the old handshake may still overlap the retry until
+        // it ends; its late result is then closed by finishConnect.
         flight.task?.cancel()
         connectFlights.removeValue(forKey: key)
     }
@@ -1112,45 +1172,84 @@ public actor SSHClient {
         try await reconnectSleep(delay)
     }
 
-    private func withTimeout<T: Sendable>(seconds: TimeInterval, operation: @Sendable @escaping () async throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            let state = TimeoutRaceState(continuation: continuation)
-            let operationTask = Task {
-                do {
-                    state.succeed(try await operation())
-                } catch {
-                    state.fail(error)
+    /// Runs `operation` until it ends, `seconds` pass or the calling task is
+    /// cancelled, whichever comes first. When the timeout or the cancel wins,
+    /// `onAbandon` runs once and a value the operation still produces later
+    /// goes to `discardLate`, so nothing a late open made outlives the call.
+    private func withTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        onAbandon: (@Sendable () -> Void)? = nil,
+        discardLate: (@Sendable (T) async -> Void)? = nil,
+        operation: @Sendable @escaping () async throws -> T
+    ) async throws -> T {
+        let state = TimeoutRaceState<T>(onAbandon: onAbandon, discardLate: discardLate)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard state.install(continuation) else { return }
+                let operationTask = Task {
+                    do {
+                        state.succeed(try await operation())
+                    } catch {
+                        state.fail(error)
+                    }
                 }
-            }
-            state.storeOperationTask(operationTask)
+                state.storeOperationTask(operationTask)
 
-            let timeoutTask = Task {
-                let delay = UInt64(max(seconds, 0) * 1_000_000_000)
-                do {
-                    try await Task.sleep(nanoseconds: delay)
-                    state.fail(SSHCoreError.timeout, cancelOperation: true)
-                } catch {}
+                let timeoutTask = Task {
+                    let delay = UInt64(max(seconds, 0) * 1_000_000_000)
+                    do {
+                        try await Task.sleep(nanoseconds: delay)
+                        state.abandon(SSHCoreError.timeout)
+                    } catch {}
+                }
+                state.storeTimeoutTask(timeoutTask)
             }
-            state.storeTimeoutTask(timeoutTask)
+        } onCancel: {
+            state.abandon(CancellationError())
         }
     }
 }
 
 // MARK: - Private Types
 
+/// One open's race between its operation, its timeout and its caller's
+/// cancel. The first to finish decides; a success that loses is handed to
+/// `discardLate` instead of being dropped with whatever it holds open.
 private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, Error>?
+    /// Set once decided; kept only until a continuation installed later takes it.
+    private var decided: Result<T, Error>?
+    private var isDecided = false
     private var operationTask: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
+    private let onAbandon: (@Sendable () -> Void)?
+    private let discardLate: (@Sendable (T) async -> Void)?
 
-    init(continuation: CheckedContinuation<T, Error>) {
-        self.continuation = continuation
+    init(onAbandon: (@Sendable () -> Void)?, discardLate: (@Sendable (T) async -> Void)?) {
+        self.onAbandon = onAbandon
+        self.discardLate = discardLate
+    }
+
+    /// Returns false, having resumed `continuation`, when the race was
+    /// already decided (the caller was cancelled before it started).
+    func install(_ continuation: CheckedContinuation<T, Error>) -> Bool {
+        lock.lock()
+        guard isDecided else {
+            self.continuation = continuation
+            lock.unlock()
+            return true
+        }
+        let result = decided
+        decided = nil
+        lock.unlock()
+        continuation.resume(with: result ?? .failure(CancellationError()))
+        return false
     }
 
     func storeOperationTask(_ task: Task<Void, Never>) {
         lock.lock()
-        if continuation == nil {
+        if isDecided {
             lock.unlock()
             task.cancel()
             return
@@ -1161,7 +1260,7 @@ private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
 
     func storeTimeoutTask(_ task: Task<Void, Never>) {
         lock.lock()
-        if continuation == nil {
+        if isDecided {
             lock.unlock()
             task.cancel()
             return
@@ -1171,20 +1270,38 @@ private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
     }
 
     func succeed(_ value: T) {
-        resume(.success(value), cancelOperation: false)
-    }
-
-    func fail(_ error: Error, cancelOperation: Bool = false) {
-        resume(.failure(error), cancelOperation: cancelOperation)
-    }
-
-    private func resume(_ result: Result<T, Error>, cancelOperation: Bool) {
-        lock.lock()
-        guard let continuation else {
-            lock.unlock()
+        guard decide(.success(value), cancelOperation: false) else {
+            if let discardLate {
+                Task { await discardLate(value) }
+            }
             return
         }
+    }
+
+    func fail(_ error: Error) {
+        decide(.failure(error), cancelOperation: false)
+    }
+
+    /// The timeout or the caller's cancel won: stop the operation and run
+    /// `onAbandon` so a child channel it opened or opens later is closed.
+    func abandon(_ error: Error) {
+        guard decide(.failure(error), cancelOperation: true) else { return }
+        onAbandon?()
+    }
+
+    @discardableResult
+    private func decide(_ result: Result<T, Error>, cancelOperation: Bool) -> Bool {
+        lock.lock()
+        guard !isDecided else {
+            lock.unlock()
+            return false
+        }
+        isDecided = true
+        let continuation = self.continuation
         self.continuation = nil
+        if continuation == nil {
+            decided = result
+        }
         let operationTask = self.operationTask
         let timeoutTask = self.timeoutTask
         self.operationTask = nil
@@ -1195,7 +1312,40 @@ private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
             operationTask?.cancel()
         }
         timeoutTask?.cancel()
-        continuation.resume(with: result)
+        continuation?.resume(with: result)
+        return true
+    }
+}
+
+/// The child channel of one in-flight open. Once the open is abandoned
+/// (timeout or caller cancel) its channel is closed, whether it was created
+/// before or after, so a late open never stays up on the shared connection.
+final class ChildChannelSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var channel: Channel?
+    private var abandoned = false
+
+    /// Records the channel the open created. Returns false, having closed
+    /// it, when the open was already abandoned.
+    func adopt(_ channel: Channel) -> Bool {
+        let kept = lock.withLock { () -> Bool in
+            guard !abandoned else { return false }
+            self.channel = channel
+            return true
+        }
+        if !kept {
+            channel.close(mode: .all, promise: nil)
+        }
+        return kept
+    }
+
+    func abandon() {
+        let channel = lock.withLock { () -> Channel? in
+            abandoned = true
+            defer { self.channel = nil }
+            return self.channel
+        }
+        channel?.close(mode: .all, promise: nil)
     }
 }
 
@@ -2134,7 +2284,10 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     private let completion: @Sendable (Result<SFTPSession, Error>) -> Void
     private var framer = SFTPInboundFramer()
     private var startedSubsystem = false
+    /// Read and set by the event loop (teardown) and by the initialise task,
+    /// so it is guarded by `completionLock`.
     private var completed = false
+    private let completionLock = NSLock()
     private var initializeTask: Task<Void, Never>?
 
     init(
@@ -2224,8 +2377,12 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     }
 
     private func complete(_ result: Result<SFTPSession, Error>) {
-        guard !completed else { return }
-        completed = true
+        let first = completionLock.withLock { () -> Bool in
+            guard !completed else { return false }
+            completed = true
+            return true
+        }
+        guard first else { return }
         completion(result)
     }
 }
