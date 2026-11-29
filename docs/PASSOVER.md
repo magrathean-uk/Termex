@@ -14,6 +14,52 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 | Branch | Merged | Pushed | Notes |
 |---|---|---|---|
 | main | n/a | yes | 413304c #25 #41, 439bf63 #40 #27b, 710a5b5 #30, 3ee3445 #42 #43, f214ca2 #51, 153f30e #45; 6.2 (25) in App Review |
+| fix/63-connection | no | no | 8443d64 root cause in ConfigKit (library defaults); ConfigKit green; check BLOCK 4 regressions, fix3 running (D44) |
+| fix/63-session-engine | no | no | c7e86fa #26 #38 GREEN (47 tests); review BLOCK 6 blockers (D42), fix piece running |
+| fix/63-line-mode | no | no | 6279486 #48, 68 tests green; review BLOCK Alt+key (D43), fix running |
+
+App Store: 6.2 (25) SUBMITTED for App Review 28 Nov 05:55 GMT (D25, submission 7e4a104a), manual release; releasing after approval needs G's word (no Production autopilot section). Archive /Volumes/4TB/dev/assets/Termex/releases/Termex-6.2-25.xcarchive; 6.2 records in ~/dev/records/Termex/6.2/. ASC read route: `asc ... --profile magrathean-recovery`.
+
+6.3 (autopilot, D26-D28). Worktrees `/Volumes/4TB/dev/work/worktrees/Termex/63-<task>` (verify worktree `63-verify`, detached; review worktrees `review-63-<task>`); jobs `/Volumes/4TB/dev/work/jobs/Termex/63-<task>/` (brief.md, result.md, run-job outdirs); briefs ~/dev/records/Termex/6.3/briefs/; ledger ~/dev/records/Termex/6.3/runs.tsv. Long jobs: Bash run_in_background with a 2 h timeout.
+Running (autopilot run 20261129T185825Z, D41-D44): /Volumes/4TB/dev/work/jobs/Termex/63-session-engine-fix/run2 (claude-4, six review blockers), /Volumes/4TB/dev/work/jobs/Termex/63-line-mode-fix/run (claude-2, Alt+key blocker, D43), /Volumes/4TB/dev/work/jobs/Termex/63-connection-fix3/run (claude-4, last fix round, D44). App test classes for connection and line-mode are UNRUN: the lead runs them after session-engine frees the Xcode lane. Launch long jobs with Bash run_in_background and timeout 7200000: a REPL `# Termex passover
+
+Pick-up file for a fresh chat. Rewrite sections 3-5 at each milestone (State at most 40 lines). Decisions: `docs/DECISIONS.md`.
+
+## 1. Open me
+Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, verify with `git status -sb`, resume the approved target. No new permission is needed at a phase transition.
+
+## 2. Goal
+- Goal: ship and maintain the Termex iOS SSH client. Current release target 6.1 (build 24), prepared for the App Store on 19 Nov 2026; tag `v6.1` is on cce58c1.
+- Done when: `Termex (Dev)` builds and tests pass; package tests pass (`SSHCore`, `TerminalKit`, `ConfigKit`, `AgentKit`); `./scripts/run_full_feature_gate.sh` passes.
+- Non-goals: new features without G's word.
+
+## 3. State
+| Branch | Merged | Pushed | Notes |
+|---|---|---|---|
+| main | n/a | yes | 413304c #25 #41, 439bf63 #40 #27b, 710a5b5 #30, 3ee3445 #42 #43, f214ca2 #51, 153f30e #45; 6.2 (25) in App Review |
+| fix/63-connection | no | no | 9df49de #33, review PASS; verify RED; fix piece 63-connection-fix2 (claude-4) running |
+| fix/63-session-engine | no | no | c7e86fa #26 #38 GREEN (47 tests); review BLOCK 6 blockers (D42), fix piece running |
+| fix/63-line-mode | no | no | #48 (Tier A) from fefebd5; claude-2 opus high running (63-line-mode) |
+
+App Store: 6.2 (25) SUBMITTED for App Review 28 Nov 05:55 GMT (D25, submission 7e4a104a), manual release; releasing after approval needs G's word (no Production autopilot section). Archive /Volumes/4TB/dev/assets/Termex/releases/Termex-6.2-25.xcarchive; 6.2 records in ~/dev/records/Termex/6.2/. ASC read route: `asc ... --profile magrathean-recovery`.
+
+6.3 (autopilot, D26-D28). Worktrees `/Volumes/4TB/dev/work/worktrees/Termex/63-<task>` (verify worktree `63-verify`, detached; review worktrees `review-63-<task>`); jobs `/Volumes/4TB/dev/work/jobs/Termex/63-<task>/` (brief.md, result.md, run-job outdirs); briefs ~/dev/records/Termex/6.3/briefs/; ledger ~/dev/records/Termex/6.3/runs.tsv. Long jobs: Bash run_in_background with a 2 h timeout.
+ command that moves to the background dies at 10 min.
+
+Pick-up file for a fresh chat. Rewrite sections 3-5 at each milestone (State at most 40 lines). Decisions: `docs/DECISIONS.md`.
+
+## 1. Open me
+Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, verify with `git status -sb`, resume the approved target. No new permission is needed at a phase transition.
+
+## 2. Goal
+- Goal: ship and maintain the Termex iOS SSH client. Current release target 6.1 (build 24), prepared for the App Store on 19 Nov 2026; tag `v6.1` is on cce58c1.
+- Done when: `Termex (Dev)` builds and tests pass; package tests pass (`SSHCore`, `TerminalKit`, `ConfigKit`, `AgentKit`); `./scripts/run_full_feature_gate.sh` passes.
+- Non-goals: new features without G's word.
+
+## 3. State
+| Branch | Merged | Pushed | Notes |
+|---|---|---|---|
+| main | n/a | yes | 413304c #25 #41, 439bf63 #40 #27b, 710a5b5 #30, 3ee3445 #42 #43, f214ca2 #51, 153f30e #45; 6.2 (25) in App Review |
 | fix/63-connection | no | no | 9df49de #33, review PASS; verify RED; fix piece 63-connection-fix2 (claude-4) running |
 | fix/63-session-engine | no | no | c7e86fa #26 #38 GREEN (47 tests); codex2 Sol review running (review-63-session-engine) |
 | fix/63-line-mode | no | no | #48 (Tier A) from fefebd5; claude-2 opus high running (63-line-mode) |
@@ -21,7 +67,7 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 App Store: 6.2 (25) SUBMITTED for App Review 28 Nov 05:55 GMT (D25, submission 7e4a104a), manual release; releasing after approval needs G's word (no Production autopilot section). Archive /Volumes/4TB/dev/assets/Termex/releases/Termex-6.2-25.xcarchive; 6.2 records in ~/dev/records/Termex/6.2/. ASC read route: `asc ... --profile magrathean-recovery`.
 
 6.3 (autopilot, D26-D28). Worktrees `/Volumes/4TB/dev/work/worktrees/Termex/63-<task>` (verify worktree `63-verify`, detached; review worktrees `review-63-<task>`); jobs `/Volumes/4TB/dev/work/jobs/Termex/63-<task>/` (brief.md, result.md, run-job outdirs); briefs ~/dev/records/Termex/6.3/briefs/; ledger ~/dev/records/Termex/6.3/runs.tsv. Long jobs: Bash run_in_background with a 2 h timeout.
-Running (autopilot run 20261129T185825Z, D41): /Volumes/4TB/dev/work/jobs/Termex/review-63-session-engine/run (codex2), /Volumes/4TB/dev/work/jobs/Termex/63-connection-fix2/run (claude-4), /Volumes/4TB/dev/work/jobs/Termex/63-line-mode/run (claude-2).
+ command that moves to the background dies at 10 min.
 
 | Wave | Task | Issues | Status |
 |---|---|---|---|
