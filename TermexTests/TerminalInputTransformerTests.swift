@@ -209,12 +209,16 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(Array(enter), [0x0D])
     }
 
-    func testLineModeAltBracketAndAltOStillBehaveAsEscPlusKey() {
+    func testLineModeAltBracketAndAltOAreAltKeysThatJoinPendingLine() {
+        // D43: not a key sequence (nothing follows in the chunk), so an Alt key that waits for Enter.
         for key in [UInt8(ascii: "["), UInt8(ascii: "O")] {
             var state = TerminalInputModifierState()
             let settings = TerminalRuntimeSettings(forceLineMode: true)
+            _ = TerminalInputRouter.applyTypedInput(ArraySlice(Array("ls".utf8)), state: &state, settings: settings)
             let out = TerminalInputRouter.applyTypedInput([0x1B, key][0...], state: &state, settings: settings)
-            XCTAssertEqual(Array(out), [0x1B], "Alt+key is not a key sequence")
+            XCTAssertTrue(out.isEmpty, "Alt+\(key) reached the remote before Enter")
+            let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+            XCTAssertEqual(Array(enter), Array("ls".utf8) + [0x1B, key, 0x0D])
         }
     }
 
@@ -372,12 +376,178 @@ final class TerminalInputTransformerTests: XCTestCase {
         }
     }
 
-    func testLineModeLoneEscapeAndAltPrintableKeepTheirRule() {
+    func testLineModeAltPrintableJoinsPendingLineAndLoneEscapeKeepsItsRule() {
+        // D43: toolbar Alt armed, then a hardware printable key: one Alt key that joins the line.
         var state = TerminalInputModifierState()
         _ = typed("hello", &state)
         XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &state))
-        XCTAssertEqual(typed("b", &state), [0x1B], "Alt+b: ESC passes through, line cleared")
-        XCTAssertEqual(typed([0x0D], &state), Array("b\r".utf8))
+        XCTAssertTrue(typed("b", &state).isEmpty, "Alt+b reached the remote before Enter")
+        XCTAssertEqual(state.altMode, .inactive)
+        XCTAssertEqual(typed([0x0D], &state), Array("hello".utf8) + [0x1B] + Array("b\r".utf8))
+
+        // A lone ESC (nothing after it in the chunk) still clears the line and is sent at once.
+        var lone = TerminalInputModifierState()
+        _ = typed("hello", &lone)
+        XCTAssertEqual(typed([0x1B], &lone), [0x1B])
+        XCTAssertEqual(typed([0x0D], &lone), [0x0D])
+    }
+
+    // MARK: Force Line Mode: Alt keys (D43)
+
+    func testLineModeHardwareAltPrintableJoinsPendingLine() {
+        // Alt+Hyphen and Alt+e-acute from a hardware keyboard arrive as ESC plus the character.
+        for key in [[UInt8(ascii: "-")], Array("é".utf8)] {
+            var state = TerminalInputModifierState()
+            XCTAssertTrue(typed("hello", &state).isEmpty)
+            XCTAssertTrue(typed([0x1B] + key, &state).isEmpty, "Alt+\(key) reached the remote before Enter")
+            XCTAssertEqual(typed([0x0D], &state), Array("hello".utf8) + [0x1B] + key + [0x0D])
+        }
+    }
+
+    func testLineModeToolbarArmedAltThenToolbarHyphenJoinsPendingLine() {
+        var state = TerminalInputModifierState()
+        XCTAssertTrue(typed("hello", &state).isEmpty)
+        XCTAssertTrue(toolbar(.alt, &state).isEmpty)
+        XCTAssertTrue(toolbar(.dash, &state).isEmpty, "toolbar Alt+Hyphen reached the remote before Enter")
+        XCTAssertEqual(state.altMode, .inactive)
+        XCTAssertEqual(typed([0x0D], &state), Array("hello".utf8) + [0x1B, 0x2D, 0x0D])
+    }
+
+    func testLineModeToolbarLockedAltThenToolbarHyphenJoinsPendingLine() {
+        // Unlocked again before Enter: one send holding the line, the Alt key and CR.
+        var unlocked = TerminalInputModifierState()
+        XCTAssertTrue(typed("hello", &unlocked).isEmpty)
+        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: true, state: &unlocked, settings: lineMode))
+        XCTAssertTrue(toolbar(.dash, &unlocked).isEmpty, "locked Alt+Hyphen reached the remote before Enter")
+        XCTAssertEqual(unlocked.altMode, .locked)
+        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: true, state: &unlocked, settings: lineMode))
+        XCTAssertEqual(unlocked.altMode, .inactive)
+        XCTAssertEqual(typed([0x0D], &unlocked), Array("hello".utf8) + [0x1B, 0x2D, 0x0D])
+
+        // Still locked at Enter: Enter is Alt+Enter (ESC CR), which sends the line first, then itself.
+        var locked = TerminalInputModifierState()
+        XCTAssertTrue(typed("hello", &locked).isEmpty)
+        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: true, state: &locked, settings: lineMode))
+        XCTAssertTrue(toolbar(.dash, &locked).isEmpty, "locked Alt+Hyphen reached the remote before Enter")
+        XCTAssertEqual(typed([0x0D], &locked), Array("hello".utf8) + [0x1B, 0x2D, 0x1B, 0x0D])
+        XCTAssertEqual(locked.altMode, .locked)
+        XCTAssertEqual(typed([0x0D], &locked), [0x1B, 0x0D], "the line was sent twice")
+    }
+
+    func testLineModeBackspaceDeletesWholeAltKey() {
+        for key in [[UInt8(ascii: "-")], Array("é".utf8)] {
+            var state = TerminalInputModifierState()
+            _ = typed("hello", &state)
+            _ = typed([0x1B] + key, &state)
+            XCTAssertTrue(typed([0x7F], &state).isEmpty)
+            XCTAssertEqual(typed([0x0D], &state), Array("hello\r".utf8), "Backspace left half an Alt key")
+        }
+    }
+
+    func testLineModeAltControlKeysJoinPendingLineOrAreSentAtOnceOnEmptyLine() {
+        // D46: ESC plus a control byte other than CR/LF, DEL or BS (Alt+Tab, Alt+Ctrl+C, Alt+Esc) would
+        // send ESC before Enter while text is pending, so it joins the line as one key; Backspace deletes
+        // it whole. With nothing pending it keeps its rule and is sent at once.
+        for key in [[UInt8(0x1B), 0x09], [0x1B, 0x03], [0x1B, 0x1B]] {
+            var state = TerminalInputModifierState()
+            _ = typed("hello", &state)
+            XCTAssertTrue(typed(key, &state).isEmpty, "\(key) reached the remote before Enter")
+            XCTAssertEqual(typed([0x0D], &state), Array("hello".utf8) + key + [0x0D])
+
+            var deleted = TerminalInputModifierState()
+            _ = typed("hello", &deleted)
+            _ = typed(key, &deleted)
+            XCTAssertTrue(typed([0x7F], &deleted).isEmpty)
+            XCTAssertEqual(typed([0x0D], &deleted), Array("hello\r".utf8), "Backspace left part of \(key)")
+
+            var empty = TerminalInputModifierState()
+            XCTAssertEqual(typed(key, &empty), key)
+            XCTAssertEqual(typed([0x0D], &empty), [0x0D])
+        }
+    }
+
+    // MARK: Force Line Mode: Alt-prefixed chunks (D46)
+
+    func testLineModeLockedToolbarAltBackspaceActsAsBackspace() {
+        // Check finding 1: hello, lock toolbar Alt, Hyphen, then keyboard Backspace (ESC DEL, or ESC BS
+        // with Delete sends Backspace). It deletes the Alt key; nothing is sent and hello is kept.
+        let settingsList = [lineMode, TerminalRuntimeSettings(deleteSendsBackspace: true, forceLineMode: true)]
+        for settings in settingsList {
+            var state = TerminalInputModifierState()
+            func key(_ bytes: [UInt8]) -> [UInt8] {
+                Array(TerminalInputRouter.applyTypedInput(bytes[...], state: &state, settings: settings))
+            }
+            XCTAssertTrue(key(Array("hello".utf8)).isEmpty)
+            XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: true, state: &state, settings: settings))
+            XCTAssertTrue(toolbar(.dash, &state, settings: settings).isEmpty)
+            XCTAssertTrue(key([0x7F]).isEmpty, "locked Alt+Backspace sent bytes before Enter")
+            XCTAssertEqual(state.altMode, .locked)
+            XCTAssertTrue(key([0x7F]).isEmpty, "locked Alt+Backspace sent bytes before Enter")
+            XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: true, state: &state, settings: settings))
+            XCTAssertEqual(key([0x0D]), Array("hell\r".utf8), "locked Alt+Backspace did not act as Backspace")
+        }
+    }
+
+    func testLineModeAltBackspaceActsAsBackspace() {
+        // Armed toolbar Alt and hardware Alt+Backspace (ESC DEL and ESC BS) alike.
+        for chunk in [[UInt8(0x1B), 0x7F], [0x1B, 0x08]] {
+            var hardware = TerminalInputModifierState()
+            _ = typed("hello", &hardware)
+            XCTAssertTrue(typed(chunk, &hardware).isEmpty, "\(chunk) sent bytes before Enter")
+            XCTAssertEqual(typed([0x0D], &hardware), Array("hell\r".utf8))
+        }
+        var armed = TerminalInputModifierState()
+        _ = typed("hello", &armed)
+        XCTAssertTrue(toolbar(.alt, &armed).isEmpty)
+        XCTAssertTrue(typed([0x7F], &armed).isEmpty, "armed Alt+Backspace sent bytes before Enter")
+        XCTAssertEqual(armed.altMode, .inactive)
+        XCTAssertEqual(typed([0x0D], &armed), Array("hell\r".utf8))
+
+        // On an empty line it does nothing, like bare Backspace.
+        var empty = TerminalInputModifierState()
+        XCTAssertTrue(typed([0x1B, 0x7F], &empty).isEmpty)
+        XCTAssertEqual(typed([0x0D], &empty), [0x0D])
+    }
+
+    func testLineModeMetaOptionKeyWithToolbarAltCollapsesToOneAltKey() {
+        // Check finding 2: hardware Option+Hyphen in legacy Meta mode (ESC -) with the toolbar Alt armed
+        // or locked arrives as ESC ESC -. It is the Alt key ESC - and joins the line.
+        for lock in [false, true] {
+            var state = TerminalInputModifierState()
+            _ = typed("hello", &state)
+            XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: lock, state: &state, settings: lineMode))
+            XCTAssertTrue(typed([0x1B, 0x2D], &state).isEmpty, "Alt+Meta Hyphen (lock \(lock)) sent bytes before Enter")
+            if lock {
+                XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: true, state: &state, settings: lineMode))
+            }
+            XCTAssertEqual(state.altMode, .inactive)
+            XCTAssertEqual(typed([0x0D], &state), Array("hello".utf8) + [0x1B, 0x2D, 0x0D])
+
+            var deleted = TerminalInputModifierState()
+            _ = typed("hello", &deleted)
+            XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: lock, state: &deleted, settings: lineMode))
+            _ = typed([0x1B, 0x2D], &deleted)
+            if lock {
+                XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: true, state: &deleted, settings: lineMode))
+            }
+            XCTAssertTrue(typed([0x7F], &deleted).isEmpty)
+            XCTAssertEqual(typed([0x0D], &deleted), Array("hello\r".utf8), "Backspace left part of the Alt key")
+        }
+        // Any number of repeated prefixes collapse to one; a prefixed key sequence is still dropped.
+        var state = TerminalInputModifierState()
+        _ = typed("hello", &state)
+        XCTAssertTrue(typed([0x1B, 0x1B, 0x1B, 0x2D], &state).isEmpty)
+        XCTAssertTrue(typed([0x1B, 0x1B, 0x1B, 0x5B, 0x41], &state).isEmpty, "a prefixed arrow reached the remote")
+        XCTAssertEqual(typed([0x0D], &state), Array("hello".utf8) + [0x1B, 0x2D, 0x0D])
+    }
+
+    func testLineModeLoneEscapeChunkKeepsItsRule() {
+        // D46: only a chunk that is exactly one lone ESC is sent at once and clears the line.
+        var state = TerminalInputModifierState()
+        _ = typed("hello", &state)
+        XCTAssertEqual(typed([0x1B], &state), [0x1B])
+        XCTAssertEqual(typed([0x0D], &state), [0x0D])
+        XCTAssertEqual(toolbar(.esc, &state), [0x1B])
     }
 
     func testLineModeAltArmedInBandPasteIsBufferedNotForwarded() {
@@ -463,7 +633,10 @@ final class TerminalInputTransformerTests: XCTestCase {
                 XCTAssertEqual(state.altMode, .armed, "\(reply) consumed Alt")
                 let next = TerminalInputRouter.applyTypedInput([UInt8(ascii: "x")][...], state: &state, settings: settings)
                 if settings.forceLineMode {
-                    XCTAssertEqual(Array(next), [0x1B], "Alt still applies to the next key")
+                    // D43: Alt+x is one key that joins the pending line.
+                    XCTAssertTrue(next.isEmpty, "Alt+x reached the remote before Enter")
+                    let enter = TerminalInputRouter.applyTypedInput([0x0D][...], state: &state, settings: settings)
+                    XCTAssertEqual(Array(enter), [0x1B, UInt8(ascii: "x"), 0x0D], "Alt still applies to the next key")
                 } else {
                     XCTAssertEqual(Array(next), [0x1B, UInt8(ascii: "x")], "Alt still applies to the next key")
                 }
@@ -535,5 +708,75 @@ final class TerminalInputTransformerTests: XCTestCase {
         var plain = TerminalInputModifierState()
         _ = typed("ls\r", &plain)
         XCTAssertFalse(plain.takeEncodedEnterSubmission(), "a raw CR is seen by SwiftTerm's own scanner")
+    }
+
+    // MARK: Force Line Mode: toolbar extra keys (#48)
+
+    /// A toolbar key tapped as the session screen's handleExtraKey applies it.
+    private func toolbar(_ key: ExtraKey, _ state: inout TerminalInputModifierState, settings: TerminalRuntimeSettings? = nil) -> [UInt8] {
+        Array(TerminalInputRouter.applyExtraKey(key, lock: false, state: &state, settings: settings ?? lineMode) ?? [])
+    }
+
+    func testLineModeToolbarPrintableKeysJoinPendingLine() {
+        var state = TerminalInputModifierState()
+        XCTAssertTrue(typed("hello", &state).isEmpty)
+        for key in [ExtraKey.dash, .pipe, .slash, .tilde, .hash] {
+            XCTAssertTrue(toolbar(key, &state).isEmpty, "toolbar \(key) reached the remote before Enter")
+        }
+        XCTAssertEqual(typed([0x0D], &state), Array("hello-|/~#\r".utf8))
+    }
+
+    func testLineModeToolbarCursorAndFunctionKeysAreDroppedAndLineKept() {
+        let keys: [ExtraKey] = [.up, .down, .left, .right, .home, .end, .pageUp, .pageDown,
+                                .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12]
+        for key in keys {
+            var state = TerminalInputModifierState()
+            _ = typed("ls", &state)
+            XCTAssertTrue(toolbar(key, &state).isEmpty, "toolbar \(key) reached the remote in line mode")
+            XCTAssertEqual(typed([0x0D], &state), Array("ls\r".utf8), "toolbar \(key) changed the pending line")
+        }
+    }
+
+    func testLineModeToolbarAltCursorKeyIsDroppedAndLineKept() {
+        var state = TerminalInputModifierState()
+        _ = typed("ls", &state)
+        XCTAssertTrue(toolbar(.alt, &state).isEmpty)
+        XCTAssertTrue(toolbar(.up, &state).isEmpty, "toolbar Alt+Up reached the remote in line mode")
+        XCTAssertEqual(state.altMode, .inactive)
+        XCTAssertEqual(typed([0x0D], &state), Array("ls\r".utf8))
+    }
+
+    func testLineModeToolbarEscAndTabMatchHardwareKeys() {
+        for (key, byte) in [(ExtraKey.esc, UInt8(0x1B)), (.tab, 0x09)] {
+            var viaToolbar = TerminalInputModifierState()
+            var viaHardware = TerminalInputModifierState()
+            _ = typed("ab", &viaToolbar)
+            _ = typed("ab", &viaHardware)
+            XCTAssertEqual(toolbar(key, &viaToolbar), typed([byte], &viaHardware), "toolbar \(key)")
+            _ = typed("c", &viaToolbar)
+            _ = typed("c", &viaHardware)
+            XCTAssertEqual(typed([0x0D], &viaToolbar), typed([0x0D], &viaHardware), "toolbar \(key) left a different line")
+        }
+    }
+
+    func testLineModeToolbarCtrlThenToolbarKeyMatchesHardwareKey() {
+        var viaToolbar = TerminalInputModifierState()
+        var viaHardware = TerminalInputModifierState()
+        _ = typed("ab", &viaToolbar)
+        _ = typed("ab", &viaHardware)
+        XCTAssertTrue(toolbar(.ctrl, &viaToolbar).isEmpty)
+        XCTAssertTrue(toolbar(.ctrl, &viaHardware).isEmpty)
+        XCTAssertEqual(toolbar(.dash, &viaToolbar), typed("-", &viaHardware))
+        XCTAssertEqual(viaToolbar.ctrlMode, viaHardware.ctrlMode)
+        XCTAssertEqual(typed([0x0D], &viaToolbar), typed([0x0D], &viaHardware))
+    }
+
+    func testToolbarKeysAreSentAtOnceOutsideLineMode() {
+        var state = TerminalInputModifierState()
+        let plain = TerminalRuntimeSettings()
+        XCTAssertEqual(toolbar(.dash, &state, settings: plain), [0x2D])
+        XCTAssertEqual(toolbar(.up, &state, settings: plain), [0x1B, 0x5B, 0x41])
+        XCTAssertEqual(toolbar(.f5, &state, settings: plain), Array("\u{1B}[15~".utf8))
+        XCTAssertEqual(toolbar(.esc, &state, settings: plain), [0x1B])
     }
 }

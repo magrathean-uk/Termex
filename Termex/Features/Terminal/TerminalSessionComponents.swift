@@ -310,7 +310,7 @@ struct TerminalSurfaceView: View {
     }
 
     private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
-        guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState),
+        guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState, settings: runtimeSettings),
               !bytes.isEmpty else { return }
         viewModel.send(bytes)
     }

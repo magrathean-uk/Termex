@@ -55,8 +55,18 @@ struct TerminalInputModifierState: Equatable {
     ///   Enter): the pending line goes first, then the key's own bytes, so the remote still sees the key
     ///   it asked for. Only a press counts: a kitty Enter release (event 3) is forwarded unchanged
     ///   without touching the line, and a repeat (event 2) is dropped.
-    /// - DEL or BS deletes the last pending byte; any other control byte (including a lone ESC, the
-    ///   Esc key, and the ESC that starts Alt+printable) clears the pending line and is sent at once.
+    /// - An Alt key (decision D43): an ESC followed, in the same chunk, by one printable character (ASCII
+    ///   0x20-0x7E or one whole UTF-8 character) that does not start a complete escape sequence is one
+    ///   key and joins the pending line, from a hardware keyboard or the toolbar Alt alike. Backspace
+    ///   deletes it whole. An ESC followed by CR or LF (Alt+Enter, or Enter with the toolbar Alt locked)
+    ///   sends the pending line, then the key's own bytes.
+    /// - Every other ESC with bytes after it in the chunk is an Alt-modified key too (decision D46):
+    ///   repeated ESC prefixes collapse to one (ESC ESC - is Alt+Hyphen); ESC DEL and ESC BS act as
+    ///   Backspace; ESC plus another control byte (Alt+Tab, Alt+Ctrl+C, Alt+Esc) joins the line as one
+    ///   key while text is pending and is sent at once on an empty line. None sends anything before
+    ///   Enter or clears the line.
+    /// - DEL or BS deletes the last pending character; any other control byte (including a lone ESC with
+    ///   nothing after it in the chunk, the Esc key) clears the pending line and is sent at once.
     /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
     ///   leading ESC from the armed toolbar Alt key, in 7-bit or 8-bit (C1) form. A byte 0x80-0x9F that
     ///   continues a UTF-8 character in the same chunk is text, never C1. Cursor, editing and function keys are dropped and
@@ -90,6 +100,53 @@ struct TerminalInputModifierState: Equatable {
                 }
                 continue
             }
+            // Decision D46: an ESC with more bytes after it in the chunk is an Alt-modified key, never
+            // a lone Esc, so it neither sends anything before Enter nor clears the pending line.
+            if byte == 0x1B, i + 2 < end, bytes[i + 1] == 0x1B {
+                // Repeated Alt prefixes (toolbar Alt on a hardware Meta key: ESC ESC -) collapse to one;
+                // the rest is parsed again, so a prefixed key sequence is still recognised.
+                i += 1
+                continue
+            }
+            if byte == 0x1B, let keyEnd = Self.altKeyEnd(in: bytes, at: i) {
+                pendingLine.appendTyped(bytes[i..<keyEnd])
+                i = keyEnd
+                continue
+            }
+            if byte == 0x1B, i + 1 < end, bytes[i + 1] == 0x0D || bytes[i + 1] == 0x0A {
+                output.append(contentsOf: pendingLine.take())
+                output.append(contentsOf: bytes[i...(i + 1)])
+                i += 2
+                continue
+            }
+            if byte == 0x1B, i + 1 < end {
+                let next = bytes[i + 1]
+                switch next {
+                case 0x7F, 0x08:
+                    // Alt+Backspace (ESC DEL, ESC BS) is Backspace on the pending line.
+                    pendingLine.deleteLast()
+                    i += 2
+                case 0x00 ... 0x1F:
+                    // Alt plus a control key (Alt+Tab, Alt+Ctrl+C, Alt+Esc): sent at once on an empty
+                    // line as before; with text pending it joins the line as one key.
+                    if pendingLine.isEmpty {
+                        output.append(contentsOf: bytes[i...(i + 1)])
+                    } else {
+                        pendingLine.appendTyped(bytes[i...(i + 1)])
+                    }
+                    i += 2
+                default:
+                    // ESC plus a byte 0x80-0xFF that is neither a whole UTF-8 character nor a complete
+                    // C1 sequence: held as one key with any continuation bytes after it.
+                    var keyEnd = i + 2
+                    while keyEnd < end, keyEnd - i < 5, bytes[keyEnd] & 0xC0 == 0x80 {
+                        keyEnd += 1
+                    }
+                    pendingLine.appendTyped(bytes[i..<keyEnd])
+                    i = keyEnd
+                }
+                continue
+            }
             i += 1
             switch byte {
             case 0x0D, 0x0A:
@@ -113,6 +170,23 @@ struct TerminalInputModifierState: Equatable {
             }
         }
         return output[output.startIndex...]
+    }
+
+    /// The end of the Alt key starting at the ESC at `start` (ESC plus one printable ASCII byte or one
+    /// whole UTF-8 character), or nil when the ESC is not followed by one.
+    private static func altKeyEnd(in bytes: ArraySlice<UInt8>, at start: Int) -> Int? {
+        let first = start + 1
+        guard first < bytes.endIndex else { return nil }
+        let lead = bytes[first]
+        if lead >= 0x20 && lead <= 0x7E {
+            return first + 1
+        }
+        let continuations = lead >= 0xF0 && lead <= 0xF4 ? 3 : lead >= 0xE0 && lead < 0xF0 ? 2 : lead >= 0xC2 && lead < 0xE0 ? 1 : 0
+        guard continuations > 0, first + continuations < bytes.endIndex else { return nil }
+        for index in (first + 1)...(first + continuations) where bytes[index] & 0xC0 != 0x80 {
+            return nil
+        }
+        return first + continuations + 1
     }
 
     /// Force Line Mode: a clipboard paste joins the pending line as text, embedded CR and LF included,
@@ -145,6 +219,11 @@ struct PendingLine: Equatable {
         append([byte], pasteBracketed: nil)
     }
 
+    /// One whole typed key of several bytes, such as an Alt key (ESC plus a character).
+    mutating func appendTyped(_ bytes: ArraySlice<UInt8>) {
+        append(Array(bytes), pasteBracketed: nil)
+    }
+
     mutating func appendPasted(_ bytes: [UInt8], bracketed: Bool) {
         append(bytes, pasteBracketed: bracketed)
     }
@@ -159,7 +238,8 @@ struct PendingLine: Equatable {
     }
 
     /// Deletes the last character, typed or pasted: a whole UTF-8 sequence (continuation bytes and their
-    /// lead byte), so the remote never gets half a character. A run left empty goes too, so it sends no
+    /// lead byte), so the remote never gets half a character, and the ESC of an Alt key with it (only Alt
+    /// keys put an ESC in the line; pasted runs carry none). A run left empty goes too, so it sends no
     /// empty bracket.
     mutating func deleteLast() {
         guard let last = runs.indices.last else { return }
@@ -169,6 +249,9 @@ struct PendingLine: Equatable {
             continuations += 1
         }
         if let byte = runs[last].bytes.last, continuations == 0 || byte >= 0xC0 {
+            runs[last].bytes.removeLast()
+        }
+        if runs[last].bytes.last == 0x1B {
             runs[last].bytes.removeLast()
         }
         if runs[last].bytes.isEmpty {
@@ -491,10 +574,14 @@ enum TerminalInputRouter {
         return []
     }
 
+    /// A toolbar extra key. Its bytes take the same route as typed input (`applyTypedInput`), so in
+    /// Force Line Mode printable keys join the pending line, cursor and function keys are dropped with the
+    /// line kept, and Esc and Tab act as their hardware keys do. Ctrl and Alt only arm or lock.
     static func applyExtraKey(
         _ key: ExtraKey,
         lock: Bool,
-        state: inout TerminalInputModifierState
+        state: inout TerminalInputModifierState,
+        settings: TerminalRuntimeSettings = TerminalRuntimeSettings()
     ) -> ArraySlice<UInt8>? {
         switch key {
         case .ctrl:
@@ -504,7 +591,8 @@ enum TerminalInputRouter {
             state.activate(.alt, lock: lock)
             return nil
         default:
-            return TerminalInputTransformer.transform(key.escapeSequence[key.escapeSequence.startIndex...], state: &state)
+            let bytes = key.escapeSequence
+            return applyTypedInput(bytes[bytes.startIndex...], state: &state, settings: settings)
         }
     }
 }
