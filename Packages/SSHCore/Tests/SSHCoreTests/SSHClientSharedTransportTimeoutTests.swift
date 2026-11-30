@@ -56,6 +56,7 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         let leases = await client.leaseCount(for: connection)
         XCTAssertEqual(leases, 1, "only A's lease remains; B's leases were released")
         XCTAssertEqual(reconnects.transportConnects, 0, "B retried on the existing transport, no reconnect")
+        XCTAssertEqual(reconnects.shellOpens, 2, "B's retry opened a second child on the kept transport")
         XCTAssertEqual(probe.calls, 1, "the keep decision waited for one answered probe")
 
         // A's holder is intact: releasing it gives back the last lease.
@@ -185,11 +186,16 @@ private final class ProbeStub: @unchecked Sendable {
 private final class ProgressCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var connects = 0
+    private var opens = 0
 
     func record(_ progress: SSHConnectionProgress) {
-        guard case .connectingTransport = progress else { return }
-        lock.withLock { connects += 1 }
+        switch progress {
+        case .connectingTransport: lock.withLock { connects += 1 }
+        case .openingShell: lock.withLock { opens += 1 }
+        default: break
+        }
     }
 
     var transportConnects: Int { lock.withLock { connects } }
+    var shellOpens: Int { lock.withLock { opens } }
 }
