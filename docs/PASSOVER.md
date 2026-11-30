@@ -43,6 +43,7 @@ Reviews keep finding (paste into every coding brief):
 - Live VM matrix of run_full_feature_gate.sh needs the lab VMs (/Volumes/4TB/dev/lab/termex-vms missing; D24).
 
 ## 5. Next 3 actions
+Next: 6.4 (D57): #56, then #55, then batch gate and 6.4 (27) archive; upload waits for G.
 1. #56 (fix/64-child-open-timeout, one worker, SSHCore): a child-channel open timeout must not invalidate a shared transport that is still healthy (other holders active, keepalive answering); only a transport-level failure reconnects. Test through the public openShell retry with two leases. Gate: `cd Packages/SSHCore && swift test` through hostload. Tier A review on the other provider, then merge and close.
 2. #55 (fix/64-agent-forwarding, after #56 merges, same file): when forwardAgent is on and a provider exists, send `auth-agent-req@openssh.com` (want-reply false) on the session channel before pty-req/shell, and on exec channels; unit test that the request goes out only when enabled. Live `ssh-add -l` check only if the lab fixture is available; otherwise note it as unverified live. Tier A review on the other provider, then merge and close.
 3. Batch gate (~/dev/records/Termex/6.3/bin/release-gate.sh <sha>), bump to 6.4 (27), archive and export with --skip-upload to /Volumes/4TB/dev/assets/Termex/releases/; upload and submission wait for G.
