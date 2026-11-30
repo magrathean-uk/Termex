@@ -162,7 +162,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -202,7 +204,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -244,7 +248,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -314,7 +320,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -1124,6 +1132,22 @@ public actor SSHClient {
             connection = tracked
         }
         await connection?.close()
+    }
+
+    /// #56: whether a failed open on `connection` should drop it before the
+    /// retry. A child-open timeout on a transport that is still up and still
+    /// leased by other sessions says nothing certain about the transport, so it
+    /// stays: the retry reuses it and a liveness probe closes it if it really is
+    /// dead, which those sessions then see as a normal disconnect. Any other
+    /// retryable failure, a dead channel, or no other holder still reconnects.
+    /// Call after the caller's own lease is released.
+    private func shouldInvalidateAfterOpenFailure(_ error: Error, on connection: SSHConnection) -> Bool {
+        guard case SSHCoreError.timeout = error, connection.isActive, leaseCount(for: connection) > 0 else {
+            return true
+        }
+        log.info("SSH: child open timed out on a shared live connection to \(connection.host.hostname); keeping it for its other holders")
+        connection.probeLiveness()
+        return false
     }
 
     private func shouldRetryAfterReconnect(_ error: Error) -> Bool {
