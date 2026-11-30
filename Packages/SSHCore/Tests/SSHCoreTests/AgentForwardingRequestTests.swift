@@ -23,6 +23,26 @@ final class AgentForwardingRequestTests: XCTestCase {
         XCTAssertFalse(SSHConnection(host: host, group: group).requestsAgentForwarding)
     }
 
+    // MARK: Pool key (review blocker)
+
+    /// A caller shares a pooled connection only with callers forwarding the
+    /// same provider, so a later shell or exec with no provider (or another
+    /// one) never forwards the provider of whoever created the connection.
+    func testPoolKeySeparatesCallersByAgentProvider() {
+        let first = InstanceProvider()
+        let second = InstanceProvider()
+        func key(_ provider: AgentIdentityProvider?, _ forward: Bool, hops: [SSHProxyHop] = []) -> ConnectionKey {
+            ConnectionKey(host: host, proxyHops: hops, forwardAgent: forward, agentProvider: provider)
+        }
+        XCTAssertEqual(key(first, true), key(first, true), "same provider instance keeps pooling")
+        XCTAssertNotEqual(key(first, true), key(nil, true), "no provider must not reuse a forwarding connection")
+        XCTAssertNotEqual(key(first, true), key(second, true), "another provider must not reuse it either")
+        XCTAssertNotEqual(key(StubProvider(), true), key(StubProvider(), true), "value providers are never shared")
+        XCTAssertEqual(key(first, false), key(nil, false), "forwarding off: provider unused, pooling kept")
+        let jump = SSHProxyHop(host: SSHHost(hostname: "jump", port: 22, username: "j"), authentication: .none, forwardAgent: true)
+        XCTAssertNotEqual(key(first, false, hops: [jump]), key(nil, false, hops: [jump]), "a forwarding hop counts")
+    }
+
     // MARK: Shell channel
 
     func testShellSendsAgentRequestOnceBeforePtyAndShell() throws {
@@ -111,6 +131,11 @@ private final class OutboundEventRecorder: ChannelOutboundHandler, @unchecked Se
         raw.append(event)
         promise?.succeed(())
     }
+}
+
+private actor InstanceProvider: AgentIdentityProvider {
+    func listIdentities() async throws -> [AgentIdentity] { [] }
+    func sign(publicKey: Data, data: Data, flags: UInt32) async throws -> Data { Data() }
 }
 
 private struct StubProvider: AgentIdentityProvider {

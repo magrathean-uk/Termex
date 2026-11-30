@@ -128,7 +128,7 @@ public actor SSHClient {
         initialRows: Int = 24,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHShellSession {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -180,7 +180,7 @@ public actor SSHClient {
         keepAliveInterval: TimeInterval? = nil,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SFTPSession {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -222,7 +222,7 @@ public actor SSHClient {
         timeout: TimeInterval = 15,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHExecResult {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -284,7 +284,7 @@ public actor SSHClient {
         timeouts: SSHConnectionTimeouts = .default,
         keepAliveInterval: TimeInterval? = nil
     ) async throws -> SSHForwardHandle {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -394,7 +394,7 @@ public actor SSHClient {
         keepAliveInterval: TimeInterval?,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHConnection {
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: forwardAgent, agentProvider: agentProvider)
         return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
             try await self.connectDirectEphemeral(
                 host: host,
@@ -441,7 +441,7 @@ public actor SSHClient {
         keepAliveInterval: TimeInterval?,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHConnection {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
             try await self.establishProxiedConnection(
                 host: host,
@@ -1367,13 +1367,36 @@ struct RouteHop: Hashable {
     }
 }
 
+/// Which agent a pooled connection forwards (#55 review). Callers share a
+/// connection only when they would forward the same provider instance, so a
+/// shell, exec or SFTP session never forwards an agent its own caller did not
+/// supply. Class (actor) providers compare by instance; the pooled connection
+/// keeps its provider alive, so the identifier is not reused while the entry
+/// exists. Value-type providers have no identity and are never shared.
+enum AgentProviderIdentity: Hashable {
+    case object(ObjectIdentifier)
+    case unshared(UUID)
+
+    init?(_ provider: AgentIdentityProvider?, forwarding: Bool) {
+        guard forwarding, let provider else { return nil }
+        if type(of: provider) is AnyObject.Type {
+            self = .object(ObjectIdentifier(provider as AnyObject))
+        } else {
+            self = .unshared(UUID())
+        }
+    }
+}
+
 struct ConnectionKey: Hashable {
     let route: [RouteHop]
+    /// nil when no hop forwards (the provider is then never used) or there is no provider.
+    let agent: AgentProviderIdentity?
 
-    init(host: SSHHost, proxyHops: [SSHProxyHop], forwardAgent: Bool) {
+    init(host: SSHHost, proxyHops: [SSHProxyHop], forwardAgent: Bool, agentProvider: AgentIdentityProvider?) {
         var hops = proxyHops.map { RouteHop(host: $0.host, forwardAgent: $0.forwardAgent) }
         hops.append(RouteHop(host: host, forwardAgent: forwardAgent))
         self.route = hops
+        self.agent = AgentProviderIdentity(agentProvider, forwarding: hops.contains { $0.forwardAgent })
     }
 }
 
@@ -1664,7 +1687,7 @@ final class SSHConnection: @unchecked Sendable {
                     }
                 }
         case .authAgent:
-            guard forwardAgent, let agentProvider else {
+            guard requestsAgentForwarding, let agentProvider else {
                 return child.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
             }
             do {

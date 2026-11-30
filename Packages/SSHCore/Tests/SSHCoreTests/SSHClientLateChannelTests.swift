@@ -11,7 +11,7 @@ final class SSHClientLateChannelTests: XCTestCase {
     private let host = SSHHost(hostname: "late.example", port: 22, username: "u")
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false)
+        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     /// Two leases on one connection: the shell open under test, and another

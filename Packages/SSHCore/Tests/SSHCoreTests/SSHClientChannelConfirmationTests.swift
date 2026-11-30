@@ -18,7 +18,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
     func testShellWhoseOpenIsNotConfirmedInTimeTimesOutAndHoldsNoLease() async throws {
         let rig = try await LoopbackSSH.start(holdConfirmation: true)
         let client = SSHClient()
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false)
+        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(SSHHost(hostname: "127.0.0.1", port: 22, username: "u")) }
         let channel = rig.client
         let host = host
@@ -42,7 +42,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
     func testShellWhoseOpenIsConfirmedInTimeIsReturned() async throws {
         let rig = try await LoopbackSSH.start(holdConfirmation: false)
         let client = SSHClient()
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false)
+        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(SSHHost(hostname: "127.0.0.1", port: 22, username: "u")) }
         let channel = rig.client
         let host = host
