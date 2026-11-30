@@ -26,7 +26,7 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
             reconnectBackoff: .default,
             reconnectSleep: { _ in },
             reconnectRandomFraction: { 0 },
-            livenessProbe: { await probe.check($0) }
+            livenessProbe: { connection, _ in await probe.check(connection) }
         )
     }
 
@@ -88,11 +88,11 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         try await client.shutdown()
     }
 
-    /// The real probe reports false at once, without hanging, when there is
-    /// no live channel to send a keepalive on.
+    /// The real probe reports false at once, without hanging, when the
+    /// channel it is handed is not live.
     func testLivenessCheckWithoutLiveChannelIsFalse() async throws {
         let connection = SSHConnection(host: host, group: EmbeddedEventLoop())
-        let alive = await connection.checkLiveness(deadline: 0.1)
+        let alive = await connection.checkLiveness(on: NIOAsyncTestingChannel(), deadline: 0.1)
         XCTAssertFalse(alive)
     }
 

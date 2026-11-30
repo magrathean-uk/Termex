@@ -57,10 +57,10 @@ public actor SSHClient {
     private let reconnectSleep: @Sendable (TimeInterval) async throws -> Void
     private let reconnectRandomFraction: @Sendable () -> Double
     /// Awaited keepalive probe behind the #56 keep-or-reconnect decision.
-    private let livenessProbe: @Sendable (SSHConnection) async -> Bool
+    private let livenessProbe: @Sendable (SSHConnection, Channel) async -> Bool
 
     public init() {
-        self.livenessProbe = { await $0.checkLiveness() }
+        self.livenessProbe = { await $0.checkLiveness(on: $1) }
         self.reconnectBackoff = .default
         self.reconnectSleep = { seconds in
             let nanos = UInt64(max(seconds, 0) * 1_000_000_000)
@@ -77,7 +77,7 @@ public actor SSHClient {
         reconnectBackoff: ExponentialBackoff,
         reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void,
         reconnectRandomFraction: @escaping @Sendable () -> Double,
-        livenessProbe: @escaping @Sendable (SSHConnection) async -> Bool = { await $0.checkLiveness() }
+        livenessProbe: @escaping @Sendable (SSHConnection, Channel) async -> Bool = { await $0.checkLiveness(on: $1) }
     ) {
         self.livenessProbe = livenessProbe
         self.reconnectBackoff = reconnectBackoff
@@ -1150,10 +1150,12 @@ public actor SSHClient {
     /// is released. A caller cancelled during the probe throws without
     /// dropping the transport.
     private func shouldInvalidateAfterOpenFailure(_ error: Error, on connection: SSHConnection) async throws -> Bool {
-        guard case SSHCoreError.timeout = error, connection.isActive, leaseCount(for: connection) > 0 else {
+        // The channel is read here, on the actor, before awaiting.
+        guard case SSHCoreError.timeout = error, let channel = connection.channel, channel.isActive,
+              leaseCount(for: connection) > 0 else {
             return true
         }
-        let alive = await livenessProbe(connection)
+        let alive = await livenessProbe(connection, channel)
         try Task.checkCancellation()
         if alive {
             log.info("SSH: operation timed out on a shared connection to \(connection.host.hostname) that answered a probe; keeping it for its other holders")
@@ -1551,18 +1553,20 @@ final class SSHConnection: @unchecked Sendable {
     /// now so session-level reconnect/tmux-resume runs instead of waiting for
     /// the OS TCP timeout.
     func probeLiveness(deadline seconds: TimeInterval = 5) {
-        probeLiveness(deadline: seconds, outcome: nil)
+        guard let channel else { return }
+        probeLiveness(on: channel, deadline: seconds, outcome: nil)
     }
 
-    /// The same probe, awaited: true when the keepalive is answered within
-    /// `seconds`; false on failure, timeout, no live channel or the caller's
-    /// cancel. Failure and timeout still close the channel.
-    func checkLiveness(deadline seconds: TimeInterval = 5) async -> Bool {
+    /// The same probe on `channel` (read by the caller on the SSHClient
+    /// actor), awaited: true when the keepalive is answered within `seconds`;
+    /// false on failure, timeout, no live channel or the caller's cancel.
+    /// Failure and timeout still close the channel.
+    func checkLiveness(on channel: Channel, deadline seconds: TimeInterval = 5) async -> Bool {
         let outcome = LivenessOutcome()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 outcome.install(continuation)
-                probeLiveness(deadline: seconds, outcome: outcome)
+                probeLiveness(on: channel, deadline: seconds, outcome: outcome)
             }
         } onCancel: {
             outcome.resolve(false)
@@ -1571,8 +1575,8 @@ final class SSHConnection: @unchecked Sendable {
 
     /// `outcome` is resolved once whichever way the probe ends, even when a
     /// newer probe has taken over the pending-probe bookkeeping.
-    private func probeLiveness(deadline seconds: TimeInterval, outcome: LivenessOutcome?) {
-        guard let channel, channel.isActive else {
+    private func probeLiveness(on channel: Channel, deadline seconds: TimeInterval, outcome: LivenessOutcome?) {
+        guard channel.isActive else {
             outcome?.resolve(false)
             return
         }
