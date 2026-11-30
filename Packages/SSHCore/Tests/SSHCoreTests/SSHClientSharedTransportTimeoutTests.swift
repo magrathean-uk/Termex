@@ -19,8 +19,15 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         ConnectionKey(host: host, proxyHops: [], forwardAgent: false)
     }
 
-    private func makeClient() -> SSHClient {
-        SSHClient(reconnectBackoff: .default, reconnectSleep: { _ in }, reconnectRandomFraction: { 0 })
+    /// `probe` stands in for the keepalive probe: the hanging test transport
+    /// never finishes its handshake, so a real keepalive would get no answer.
+    private func makeClient(probe: ProbeStub = ProbeStub(answers: false)) -> SSHClient {
+        SSHClient(
+            reconnectBackoff: .default,
+            reconnectSleep: { _ in },
+            reconnectRandomFraction: { 0 },
+            livenessProbe: { await probe.check($0) }
+        )
     }
 
     /// Session A's transport in the pool, with A's lease and holder.
@@ -32,7 +39,8 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
     }
 
     func testChildOpenTimeoutKeepsSharedTransportAndOtherHolder() async throws {
-        let client = makeClient()
+        let probe = ProbeStub(answers: true)
+        let client = makeClient(probe: probe)
         let (connection, holder) = try await holderA(client)
         let reconnects = ProgressCounter()
 
@@ -48,12 +56,44 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         let leases = await client.leaseCount(for: connection)
         XCTAssertEqual(leases, 1, "only A's lease remains; B's leases were released")
         XCTAssertEqual(reconnects.transportConnects, 0, "B retried on the existing transport, no reconnect")
+        XCTAssertEqual(probe.calls, 1, "the keep decision waited for one answered probe")
 
         // A's holder is intact: releasing it gives back the last lease.
         await client.releaseHolder(holder)
         let afterRelease = await client.leaseCount(for: connection)
         XCTAssertEqual(afterRelease, 0)
         try await client.shutdown()
+    }
+
+    /// Finding 1: a transport that still reports active but whose probe goes
+    /// unanswered (black-holed path) must be dropped and reconnected on retry.
+    func testUnansweredProbeInvalidatesLiveLookingTransportAndReconnects() async throws {
+        let probe = ProbeStub(answers: false)
+        let client = makeClient(probe: probe)
+        let (connection, _) = try await holderA(client)
+        let reconnects = ProgressCounter()
+
+        do {
+            _ = try await client.openShell(on: host, auth: .none, timeouts: timeouts, progress: { reconnects.record($0) })
+            XCTFail("the reconnect to a refusing port must fail")
+        } catch {
+            if case SSHCoreError.timeout = error { XCTFail("retry reused the dead transport instead of reconnecting") }
+        }
+
+        XCTAssertEqual(probe.calls, 1)
+        XCTAssertGreaterThanOrEqual(reconnects.transportConnects, 1, "an unanswered probe must lead to a reconnect")
+        let tracked = await client.isTracked(connection, for: key())
+        XCTAssertFalse(tracked, "the unanswered transport must be invalidated")
+        XCTAssertFalse(connection.isActive)
+        try await client.shutdown()
+    }
+
+    /// The real probe reports false at once, without hanging, when there is
+    /// no live channel to send a keepalive on.
+    func testLivenessCheckWithoutLiveChannelIsFalse() async throws {
+        let connection = SSHConnection(host: host, group: EmbeddedEventLoop())
+        let alive = await connection.checkLiveness(deadline: 0.1)
+        XCTAssertFalse(alive)
     }
 
     func testDeadSharedTransportStillReconnects() async throws {
@@ -112,6 +152,21 @@ private final class AnyHostKey: NIOSSHClientServerAuthenticationDelegate, @unche
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         validationCompletePromise.succeed(())
     }
+}
+
+private final class ProbeStub: @unchecked Sendable {
+    private let lock = NSLock()
+    private let answers: Bool
+    private var count = 0
+
+    init(answers: Bool) { self.answers = answers }
+
+    func check(_ connection: SSHConnection) async -> Bool {
+        lock.withLock { count += 1 }
+        return answers
+    }
+
+    var calls: Int { lock.withLock { count } }
 }
 
 private final class ProgressCounter: @unchecked Sendable {
