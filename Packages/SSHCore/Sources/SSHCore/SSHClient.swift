@@ -1471,7 +1471,13 @@ final class SSHConnection: @unchecked Sendable {
     let connectionID = UUID()
     let host: SSHHost
     let group: EventLoopGroup
-    var channel: Channel?
+    private let channelLock = NSLock()
+    private var lockedChannel: Channel?
+    /// Locked: close() clears it off the SSHClient actor while the actor reads it.
+    var channel: Channel? {
+        get { channelLock.withLock { lockedChannel } }
+        set { channelLock.withLock { lockedChannel = newValue } }
+    }
     /// SSH server banner received during authentication (if any)
     var bannerMessage: String?
     /// Timestamp of last known activity on this connection
