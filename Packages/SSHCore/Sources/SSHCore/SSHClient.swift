@@ -1366,6 +1366,29 @@ private final class LivenessOutcome: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Bool, Never>?
     private var result: Bool?
+    private var startedAt: ContinuousClock.Instant?
+
+    /// Called first thing in the loop closure: from here the NIO deadline
+    /// owns the result and the backstop only covers a loop that stalls.
+    func markStarted() {
+        lock.withLock { if startedAt == nil { startedAt = .now } }
+    }
+
+    /// The Swift-side backstop's check at `now`. Not started yet: the loop
+    /// never ran the probe, so false. Started: false only once `afterStart`
+    /// has passed since the start; before that it returns the instant to
+    /// check again. Nil once the outcome is decided.
+    func expireIfStalled(now: ContinuousClock.Instant, afterStart: Duration) -> ContinuousClock.Instant? {
+        let (next, continuation) = lock.withLock { () -> (ContinuousClock.Instant?, CheckedContinuation<Bool, Never>?) in
+            guard result == nil else { return (nil, nil) }
+            if let startedAt, now < startedAt + afterStart { return (startedAt + afterStart, nil) }
+            result = false
+            defer { self.continuation = nil }
+            return (nil, self.continuation)
+        }
+        continuation?.resume(returning: false)
+        return next
+    }
 
     func install(_ continuation: CheckedContinuation<Bool, Never>) {
         let decided = lock.withLock { () -> Bool? in
@@ -1565,14 +1588,23 @@ final class SSHConnection: @unchecked Sendable {
     /// actor), awaited: true when the keepalive is answered within `seconds`;
     /// false on failure, timeout, no live channel or the caller's cancel.
     /// Failure and timeout still close the channel. A Swift-side backstop
-    /// resolves false at `seconds + 1`, so this returns even when the event
-    /// loop drops the probe closure (loop shut down).
+    /// resolves false when the loop has not started the probe `seconds + 1`
+    /// after the call (loop shut down or dropped the closure), or when a
+    /// started probe is still undecided `2 * seconds` (at least
+    /// `seconds + 2`) after it started (loop stalled). Dispatch delay never
+    /// shortens the probe's own `seconds` window.
     func checkLiveness(on channel: Channel, deadline seconds: TimeInterval = 5) async -> Bool {
         let outcome = LivenessOutcome()
+        let budget = max(seconds, 0)
+        let afterStart = Duration.seconds(budget + max(budget, 2))
         let backstop = Task {
+            let clock = ContinuousClock()
+            var wake: ContinuousClock.Instant? = clock.now + .seconds(budget + 1)
             do {
-                try await Task.sleep(nanoseconds: UInt64((max(seconds, 0) + 1) * 1_000_000_000))
-                outcome.resolve(false)
+                while let next = wake {
+                    try await clock.sleep(until: next, tolerance: nil)
+                    wake = outcome.expireIfStalled(now: clock.now, afterStart: afterStart)
+                }
             } catch {}
         }
         defer { backstop.cancel() }
@@ -1594,6 +1626,7 @@ final class SSHConnection: @unchecked Sendable {
             return
         }
         channel.eventLoop.execute { [weak self] in
+            outcome?.markStarted()
             guard let self else {
                 outcome?.resolve(false)
                 return
