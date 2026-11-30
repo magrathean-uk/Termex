@@ -56,8 +56,11 @@ public actor SSHClient {
     private let reconnectBackoff: ExponentialBackoff
     private let reconnectSleep: @Sendable (TimeInterval) async throws -> Void
     private let reconnectRandomFraction: @Sendable () -> Double
+    /// Awaited keepalive probe behind the #56 keep-or-reconnect decision.
+    private let livenessProbe: @Sendable (SSHConnection, Channel) async -> Bool
 
     public init() {
+        self.livenessProbe = { await $0.checkLiveness(on: $1) }
         self.reconnectBackoff = .default
         self.reconnectSleep = { seconds in
             let nanos = UInt64(max(seconds, 0) * 1_000_000_000)
@@ -73,8 +76,10 @@ public actor SSHClient {
     init(
         reconnectBackoff: ExponentialBackoff,
         reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void,
-        reconnectRandomFraction: @escaping @Sendable () -> Double
+        reconnectRandomFraction: @escaping @Sendable () -> Double,
+        livenessProbe: @escaping @Sendable (SSHConnection, Channel) async -> Bool = { await $0.checkLiveness(on: $1) }
     ) {
+        self.livenessProbe = livenessProbe
         self.reconnectBackoff = reconnectBackoff
         self.reconnectSleep = reconnectSleep
         self.reconnectRandomFraction = reconnectRandomFraction
@@ -128,7 +133,7 @@ public actor SSHClient {
         initialRows: Int = 24,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHShellSession {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -155,14 +160,17 @@ public actor SSHClient {
                         host: host,
                         slot: slot,
                         initialColumns: initialColumns,
-                        initialRows: initialRows
+                        initialRows: initialRows,
+                        requestAgentForwarding: connection.requestsAgentForwarding
                     )
                 }
             } catch {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if try await shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -179,7 +187,7 @@ public actor SSHClient {
         keepAliveInterval: TimeInterval? = nil,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SFTPSession {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -202,7 +210,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if try await shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -221,7 +231,7 @@ public actor SSHClient {
         timeout: TimeInterval = 15,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHExecResult {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -244,7 +254,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if try await shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -283,7 +295,7 @@ public actor SSHClient {
         timeouts: SSHConnectionTimeouts = .default,
         keepAliveInterval: TimeInterval? = nil
     ) async throws -> SSHForwardHandle {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         var didRetry = false
 
         while true {
@@ -314,7 +326,9 @@ public actor SSHClient {
                 guard !didRetry, shouldRetryAfterReconnect(error) else {
                     throw error
                 }
-                await invalidateConnection(for: key, connectionID: connection.connectionID)
+                if try await shouldInvalidateAfterOpenFailure(error, on: connection) {
+                    await invalidateConnection(for: key, connectionID: connection.connectionID)
+                }
                 try await sleepBeforeReconnectRetry(attempt: 1)
                 didRetry = true
             }
@@ -393,7 +407,7 @@ public actor SSHClient {
         keepAliveInterval: TimeInterval?,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHConnection {
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: forwardAgent, agentProvider: agentProvider)
         return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
             try await self.connectDirectEphemeral(
                 host: host,
@@ -440,7 +454,7 @@ public actor SSHClient {
         keepAliveInterval: TimeInterval?,
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> SSHConnection {
-        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent)
+        let key = ConnectionKey(host: host, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
         return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
             try await self.establishProxiedConnection(
                 host: host,
@@ -716,7 +730,8 @@ public actor SSHClient {
         host: SSHHost,
         slot: ChildChannelSlot,
         initialColumns: Int,
-        initialRows: Int
+        initialRows: Int,
+        requestAgentForwarding: Bool
     ) async throws -> SSHShellSession {
             try await withCheckedThrowingContinuation { continuation in
                 let resumeLock = NSLock()
@@ -760,7 +775,8 @@ public actor SSHClient {
                             output: continuation,
                             terminal: host.terminal,
                             initialColumns: initialColumns,
-                            initialRows: initialRows
+                            initialRows: initialRows,
+                            requestAgentForwarding: requestAgentForwarding
                         )
 
                         return childChannel.pipeline.addHandler(handler).map {
@@ -846,6 +862,7 @@ public actor SSHClient {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
         }
+        let requestAgentForwarding = connection.requestsAgentForwarding
 
         let slot = ChildChannelSlot()
         return try await withTimeout(seconds: timeout, onAbandon: { slot.abandon() }) {
@@ -872,7 +889,7 @@ public actor SSHClient {
                             return childChannel.eventLoop.makeFailedFuture(CancellationError())
                         }
 
-                        let handler = ExecCollectingHandler(command: command) { result in
+                        let handler = ExecCollectingHandler(command: command, requestAgentForwarding: requestAgentForwarding) { result in
                             resumeOnce(result)
                         }
                         return childChannel.pipeline.addHandler(handler)
@@ -1126,6 +1143,36 @@ public actor SSHClient {
         await connection?.close()
     }
 
+    /// #56: whether a failed operation on `connection` should drop it before
+    /// the retry. A timeout (a child open's, or for exec the whole command's)
+    /// on a transport that is still up and still leased by other sessions says
+    /// nothing certain about the transport, so it is probed first: it stays
+    /// only when the keepalive is answered, and the retry reuses it. An
+    /// unanswered probe closes it (its other holders see a normal disconnect)
+    /// and the retry reconnects. Any other retryable failure, a dead channel,
+    /// or no other holder still reconnects. Call after the caller's own lease
+    /// is released. A caller cancelled during the probe throws without
+    /// dropping the transport.
+    private func shouldInvalidateAfterOpenFailure(_ error: Error, on connection: SSHConnection) async throws -> Bool {
+        // The channel is read here, on the actor, before awaiting.
+        guard case SSHCoreError.timeout = error, let channel = connection.channel, channel.isActive,
+              leaseCount(for: connection) > 0 else {
+            return true
+        }
+        let alive = await livenessProbe(connection, channel)
+        try Task.checkCancellation()
+        if alive {
+            log.info("SSH: operation timed out on a shared connection to \(connection.host.hostname) that answered a probe; keeping it for its other holders")
+            return false
+        }
+        // Whatever made it false (its own deadline after a periodic probe took
+        // the pending slot included), close now so the invalidate below never
+        // waits on a black-holed transport. Keepalive state stays loop-owned.
+        channel.close(mode: .all, promise: nil)
+        log.info("SSH: operation timed out on a shared connection to \(connection.host.hostname) that did not answer a probe; reconnecting")
+        return true
+    }
+
     private func shouldRetryAfterReconnect(_ error: Error) -> Bool {
         if let sshError = error as? SSHCoreError {
             switch sshError {
@@ -1317,6 +1364,56 @@ private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
     }
 }
 
+/// One awaited liveness probe's result, delivered to its continuation once
+/// whichever of answer, failure, deadline or cancel comes first.
+private final class LivenessOutcome: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var result: Bool?
+    private var startedAt: ContinuousClock.Instant?
+
+    /// Called first thing in the loop closure: from here the NIO deadline
+    /// owns the result and the backstop only covers a loop that stalls.
+    func markStarted() {
+        lock.withLock { if startedAt == nil { startedAt = .now } }
+    }
+
+    /// The Swift-side backstop's check at `now`. Not started yet: the loop
+    /// never ran the probe, so false. Started: false only once `afterStart`
+    /// has passed since the start; before that it returns the instant to
+    /// check again. Nil once the outcome is decided.
+    func expireIfStalled(now: ContinuousClock.Instant, afterStart: Duration) -> ContinuousClock.Instant? {
+        let (next, continuation) = lock.withLock { () -> (ContinuousClock.Instant?, CheckedContinuation<Bool, Never>?) in
+            guard result == nil else { return (nil, nil) }
+            if let startedAt, now < startedAt + afterStart { return (startedAt + afterStart, nil) }
+            result = false
+            defer { self.continuation = nil }
+            return (nil, self.continuation)
+        }
+        continuation?.resume(returning: false)
+        return next
+    }
+
+    func install(_ continuation: CheckedContinuation<Bool, Never>) {
+        let decided = lock.withLock { () -> Bool? in
+            if let result { return result }
+            self.continuation = continuation
+            return nil
+        }
+        if let decided { continuation.resume(returning: decided) }
+    }
+
+    func resolve(_ alive: Bool) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            guard result == nil else { return nil }
+            result = alive
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.resume(returning: alive)
+    }
+}
+
 /// The child channel of one in-flight open. Once the open is abandoned
 /// (timeout or caller cancel) its channel is closed, whether it was created
 /// before or after, so a late open never stays up on the shared connection.
@@ -1363,13 +1460,36 @@ struct RouteHop: Hashable {
     }
 }
 
+/// Which agent a pooled connection forwards (#55 review). Callers share a
+/// connection only when they would forward the same provider instance, so a
+/// shell, exec or SFTP session never forwards an agent its own caller did not
+/// supply. Class (actor) providers compare by instance; the pooled connection
+/// keeps its provider alive, so the identifier is not reused while the entry
+/// exists. Value-type providers have no identity and are never shared.
+enum AgentProviderIdentity: Hashable {
+    case object(ObjectIdentifier)
+    case unshared(UUID)
+
+    init?(_ provider: AgentIdentityProvider?, forwarding: Bool) {
+        guard forwarding, let provider else { return nil }
+        if type(of: provider) is AnyObject.Type {
+            self = .object(ObjectIdentifier(provider as AnyObject))
+        } else {
+            self = .unshared(UUID())
+        }
+    }
+}
+
 struct ConnectionKey: Hashable {
     let route: [RouteHop]
+    /// nil when no hop forwards (the provider is then never used) or there is no provider.
+    let agent: AgentProviderIdentity?
 
-    init(host: SSHHost, proxyHops: [SSHProxyHop], forwardAgent: Bool) {
+    init(host: SSHHost, proxyHops: [SSHProxyHop], forwardAgent: Bool, agentProvider: AgentIdentityProvider?) {
         var hops = proxyHops.map { RouteHop(host: $0.host, forwardAgent: $0.forwardAgent) }
         hops.append(RouteHop(host: host, forwardAgent: forwardAgent))
         self.route = hops
+        self.agent = AgentProviderIdentity(agentProvider, forwarding: hops.contains { $0.forwardAgent })
     }
 }
 
@@ -1378,7 +1498,13 @@ final class SSHConnection: @unchecked Sendable {
     let connectionID = UUID()
     let host: SSHHost
     let group: EventLoopGroup
-    var channel: Channel?
+    private let channelLock = NSLock()
+    private var lockedChannel: Channel?
+    /// Locked: close() clears it off the SSHClient actor while the actor reads it.
+    var channel: Channel? {
+        get { channelLock.withLock { lockedChannel } }
+        set { channelLock.withLock { lockedChannel = newValue } }
+    }
     /// SSH server banner received during authentication (if any)
     var bannerMessage: String?
     /// Timestamp of last known activity on this connection
@@ -1388,6 +1514,9 @@ final class SSHConnection: @unchecked Sendable {
     private var remoteForwardTargets: [RemoteForwardKey: RemoteForwardTarget] = [:]
     private let agentProvider: AgentIdentityProvider?
     private let forwardAgent: Bool
+    /// Whether session channels on this connection send auth-agent-req@openssh.com
+    /// (#55): only with forwarding on and a provider to answer the agent channels.
+    var requestsAgentForwarding: Bool { forwardAgent && agentProvider != nil }
     private var keepAliveTask: RepeatedTask?
     private var keepAliveMissCount: Int = 0
     private var keepAliveProbeID: UInt64 = 0
@@ -1487,22 +1616,74 @@ final class SSHConnection: @unchecked Sendable {
     /// now so session-level reconnect/tmux-resume runs instead of waiting for
     /// the OS TCP timeout.
     func probeLiveness(deadline seconds: TimeInterval = 5) {
-        guard let channel, channel.isActive else { return }
+        guard let channel else { return }
+        probeLiveness(on: channel, deadline: seconds, outcome: nil)
+    }
+
+    /// The same probe on `channel` (read by the caller on the SSHClient
+    /// actor), awaited: true when the keepalive is answered within `seconds`;
+    /// false on failure, timeout, no live channel or the caller's cancel.
+    /// Failure and timeout still close the channel. A Swift-side backstop
+    /// resolves false when the loop has not started the probe `seconds + 1`
+    /// after the call (loop shut down or dropped the closure), or when a
+    /// started probe is still undecided `2 * seconds` (at least
+    /// `seconds + 2`) after it started (loop stalled). Dispatch delay never
+    /// shortens the probe's own `seconds` window.
+    func checkLiveness(on channel: Channel, deadline seconds: TimeInterval = 5) async -> Bool {
+        let outcome = LivenessOutcome()
+        let budget = max(seconds, 0)
+        let afterStart = Duration.seconds(budget + max(budget, 2))
+        let backstop = Task {
+            let clock = ContinuousClock()
+            var wake: ContinuousClock.Instant? = clock.now + .seconds(budget + 1)
+            do {
+                while let next = wake {
+                    try await clock.sleep(until: next, tolerance: nil)
+                    wake = outcome.expireIfStalled(now: clock.now, afterStart: afterStart)
+                }
+            } catch {}
+        }
+        defer { backstop.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                outcome.install(continuation)
+                probeLiveness(on: channel, deadline: seconds, outcome: outcome)
+            }
+        } onCancel: {
+            outcome.resolve(false)
+        }
+    }
+
+    /// `outcome` is resolved once whichever way the probe ends, even when a
+    /// newer probe has taken over the pending-probe bookkeeping.
+    private func probeLiveness(on channel: Channel, deadline seconds: TimeInterval, outcome: LivenessOutcome?) {
+        guard channel.isActive else {
+            outcome?.resolve(false)
+            return
+        }
         channel.eventLoop.execute { [weak self] in
-            guard let self else { return }
+            outcome?.markStarted()
+            guard let self else {
+                outcome?.resolve(false)
+                return
+            }
             self.keepAliveProbeID &+= 1
             let probeID = self.keepAliveProbeID
             self.keepAlivePendingProbe = probeID
 
-            channel.eventLoop.scheduleTask(in: .nanoseconds(Int64(seconds * 1_000_000_000))) { [weak self] in
+            let deadline = channel.eventLoop.scheduleTask(in: .nanoseconds(Int64(seconds * 1_000_000_000))) { [weak self] in
+                outcome?.resolve(false)
                 guard let self, self.keepAlivePendingProbe == probeID else { return }
                 self.keepAlivePendingProbe = nil
                 log.error("SSH: Liveness probe to \(self.host.hostname) timed out after \(Int(seconds))s; closing connection.")
                 channel.close(mode: .all, promise: nil)
             }
+            // Event loop shutting down: the deadline will never run.
+            deadline.futureResult.whenFailure { _ in outcome?.resolve(false) }
 
             channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
                 handler.sendKeepAlive().whenComplete { result in
+                    if case .success = result { outcome?.resolve(true) } else { outcome?.resolve(false) }
                     guard self.keepAlivePendingProbe == probeID else { return }
                     self.keepAlivePendingProbe = nil
                     switch result {
@@ -1657,7 +1838,7 @@ final class SSHConnection: @unchecked Sendable {
                     }
                 }
         case .authAgent:
-            guard forwardAgent, let agentProvider else {
+            guard requestsAgentForwarding, let agentProvider else {
                 return child.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
             }
             do {
@@ -2116,25 +2297,37 @@ private final class AuthCompletionHandler: ChannelInboundHandler, @unchecked Sen
 }
 
 // NIO EventLoop guarantees single-threaded access for channel handlers
-private final class ShellChannelHandler: ChannelInboundHandler, @unchecked Sendable {
+final class ShellChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
 
     private let output: AsyncStream<[UInt8]>.Continuation
     private let terminal: String
     private let initialColumns: Int
     private let initialRows: Int
+    private let requestAgentForwarding: Bool
     private var sentRequests = false
 
-    init(output: AsyncStream<[UInt8]>.Continuation, terminal: String, initialColumns: Int, initialRows: Int) {
+    init(
+        output: AsyncStream<[UInt8]>.Continuation,
+        terminal: String,
+        initialColumns: Int,
+        initialRows: Int,
+        requestAgentForwarding: Bool
+    ) {
         self.output = output
         self.terminal = terminal
         self.initialColumns = initialColumns
         self.initialRows = initialRows
+        self.requestAgentForwarding = requestAgentForwarding
     }
 
     func channelActive(context: ChannelHandlerContext) {
         guard !sentRequests else { return }
         sentRequests = true
+
+        if requestAgentForwarding {
+            sendAgentForwardingRequest(context: context)
+        }
 
         let ptyRequest = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: false,
@@ -2187,7 +2380,7 @@ private final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
     }
 }
 
-private final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sendable {
+final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
 
     private let command: String
@@ -2195,17 +2388,26 @@ private final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sen
     private var stdout = ByteBufferAllocator().buffer(capacity: 256)
     private var stderr = ByteBufferAllocator().buffer(capacity: 256)
     private var exitStatus: Int32?
+    private let requestAgentForwarding: Bool
     private var sentRequest = false
     private var completed = false
 
-    init(command: String, completion: @escaping @Sendable (Result<SSHExecResult, Error>) -> Void) {
+    init(
+        command: String,
+        requestAgentForwarding: Bool,
+        completion: @escaping @Sendable (Result<SSHExecResult, Error>) -> Void
+    ) {
         self.command = command
+        self.requestAgentForwarding = requestAgentForwarding
         self.completion = completion
     }
 
     func channelActive(context: ChannelHandlerContext) {
         guard !sentRequest else { return }
         sentRequest = true
+        if requestAgentForwarding {
+            sendAgentForwardingRequest(context: context)
+        }
         let request = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
         context.triggerUserOutboundEvent(request, promise: nil)
     }
@@ -2258,6 +2460,17 @@ private final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sen
         completed = true
         completion(result)
     }
+}
+
+/// Sends auth-agent-req@openssh.com (want-reply false, no payload) on a session
+/// channel, ahead of its shell or exec request (#55). A failure is logged and the
+/// session carries on without agent forwarding.
+private func sendAgentForwardingRequest(context: ChannelHandlerContext) {
+    let promise = context.eventLoop.makePromise(of: Void.self)
+    promise.futureResult.whenFailure { error in
+        log.error("SSH: auth-agent-req failed, continuing without agent forwarding: \(String(describing: error), privacy: .public)")
+    }
+    context.triggerUserOutboundEvent(SSHChannelRequestEvent.AgentForwardingRequest(wantReply: false), promise: promise)
 }
 
 /// Accumulates SFTP channel bytes and yields complete packets. Consumed bytes

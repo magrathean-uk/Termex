@@ -37,7 +37,8 @@ let package = Package(
             name: "SSHCoreTests",
             dependencies: [
                 "SSHCore",
-                .product(name: "NIOSSH", package: "swift-nio-ssh")
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "AgentKit", package: "AgentKit")
             ]
         )
     ]

@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a Foundation import.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a Foundation import, and the AgentForwardingRequest event so a
+// client can send auth-agent-req@openssh.com (OpenSSH agent forwarding needs it before shell or exec).
 
 import Foundation
 import NIOCore
@@ -303,6 +304,18 @@ public enum SSHChannelRequestEvent {
             self.signal = signal
         }
     }
+
+    /// A request for the peer to forward SSH agent connections back to us
+    /// ("auth-agent-req@openssh.com"). OpenSSH servers create SSH_AUTH_SOCK only
+    /// after receiving this on the session channel.
+    public struct AgentForwardingRequest: Hashable, NIOSSHSendable {
+        /// Whether this request should be replied to.
+        public var wantReply: Bool
+
+        public init(wantReply: Bool) {
+            self.wantReply = wantReply
+        }
+    }
 }
 
 extension SSHChannelRequestEvent {
@@ -340,6 +353,8 @@ extension SSHChannelRequestEvent {
             return LocalFlowControlRequest(clientCanDo: clientCanDo) as Any
         case .signal(let signalName):
             return SignalRequest(signal: signalName)
+        case .authAgentReq:
+            return AgentForwardingRequest(wantReply: message.wantReply) as Any
         case .unknown:
             return nil
         }
@@ -359,6 +374,11 @@ public struct ChannelFailureEvent: Hashable, NIOSSHSendable {
 // MARK: Convert to messages
 
 extension SSHMessage {
+    init(_ event: SSHChannelRequestEvent.AgentForwardingRequest, recipientChannel: UInt32) {
+        let message = SSHMessage.ChannelRequestMessage(recipientChannel: recipientChannel, type: .authAgentReq, wantReply: event.wantReply)
+        self = .channelRequest(message)
+    }
+
     init(_ event: SSHChannelRequestEvent.ShellRequest, recipientChannel: UInt32) {
         let message = SSHMessage.ChannelRequestMessage(recipientChannel: recipientChannel, type: .shell, wantReply: event.wantReply)
         self = .channelRequest(message)

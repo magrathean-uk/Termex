@@ -11,7 +11,7 @@ final class SSHClientPoolTests: XCTestCase {
     private let host = SSHHost(hostname: "pool.example", port: 22, username: "u")
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false)
+        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     func testConcurrentConnectsForOneRouteShareOneConnection() async throws {
