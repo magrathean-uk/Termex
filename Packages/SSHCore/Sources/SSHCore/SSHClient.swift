@@ -1560,9 +1560,18 @@ final class SSHConnection: @unchecked Sendable {
     /// The same probe on `channel` (read by the caller on the SSHClient
     /// actor), awaited: true when the keepalive is answered within `seconds`;
     /// false on failure, timeout, no live channel or the caller's cancel.
-    /// Failure and timeout still close the channel.
+    /// Failure and timeout still close the channel. A Swift-side backstop
+    /// resolves false at `seconds + 1`, so this returns even when the event
+    /// loop drops the probe closure (loop shut down).
     func checkLiveness(on channel: Channel, deadline seconds: TimeInterval = 5) async -> Bool {
         let outcome = LivenessOutcome()
+        let backstop = Task {
+            do {
+                try await Task.sleep(nanoseconds: UInt64((max(seconds, 0) + 1) * 1_000_000_000))
+                outcome.resolve(false)
+            } catch {}
+        }
+        defer { backstop.cancel() }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 outcome.install(continuation)
