@@ -16,7 +16,7 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
     private let timeouts = SSHConnectionTimeouts(transportConnect: 1, interactiveHandshake: 1, shellChannelOpen: 0.3)
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false)
+        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     /// `probe` stands in for the keepalive probe: the hanging test transport
