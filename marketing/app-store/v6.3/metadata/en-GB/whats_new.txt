@@ -1,0 +1,8 @@
+Termex 6.3 is a reliability and security update.
+
+- Remote Files asks before deleting, and rename or New Folder no longer accepts names that point outside the current folder.
+- Importing known_hosts never replaces a host key you already trust, and ProxyJump and ssh_config imports pick the right hosts and settings.
+- Agent forwarding follows the setting you chose for each server.
+- Reconnecting, port forwards and timed-out shells are handled more reliably, so an old connection can no longer disturb a new one.
+- Force Line Mode now also applies to the toolbar keys and Alt keys.
+- iCloud sync no longer removes items that are still arriving from another device.
