@@ -6,7 +6,7 @@ Pick-up file for a fresh chat. Rewrite sections 3-5 at each milestone (State at 
 Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, verify with `git status -sb`, resume the approved target. No new permission is needed at a phase transition.
 
 ## 2. Goal
-- Goal: ship and maintain the Termex iOS SSH client. Current release 6.2 (25) in App Review; next release 6.3 (26) from the 6.3 backlog.
+- Goal: ship and maintain the Termex iOS SSH client. 6.2 (25) live; 6.3 (26) in App Review; next release 6.4.
 - Done when: `Termex (Dev)` builds and tests pass; package tests pass (`SSHCore`, `TerminalKit`, `ConfigKit`, `AgentKit`); `./scripts/run_full_feature_gate.sh` passes.
 - Non-goals: new features without G's word.
 ## 3. State
@@ -14,16 +14,15 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 |---|---|---|---|
 | main | n/a | yes | 6.3 (26) bump on main; 827943c #27c, fc0a7a7 #48, 0d28cd1 #33, da0d1c3 #26 #38, 413304c #25 #41, 439bf63 #40 #27b, 710a5b5 #30, 3ee3445 #42 #43, f214ca2 #51, 153f30e #45 |
 
-App Store: 6.2 (25) SUBMITTED for App Review 28 Nov 05:55 GMT (D25, submission 7e4a104a), manual release; releasing after approval needs G's word (no Production autopilot section). 6.2 records in ~/dev/records/Termex/6.2/. ASC read route: `asc ... --profile magrathean-recovery`.
+App Store: 6.2 (25) READY_FOR_SALE. 6.3 (26) SUBMITTED for App Review 30 Nov 07:30 GMT (D54, submission 63104386, build 0b3e253c), state WAITING_FOR_REVIEW, manual release; releasing after approval needs G's word (no Production autopilot section). ASC read route: `asc ... --profile magrathean-recovery`. App Store text: marketing/app-store/v6.3/metadata.
 
-6.3 (26) built: archive and IPA in /Volumes/4TB/dev/assets/Termex/releases/ (Termex-6.3-26.xcarchive, Termex-6.3-26.ipa; export log /Volumes/4TB/dev/work/jobs/Termex/63-release/run). Not uploaded. Gate (D52): packages 15/74/6/139 green, TermexTests 517 with only the 3 StoreKitPurchaseTests already red in 6.2, 13 non-live UI green. Scripts: ~/dev/records/Termex/6.3/bin/release-gate.sh, release-archive.sh (archive only); upload follows ~/dev/records/Termex/6.2/bin/release-upload.sh. App Store text for 6.3 (marketing/app-store/v6.3/metadata) not yet written.
+6.3 release files: IPA and xcarchive on /Volumes/4TB/dev/assets/Termex/releases/ with an internal copy in ~/dev/records/Termex/6.3/release/ (the 4TB is away from 30 Nov; delete the internal xcarchive copy once it is back). Upload script: ~/dev/records/Termex/6.3/bin/release-upload.sh (uploads an existing IPA). Gate (D52): packages 15/74/6/139 green, TermexTests 517 with only the 3 StoreKitPurchaseTests already red in 6.2, 13 non-live UI green. Tag v6.3 on 46ad568.
 
 All 6.3 issues merged and closed: #25 #26 #27 #30 #33 #38 #40 #41 #42 #43 #45 #48 #51. Worktree 63-verify (detached, warm derived data) kept for the next gate. Running: nothing.
 
 Waiting on G:
-1. Release 6.2 after Apple approves (manual release).
-2. Then 6.3 (26): upload to ASC and submit for review? Recommendation: yes, after 6.2 is live; the lead writes the v6.3 metadata and uploads on his word.
-3. Add #55 (agent forwarding never requested) and #56 (child-open timeout drops other sessions) to 6.4? Recommended.
+1. Release 6.3 after Apple approves (manual release).
+2. Add #55 (agent forwarding never requested) and #56 (child-open timeout drops other sessions) to 6.4? Recommended.
 
 Deferred (6.3 review findings, not blocking): session-engine mediums 7-9 of review-63-session-engine and 6-9 of check-63-session-engine, blocker 3 and the SSHCore half of blocker 2 (D49); #33 implicit default identity displacing a selected key (pre-existing), SshConfig negated Host patterns, IdentityFile not accumulated across blocks, library-default HostKeyAlgorithms pinning; #48 Alt+emoji Backspace, production toolbar call untested, kitty report-all CSI-u in line mode; #51 500 ms loopback timing low; data-maintenance import-event store filter (D34); StoreKitPurchaseTests not binding on a fresh simulator (D52); keeping the Add Server draft across the paywall (D31).
 
@@ -39,15 +38,15 @@ Reviews keep finding (paste into every coding brief):
 7. Duplicate ids trapping or dropped silently.
 
 ## 4. Open backlog
-- 6.3 code backlog: empty. Upload and submission wait for G (section 3).
+- 6.3 code backlog: empty; 6.3 in App Review (section 3).
 - Release URL migration noted in commit 38d5b3d (next release).
 - Restore the marketing capture-fixture branch from the bundle if website screenshots are needed again.
 - Live VM matrix of run_full_feature_gate.sh needs the lab VMs (/Volumes/4TB/dev/lab/termex-vms missing; D24).
 
 ## 5. Next 3 actions
-1. On G's word after 6.2 is released: write marketing/app-store/v6.3/metadata, upload 6.3 (26) and submit.
+1. On G's word after Apple approves: release 6.3 in ASC (`asc` manual release of version 9bd40fbd).
 2. On G's word: schedule #55 #56 (6.4).
-3. Tag v6.3 on the shipping commit once it ships.
+3. When the 4TB is back: delete ~/dev/records/Termex/6.3/release/Termex-6.3-26.xcarchive.
 
 ## 6. Hard rules
 - Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; nothing on GitHub that needs billing (bolyki-dev DEC-030). Gates run locally (package `swift test`, `Termex (Dev)` build).
