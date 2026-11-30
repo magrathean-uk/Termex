@@ -1,8 +1,10 @@
 import AgentKit
+import Crypto
 import Foundation
 import NIOCore
 import NIOEmbedded
-import NIOSSH
+import NIOPosix
+@preconcurrency import NIOSSH
 @testable import SSHCore
 import XCTest
 
@@ -90,6 +92,27 @@ final class AgentForwardingRequestTests: XCTestCase {
         _ = try? channel.finish()
     }
 
+    // MARK: Real NIOSSH wire (review medium)
+
+    /// Drives the request through the real client child channel and codec to a
+    /// real NIOSSH server over loopback TCP. The server parser matches the exact
+    /// type string "auth-agent-req@openssh.com"; the decoded want-reply is false.
+    func testAgentRequestReachesServerBeforeExecOverTheWire() async throws {
+        let rig = try await AgentWireRig.start(replyWithAgentRequest: false)
+        try await rig.openExec(requestAgentForwarding: true)
+        let seen = try await rig.serverSaw()
+        try await rig.stop()
+        XCTAssertEqual(seen, ["auth-agent-req want-reply=false", "exec"])
+    }
+
+    func testNoAgentRequestOnTheWireWhenNotRequested() async throws {
+        let rig = try await AgentWireRig.start(replyWithAgentRequest: false)
+        try await rig.openExec(requestAgentForwarding: false)
+        let seen = try await rig.serverSaw()
+        try await rig.stop()
+        XCTAssertEqual(seen, ["exec"])
+    }
+
     // MARK: Helpers
 
     private func outboundEvents(_ make: () -> ChannelHandler) throws -> [String] {
@@ -141,4 +164,130 @@ private actor InstanceProvider: AgentIdentityProvider {
 private struct StubProvider: AgentIdentityProvider {
     func listIdentities() async throws -> [AgentIdentity] { [] }
     func sign(publicKey: Data, data: Data, flags: UInt32) async throws -> Data { Data() }
+}
+
+// MARK: Loopback rig (real NIOSSH client and server)
+
+private final class ServerRequestRecorder: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+    private var names: [String] = []
+    private let done: EventLoopPromise<[String]>
+    private let replyWithAgentRequest: Bool
+
+    init(done: EventLoopPromise<[String]>, replyWithAgentRequest: Bool) {
+        self.done = done
+        self.replyWithAgentRequest = replyWithAgentRequest
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        switch event {
+        case let request as SSHChannelRequestEvent.AgentForwardingRequest:
+            names.append("auth-agent-req want-reply=\(request.wantReply)")
+        case is SSHChannelRequestEvent.ExecRequest:
+            names.append("exec")
+            if replyWithAgentRequest {
+                // A misbehaving server asks the client for agent forwarding.
+                context.triggerUserOutboundEvent(SSHChannelRequestEvent.AgentForwardingRequest(wantReply: true), promise: nil)
+            } else {
+                done.succeed(names)
+            }
+        case is ChannelFailureEvent:
+            names.append("failure")
+            done.succeed(names)
+        default:
+            names.append(String(describing: type(of: event)))
+        }
+    }
+}
+
+private final class WireAcceptAllUsers: NIOSSHServerUserAuthenticationDelegate, @unchecked Sendable {
+    var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods { .password }
+    func requestReceived(request: NIOSSHUserAuthenticationRequest, responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        responsePromise.succeed(.success)
+    }
+}
+
+private final class WireAcceptAnyHostKey: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+        validationCompletePromise.succeed(())
+    }
+}
+
+private struct WireTimeout: Error {}
+
+private struct AgentWireRig: @unchecked Sendable {
+    let group: MultiThreadedEventLoopGroup
+    let server: Channel
+    let client: Channel
+    let done: EventLoopPromise<[String]>
+
+    static func start(replyWithAgentRequest: Bool) async throws -> AgentWireRig {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let loop = group.next()
+        let done = loop.makePromise(of: [String].self)
+        let timeout = loop.scheduleTask(in: .seconds(10)) { done.fail(WireTimeout()) }
+        done.futureResult.whenComplete { _ in timeout.cancel() }
+        let hostKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey())
+        let server = try await ServerBootstrap(group: group)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let handler = NIOSSHHandler(
+                        role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: WireAcceptAllUsers())),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { child, _ in
+                            child.pipeline.addHandler(ServerRequestRecorder(done: done, replyWithAgentRequest: replyWithAgentRequest))
+                        }
+                    )
+                    try channel.pipeline.syncOperations.addHandler(handler)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = server.localAddress!.port!
+        let client = try await ClientBootstrap(group: group)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let handler = NIOSSHHandler(
+                        role: .client(SSHClientConfiguration(
+                            userAuthDelegate: SimplePasswordDelegate(username: "u", password: "p"),
+                            serverAuthDelegate: WireAcceptAnyHostKey()
+                        )),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: nil
+                    )
+                    try channel.pipeline.syncOperations.addHandler(handler)
+                }
+            }
+            .connect(host: "127.0.0.1", port: port).get()
+        return AgentWireRig(group: group, server: server, client: client, done: done)
+    }
+
+    /// Opens a session channel with the production exec handler on the client.
+    func openExec(requestAgentForwarding: Bool) async throws {
+        let client = client
+        let promise = client.eventLoop.makePromise(of: Channel.self)
+        client.eventLoop.execute {
+            do {
+                let ssh = try client.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                ssh.createChannel(promise, channelType: .session) { child, _ in
+                    child.pipeline.addHandler(
+                        ExecCollectingHandler(command: "true", requestAgentForwarding: requestAgentForwarding) { _ in }
+                    )
+                }
+            } catch {
+                promise.fail(error)
+            }
+        }
+        _ = try await promise.futureResult.get()
+    }
+
+    func serverSaw() async throws -> [String] {
+        try await done.futureResult.get()
+    }
+
+    func stop() async throws {
+        done.fail(WireTimeout())
+        try? await client.close()
+        try? await server.close()
+        try await group.shutdownGracefully()
+    }
 }
