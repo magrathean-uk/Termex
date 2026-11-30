@@ -1161,6 +1161,10 @@ public actor SSHClient {
             log.info("SSH: operation timed out on a shared connection to \(connection.host.hostname) that answered a probe; keeping it for its other holders")
             return false
         }
+        // Whatever made it false (its own deadline after a periodic probe took
+        // the pending slot included), close now so the invalidate below never
+        // waits on a black-holed transport. Keepalive state stays loop-owned.
+        channel.close(mode: .all, promise: nil)
         log.info("SSH: operation timed out on a shared connection to \(connection.host.hostname) that did not answer a probe; reconnecting")
         return true
     }
