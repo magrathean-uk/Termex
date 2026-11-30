@@ -6,7 +6,7 @@ Pick-up file for a fresh chat. Rewrite sections 3-5 at each milestone (State at 
 Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, verify with `git status -sb`, resume the approved target. No new permission is needed at a phase transition.
 
 ## 2. Goal
-- Goal: ship and maintain the Termex iOS SSH client. 6.3 (26) live (30 Nov, D56); next release 6.4.
+- Goal: ship and maintain the Termex iOS SSH client. 6.3 (26) live (30 Nov, D56); next release 6.4 (27) = #56 + #55 (D57).
 - Done when: `Termex (Dev)` builds and tests pass; package tests pass (`SSHCore`, `TerminalKit`, `ConfigKit`, `AgentKit`); `./scripts/run_full_feature_gate.sh` passes.
 - Non-goals: new features without G's word.
 ## 3. State
@@ -37,13 +37,15 @@ Reviews keep finding (paste into every coding brief):
 7. Duplicate ids trapping or dropped silently.
 
 ## 4. Open backlog
-- 6.3 shipped; 6.4 backlog waits on G (#55 #56).
+- 6.4 (D57): #56 shared transport survives a child-open timeout; #55 send auth-agent-req@openssh.com. Both SSHCore/SSHClient.swift, Tier A.
 - Release URL migration noted in commit 38d5b3d (next release).
 - Restore the marketing capture-fixture branch from the bundle if website screenshots are needed again.
 - Live VM matrix of run_full_feature_gate.sh needs the lab VMs (/Volumes/4TB/dev/lab/termex-vms missing; D24).
 
 ## 5. Next 3 actions
-1. On G's word: schedule #55 #56 (6.4).
+1. #56 (fix/64-child-open-timeout, one worker, SSHCore): a child-channel open timeout must not invalidate a shared transport that is still healthy (other holders active, keepalive answering); only a transport-level failure reconnects. Test through the public openShell retry with two leases. Gate: `cd Packages/SSHCore && swift test` through hostload. Tier A review on the other provider, then merge and close.
+2. #55 (fix/64-agent-forwarding, after #56 merges, same file): when forwardAgent is on and a provider exists, send `auth-agent-req@openssh.com` (want-reply false) on the session channel before pty-req/shell, and on exec channels; unit test that the request goes out only when enabled. Live `ssh-add -l` check only if the lab fixture is available; otherwise note it as unverified live. Tier A review on the other provider, then merge and close.
+3. Batch gate (~/dev/records/Termex/6.3/bin/release-gate.sh <sha>), bump to 6.4 (27), archive and export with --skip-upload to /Volumes/4TB/dev/assets/Termex/releases/; upload and submission wait for G.
 
 ## 6. Hard rules
 - Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; nothing on GitHub that needs billing (bolyki-dev DEC-030). Gates run locally (package `swift test`, `Termex (Dev)` build).
