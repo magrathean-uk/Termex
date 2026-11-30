@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added encoding and decoding of the auth-agent@openssh.com channel type.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added encoding and decoding of the auth-agent@openssh.com channel type
+// and of the auth-agent-req@openssh.com channel request (OpenSSH PROTOCOL, agent forwarding).
 
 import NIOCore
 
@@ -321,6 +322,9 @@ extension SSHMessage {
             case windowChange(WindowChange)
             case xonXoff(Bool)
             case signal(String)
+            /// "auth-agent-req@openssh.com": asks the server to forward agent connections
+            /// back over auth-agent@openssh.com channels. Carries no payload.
+            case authAgentReq
             case unknown
         }
 
@@ -1080,6 +1084,8 @@ extension ByteBuffer {
                     return nil
                 }
                 type = .signal(signalName)
+            case "auth-agent-req@openssh.com":
+                type = .authAgentReq
             default:
                 type = .unknown
             }
@@ -1511,6 +1517,8 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHString("xon-xoff".utf8)
         case .signal:
             writtenBytes += self.writeSSHString("signal".utf8)
+        case .authAgentReq:
+            writtenBytes += self.writeSSHString("auth-agent-req@openssh.com".utf8)
         case .unknown:
             preconditionFailure()
         }
@@ -1550,6 +1558,8 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHBoolean(clientCanDo)
         case .signal(let name):
             writtenBytes += self.writeSSHString(name.utf8)
+        case .authAgentReq:
+            break
         case .unknown:
             preconditionFailure()
         }
