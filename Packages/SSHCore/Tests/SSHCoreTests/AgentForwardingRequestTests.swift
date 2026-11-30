@@ -113,6 +113,18 @@ final class AgentForwardingRequestTests: XCTestCase {
         XCTAssertEqual(seen, ["exec"])
     }
 
+    // MARK: Inbound request on a client channel (review low)
+
+    /// A server that sends auth-agent-req@openssh.com with want-reply true on a
+    /// client session channel gets CHANNEL_FAILURE, as before the type was decoded.
+    func testServerAgentRequestOnClientChannelIsRefused() async throws {
+        let rig = try await AgentWireRig.start(replyWithAgentRequest: true)
+        try await rig.openExec(requestAgentForwarding: false)
+        let seen = try await rig.serverSaw()
+        try await rig.stop()
+        XCTAssertEqual(seen, ["exec", "failure"])
+    }
+
     // MARK: Helpers
 
     private func outboundEvents(_ make: () -> ChannelHandler) throws -> [String] {

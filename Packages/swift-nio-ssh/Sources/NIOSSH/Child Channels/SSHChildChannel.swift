@@ -12,7 +12,8 @@
 //
 //===----------------------------------------------------------------------===//
 // Modified by MAGRATHEAN UK LTD for Termex, 2026: carries the configured maximum packet size and sends no window adjustment after close,
-// and sends the AgentForwardingRequest user event (auth-agent-req@openssh.com).
+// and sends the AgentForwardingRequest user event (auth-agent-req@openssh.com); refuses that request when it arrives on a
+// channel this side opened.
 
 import Atomics
 import NIOConcurrencyHelpers
@@ -103,6 +104,9 @@ final class SSHChildChannel {
     private var didClose = false
 
     private var type: SSHChannelType?
+
+    /// Whether this side sent CHANNEL_OPEN (MAGRATHEAN: inbound auth-agent-req@openssh.com handling).
+    private var openedLocally = false
 
     /// A promise from the user that will be fired when the channel goes active.
     private var userActivatePromise: EventLoopPromise<Channel>?
@@ -493,6 +497,7 @@ extension SSHChildChannel: Channel, ChannelCore {
             self.writePendingToMultiplexer()
         } else if !self.state.isClosed {
             // We need to request the channel. We must have the channel by now.
+            self.openedLocally = true
             let message = SSHMessage.ChannelOpenMessage(type: .init(self.type!),
                                                         senderChannel: self.state.localChannelIdentifier,
                                                         initialWindowSize: self.windowManager.targetWindowSize,
@@ -834,7 +839,17 @@ extension SSHChildChannel {
     private func handleInboundChannelRequest(_ message: SSHMessage.ChannelRequestMessage) throws {
         try self.state.receiveChannelRequest(message)
 
-        if let userEvent = SSHChannelRequestEvent.fromMessage(message) {
+        // MAGRATHEAN: auth-agent-req@openssh.com goes from the client to the server only. On a channel
+        // we opened (the client side) it is handled as before it was decoded: not surfaced, and refused
+        // when the peer wants a reply.
+        let agentRequestFromServer: Bool
+        if case .authAgentReq = message.type, self.openedLocally {
+            agentRequestFromServer = true
+        } else {
+            agentRequestFromServer = false
+        }
+
+        if !agentRequestFromServer, let userEvent = SSHChannelRequestEvent.fromMessage(message) {
             self.pipeline.fireUserInboundEventTriggered(userEvent)
         } else if message.wantReply {
             // Messages that we don't understand and that want a reply must be replied to with a failure.
