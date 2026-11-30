@@ -1,0 +1,24 @@
+Termex is an SSH client for the user's own servers. There is no Termex account or sign-in. The built-in demo simulates an SSH server locally.
+
+WHAT CHANGED IN 6.4
+This is a reliability update to the SSH connection layer with no new screens. Agent forwarding now sends the standard OpenSSH request, and a channel that times out on a slow server no longer drops other sessions on the same connection. Both need a live SSH server to observe; demo mode works as before.
+
+HOW TO REVIEW FEATURES (DEMO MODE)
+1. Launch Termex and tap "Try Demo" on the first screen. The app opens with sample servers, a workspace and snippets. Demo mode unlocks every Full Access feature.
+   (If onboarding was already completed: Settings > Full Access > Unlock Full Access > Enter Demo Mode.)
+2. Terminal: tap "Demo Server". A shell opens on a simulated Linux server that runs on the device. Try: ls -la, cat README.md, tail logs/app.log, grep ERROR logs/app.log, ./scripts/deploy.sh staging, echo hello > hello.txt, help.
+3. Files (SFTP): tap the Actions button (three sliders, top right of the terminal) > Remote Files. Browse folders, open and edit notes/todo.md, rename, change permissions, create folders and delete files. In backups, swipe right on site-backup-2026-09-30.tar.gz and tap Download; the screen confirms the download.
+4. Transfers: after closing Files, a green progress bar appears above the terminal toolbar; tap it to open Transfers, where the download finishes as "verified". Upload a photo or file with the upload button in Files.
+5. Port forwarding: Actions > Port Forwards. The 127.0.0.1:8080 -> localhost:3000 forward is already active; tap Preview to open the forwarded web page. New forwards can be added on the same screen.
+6. Snippets: Actions > Snippets, then tap "System info" or "Deploy" (shows placeholder filling). Snippets are also on the home screen.
+7. Workspaces and split panes: open "Demo Workspace" on the home screen. "Staging (via Demo Server)" shows a jump-host server with persistent tmux enabled.
+8. Settings > Full Access > Exit Demo Mode returns to the normal app.
+
+PURCHASES
+Termex offers a one-time Full Access purchase and an optional seven-day full-app trial. Settings > Full Access > Unlock Full Access opens the purchase page, also while demo mode is on. It offers Unlock Full Access, Start 7-day Free Trial when eligible, and Restore Purchases. Settings shows purchase status and the trial end date.
+- 06: Termex Full Access, an existing non-consumable, US $9.99. Previous owners retain access.
+- com.magrathean.TermexApp.trial7days: 7-day Trial, a free non-consumable. Access lasts exactly seven days from the verified original StoreKit purchase date. It never renews or charges. Restore or reinstall does not start a new trial for the same Apple Account.
+After the trial, basic SSH with up to two saved servers stays free and saved data is kept. Existing subscriptions 03 and 04 remain supported until they expire but are not offered to new customers.
+
+LIVE SSH
+Live SSH needs a server the user controls. The reviewer can add their own SSH host with Add Server. SSH credentials and keys are stored in the device Keychain. Demo mode disables live SSH. If the reviewer opens Import Tailnet and taps Fetch Devices, Termex sends an authenticated request to Tailscale.
