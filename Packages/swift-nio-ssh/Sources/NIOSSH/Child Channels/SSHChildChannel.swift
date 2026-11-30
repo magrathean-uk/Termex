@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: carries the configured maximum packet size and sends no window adjustment after close.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: carries the configured maximum packet size and sends no window adjustment after close,
+// and sends the AgentForwardingRequest user event (auth-agent-req@openssh.com).
 
 import Atomics
 import NIOConcurrencyHelpers
@@ -409,6 +410,8 @@ extension SSHChildChannel: Channel, ChannelCore {
         case let event as SSHChannelRequestEvent.LocalFlowControlRequest:
             message = SSHMessage(event, recipientChannel: self.state.remoteChannelIdentifier!)
         case let event as SSHChannelRequestEvent.SignalRequest:
+            message = SSHMessage(event, recipientChannel: self.state.remoteChannelIdentifier!)
+        case let event as SSHChannelRequestEvent.AgentForwardingRequest:
             message = SSHMessage(event, recipientChannel: self.state.remoteChannelIdentifier!)
         case is ChannelSuccessEvent:
             message = .channelSuccess(.init(recipientChannel: self.state.remoteChannelIdentifier!))

@@ -26,7 +26,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
 
         do {
             let shell = try await client.openLeasedShell(on: connection, key: key, timeout: 0.5, slot: slot) {
-                try await client.createShellSession(on: channel, host: host, slot: slot, initialColumns: 80, initialRows: 24)
+                try await client.createShellSession(on: channel, host: host, slot: slot, initialColumns: 80, initialRows: 24, requestAgentForwarding: false)
             }
             Task { await shell.close() }
             XCTFail("a shell whose CHANNEL_OPEN is not confirmed within the timeout must not be returned")
@@ -49,7 +49,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
         let slot = ChildChannelSlot()
 
         let shell = try await client.openLeasedShell(on: connection, key: key, timeout: 5, slot: slot) {
-            try await client.createShellSession(on: channel, host: host, slot: slot, initialColumns: 80, initialRows: 24)
+            try await client.createShellSession(on: channel, host: host, slot: slot, initialColumns: 80, initialRows: 24, requestAgentForwarding: false)
         }
         XCTAssertNotNil(shell.leaseHolder)
         await client.disconnect(shell: shell)
