@@ -14,15 +14,14 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 |---|---|---|---|
 | main | n/a | yes | 6.3 (26) bump on main; 827943c #27c, fc0a7a7 #48, 0d28cd1 #33, da0d1c3 #26 #38, 413304c #25 #41, 439bf63 #40 #27b, 710a5b5 #30, 3ee3445 #42 #43, f214ca2 #51, 153f30e #45 |
 
-App Store: 6.2 (25) READY_FOR_SALE. 6.3 (26) SUBMITTED for App Review 30 Nov 07:30 GMT (D54, submission 63104386, build 0b3e253c), state WAITING_FOR_REVIEW, manual release; releasing after approval needs G's word (no Production autopilot section). ASC read route: `asc ... --profile magrathean-recovery`. App Store text: marketing/app-store/v6.3/metadata.
+App Store: 6.2 (25) READY_FOR_SALE. 6.3 (26) SUBMITTED for App Review 30 Nov 07:30 GMT (D54, submission 63104386, build 0b3e253c), state WAITING_FOR_REVIEW, release AFTER_APPROVAL (D55: goes live automatically once Apple approves). ASC read route: `asc ... --profile magrathean-recovery`. App Store text: marketing/app-store/v6.3/metadata.
 
 6.3 release files: IPA and xcarchive on /Volumes/4TB/dev/assets/Termex/releases/ with an internal copy in ~/dev/records/Termex/6.3/release/ (the 4TB is away from 30 Nov; delete the internal xcarchive copy once it is back). Upload script: ~/dev/records/Termex/6.3/bin/release-upload.sh (uploads an existing IPA). Gate (D52): packages 15/74/6/139 green, TermexTests 517 with only the 3 StoreKitPurchaseTests already red in 6.2, 13 non-live UI green. Tag v6.3 on 46ad568.
 
 All 6.3 issues merged and closed: #25 #26 #27 #30 #33 #38 #40 #41 #42 #43 #45 #48 #51. Worktree 63-verify (detached, warm derived data) kept for the next gate. Running: nothing.
 
 Waiting on G:
-1. Release 6.3 after Apple approves (manual release).
-2. Add #55 (agent forwarding never requested) and #56 (child-open timeout drops other sessions) to 6.4? Recommended.
+1. Add #55 (agent forwarding never requested) and #56 (child-open timeout drops other sessions) to 6.4? Recommended.
 
 Deferred (6.3 review findings, not blocking): session-engine mediums 7-9 of review-63-session-engine and 6-9 of check-63-session-engine, blocker 3 and the SSHCore half of blocker 2 (D49); #33 implicit default identity displacing a selected key (pre-existing), SshConfig negated Host patterns, IdentityFile not accumulated across blocks, library-default HostKeyAlgorithms pinning; #48 Alt+emoji Backspace, production toolbar call untested, kitty report-all CSI-u in line mode; #51 500 ms loopback timing low; data-maintenance import-event store filter (D34); StoreKitPurchaseTests not binding on a fresh simulator (D52); keeping the Add Server draft across the paywall (D31).
 
@@ -44,7 +43,7 @@ Reviews keep finding (paste into every coding brief):
 - Live VM matrix of run_full_feature_gate.sh needs the lab VMs (/Volumes/4TB/dev/lab/termex-vms missing; D24).
 
 ## 5. Next 3 actions
-1. On G's word after Apple approves: release 6.3 in ASC (`asc` manual release of version 9bd40fbd).
+1. Check 6.3 went live after approval (auto release, D55); fix review rejections if any.
 2. On G's word: schedule #55 #56 (6.4).
 3. When the 4TB is back: delete ~/dev/records/Termex/6.3/release/Termex-6.3-26.xcarchive.
 
