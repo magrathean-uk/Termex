@@ -15,6 +15,102 @@ PREFLIGHT = REPO_ROOT / "scripts" / "preflight_vm_fixtures.sh"
 
 
 class VMFixtureGenerationTests(unittest.TestCase):
+    def test_isolated_fixtures_use_distinct_loopback_ports_and_resource_names(self):
+        with tempfile.TemporaryDirectory(prefix="termex-isolated-") as tmp:
+            base = Path(tmp)
+            docker = base / "docker-stub"
+            record = base / "calls.txt"
+            docker.write_text(
+                '#!/usr/bin/env bash\n'
+                'case "$1 $2" in\n'
+                '  "container inspect"|"image inspect") exit 1 ;;\n'
+                '  "run -d") printf "run %s\\n" "$*" >> "$STUB_RECORD"; '
+                '[[ -n "$TERMEX_ROOT_PASSWORD" && -n "$TERMEX_PASSWORD_USER_PASSWORD" ]] ;;\n'
+                '  *) exit 0 ;;\n'
+                'esac\n', encoding="utf-8"
+            )
+            docker.chmod(0o700)
+            env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker")}
+            results = []
+            for index in range(2):
+                root = base / f"job-{index}"
+                subprocess.run([str(GENERATOR), "--root", str(root), "--vm-list", "debian fedora",
+                                "--isolated", "--port", f"debian={32000 + index * 2}",
+                                "--port", f"fedora={32001 + index * 2}", "--generate-only"],
+                               cwd=REPO_ROOT, check=True, capture_output=True, text=True)
+                runtime = json.loads((root / "runtime.json").read_text())
+                matrix = json.loads((root / "login.json").read_text())
+                self.assertEqual(stat.S_IMODE((root / "login.json").stat().st_mode), 0o600)
+                for vm in ("debian", "fedora"):
+                    subprocess.run([str(root / "bin" / "start_vm.sh"), vm], env=env, check=True,
+                                   capture_output=True, text=True)
+                    results.append((runtime["vms"][vm], matrix[vm]["port"]))
+            self.assertEqual(len({item[0]["container"] for item in results}), 4)
+            self.assertEqual(len({item[0]["image"] for item in results}), 4)
+            calls = record.read_text()
+            for identity, port in results:
+                self.assertIn(f'--name {identity["container"]}', calls)
+                self.assertIn(f'127.0.0.1:{port}:22', calls)
+                self.assertIn(identity["image"], calls)
+            self.assertNotIn("TERMEX_ROOT_PASSWORD=", calls)
+            self.assertNotIn("TERMEX_PASSWORD_USER_PASSWORD=", calls)
+
+    def test_isolated_fixture_refuses_foreign_container_without_mutation(self):
+        with tempfile.TemporaryDirectory(prefix="termex-collision-") as tmp:
+            base = Path(tmp)
+            root = base / "fixture"
+            subprocess.run([str(GENERATOR), "--root", str(root), "--vm-list", "debian", "--isolated",
+                            "--namespace", "collision", "--port", "debian=32100", "--generate-only"],
+                           cwd=REPO_ROOT, check=True, capture_output=True, text=True)
+            docker = base / "docker-stub"
+            record = base / "calls.txt"
+            docker.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STUB_RECORD"\n'
+                              '[[ "$1" == info || "$1 $2" == "container inspect" ]]\n', encoding="utf-8")
+            docker.chmod(0o700)
+            env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker")}
+            result = subprocess.run([str(root / "bin" / "start_vm.sh"), "debian"], env=env,
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("fixture container already exists", result.stderr)
+            self.assertEqual(record.read_text().splitlines(), ["info", "container inspect termex-collision-debian"])
+
+    def test_isolated_fixture_rejects_duplicate_ports_and_existing_root(self):
+        with tempfile.TemporaryDirectory(prefix="termex-invalid-") as tmp:
+            root = Path(tmp) / "fixture"
+            args = [str(GENERATOR), "--root", str(root), "--vm-list", "debian fedora", "--isolated"]
+            duplicate = subprocess.run(args + ["--port", "debian=32100", "--port", "fedora=32100"],
+                                       capture_output=True, text=True)
+            self.assertNotEqual(duplicate.returncode, 0)
+            root.mkdir()
+            (root / "keep").write_text("preserve")
+            occupied = subprocess.run(args + ["--port", "debian=32100", "--port", "fedora=32101"],
+                                      capture_output=True, text=True)
+            self.assertNotEqual(occupied.returncode, 0)
+            self.assertEqual((root / "keep").read_text(), "preserve")
+
+    def test_isolated_fixture_refuses_existing_image_before_build(self):
+        with tempfile.TemporaryDirectory(prefix="termex-image-collision-") as tmp:
+            base = Path(tmp)
+            root = base / "fixture"
+            subprocess.run([str(GENERATOR), "--root", str(root), "--vm-list", "debian", "--isolated",
+                            "--namespace", "collision", "--port", "debian=32100", "--generate-only"],
+                           cwd=REPO_ROOT, check=True, capture_output=True, text=True)
+            docker = base / "docker-stub"
+            record = base / "calls.txt"
+            docker.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STUB_RECORD"\n'
+                              '[[ "$1" == info || "$1 $2" == "image inspect" ]]\n', encoding="utf-8")
+            docker.chmod(0o700)
+            env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker")}
+            result = subprocess.run([str(root / "bin" / "start_vm.sh"), "debian"], env=env,
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("fixture image already exists", result.stderr)
+            self.assertEqual(record.read_text().splitlines(), ["info", "container inspect termex-collision-debian",
+                                                             "image inspect termex-collision-debian:local"])
+
     def test_generates_schema_compatible_matrix_assets(self):
         with tempfile.TemporaryDirectory(prefix="termex-vm-fixtures-") as tmp:
             root = Path(tmp)
