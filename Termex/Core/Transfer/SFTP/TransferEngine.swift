@@ -30,6 +30,17 @@ protocol TransferBackend: Sendable {
         resumeOffset: UInt64,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> String
+    func stageDownloadFile(
+        remote: String,
+        temporaryLocal: URL,
+        resumeOffset: UInt64,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> StagedTransferDownload
+    func downloadDirectory(
+        remote: String,
+        local: URL,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> String
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome
     func removeRemoteTemporary(_ path: String) async
     func close() async
@@ -38,6 +49,50 @@ protocol TransferBackend: Sendable {
 extension TransferBackend {
     func removeRemoteTemporary(_ path: String) async {}
     func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? { nil }
+    func downloadDirectory(
+        remote: String,
+        local: URL,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> String {
+        guard try await remoteIsDirectory(remote) else { throw CocoaError(.fileReadUnknown) }
+        return try await downloadFile(
+            remote: remote, localFinal: local,
+            temporaryLocal: local.appendingPathExtension("staging"),
+            resumeOffset: 0, progress: progress
+        )
+    }
+    // Backends without resumable staging can still download to an isolated
+    // destination. Never offer their partial bytes as a verified resume.
+    func stageDownloadFile(
+        remote: String,
+        temporaryLocal: URL,
+        resumeOffset: UInt64,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> StagedTransferDownload {
+        let intermediate = temporaryLocal.appendingPathExtension("staging")
+        defer { try? FileManager.default.removeItem(at: intermediate) }
+        let hash = try await downloadFile(
+            remote: remote,
+            localFinal: temporaryLocal,
+            temporaryLocal: intermediate,
+            resumeOffset: 0,
+            progress: progress
+        )
+        return StagedTransferDownload(localHash: hash, resumedOffset: 0)
+    }
+}
+
+struct StagedTransferDownload: Sendable {
+    let localHash: String
+    let resumedOffset: UInt64
+}
+
+private enum DownloadVerificationError: Error, CustomStringConvertible {
+    case unavailableForOverwrite
+
+    var description: String {
+        "The existing file was kept because the download could not be verified."
+    }
 }
 
 struct UploadTransferResult: Sendable {
@@ -896,27 +951,52 @@ final class TransferEngine {
             let remotePath = record.remotePath
             let progress = progressUpdater(for: record)
             return Task {
-                let localHash = try await backend.downloadFile(
-                    remote: remotePath,
-                    localFinal: localFinal,
-                    temporaryLocal: temporaryLocal,
-                    resumeOffset: resumeOffset,
-                    progress: progress
-                )
-                // The fingerprint travelled with the partial into the final file.
-                PartialDownloadFingerprint.remove(from: localFinal)
-                // The download is already complete and renamed; a verifier
-                // transport failure must not fail the record.
-                let verification: IntegrityVerifier.Outcome
                 if isDirectoryDownload {
-                    verification = .toolUnavailable
-                } else {
-                    verification = (try? await backend.verify(
-                        remotePath: remotePath,
-                        expectedLocalHex: localHash
-                    )) ?? .toolUnavailable
+                    if overwrite {
+                        var isDirectory: ObjCBool = false
+                        if FileManager.default.fileExists(atPath: localFinal.path, isDirectory: &isDirectory),
+                           !isDirectory.boolValue {
+                            throw CocoaError(.fileWriteFileExists)
+                        }
+                        let hash = try await backend.downloadDirectory(remote: remotePath, local: localFinal, progress: progress)
+                        return TransferExecutionResult(localHash: hash, verification: .toolUnavailable)
+                    }
+                    let stagingDirectory = temporaryLocal.appendingPathExtension(UUID().uuidString)
+                    defer { try? FileManager.default.removeItem(at: stagingDirectory) }
+                    let hash = try await backend.downloadDirectory(remote: remotePath, local: stagingDirectory, progress: progress)
+                    try Task.checkCancellation()
+                    try SFTPClient.publishStagedDownload(
+                        temporaryLocalURL: stagingDirectory, localURL: localFinal, overwrite: false
+                    )
+                    return TransferExecutionResult(localHash: hash, verification: .toolUnavailable)
                 }
-                return TransferExecutionResult(localHash: localHash, verification: verification)
+
+                var staged = try await backend.stageDownloadFile(
+                    remote: remotePath, temporaryLocal: temporaryLocal,
+                    resumeOffset: resumeOffset, progress: progress
+                )
+                var verification = try await backend.verify(remotePath: remotePath, expectedLocalHex: staged.localHash)
+                if verification == .toolUnavailable && staged.resumedOffset > 0 && !overwrite {
+                    staged = try await backend.stageDownloadFile(
+                        remote: remotePath, temporaryLocal: temporaryLocal,
+                        resumeOffset: 0, progress: progress
+                    )
+                    verification = try await backend.verify(remotePath: remotePath, expectedLocalHex: staged.localHash)
+                }
+                switch verification {
+                case .verified:
+                    break
+                case .mismatch(let local, let remote):
+                    throw TransferIntegrityMismatch(local: local, remote: remote)
+                case .toolUnavailable:
+                    guard !overwrite else { throw DownloadVerificationError.unavailableForOverwrite }
+                }
+                try Task.checkCancellation()
+                PartialDownloadFingerprint.remove(from: temporaryLocal)
+                try SFTPClient.publishStagedDownload(
+                    temporaryLocalURL: temporaryLocal, localURL: localFinal, overwrite: overwrite
+                )
+                return TransferExecutionResult(localHash: staged.localHash, verification: verification)
             }
         }
     }
@@ -1294,6 +1374,39 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
                 PartialDownloadFingerprint.tag(temporaryLocal, size: opened.size, modifiedTime: opened.mtime)
             }
         )
+    }
+
+    func stageDownloadFile(
+        remote: String,
+        temporaryLocal: URL,
+        resumeOffset: UInt64,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> StagedTransferDownload {
+        let sftpClient = SFTPClient(session: try await sftpSession())
+        let fingerprint = PartialDownloadFingerprint.read(at: temporaryLocal).flatMap { metadata in
+            metadata.modifiedTime.map { SFTPResumeFingerprint(size: metadata.size, modifiedTime: $0) }
+        }
+        let staged = try await sftpClient.stageResumableDownload(
+            remotePath: remote,
+            temporaryLocalURL: temporaryLocal,
+            resumeOffset: fingerprint == nil ? 0 : resumeOffset,
+            resumeFingerprint: fingerprint,
+            progress: { update in progress(update.bytesTransferred, update.bytesTotal) },
+            onOpened: { opened in
+                PartialDownloadFingerprint.tag(temporaryLocal, size: opened.size, modifiedTime: opened.mtime)
+            }
+        )
+        return StagedTransferDownload(localHash: staged.sha256, resumedOffset: staged.resumedOffset)
+    }
+
+    func downloadDirectory(
+        remote: String,
+        local: URL,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> String {
+        try await sftp().downloadDirectory(remotePath: remote, localURL: local) { update in
+            progress(update.bytesTransferred, update.bytesTotal)
+        }
     }
 
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {

@@ -44,6 +44,6 @@ Single-file uploads write to a hidden `.termex-tmp-...` file beside the destinat
 | `unverified` | The transfer completed without a successful remote hash comparison. |
 | `integrity mismatch` | The local and remote hashes differed. Do not rely on the transferred result. |
 
-Remote verification tries `sha256sum`, then `shasum -a 256`. Missing tools, an unusable result, or a verification connection failure can leave a completed transfer unverified. Directory transfers are also unverified as a whole. An upload with a detected mismatch is not renamed over the destination; a downloaded file can already exist locally when its mismatch is detected.
+Remote verification tries `sha256sum`, then `shasum -a 256`. Termex compares a staged file before replacing a download destination. A mismatch, cancellation, or verification connection failure leaves the existing file in place. If the server cannot supply a hash, an existing file is kept. A new file can be saved as unverified after a fresh download. A resumed download is restarted first when a remote hash is unavailable. Directory transfers are unverified as a whole. Overwriting an existing directory merges its contents. An upload with a detected mismatch is not renamed over the destination.
 
 If verification fails or the result is unexpected, retain any known-good original and retry after checking the source and destination. For help, see [support](../../.github/SUPPORT.md).
