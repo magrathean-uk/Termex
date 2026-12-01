@@ -122,8 +122,9 @@ class VMFixtureGenerationTests(unittest.TestCase):
             self.assertEqual(list(fake_home.iterdir()), [])
 
             # A scrubbed environment recovers the routing from ~/dev/machine/env.zsh and exports it explicitly.
-            (fake_home / "dev").mkdir()
-            (fake_home / "dev" / "env.zsh").write_text(
+            routing_dir = fake_home / "dev" / "machine"
+            routing_dir.mkdir(parents=True)
+            (routing_dir / "env.zsh").write_text(
                 f"export COLIMA_HOME={shlex.quote(routed_colima)}\nexport DOCKER_CONFIG={shlex.quote(routed_docker)}\n",
                 encoding="utf-8",
             )
