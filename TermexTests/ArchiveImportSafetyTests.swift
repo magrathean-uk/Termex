@@ -16,6 +16,38 @@ final class ArchiveImportSafetyTests: XCTestCase {
 
     // MARK: A changed login target never keeps the old password
 
+    func testRenameWithUnrelatedSSHConfigKeepsPasswordOnTheSavedRoute() throws {
+        let serverID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(
+            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+            passwordKeychainID: "local-password"
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("local-password", "hunter2")
+        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try "Host other\n  HostName other.example\nHost *\n  Port 22\n".write(
+            to: configURL, atomically: true, encoding: .utf8
+        )
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        var options = TermexArchiveImportOptions()
+        options.configLookup = { resolver.resolve(host: $0) }
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "Renamed")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: options
+        )
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.passwordKeychainID, "local-password")
+        XCTAssertEqual(store.value("local-password"), "hunter2")
+        XCTAssertEqual(summary.unboundServerPasswords, 0)
+    }
+
     func testImportChangingLoginTargetWithoutPasswordUnbindsDevicePassword() throws {
         let jumpA = UUID()
         let variants: [(label: String, localJump: UUID?, server: (UUID) -> [String: Any])] = [

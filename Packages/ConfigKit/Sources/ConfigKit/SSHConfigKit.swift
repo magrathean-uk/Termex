@@ -7,6 +7,8 @@ public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var hostAlias: String
     public var hostName: String
+    /// True when a concrete Host alias explicitly resolves to a HostName.
+    public var isExplicitHostAlias: Bool?
     public var user: String?
     public var port: Int?
     public var identityFiles: [String]
@@ -25,6 +27,7 @@ public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
         id: UUID = UUID(),
         hostAlias: String,
         hostName: String,
+        isExplicitHostAlias: Bool? = nil,
         user: String? = nil,
         port: Int? = nil,
         identityFiles: [String] = [],
@@ -42,6 +45,7 @@ public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
         self.id = id
         self.hostAlias = hostAlias
         self.hostName = hostName
+        self.isExplicitHostAlias = isExplicitHostAlias
         self.user = user
         self.port = port
         self.identityFiles = identityFiles
@@ -140,8 +144,21 @@ public struct SSHConfigResolver {
         return resolvedHostConfig(
             host: host,
             properties: properties,
-            explicit: explicit
+            explicit: explicit,
+            isExplicitHostAlias: properties.hostname != nil && hasConcreteAlias(host)
         )
+    }
+
+    private func hasConcreteAlias(_ host: String) -> Bool {
+        config.hosts.contains { candidate in
+            let aliases = candidate.alias.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard aliases.contains(where: {
+                isConcreteHostAlias(String($0)) && $0.caseInsensitiveCompare(host) == .orderedSame
+            }) else { return false }
+            var probe = candidate.properties
+            probe.hostKeyAlias = matchProbeSentinel
+            return ssh.Config(ssh.Host(candidate.alias, probe)).resolve(for: host).hostKeyAlias == matchProbeSentinel
+        }
     }
 
     /// SshConfig merges every lookup over `ssh.Properties.defaults` (IdentitiesOnly no,
@@ -233,7 +250,8 @@ private struct ExplicitHostOverrides {
 private func resolvedHostConfig(
     host: String,
     properties: ssh.Properties,
-    explicit: ExplicitHostOverrides
+    explicit: ExplicitHostOverrides,
+    isExplicitHostAlias: Bool
 ) -> ResolvedHostConfig {
     let forwardAgent: Bool? = {
         switch explicit.forwardAgent {
@@ -262,6 +280,7 @@ private func resolvedHostConfig(
     return ResolvedHostConfig(
         hostAlias: host,
         hostName: properties.hostname ?? host,
+        isExplicitHostAlias: isExplicitHostAlias,
         user: properties.user,
         port: properties.port.map { Int($0) },
         identityFiles: (explicit.identityFile ?? []).map(expandTilde),

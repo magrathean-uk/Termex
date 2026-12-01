@@ -394,13 +394,22 @@ struct KeyMaterialResolver {
     }
 }
 
+func resolveSavedConfig(
+    name: String,
+    hostname: String,
+    lookup: (String) throws -> ResolvedHostConfig?
+) rethrows -> ResolvedHostConfig? {
+    let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !name.isEmpty, let config = try lookup(name),
+       config.isExplicitHostAlias ?? (config.hostName != name) {
+        return config
+    }
+    return try lookup(hostname)
+}
+
 func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
-    let name = server.name.trimmingCharacters(in: .whitespacesAndNewlines)
     do {
-        if !name.isEmpty, let config = try ConfigStore.resolveHost(name) {
-            return config
-        }
-        return try ConfigStore.resolveHost(server.hostname)
+        return try resolveSavedConfig(name: server.name, hostname: server.hostname, lookup: ConfigStore.resolveHost)
     } catch ConfigStoreError.missingBookmark {
         return nil
     }

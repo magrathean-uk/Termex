@@ -1,11 +1,86 @@
 import ConfigKit
 import Foundation
+import SSHCore
 import SwiftData
 import XCTest
 @testable import Termex
 
 @MainActor
 final class ConnectionResolverAgentForwardingTests: XCTestCase {
+    func testSavedDestinationIsUsedWithUnrelatedSSHConfig() async throws {
+        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
+                             KnownHostRecord.self, Workplace.self, Snippet.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
+        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: configURL)
+        }
+        try "Host other\n  HostName other.example\nHost My*\n  Port 2022\nHost *.example\n  Port 2222\n".write(
+            to: configURL, atomically: true, encoding: .utf8
+        )
+        try ConfigStore.saveBookmark(for: configURL)
+        let store = AgentForwardingTestStore(keyID: "unused", key: Data())
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+        let server = ServerProfile(name: "My server", hostname: "actual.example", username: "deploy")
+        let plan = try await ConnectionResolver.resolve(
+            snapshot: ServerSnapshot(server: server), context: ModelContext(container),
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password"
+        )
+        XCTAssertEqual(plan.host.hostname, "actual.example")
+        XCTAssertEqual(plan.host.port, 2222)
+        XCTAssertEqual(plan.report.effectiveHost, "deploy@actual.example:2222")
+        let unnamed = ServerProfile(name: "", hostname: "actual.example", username: "deploy")
+        let unnamedPlan = try await ConnectionResolver.resolve(
+            snapshot: ServerSnapshot(server: unnamed), context: ModelContext(container),
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password"
+        )
+        XCTAssertEqual(unnamedPlan.host.hostname, "actual.example")
+        XCTAssertEqual(unnamedPlan.host.port, 2222)
+    }
+
+    func testSavedAliasAndJumpUseTheSameResolvedEndpoint() async throws {
+        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
+                             KnownHostRecord.self, Workplace.self, Snippet.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
+        let context = ModelContext(container)
+        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: configURL)
+        }
+        try "Host alias\n  HostName alias.example\n  Port 2200\nHost *.example\n  Port 2222\n".write(
+            to: configURL, atomically: true, encoding: .utf8
+        )
+        try ConfigStore.saveBookmark(for: configURL)
+        let gateway = ServerProfile(
+            name: "Gateway label", hostname: "gateway.example", username: "jump",
+            passwordKeychainID: "jump-password"
+        )
+        context.insert(gateway)
+        try context.save()
+        let store = AgentForwardingTestStore(keyID: "jump-password", key: Data("password".utf8))
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+        let server = ServerProfile(name: "alias", hostname: "saved.example", username: "deploy", jumpHostID: gateway.id)
+        let plan = try await ConnectionResolver.resolve(
+            snapshot: ServerSnapshot(server: server), context: context, keyResolver: resolver,
+            secureStore: store.adapter, passwordOverride: "password"
+        )
+        XCTAssertEqual(plan.host.hostname, "alias.example")
+        XCTAssertEqual(plan.host.port, 2200)
+        XCTAssertEqual(plan.report.effectiveHost, "deploy@alias.example:2200")
+        XCTAssertEqual(plan.proxyHops.count, 1)
+        XCTAssertEqual(plan.proxyHops.first?.host.hostname, "gateway.example")
+        XCTAssertEqual(plan.proxyHops.first?.host.port, 2222)
+        XCTAssertEqual(plan.report.proxySummary, "jump@gateway.example:2222")
+    }
+
     func testForwardingPrecedenceControlsProviderAndKeyReads() async throws {
         // Password authentication deliberately excludes the agent-only key.
         // config: nil = no ssh_config, "" = matching Host block without ForwardAgent.

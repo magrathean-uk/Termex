@@ -2,6 +2,21 @@ import XCTest
 @testable import ConfigKit
 
 final class SSHConfigKitTests: XCTestCase {
+    func testOnlyConcreteAliasesWithHostNameSelectTheSavedName() throws {
+        let resolver = try loadConfig("""
+        Host real-alias
+          HostName real-alias
+        Host plain-alias
+          User deploy
+        Host *.example
+          Port 2222
+        """)
+        XCTAssertEqual(resolver.resolve(host: "real-alias")?.isExplicitHostAlias, true)
+        XCTAssertEqual(resolver.resolve(host: "plain-alias")?.isExplicitHostAlias, false)
+        XCTAssertEqual(resolver.resolve(host: "other.example")?.isExplicitHostAlias, false)
+        XCTAssertEqual(resolver.resolve(host: "other.example")?.port, 2222)
+    }
+
     func testResolveIncludedHostWithProxyJumpForwardAgentAndIdentities() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

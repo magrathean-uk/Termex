@@ -669,8 +669,8 @@ private struct TermexArchivePayloadBuilder {
 
 /// Decides whether an archive update keeps a server's login target: the route its saved
 /// password travels and the destination it is offered to, resolved as `resolveConfig(for:)`
-/// and `resolveProxyHops` (SSHConnectionResolution.swift) do. ssh_config, looked up by the
-/// trimmed name first and then the hostname, overrides HostName, Port and User; each
+/// and `resolveProxyHops` (SSHConnectionResolution.swift) do. ssh_config overrides
+/// HostName, Port and User through the shared saved-host selection; each
 /// ProxyJump token is resolved through ssh_config; the jump host profile (every stored copy
 /// of its id) is resolved the same way, recursively. The route before the import uses the
 /// stored profiles; the route after uses them as the archive updates them, so a gateway
@@ -802,11 +802,9 @@ private final class LoginTargets {
     }
 
     private func resolveConfig(name: String, hostname: String, unreadable: inout [String]) -> ResolvedHostConfig? {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedName.isEmpty, let config = resolve(trimmedName, unreadable: &unreadable) {
-            return config
+        resolveSavedConfig(name: name, hostname: hostname) { host in
+            resolve(host, unreadable: &unreadable)
         }
-        return resolve(hostname, unreadable: &unreadable)
     }
 
     private func resolve(_ host: String, unreadable: inout [String]) -> ResolvedHostConfig? {
