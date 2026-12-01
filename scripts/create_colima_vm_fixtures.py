@@ -223,6 +223,8 @@ if [[ "$ISOLATED" == "1" ]]; then
     echo "isolated fixtures require a local Unix socket Docker engine" >&2
     exit 1
   fi
+  export DOCKER_HOST="$docker_endpoint"
+  unset DOCKER_CONTEXT
 fi
 ensure_docker
 
