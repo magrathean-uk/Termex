@@ -23,6 +23,9 @@ final class SubscriptionManager {
     /// only means "not loaded yet", not confirmed free access.
     private(set) var hasSettledEntitlement = false
     var errorMessage: String?
+    #if DEBUG
+    private(set) var verifiedTransactionEnvironment = ""
+    #endif
 
     var isDemoMode = false {
         didSet {
@@ -153,8 +156,9 @@ final class SubscriptionManager {
         }
     }
 
-    func restorePurchases() async {
-        guard !isLoading else { return }
+    @discardableResult
+    func restorePurchases() async -> Bool? {
+        guard !isLoading else { return nil }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -166,8 +170,10 @@ final class SubscriptionManager {
                     ? "Your seven-day trial has ended. No Full Access purchase or active subscription was found."
                     : "No Full Access purchase or active trial was found for this Apple Account."
             }
+            return isSubscribed
         } catch {
             errorMessage = "Restore failed: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -208,6 +214,9 @@ final class SubscriptionManager {
         var legacySubscription = false
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result else { continue }
+            #if DEBUG
+            verifiedTransactionEnvironment = transaction.environment == .xcode ? "Xcode" : "Other"
+            #endif
             if transaction.productID == TermexPurchaseCatalog.trialProductID { claimedTrial = true }
             let candidate = Status.resolve(
                 productID: transaction.productID,

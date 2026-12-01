@@ -62,6 +62,7 @@ struct PaywallView: View {
             Text(subscriptionManager.errorMessage ?? "")
         }
         .task {
+            subscriptionManager.errorMessage = nil
             await subscriptionManager.updateSubscriptionStatus()
             switch subscriptionManager.status {
             case .unlocked, .active:
@@ -254,8 +255,7 @@ struct PaywallView: View {
         VStack(spacing: 0) {
             Button("Restore Purchases") {
                 Task {
-                    await subscriptionManager.restorePurchases()
-                    if subscriptionManager.isSubscribed { onSubscribed() }
+                    if await subscriptionManager.restorePurchases() == true { onSubscribed() }
                 }
             }
             .font(TermexDesign.Typography.action)

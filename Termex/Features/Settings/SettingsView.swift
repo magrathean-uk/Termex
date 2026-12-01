@@ -555,6 +555,7 @@ struct SettingsView: View {
     @State private var showingWipeConfirmation = false
     @State private var wipeErrorMessage: String?
     @State private var wipeResultMessage: String?
+    @State private var restoreResultMessage: String?
 
     init() {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
@@ -729,6 +730,9 @@ struct SettingsView: View {
                 case .unlocked:
                     LabeledContent("Status") { Text("Purchased — Full Access") }
                         .accessibilityIdentifier("settings.purchaseStatus")
+                        #if DEBUG
+                        .accessibilityValue(subscriptionManager.verifiedTransactionEnvironment)
+                        #endif
 
                 case .active:
                     LabeledContent("Status") { Text("Legacy Subscription") }
@@ -737,6 +741,9 @@ struct SettingsView: View {
                 case .trial(let endDate):
                     LabeledContent("Status") { Text("Trial") }
                         .accessibilityIdentifier("settings.purchaseStatus")
+                        #if DEBUG
+                        .accessibilityValue(subscriptionManager.verifiedTransactionEnvironment)
+                        #endif
                     LabeledContent("Ends On") {
                         Text(endDate, format: .dateTime.month().day().year())
                             .foregroundStyle(.secondary)
@@ -774,9 +781,14 @@ struct SettingsView: View {
 
                 Button("Restore Purchases") {
                     Task {
-                        await subscriptionManager.restorePurchases()
+                        guard let restored = await subscriptionManager.restorePurchases() else { return }
+                        restoreResultMessage = restored
+                            ? "Your purchases have been restored."
+                            : subscriptionManager.errorMessage
+                        subscriptionManager.errorMessage = nil
                     }
                 }
+                .disabled(subscriptionManager.isLoading)
                 .accessibilityIdentifier("settings.restore")
             }
 
@@ -854,6 +866,14 @@ struct SettingsView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .alert("Restore Purchases", isPresented: Binding(
+            get: { restoreResultMessage != nil },
+            set: { if !$0 { restoreResultMessage = nil } }
+        )) {
+            Button("OK") { restoreResultMessage = nil }
+        } message: {
+            Text(restoreResultMessage ?? "")
+        }
         .alert(
             "Wipe All App Data?",
             isPresented: $showingWipeConfirmation

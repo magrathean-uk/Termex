@@ -32,6 +32,7 @@ final class StoreKitPurchaseTests: XCTestCase {
         XCTAssertEqual(transaction.environment, .xcode)
         XCTAssertNil(transaction.expirationDate)
         await transaction.finish()
+        try await assertAppSeesLocalTransaction(transaction)
         await SubscriptionManager.shared.updateSubscriptionStatus()
         XCTAssertEqual(SubscriptionManager.shared.status, .unlocked)
         try session.refundTransaction(identifier: UInt(transaction.id))
@@ -55,6 +56,7 @@ final class StoreKitPurchaseTests: XCTestCase {
         XCTAssertEqual(transaction.environment, .xcode)
         XCTAssertLessThan(transaction.originalPurchaseDate.addingTimeInterval(TermexPurchaseCatalog.trialDuration), Date())
         await transaction.finish()
+        try await assertAppSeesLocalTransaction(transaction)
 
         // Model the purchase state lost on reinstall. The Apple transaction
         // survives independently of app preferences, and a fresh manager must
@@ -84,6 +86,7 @@ final class StoreKitPurchaseTests: XCTestCase {
         XCTAssertEqual(transaction.environment, .xcode)
         let endDate = transaction.originalPurchaseDate.addingTimeInterval(TermexPurchaseCatalog.trialDuration)
         await transaction.finish()
+        try await assertAppSeesLocalTransaction(transaction)
         await SubscriptionManager.shared.updateSubscriptionStatus()
         XCTAssertEqual(SubscriptionManager.shared.status, .trial(endDate: endDate))
         XCTAssertFalse(SubscriptionManager.shared.canStartTrial)
@@ -92,5 +95,17 @@ final class StoreKitPurchaseTests: XCTestCase {
         guard SubscriptionManager.shared.status == .trial(endDate: endDate) else { return }
         await SubscriptionManager.shared.restorePurchases()
         XCTAssertEqual(SubscriptionManager.shared.status, .trial(endDate: endDate))
+    }
+
+    private func assertAppSeesLocalTransaction(_ expected: Transaction) async throws {
+        var found: Transaction?
+        for await result in Transaction.currentEntitlements {
+            if case .verified(let transaction) = result, transaction.id == expected.id {
+                found = transaction
+                break
+            }
+        }
+        let transaction = try XCTUnwrap(found, "StoreKit setup failed: the app cannot see the Xcode test transaction in its entitlement history")
+        XCTAssertEqual(transaction.environment, .xcode, "The app must read the Xcode StoreKit environment")
     }
 }

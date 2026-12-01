@@ -1,3 +1,4 @@
+import StoreKit
 import StoreKitTest
 import XCTest
 
@@ -32,6 +33,58 @@ final class PaywallPurchaseUITests: XCTestCase {
         waitForPaywallDismissal(in: app)
     }
 
+    func testRestoreWithoutPurchaseReportsResultOnBothScreens() throws {
+        continueAfterFailure = false
+        _ = try makeSession()
+        let app = launchPaywall()
+        let restore = app.buttons["paywall.restore"]
+        XCTAssertTrue(scrollTo(restore, in: app))
+        restore.tap()
+        let paywallAlert = app.alerts["Error"]
+        XCTAssertTrue(paywallAlert.waitForExistence(timeout: 15))
+        XCTAssertTrue(paywallAlert.staticTexts["No Full Access purchase or active trial was found for this Apple Account."].exists)
+        paywallAlert.buttons["OK"].tap()
+        app.buttons["paywall.close"].tap()
+        waitForPaywallDismissal(in: app)
+        openSettingsAfterOnboarding(in: app)
+        let settingsRestore = app.buttons["settings.restore"]
+        XCTAssertTrue(scrollTo(settingsRestore, in: app))
+        settingsRestore.tap()
+        let settingsAlert = app.alerts["Restore Purchases"]
+        XCTAssertTrue(settingsAlert.waitForExistence(timeout: 15))
+        XCTAssertTrue(settingsAlert.staticTexts["No Full Access purchase or active trial was found for this Apple Account."].exists)
+        settingsAlert.buttons["OK"].tap()
+        let upgrade = app.buttons["settings.upgrade"]
+        XCTAssertTrue(scrollTo(upgrade, in: app))
+        upgrade.tap()
+        XCTAssertTrue(app.staticTexts["paywall.title"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.alerts["Error"].exists)
+    }
+
+    func testRestoreFailureIsReportedOnTheInitiatingScreen() async throws {
+        continueAfterFailure = false
+        let session = try makeSession()
+        try await session.setSimulatedError(.generic(.networkError(URLError(.notConnectedToInternet))), forAPI: .appStoreSync)
+        let app = launchPaywall()
+        let paywallRestore = app.buttons["paywall.restore"]
+        XCTAssertTrue(scrollTo(paywallRestore, in: app))
+        paywallRestore.tap()
+        let paywallAlert = app.alerts["Error"]
+        XCTAssertTrue(paywallAlert.waitForExistence(timeout: 15))
+        XCTAssertTrue(paywallAlert.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Restore failed:")).firstMatch.exists)
+        paywallAlert.buttons["OK"].tap()
+        app.buttons["paywall.close"].tap()
+        waitForPaywallDismissal(in: app)
+        openSettingsAfterOnboarding(in: app)
+        let settingsRestore = app.buttons["settings.restore"]
+        XCTAssertTrue(scrollTo(settingsRestore, in: app))
+        settingsRestore.tap()
+        let settingsAlert = app.alerts["Restore Purchases"]
+        XCTAssertTrue(settingsAlert.waitForExistence(timeout: 15))
+        XCTAssertTrue(settingsAlert.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Restore failed:")).firstMatch.exists)
+        settingsAlert.buttons["OK"].tap()
+    }
+
     func testTrialButtonGrantsAccessAndRestoreKeepsExpiryAfterRelaunch() throws {
         continueAfterFailure = false
         _ = try makeSession()
@@ -40,6 +93,7 @@ final class PaywallPurchaseUITests: XCTestCase {
         waitForPaywallDismissal(in: app)
         openSettingsAfterOnboarding(in: app)
         assertPurchaseStatus("Trial", in: app)
+        assertAppObservedXcodeTransaction(in: app)
         let originalExpiry = trialExpiry(in: app)
         XCTAssertNotNil(originalExpiry.rangeOfCharacter(from: .decimalDigits))
         attachScreenshot(of: app, named: "Seven-day trial active in Settings")
@@ -53,6 +107,7 @@ final class PaywallPurchaseUITests: XCTestCase {
         let restore = app.buttons["settings.restore"]
         XCTAssertTrue(scrollTo(restore, in: app))
         restore.tap()
+        assertRestoreSucceeded(in: app)
         assertPurchaseStatus("Trial", in: app)
         XCTAssertEqual(trialExpiry(in: app), originalExpiry)
 
@@ -74,6 +129,7 @@ final class PaywallPurchaseUITests: XCTestCase {
         waitForPaywallDismissal(in: app)
         openSettingsAfterOnboarding(in: app)
         assertPurchaseStatus("Purchased — Full Access", in: app)
+        assertAppObservedXcodeTransaction(in: app)
         attachScreenshot(of: app, named: "One-time Full Access purchase active in Settings")
         XCTAssertFalse(app.buttons["settings.upgrade"].exists)
 
@@ -83,11 +139,18 @@ final class PaywallPurchaseUITests: XCTestCase {
         let restore = app.buttons["settings.restore"]
         XCTAssertTrue(scrollTo(restore, in: app))
         restore.tap()
+        assertRestoreSucceeded(in: app)
         assertPurchaseStatus("Purchased — Full Access", in: app)
         XCTAssertFalse(app.buttons["settings.upgrade"].exists)
     }
 
     private func makeSession() throws -> SKTestSession {
+        // Installing and starting the app registers its bundle with the
+        // simulator's StoreKit service before the test session is configured.
+        let bootstrap = XCUIApplication()
+        bootstrap.launchArguments = ["-TERMEX_UI_TESTING", "-TERMEX_UI_TEST_RESET", "-TERMEX_UI_TEST_FORCE_FREE"]
+        bootstrap.launch()
+        bootstrap.terminate()
         let configurationURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Termex/Resources/Products.storekit")
@@ -98,6 +161,19 @@ final class PaywallPurchaseUITests: XCTestCase {
         session.disableDialogs = true
         addTeardownBlock { session.clearTransactions() }
         return session
+    }
+
+    private func assertRestoreSucceeded(in app: XCUIApplication) {
+        let alert = app.alerts["Restore Purchases"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 15))
+        XCTAssertTrue(alert.staticTexts["Your purchases have been restored."].exists)
+        alert.buttons["OK"].tap()
+    }
+
+    private func assertAppObservedXcodeTransaction(in app: XCUIApplication) {
+        let status = purchaseElement("settings.purchaseStatus", in: app)
+        XCTAssertTrue(scrollTo(status, in: app))
+        XCTAssertEqual(status.value as? String, "Xcode", "The app must observe a verified Xcode StoreKit entitlement")
     }
 
     private func launchPaywall() -> XCUIApplication {
