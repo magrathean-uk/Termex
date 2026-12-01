@@ -88,16 +88,21 @@ struct IntegrityVerifier: Sendable {
             command,
             timeout: Self.timeout(forSizeBytes: expectedSizeBytes)
         )
-        guard result.stdout.isEmpty == false,
-              let output = String(data: result.stdout, encoding: .utf8)
+        guard result.exitStatus == 0,
+              let output = String(data: result.stdout, encoding: .utf8),
+              let token = output.split(whereSeparator: \.isWhitespace).first
         else {
             return .toolUnavailable
         }
-        guard let remoteHex = output.split(whereSeparator: \.isWhitespace).first.map(String.init),
-              remoteHex.isEmpty == false
-        else {
+        // GNU sha256sum and Perl shasum prefix the digest with a backslash
+        // when the filename in their output needs escaping.
+        let digest = token.first == "\\" ? token.dropFirst() : token
+        guard digest.utf8.count == 64, digest.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte)
+        }) else {
             return .toolUnavailable
         }
+        let remoteHex = String(digest)
         if remoteHex.lowercased() == expectedLocalHex.lowercased() {
             return .verified
         }

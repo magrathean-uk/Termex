@@ -102,6 +102,11 @@ run_simulator_xcodebuild() {
   local status=0
   local log_file=""
 
+  if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
+    echo "TERMEX_SIMULATOR_XCODEBUILD_ATTEMPTS must be a positive integer." >&2
+    return 2
+  fi
+
   while (( attempt <= attempts )); do
     log_file="$(mktemp "$ARTIFACTS_DIR/ui-xcodebuild.log.XXXXXX")"
     set +e
