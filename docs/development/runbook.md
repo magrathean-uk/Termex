@@ -121,6 +121,16 @@ stored host and port through the production known-host trust path. Both checks
 fail if the required fixture or a named passing result is missing. The
 general app lane excludes the dedicated live fixture class.
 
+For disposable Debian and Fedora peers with real tmux, run `scripts/run_isolated_tmux_fixture.py` on an owned local Docker engine. Give each peer a free loopback port. On Colima, mount only the job's private temporary directory read-only at the same path and pin `DOCKER_HOST` to that profile's Unix socket. Run the fixture and its caller within a `hostload` heavy slot.
+
+```bash
+hostload run --pool heavy --label termex-tmux-fixture -- \
+  scripts/run_isolated_tmux_fixture.py --port debian=2246 --port fedora=2247 -- \
+  bash -c 'test -r "$TERMEX_VM_LOGIN_JSON"'
+```
+
+The wrapper verifies SSH authentication and tmux on both peers before calling the command, then removes the owned Docker resources and credentials. It prints an ownership journal path for recovery. If the job is killed and leaves that journal, run `scripts/run_isolated_tmux_fixture.py --recover JOURNAL` against the original local engine before removing the disposable profile.
+
 Prepare one or two real VMs before running live UI coverage:
 
 ```bash

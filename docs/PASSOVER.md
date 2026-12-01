@@ -37,13 +37,13 @@ Reviews keep finding (paste into every coding brief):
 
 ## 4. Open backlog
 - M2 still needs signed-device Apple sandbox, App Review and public readback of build 28.
-- W04 upload-staging reclamation passed its existing Xcode gate and was integrated at `9c028b0`. W05's live tmux and authentication witness is next in this slot. The operator-quality work and M4 native design adoption are tracked in the review implementation record.
+- W04 upload-staging reclamation passed 78 tests and was integrated at `9c028b0`. W05 was integrated at `629dcd6` after live OpenSSH authentication, tmux session continuity and cleanup after `SIGTERM`. The next product milestone stays parked. Its work is tracked in the review implementation record.
 - Restore the marketing capture-fixture branch from the bundle if website screenshots are needed again.
 
 ## 5. Next 3 actions
-1. Finish W05's reviewed disposable OpenSSH/tmux fixture and retain the authenticated readiness and interruption-cleanup witness. Keep the new product milestone parked.
-2. When a paired test iPhone or iPad is available, verify Apple sandbox Full Access, the seven-day trial and Restore from the frozen 6.4 source. Preserve existing installations and add evidence to the candidate receipt. Route any actual account or device prompt through the digest.
-3. After the signed-device check passes, recheck the exact attached build and `AFTER_APPROVAL` with the `magrathean-recovery` profile. Submit under Production autopilot and verify the Apple review state or public 6.4 listing.
+1. When a paired test iPhone or iPad is available, verify Apple sandbox Full Access, the seven-day trial and Restore from the frozen 6.4 source. Preserve existing installations and add evidence to the candidate receipt. Route any actual account or device prompt through the digest.
+2. After the signed-device check passes, recheck the exact attached build and `AFTER_APPROVAL` with the `magrathean-recovery` profile. Submit under Production autopilot.
+3. Verify Apple's review state or the public 6.4 listing. Keep the next product milestone parked until authorised.
 
 ## 6. Hard rules
 - Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; nothing on GitHub that needs billing (bolyki-dev DEC-030). Gates run locally (package `swift test`, `Termex (Dev)` build).
