@@ -166,15 +166,17 @@ ensure_docker() {
 
 IMAGE="termex-vm-$VM:local"
 CONTAINER="termex-vm-$VM"
-ISOLATED=0
-eval "$(
-  python3 - "$LOGIN_JSON" "$VM" <<'PY'
+ISOLATED=__ISOLATED_MODE__
+EXPECTED_NAMESPACE="__EXPECTED_NAMESPACE__"
+assignments=$(
+  python3 - "$LOGIN_JSON" "$VM" "$ISOLATED" "$EXPECTED_NAMESPACE" <<'PY'
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
 
-login_json, vm = sys.argv[1], sys.argv[2]
+login_json, vm, isolated, expected_namespace = sys.argv[1:]
 with open(login_json, encoding="utf-8") as f:
     matrix = json.load(f)
 item = matrix[vm]
@@ -184,14 +186,26 @@ values = {
     "PASSWORD_USER_PASSWORD": item["password_logins"][1]["password"],
 }
 runtime_path = Path(login_json).parent / "runtime.json"
-if runtime_path.exists():
+if isolated == "1":
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", vm):
+        raise ValueError("invalid isolated fixture VM name")
     with runtime_path.open(encoding="utf-8") as runtime_file:
         runtime = json.load(runtime_file)
-    values.update({"IMAGE": runtime["vms"][vm]["image"], "CONTAINER": runtime["vms"][vm]["container"], "ISOLATED": "1"})
+    if runtime["namespace"] != expected_namespace or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,64}", expected_namespace):
+        raise ValueError("invalid isolated fixture namespace")
+    container = f"termex-{expected_namespace}-{vm}"
+    image = f"{container}:local"
+    if runtime["vms"][vm] != {"container": container, "image": image}:
+        raise ValueError("invalid isolated fixture resources")
+    port = item["port"]
+    if type(port) is not int or not 1 <= port <= 65535 or item["host"] != "127.0.0.1":
+        raise ValueError("invalid isolated fixture endpoint")
+    values.update({"IMAGE": image, "CONTAINER": container})
 for key, value in values.items():
     print(f"export {key}={shlex.quote(value)}")
 PY
-)"
+) || exit 1
+eval "$assignments"
 
 ensure_docker
 
@@ -207,7 +221,19 @@ if [[ "$ISOLATED" == "1" ]]; then
   fi
 fi
 
-if ! "$docker_cmd" image inspect "$IMAGE" >/dev/null 2>&1; then
+if [[ "$ISOLATED" == "1" ]]; then
+  image_id_file="$ROOT/images/$VM.iid"
+  if [[ -e "$image_id_file" || -L "$image_id_file" ]]; then
+    echo "fixture image ID already exists: $image_id_file" >&2
+    exit 1
+  fi
+  "$docker_cmd" build --iidfile "$image_id_file" -t "$IMAGE" "$ROOT/docker/$VM"
+  IMAGE=$(cat "$image_id_file")
+  if [[ ! "$IMAGE" =~ ^sha256:[[:xdigit:]]{64}$ ]]; then
+    echo "fixture build returned an invalid image ID" >&2
+    exit 1
+  fi
+elif ! "$docker_cmd" image inspect "$IMAGE" >/dev/null 2>&1; then
   "$docker_cmd" build -t "$IMAGE" "$ROOT/docker/$VM"
 fi
 
@@ -328,7 +354,8 @@ CMD ["/usr/local/bin/termex-fixture-entrypoint"]
 """
 
 
-def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None = None) -> None:
+def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None = None,
+                  namespace: str | None = None) -> None:
     for directory in ["bin", "keys", "docker", "disks", "images"]:
         (root / directory).mkdir(parents=True, exist_ok=True)
 
@@ -373,7 +400,9 @@ def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None 
     tmp_login.write_text(json.dumps(matrix, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     tmp_login.replace(root / "login.json")
     os.chmod(root / "login.json", 0o600)
-    write_executable(root / "bin" / "start_vm.sh", START_VM)
+    start_script = START_VM.replace("__ISOLATED_MODE__", "1" if namespace else "0")
+    start_script = start_script.replace("__EXPECTED_NAMESPACE__", namespace or "")
+    write_executable(root / "bin" / "start_vm.sh", start_script)
 
 
 def start_vms(root: Path, specs: list[VMSpec]) -> None:
@@ -392,9 +421,10 @@ def main() -> None:
     ports = None
     runtime = None
     if args.isolated:
-        namespace = args.namespace or secrets.token_hex(12)
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", namespace):
+        prefix = args.namespace or "job"
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", prefix):
             raise SystemExit("namespace must contain lowercase letters, digits or hyphens")
+        namespace = f"{prefix}-{secrets.token_hex(12)}"
         ports = {}
         for mapping in args.port:
             name, separator, raw_port = mapping.partition("=")
@@ -416,7 +446,7 @@ def main() -> None:
 
     os.umask(0o077)
     root.mkdir(parents=True, exist_ok=True)
-    create_assets(root, specs, ports)
+    create_assets(root, specs, ports, namespace if runtime is not None else None)
     if runtime is not None:
         (root / "runtime.json").write_text(json.dumps(runtime, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
