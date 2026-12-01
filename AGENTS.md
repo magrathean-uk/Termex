@@ -1,6 +1,6 @@
 # Termex project context
 
-Remote: `magrathean-uk/Termex` (private). Release target: `6.4` (`27`). The Xcode project records the version; App Store text is under `marketing/app-store/v6.4/metadata/`.
+Remote: `magrathean-uk/Termex` (private). Release target: the corrective `6.4` replacement. Build 27 is held. The Xcode project records the version. App Store text is under `marketing/app-store/v6.4/metadata/`.
 
 ## Repository and references
 
@@ -29,5 +29,15 @@ There is no repo-level SwiftLint, SwiftFormat, or standalone type-check command.
 Local/generated state includes `DerivedData/`, `.build/`, `.swiftpm/`, `artifacts/`, `.xcuserdatad/`, local plists, screenshots, and `/tmp/termex-ui-test-config.plist`.
 
 The workstation environment is loaded from `~/dev/machine/env.zsh`. Its routed locations include `$TMPDIR` for session scratch, `$CLEAN_DEV_BUILDS` for throwaway build output, and tool-specific cache variables. `.clean-development.json` describes this project's build and dependency directories.
+
+## Production autopilot
+
+G's 1 December 2026 grant in the herd queue and D69 authorises the qualifying corrective 6.4 replacement through the existing iOS App Store listing `6759266993` (`com.magrathean.TermexApp`). Use the current Codex lead. This procedure covers the approved correction only. Build 27 remains held, and the legacy job runner remains off.
+
+1. Freeze one source SHA. Pass the safety regressions, independent direct and jump OpenSSH checks, real local StoreKit buy and restore assertions, vendor suite and scoped Xcode lanes. Keep the gate results, archive metadata, signed IPA SHA-256 and read-only App Store Connect build-number check in the candidate receipt. Any required failed or missing check holds the build.
+2. Run `scripts/release_to_asc.sh --skip-upload --skip-metadata-sync` with explicit output paths. Verify the exported IPA and its digest against the receipt before `asc --profile magrathean-recovery builds upload --app 6759266993 --platform IOS --ipa "$ipa" --version 6.4 --build-number "$build" --checksum`. Wait for the exact build to become `VALID` using `asc builds wait` with the app, version, platform and build number.
+3. On the same profile, use `asc versions list` and create 6.4 for `IOS` only if absent, with `--release-type AFTER_APPROVAL`. Use `asc versions update --version-id "$version_id" --release-type AFTER_APPROVAL` if an eligible draft already exists. Apply the local 6.4 version metadata and review notes. Attach the exact build ID with `asc versions attach-build`. Run `asc validate --app 6759266993 --version-id "$version_id" --platform IOS --ipa "$ipa"`. With zero blockers, submit with `asc review submit --app 6759266993 --version-id "$version_id" --build-id "$build_id" --confirm`.
+4. Read back `asc versions view --version-id "$version_id" --include build,appStoreVersionSubmission` and `asc review submissions-get --id "$submission_id"`. Record the attachment, submission state and `AFTER_APPROVAL`. When distributed, verify 6.4 on the public App Store listing and record the result. If Apple is still reviewing, checkpoint the state and the next agent readback.
+5. Before distribution, cancel a faulty pending submission using `asc review submissions-cancel --id "$submission_id" --confirm` and confirm withdrawal in ASC. Keep 6.3 serving and fix forward with a fresh build number. After public distribution, the recovery path is a separately gated corrective build. Route only a concrete physical, account or reserved action to G.
 
 <!-- clean-development-policy:v6 -->
