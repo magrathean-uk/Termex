@@ -231,7 +231,14 @@ final class TransferEngine {
     private var stoppingWorker: Task<Void, Never>?
     private var activeTransferTask: Task<TransferExecutionResult, Error>?
     private var activeTransferRecordID: UUID?
+    /// Retains ownership while an upload task unwinds after cancellation.
+    private var currentUploadPath: String?
     private var backgroundRetryWorkItem: DispatchWorkItem?
+
+    var protectedUploadPaths: [String] {
+        active.filter { $0.kind == .upload }.map(\.localPath)
+            + [currentUploadPath].compactMap { $0 }
+    }
 
     init(
         serverID: String,
@@ -545,6 +552,14 @@ final class TransferEngine {
             save()
             moveToRecentIfFinal(record)
             return
+        }
+
+        if record.kind == .upload {
+            currentUploadPath = record.localPath
+        }
+        defer {
+            currentUploadPath = nil
+            cleanupStagedUploadIfNeeded(record)
         }
 
         let transferBackend = backend ?? backendFactory(TransferBackendContext(
@@ -1138,11 +1153,13 @@ final class TransferEngine {
             || record.state == .completedUnverified
             || record.state == .cancelled
         else { return }
+        guard record.localPath != currentUploadPath else { return }
         cleanupStagedUploadStorage(record)
     }
 
     private func cleanupStagedUploadStorage(_ record: TransferRecord) {
         guard record.kind == .upload else { return }
+        guard record.localPath != currentUploadPath else { return }
         let url = URL(fileURLWithPath: record.localPath)
         guard url.path.hasPrefix(uploadStagingRoot().path) else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())

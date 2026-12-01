@@ -280,7 +280,8 @@ enum AppDataMaintenance {
         secureStore: SecureStoreAdapter = .live,
         defaults: UserDefaults = .standard,
         beforeFetch: () throws -> Void = {},
-        commit: (ModelContext) throws -> Void = { try $0.save() }
+        commit: (ModelContext) throws -> Void = { try $0.save() },
+        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }
     ) throws -> Bool {
         context.autosaveEnabled = false
         do {
@@ -294,6 +295,7 @@ enum AppDataMaintenance {
             let transfers = try context.fetch(FetchDescriptor<TransferRecord>())
             _ = try context.fetch(FetchDescriptor<KeyRecord>())
             let serverID = server.id
+            let liveUploads = protectedUploadPaths()
             let remaining = servers.filter { $0.persistentModelID != modelID }
             let hasOtherCopy = remaining.contains { $0.id == serverID }
             if !hasOtherCopy {
@@ -310,6 +312,9 @@ enum AppDataMaintenance {
             }
             context.delete(server)
             try commit(context)
+            if !hasOtherCopy {
+                try? reclaimUploadStaging(in: context, serverID: serverID, liveUploads: liveUploads)
+            }
             // The pending item was recorded before the save, so it also survives a crash
             // between model commit and the Keychain operation.
             try? retryDeletedServerSecretCleanup(in: context, secureStore: secureStore, defaults: defaults)
@@ -345,28 +350,83 @@ enum AppDataMaintenance {
     }
 
     @discardableResult
-    static func deleteTransferRecords(for serverID: UUID, in context: ModelContext) throws -> Int {
+    static func deleteTransferRecords(for serverID: UUID, in context: ModelContext, protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }) throws -> Int {
         let id = serverID.uuidString
         let records = try context.fetch(FetchDescriptor<TransferRecord>(
             predicate: #Predicate { $0.serverID == id }
         ))
+        let liveUploads = protectedUploadPaths()
         for record in records {
             context.delete(record)
         }
         if !records.isEmpty {
             try context.save()
+            try? reclaimUploadStaging(in: context, serverID: serverID, liveUploads: liveUploads)
         }
         return records.count
+    }
+
+    /// Reclaim only UUID-named directories created by upload staging. Every
+    /// persisted path remains protected, including failed and retryable uploads.
+    private static func reclaimUploadStaging(in context: ModelContext, serverID: UUID? = nil, liveUploads: [String]) throws {
+        let fileManager = FileManager.default
+        guard let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let root = support.appendingPathComponent("UploadStaging", isDirectory: true)
+        guard isRealDirectory(root, fileManager: fileManager) else { return }
+        // Preserve both committed rows and any pending inserts in the caller's
+        // context. A pending deletion is not permission to remove its file.
+        let persistedContext = ModelContext(context.container)
+        let records = try context.fetch(FetchDescriptor<TransferRecord>())
+            + persistedContext.fetch(FetchDescriptor<TransferRecord>())
+        let paths = (records.flatMap { [$0.localPath, $0.temporaryPath].compactMap { $0 } } + liveUploads)
+            .filter { $0.hasPrefix("/") }
+            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        let servers = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        for server in servers {
+            guard let id = UUID(uuidString: server.lastPathComponent),
+                  serverID == nil || serverID == id,
+                  isRealDirectory(server, fileManager: fileManager) else { continue }
+            do {
+                let stagingDirectories = try fileManager.contentsOfDirectory(at: server, includingPropertiesForKeys: nil)
+                for directory in stagingDirectories {
+                    guard UUID(uuidString: directory.lastPathComponent) != nil,
+                          isRealDirectory(directory, fileManager: fileManager) else { continue }
+                    let directoryPath = directory.standardizedFileURL.path
+                    guard !paths.contains(where: { $0 == directoryPath || $0.hasPrefix(directoryPath + "/") }) else { continue }
+                    do {
+                        // Removing a non-empty directory can partially delete its
+                        // contents before failing to unlink it from its parent.
+                        guard fileManager.isWritableFile(atPath: server.path) else { continue }
+                        try fileManager.removeItem(at: directory)
+                    } catch {
+                        maintenanceLog.error("Could not reclaim an upload staging directory: \(error.localizedDescription, privacy: .private)")
+                    }
+                }
+                if try fileManager.contentsOfDirectory(atPath: server.path).isEmpty {
+                    try fileManager.removeItem(at: server)
+                }
+            } catch {
+                maintenanceLog.error("Could not inspect upload staging: \(error.localizedDescription, privacy: .private)")
+            }
+        }
+    }
+
+    private static func isRealDirectory(_ url: URL, fileManager: FileManager) -> Bool {
+        (try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory
     }
 
     static func repairDanglingReferences(
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
-        policy: DanglingReferencePolicy = .live
+        policy: DanglingReferencePolicy = .live,
+        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }
     ) throws -> AppDataMaintenanceResult {
         var result = AppDataMaintenanceResult()
         var gate = DanglingReferenceGate(policy: policy)
         result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context)
+
+        // Transfer records are local to this device, independent of CloudKit imports.
+        try? reclaimUploadStaging(in: context, liveUploads: protectedUploadPaths())
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())

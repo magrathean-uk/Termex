@@ -5,6 +5,236 @@ import XCTest
 import SSHCore
 
 @MainActor
+final class UploadStagingMaintenanceTests: XCTestCase {
+    private enum FixtureError: Error { case saveFailed }
+
+    private func makeStagedFile(serverID: UUID) throws -> URL {
+        let base = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let directory = base.appendingPathComponent("UploadStaging", isDirectory: true)
+            .appendingPathComponent(serverID.uuidString, isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("payload.txt")
+        try Data("retry payload".utf8).write(to: file)
+        return file
+    }
+
+    private func removeFixture(serverID: UUID) {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.removeItem(at: base.appendingPathComponent("UploadStaging").appendingPathComponent(serverID.uuidString))
+    }
+
+    func testStartupReclaimsOnlyUnreferencedUploadsAndIsIdempotent() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
+        context.insert(server)
+        defer { removeFixture(serverID: server.id) }
+
+        var retained: [URL] = []
+        for state in [TransferRecord.State.queued, .retrying, .running, .failed] {
+            let file = try makeStagedFile(serverID: server.id)
+            let record = TransferRecord(serverID: server.id.uuidString, kind: .upload, localPath: file.path, remotePath: "/remote", bytesTotal: 13)
+            record.state = state
+            context.insert(record)
+            retained.append(file)
+        }
+        let orphan = try makeStagedFile(serverID: server.id)
+        try context.save()
+
+        let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
+        let store = ArchiveImportMemoryStore()
+        try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy)
+        try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        for file in retained { XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) }
+    }
+
+    func testServerDeleteReclaimsStagingOnlyAfterCommit() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
+        context.insert(server)
+        let file = try makeStagedFile(serverID: server.id)
+        defer { removeFixture(serverID: server.id) }
+        context.insert(TransferRecord(serverID: server.id.uuidString, kind: .upload, localPath: file.path, remotePath: "/remote", bytesTotal: 13))
+        try context.save()
+        let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ArchiveImportMemoryStore()
+
+        XCTAssertThrowsError(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults, commit: { _ in throw FixtureError.saveFailed }))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testServerDeletePreservesStagingReferencedByAnotherServer() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let removed = ServerProfile(name: "Removed", hostname: "removed.test", username: "user")
+        let retained = ServerProfile(name: "Retained", hostname: "retained.test", username: "user")
+        context.insert(removed)
+        context.insert(retained)
+        let file = try makeStagedFile(serverID: removed.id)
+        defer { removeFixture(serverID: removed.id) }
+        context.insert(TransferRecord(serverID: removed.id.uuidString, kind: .upload, localPath: file.path, remotePath: "/one", bytesTotal: 13))
+        context.insert(TransferRecord(serverID: retained.id.uuidString, kind: .upload, localPath: file.path, remotePath: "/two", bytesTotal: 13))
+        try context.save()
+        let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ArchiveImportMemoryStore()
+
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(removed.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testStartupKeepsUnexpectedDirectoriesAndSymlinkTargets() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
+        context.insert(server)
+        let orphan = try makeStagedFile(serverID: server.id)
+        let serverDirectory = orphan.deletingLastPathComponent().deletingLastPathComponent()
+        defer { removeFixture(serverID: server.id) }
+        let unexpected = serverDirectory.appendingPathComponent("other-data", isDirectory: true)
+        try FileManager.default.createDirectory(at: unexpected, withIntermediateDirectories: true)
+        let unexpectedFile = unexpected.appendingPathComponent("payload")
+        try Data("keep".utf8).write(to: unexpectedFile)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let outsideFile = outside.appendingPathComponent("payload")
+        try Data("keep".utf8).write(to: outsideFile)
+        let link = serverDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        try context.save()
+        let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
+        let store = ArchiveImportMemoryStore()
+
+        try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unexpectedFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), outside.path)
+    }
+
+    func testStartupRetriesWhenStagingParentIsUnwritable() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
+        context.insert(server)
+        let orphan = try makeStagedFile(serverID: server.id)
+        let directory = orphan.deletingLastPathComponent().deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            removeFixture(serverID: server.id)
+        }
+        try context.save()
+        let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
+        let store = ArchiveImportMemoryStore()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+
+        try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphan.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+    }
+
+    func testStartupCleansLocalStagingDuringUnsettledCloudImport() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
+        context.insert(server)
+        let orphan = try makeStagedFile(serverID: server.id)
+        let retained = try makeStagedFile(serverID: server.id)
+        context.insert(TransferRecord(serverID: server.id.uuidString, kind: .upload, localPath: retained.path, remotePath: "/remote", bytesTotal: 13))
+        defer { removeFixture(serverID: server.id) }
+        try context.save()
+        let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ledger = DanglingReferenceLedger(defaults: defaults)
+        let store = ArchiveImportMemoryStore()
+        let pending = DanglingReferencePolicy(syncEnabled: true, ledger: ledger, importState: .unknown)
+        try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: pending)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retained.path))
+    }
+
+    func testServerDeletionKeepsSuspendedUploadUntilBackendUnwinds() async throws {
+        for cancel in [false, true] {
+            let context = try ArchiveImportFixture.makeContext()
+            let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
+            context.insert(server)
+            try context.save()
+            let serverID = server.id
+            defer { removeFixture(serverID: serverID) }
+            let sourceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: sourceDirectory) }
+            let source = sourceDirectory.appendingPathComponent("held.txt")
+            try Data("upload".utf8).write(to: source)
+            let backend = MockTransferBackend()
+            backend.hold("upload:/remote/held.txt")
+            defer { backend.release("upload:/remote/held.txt") }
+            let engine = TransferEngine(serverID: serverID.uuidString, host: SSHHost(hostname: "example.test", username: "user"), auth: .none, modelContext: context, backendFactory: { _ in backend }, livenessGuard: LivenessGuard())
+            defer { engine.testTearDown() }
+            engine.enqueueUpload(localFiles: [source], to: "/remote")
+            let record = try XCTUnwrap(engine.active.first)
+            let recordID = record.id
+            let staged = record.localPath
+            try await backend.waitUntilReached("upload:/remote/held.txt")
+            let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = ArchiveImportMemoryStore()
+            XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults, protectedUploadPaths: { engine.protectedUploadPaths }))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: staged))
+            if cancel { engine.cancel(recordID: recordID) }
+            let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
+            try AppDataMaintenance.repairDanglingReferences(in: ModelContext(context.container), secureStore: store.adapter, policy: policy, protectedUploadPaths: { engine.protectedUploadPaths })
+            XCTAssertTrue(FileManager.default.fileExists(atPath: staged))
+            backend.release("upload:/remote/held.txt")
+            let deadline = Date().addingTimeInterval(2)
+            while engine.isWorkerRunning && Date() < deadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertFalse(engine.isWorkerRunning)
+            try AppDataMaintenance.repairDanglingReferences(in: ModelContext(context.container), secureStore: store.adapter, policy: policy, protectedUploadPaths: { engine.protectedUploadPaths })
+            XCTAssertFalse(FileManager.default.fileExists(atPath: staged))
+        }
+    }
+
+    func testStartupKeepsFileForUncommittedTransferDeletion() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
+        context.insert(server)
+        let file = try makeStagedFile(serverID: server.id)
+        defer { removeFixture(serverID: server.id) }
+        let record = TransferRecord(serverID: server.id.uuidString, kind: .upload, localPath: file.path, remotePath: "/remote", bytesTotal: 13)
+        context.insert(record)
+        try context.save()
+        context.delete(record)
+        let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
+        let store = ArchiveImportMemoryStore()
+
+        try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+}
+
+@MainActor
 final class TransferEngineTests: XCTestCase {
     private func makeHarness(
         autoStart: Bool = true,
