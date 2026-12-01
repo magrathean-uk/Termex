@@ -706,12 +706,32 @@ final class TermexUITests: XCTestCase {
 
         demoTerminalTapCoordinate(in: app).tap()
         XCTAssertTrue(waitForKeyboard(true, in: app))
+        let terminal = app.textViews["demoTerminal.screen"]
+        guard waitForValue("focused", on: terminal) else {
+            XCTFail("Terminal did not gain keyboard focus")
+            return
+        }
+
+        let extraKeys = app.descendants(matching: .any)
+            .matching(identifier: "terminal.extraKeys")
+            .firstMatch
+        XCTAssertTrue(extraKeys.waitForExistence(timeout: 5))
+        extraKeys.swipeLeft()
+        extraKeys.swipeRight()
+        guard waitForValue("focused", on: terminal) else {
+            XCTFail("Scrolling extra keys dismissed terminal keyboard focus")
+            return
+        }
 
         let controlButton = app.buttons["Control"]
         XCTAssertTrue(controlButton.waitForExistence(timeout: 5))
 
         controlButton.tap()
         XCTAssertTrue(waitForValue("armed", on: controlButton))
+        guard waitForValue("focused", on: terminal) else {
+            XCTFail("Terminal lost keyboard focus after arming Control")
+            return
+        }
 
         app.typeText("c")
         XCTAssertTrue(waitForValue("inactive", on: controlButton))

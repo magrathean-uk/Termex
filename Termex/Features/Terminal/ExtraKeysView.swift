@@ -46,6 +46,7 @@ struct ExtraKeysView: View {
                         }
                     }
                 }
+                .scrollDismissesKeyboard(.never)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .frame(width: scrollWidth, height: extraKeyHeight)
                 .mask(extraKeyFadeMask)
