@@ -42,6 +42,10 @@ class VMFixtureGenerationTests(unittest.TestCase):
                                cwd=REPO_ROOT, check=True, capture_output=True, text=True)
                 runtime = json.loads((root / "runtime.json").read_text())
                 matrix = json.loads((root / "login.json").read_text())
+                self.assertEqual((root / "docker" / "debian" / "Dockerfile").read_text().splitlines()[0],
+                                 "FROM debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75")
+                self.assertEqual((root / "docker" / "fedora" / "Dockerfile").read_text().splitlines()[0],
+                                 "FROM fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c")
                 self.assertEqual(stat.S_IMODE((root / "login.json").stat().st_mode), 0o600)
                 for vm in ("debian", "fedora"):
                     subprocess.run([str(root / "bin" / "start_vm.sh"), vm], env=env, check=True,
@@ -199,6 +203,9 @@ class VMFixtureGenerationTests(unittest.TestCase):
                     self.assertTrue(Path(login["cert"]).is_file())
 
                 self.assertTrue((root / "docker" / vm / "Dockerfile").is_file())
+
+            self.assertEqual((root / "docker" / "debian" / "Dockerfile").read_text().splitlines()[0], "FROM debian:12")
+            self.assertEqual((root / "docker" / "fedora" / "Dockerfile").read_text().splitlines()[0], "FROM fedora:latest")
 
             start_vm = root / "bin" / "start_vm.sh"
             self.assertTrue(start_vm.is_file())

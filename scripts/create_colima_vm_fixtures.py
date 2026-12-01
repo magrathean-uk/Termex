@@ -16,6 +16,10 @@ from typing import List, Optional
 
 DEFAULT_ROOT = Path(os.environ.get("DEVDRIVE") or "/Volumes/4TB/dev") / "lab" / "termex-vms"
 DEFAULT_VM_LIST = "debian fedora alma opensuse"
+ISOLATED_IMAGES = {
+    "debian": "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75",
+    "fedora": "fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c",
+}
 
 
 @dataclass(frozen=True)
@@ -365,8 +369,9 @@ def write_executable(path: Path, content: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def dockerfile_for(spec: VMSpec) -> str:
-    return f"""FROM {spec.image}
+def dockerfile_for(spec: VMSpec, isolated: bool = False) -> str:
+    image = ISOLATED_IMAGES.get(spec.name, spec.image) if isolated else spec.image
+    return f"""FROM {image}
 
 RUN set -eux; {spec.install_command}; mkdir -p /run/sshd /var/run/sshd
 
@@ -417,7 +422,7 @@ def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None 
 
         context = root / "docker" / spec.name
         context.mkdir(parents=True, exist_ok=True)
-        (context / "Dockerfile").write_text(dockerfile_for(spec), encoding="utf-8")
+        (context / "Dockerfile").write_text(dockerfile_for(spec, isolated=namespace is not None), encoding="utf-8")
         write_executable(context / "entrypoint.sh", ENTRYPOINT)
 
     tmp_login = root / "login.json.tmp"
