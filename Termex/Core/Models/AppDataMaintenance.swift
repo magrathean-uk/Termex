@@ -280,7 +280,8 @@ enum AppDataMaintenance {
         secureStore: SecureStoreAdapter = .live,
         defaults: UserDefaults = .standard,
         beforeFetch: () throws -> Void = {},
-        commit: (ModelContext) throws -> Void = { try $0.save() }
+        commit: (ModelContext) throws -> Void = { try $0.save() },
+        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }
     ) throws -> Bool {
         context.autosaveEnabled = false
         do {
@@ -294,6 +295,7 @@ enum AppDataMaintenance {
             let transfers = try context.fetch(FetchDescriptor<TransferRecord>())
             _ = try context.fetch(FetchDescriptor<KeyRecord>())
             let serverID = server.id
+            let liveUploads = protectedUploadPaths()
             let remaining = servers.filter { $0.persistentModelID != modelID }
             let hasOtherCopy = remaining.contains { $0.id == serverID }
             if !hasOtherCopy {
@@ -311,7 +313,7 @@ enum AppDataMaintenance {
             context.delete(server)
             try commit(context)
             if !hasOtherCopy {
-                try? reclaimUploadStaging(in: context, serverID: serverID)
+                try? reclaimUploadStaging(in: context, serverID: serverID, liveUploads: liveUploads)
             }
             // The pending item was recorded before the save, so it also survives a crash
             // between model commit and the Keychain operation.
@@ -348,24 +350,25 @@ enum AppDataMaintenance {
     }
 
     @discardableResult
-    static func deleteTransferRecords(for serverID: UUID, in context: ModelContext) throws -> Int {
+    static func deleteTransferRecords(for serverID: UUID, in context: ModelContext, protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }) throws -> Int {
         let id = serverID.uuidString
         let records = try context.fetch(FetchDescriptor<TransferRecord>(
             predicate: #Predicate { $0.serverID == id }
         ))
+        let liveUploads = protectedUploadPaths()
         for record in records {
             context.delete(record)
         }
         if !records.isEmpty {
             try context.save()
-            try? reclaimUploadStaging(in: context, serverID: serverID)
+            try? reclaimUploadStaging(in: context, serverID: serverID, liveUploads: liveUploads)
         }
         return records.count
     }
 
     /// Reclaim only UUID-named directories created by upload staging. Every
     /// persisted path remains protected, including failed and retryable uploads.
-    private static func reclaimUploadStaging(in context: ModelContext, serverID: UUID? = nil) throws {
+    private static func reclaimUploadStaging(in context: ModelContext, serverID: UUID? = nil, liveUploads: [String]) throws {
         let fileManager = FileManager.default
         guard let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         let root = support.appendingPathComponent("UploadStaging", isDirectory: true)
@@ -375,7 +378,7 @@ enum AppDataMaintenance {
         let persistedContext = ModelContext(context.container)
         let records = try context.fetch(FetchDescriptor<TransferRecord>())
             + persistedContext.fetch(FetchDescriptor<TransferRecord>())
-        let paths = records.flatMap { [$0.localPath, $0.temporaryPath].compactMap { $0 } }
+        let paths = (records.flatMap { [$0.localPath, $0.temporaryPath].compactMap { $0 } } + liveUploads)
             .filter { $0.hasPrefix("/") }
             .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
         let servers = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -415,17 +418,15 @@ enum AppDataMaintenance {
     static func repairDanglingReferences(
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
-        policy: DanglingReferencePolicy = .live
+        policy: DanglingReferencePolicy = .live,
+        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }
     ) throws -> AppDataMaintenanceResult {
         var result = AppDataMaintenanceResult()
         var gate = DanglingReferenceGate(policy: policy)
         result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context)
 
-        // During an incomplete iCloud import a missing row is not proof that
-        // its staged file is orphaned. Retry on a later maintenance pass.
-        if !policy.syncEnabled || policy.importState.isSettled {
-            try? reclaimUploadStaging(in: context)
-        }
+        // Transfer records are local to this device, independent of CloudKit imports.
+        try? reclaimUploadStaging(in: context, liveUploads: protectedUploadPaths())
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())

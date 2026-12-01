@@ -81,6 +81,10 @@ final class TransferEngineRegistry {
         Array(engines.values)
     }
 
+    var protectedUploadPaths: [String] {
+        engines.values.flatMap(\.protectedUploadPaths)
+    }
+
     var activeAcrossAllServers: [TransferRecord] {
         // Dictionary iteration order shuffles between renders; sort so the
         // transfers sheet doesn't reorder rows mid-transfer.
