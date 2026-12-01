@@ -30,7 +30,7 @@ SWIFTPM_LIBRARY_ROOT="${BOLYKI_DEV_LIBS:-$(dirname "$SWIFTPM_SHARED_CACHE")}"
 TERMEX_SWIFTPM_BUILD_ROOT="${TERMEX_SWIFTPM_BUILD_ROOT:-$SWIFTPM_LIBRARY_ROOT/swiftpm-build/$(basename "$ROOT")}"
 TERMEX_SWIFTPM_CACHE_PATH="${TERMEX_SWIFTPM_CACHE_PATH:-$SWIFTPM_LIBRARY_ROOT/swiftpm-cache}"
 TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"
-XCODEBUILD_FLAGS=()
+XCODEBUILD_FLAGS=(-jobs 4)
 if [[ "${TERMEX_XCODEBUILD_QUIET:-0}" == "1" ]]; then
   XCODEBUILD_FLAGS+=("-quiet")
 fi
@@ -142,6 +142,20 @@ reset_simulator_app_if_possible() {
 }
 
 reset_simulator_app_if_possible
+# The UI fixture registers Termex with StoreKit on the simulator. The hosted
+# tests must follow it on the same device with the application still installed.
+TERMEX_XCODEBUILD_TIMEOUT_SECONDS="$TERMEX_UI_TEST_TIMEOUT_SECONDS" \
+  run_simulator_xcodebuild \
+  "${XCODEBUILD_FLAGS[@]}" \
+  -project Termex.xcodeproj \
+  -scheme "Termex (Dev)" \
+  -destination "$DESTINATION" \
+  -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
+  -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
+  -parallel-testing-enabled NO \
+  -only-testing:TermexUITests/PaywallPurchaseUITests \
+  test
+
 TERMEX_UI_TESTING=1 TERMEX_UI_TEST_RESET=1 \
   TERMEX_XCODEBUILD_TIMEOUT_SECONDS="${TERMEX_APP_TEST_TIMEOUT_SECONDS:-600}" \
   run_simulator_xcodebuild \
@@ -168,6 +182,7 @@ run_package_tests ConfigKit
 run_package_tests TerminalKit
 run_package_tests AgentKit
 run_package_tests SSHCore
+run_package_tests swift-nio-ssh
 
 NON_LIVE_UI_TESTS=(
   "TermexUITests/AppLockUITests/testEnabledLockCoversColdLaunch"

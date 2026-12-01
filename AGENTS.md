@@ -21,7 +21,8 @@ source ~/dev/machine/bin/build-env.sh; export TERMEX_BUILD_ENV=~/dev/machine/bin
 xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build   # or test
 cd Packages/SSHCore && swift test      # and TerminalKit, ConfigKit, AgentKit
 ./scripts/run_full_feature_gate.sh
-./scripts/test_release_dispatch.sh ; ./scripts/release_to_asc.sh --skip-upload
+./scripts/test_release_dispatch.sh
+./scripts/release_to_asc.sh --skip-upload --skip-metadata-sync
 ```
 
 There is no repo-level SwiftLint, SwiftFormat, or standalone type-check command. Package tests, Xcode builds, UI tests, live SSH fixtures, and release scripts cover different parts of the app.

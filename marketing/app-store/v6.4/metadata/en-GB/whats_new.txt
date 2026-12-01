@@ -2,3 +2,7 @@ Termex 6.4 is a reliability update.
 
 - Agent forwarding now works with standard OpenSSH servers: when it is on for a server, your agent's keys are available there, for example to git or an onward ssh.
 - A slow server that times out opening one session no longer closes the other sessions sharing that connection; only a connection that has stopped answering is reconnected.
+- Saved SSH profiles keep their configured destination when an unrelated SSH config is imported.
+- Termex verifies a file download before replacing an existing local copy.
+- If deleting a server fails, its saved password stays available.
+- Restore Purchases reports the result in Settings and from the purchase screen.

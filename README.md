@@ -14,13 +14,10 @@
 
 ## Overview
 
-Termex's core promise is tmux-backed continuity: connect, disconnect, relaunch, and
-reattach without losing the session. The release target is version `6.1`, build `24`.
-The published App Store version is `6.0` (build `23`).
-The Xcode project is the version/build source of truth; `scripts/release_to_asc.sh`
-resolves both values from Release build settings, and
-[`marketing/app-store/v6.1/metadata/`](marketing/app-store/v6.1/metadata/) has the release
-listing text. See the [release notes](docs/release-notes.md) for the changes in 6.1.
+Termex uses tmux to keep server sessions available when you disconnect or relaunch the app.
+The Xcode project records the build and version used by `scripts/release_to_asc.sh`.
+Find the published version in the [App Store listing](https://apps.apple.com/app/id6759266993)
+and the listing text in [App Store metadata](marketing/app-store/).
 
 ## Features
 

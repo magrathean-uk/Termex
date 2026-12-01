@@ -1,7 +1,7 @@
 Termex is an SSH client for the user's own servers. There is no Termex account or sign-in. The built-in demo simulates an SSH server locally.
 
 WHAT CHANGED IN 6.4
-This is a reliability update to the SSH connection layer with no new screens. Agent forwarding now sends the standard OpenSSH request, and a channel that times out on a slow server no longer drops other sessions on the same connection. Both need a live SSH server to observe; demo mode works as before.
+This reliability update covers SSH connections and file transfers. Agent forwarding sends the standard OpenSSH request, and a channel that times out on a slow server no longer drops other sessions on the same connection. Saved SSH profiles keep their configured destination when an unrelated SSH config is imported. File downloads are verified before they replace existing local copies, and a failed server deletion keeps its saved password. Live SSH is needed to observe the connection changes.
 
 HOW TO REVIEW FEATURES (DEMO MODE)
 1. Launch Termex and tap "Try Demo" on the first screen. The app opens with sample servers, a workspace and snippets. Demo mode unlocks every Full Access feature.

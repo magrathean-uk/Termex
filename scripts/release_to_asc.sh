@@ -219,6 +219,7 @@ xcodebuild \
   -project "$project_path" \
   -scheme "$scheme_name" \
   -destination 'generic/platform=iOS' \
+  -jobs 4 \
   -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
   -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
   -archivePath "$archive_path" \
