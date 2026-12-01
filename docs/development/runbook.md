@@ -1,20 +1,21 @@
 # Runbook
 
-Release target: `6.0` (`23`). Confirm both from Release build settings before archive or upload.
+Confirm `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Release build settings before archiving or uploading. Follow [Production autopilot](../../AGENTS.md#production-autopilot) for the approved release target.
 
 ## Prerequisites
 
 Use the local build environment before app build, app test, UI test, full-gate, or release work:
 
 ```bash
-source "${TERMEX_BUILD_ENV:-./build-env.sh}"
+export TERMEX_BUILD_ENV="${TERMEX_BUILD_ENV:-$HOME/dev/machine/bin/build-env.sh}"
+source "$TERMEX_BUILD_ENV"
 ```
 
-The workstation-local file must provide `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE` and remain excluded from Git. Scripts fall back to `../build-env.sh` if the local file is absent. If neither file nor an explicit override exists, report the missing environment as a setup blocker.
+The shared workstation file provides `XCODE_DERIVED_DATA_PATH` and `SWIFTPM_SHARED_CACHE`. Git ignores a checkout-local `build-env.sh`.
 
 For a different existing environment file, export `TERMEX_BUILD_ENV=/absolute/path/to/build-env.sh` before running scripts. `TERMEX_BUILD_ENV_PATH` remains a supported alias. Scripts require both cache paths and preserve the configured DerivedData path unless `TERMEX_XCODE_DERIVED_DATA_PATH` is explicitly set.
 
-Run the build, test, install and release commands in this runbook through Clean Development (`clean-development run --session session-only -- <command>`), with the machine environment from `~/dev/machine/env.zsh` left intact. Scripts under `scripts/` keep caches, derived data and fixtures under the routed variables (`XCODE_DERIVED_DATA_PATH`, `SWIFTPM_SHARED_CACHE`, `DEVDRIVE`) and never default into `~`. The MCP servers in `.vscode/mcp.json` start through `clean-development run` for the same reason. Run `dev-env-check` and `dev-audit` before finishing.
+Use `hostload run --pool xcode` for Xcode and Swift build and test jobs, and check simulator admission before booting a test device. Keep the Clean Development environment from `~/dev/machine/env.zsh` so the cache, DerivedData and fixture paths stay routed. Verify placement with `clean-development layout --check`.
 
 For iOS 27 verification, use Xcode 27 and set `TERMEX_UI_TEST_DESTINATION` to an installed iOS 27 simulator UUID (`platform=iOS Simulator,id=UUID`). Pass the same destination to manual `xcodebuild` commands; a device name alone can select an older installed runtime.
 
@@ -26,8 +27,8 @@ Use the shared schemes in `Termex.xcodeproj/xcshareddata/xcschemes/`:
 ## Local lanes
 
 ```bash
-source "${TERMEX_BUILD_ENV:-./build-env.sh}"
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
+source "$TERMEX_BUILD_ENV"
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination "$TERMEX_UI_TEST_DESTINATION" -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
 cd Packages/SSHCore && swift test
 cd Packages/TerminalKit && swift test
 ./scripts/run_full_feature_gate.sh
@@ -40,7 +41,7 @@ When running manual `xcodebuild`, always include `-derivedDataPath "$XCODE_DERIV
 Run app-level tests with:
 
 ```bash
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination "$TERMEX_UI_TEST_DESTINATION" -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
 ```
 
 Run package tests directly when the change is local to a package:
@@ -163,15 +164,14 @@ The release script reads the App Store Connect key and its IDs from 1Password it
 ```bash
 ./scripts/test_release_dispatch.sh
 ./scripts/test_release_dispatch.sh --full
-./scripts/release_to_asc.sh --skip-upload
-./scripts/release_to_asc.sh
+./scripts/release_to_asc.sh --skip-upload --skip-metadata-sync
 ```
 
 The full dispatch check archives and exports locally without uploading or changing App Store metadata. `release_to_asc.sh --skip-upload` still syncs metadata; add `--skip-metadata-sync` for a completely local preflight.
 
 The release script normalizes the embedded Mosh framework metadata before export signing and uses Apple’s system `rsync` during export. It validates bundle ID, marketing version, and build number before upload; manual packaging from the re-signed export payload is a fallback if Xcode export fails.
 
-App Store text metadata for the current release lives in `marketing/app-store/v6.0/metadata/`. `scripts/release_to_asc.sh` resolves the marketing version from Xcode and syncs the matching `marketing/app-store/v<version>/metadata/` payload through the legacy `asc-cli` command interface before upload. The installed rorkai `asc` 5.4 CLI uses a different interface: use `--skip-metadata-sync` with the release script and sync metadata with its `localizations update` and `review details-update` commands after checking their help. Do not run the legacy metadata helper against that CLI. `scripts/sync_app_store_metadata.sh` no longer looks for `~/.local/bin/asc`: set `TERMEX_ASC_BIN` to a legacy `asc-cli` binary, or keep a checkout at `TERMEX_ASC_CLI_ROOT` (default `../asc-cli`).
+Use the App Store text in `marketing/app-store/v<version>/metadata/` for the version resolved from Xcode. The release script's metadata helper uses the legacy `asc-cli` interface. With the installed `asc` CLI, use `--skip-metadata-sync` for the archive and apply the copy with `asc localizations update` and `asc review details-update` as described in [Production autopilot](../../AGENTS.md#production-autopilot).
 
 ## Guardrails
 
@@ -193,4 +193,4 @@ App Store text metadata for the current release lives in `marketing/app-store/v6
 
 ## Known local blocker
 
-An existing `build-env.sh` is required: use the local file, the sibling fallback, or `TERMEX_BUILD_ENV`. If none exists, app build/test/full-gate commands are blocked until local setup is restored.
+If the shared build environment is unavailable, point `TERMEX_BUILD_ENV` at an existing file that provides the two cache paths before running builds or tests.

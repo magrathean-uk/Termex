@@ -32,6 +32,7 @@ xcuserdata/
 *.log
 
 # Local artifacts
+/build-env.sh
 build_err.log
 /diagnostics/
 /artifacts/
