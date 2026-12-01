@@ -97,21 +97,14 @@ to manual Xcode checks to isolate checkouts within the routed cache. Use
 `-derivedDataPath "$XCODE_DERIVED_DATA_PATH/TermexPurchaseVerification"` for an
 isolated verification build when other Xcode projects are running concurrently.
 
-A fresh iOS 27 simulator may load the local catalog without binding StoreKit 2
-entitlement/restore calls to the local test environment. If restore asks for an
-Apple account or a test purchase has no entitlement, launch Termex once from
-Xcode with `Products.storekit` selected in the Dev scheme's Run options, stop
-the app, then rerun the CLI tests on that same simulator. Start the IDE through
-Clean Development with the external verification path:
-
-```bash
-clean-development run --session session-only -- /Applications/Xcode.app/Contents/MacOS/Xcode -IDECustomDerivedDataLocation "$XCODE_DERIVED_DATA_PATH/TermexPurchaseVerification"
-```
-
-The StoreKit purchase tests assert the Xcode transaction environment and finish
-their fixture transactions before checking restore. The local test flow does
-not need an Apple-account sign-in. See the related
-[Apple StoreKit test-runner discussion](https://developer.apple.com/forums/thread/826971).
+Run `TermexUITests/PaywallPurchaseUITests` first on a clean simulator. Its
+automated setup launches and stops the app once to register the bundle before
+configuring `SKTestSession`. Then run `TermexTests/StoreKitPurchaseTests` on the
+same simulator, with the app still installed. `scripts/run_full_feature_gate.sh`
+uses this order. Both lanes assert actual local StoreKit outcomes, including
+verified Xcode transactions observed by the app and completion of restore.
+An Apple Account sign-in or `Sandbox noAccount` in this local lane indicates
+that setup failed. Save the result and fail the required lane.
 
 Before release, verify both products in Apple sandbox on a device and attach
 the trial and updated Full Access metadata to App Review with a build containing
