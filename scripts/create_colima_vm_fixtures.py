@@ -158,6 +158,10 @@ ensure_docker() {
   if "$docker_cmd" info >/dev/null 2>&1; then
     return 0
   fi
+  if [[ "$ISOLATED" == "1" ]]; then
+    echo "isolated fixtures require a running Docker engine" >&2
+    return 1
+  fi
   if command -v "$colima_cmd" >/dev/null 2>&1; then
     "$colima_cmd" start
   fi
@@ -207,6 +211,19 @@ PY
 ) || exit 1
 eval "$assignments"
 
+if [[ "$ISOLATED" == "1" ]]; then
+  if [[ -n "${DOCKER_CONTEXT:-}" ]]; then
+    docker_endpoint=$("$docker_cmd" context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}')
+  elif [[ -n "${DOCKER_HOST:-}" ]]; then
+    docker_endpoint="$DOCKER_HOST"
+  else
+    docker_endpoint=$("$docker_cmd" context inspect --format '{{.Endpoints.docker.Host}}')
+  fi
+  if [[ "$docker_endpoint" != unix://* ]]; then
+    echo "isolated fixtures require a local Unix socket Docker engine" >&2
+    exit 1
+  fi
+fi
 ensure_docker
 
 if [[ "$ISOLATED" == "1" ]]; then
@@ -227,7 +244,7 @@ if [[ "$ISOLATED" == "1" ]]; then
     echo "fixture image ID already exists: $image_id_file" >&2
     exit 1
   fi
-  "$docker_cmd" build --iidfile "$image_id_file" -t "$IMAGE" "$ROOT/docker/$VM"
+  "$docker_cmd" build --iidfile "$image_id_file" --label "com.magrathean.termex.fixture=$EXPECTED_NAMESPACE" -t "$IMAGE" "$ROOT/docker/$VM"
   IMAGE=$(cat "$image_id_file")
   if [[ ! "$IMAGE" =~ ^sha256:[[:xdigit:]]{64}$ ]]; then
     echo "fixture build returned an invalid image ID" >&2
@@ -248,7 +265,12 @@ if [[ "$ISOLATED" != "1" ]]; then
 fi
 
 export TERMEX_ROOT_PASSWORD="$ROOT_PASSWORD" TERMEX_PASSWORD_USER_PASSWORD="$PASSWORD_USER_PASSWORD"
+run_options=()
+if [[ "$ISOLATED" == "1" ]]; then
+  run_options+=(--label "com.magrathean.termex.fixture=$EXPECTED_NAMESPACE" --cidfile "$ROOT/images/$VM.cid")
+fi
 "$docker_cmd" run -d \
+  "${run_options[@]}" \\
   --name "$CONTAINER" \
   --hostname "termex-$VM" \
   -p "127.0.0.1:$PORT:22" \

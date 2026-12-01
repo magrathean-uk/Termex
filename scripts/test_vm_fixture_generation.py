@@ -32,7 +32,7 @@ class VMFixtureGenerationTests(unittest.TestCase):
             )
             docker.chmod(0o700)
             env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
-                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker")}
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker"), "DOCKER_HOST": "unix:///test.sock"}
             results = []
             for index in range(2):
                 root = base / f"job-{index}"
@@ -71,7 +71,7 @@ class VMFixtureGenerationTests(unittest.TestCase):
                               '[[ "$1" == info || "$1 $2" == "container inspect" ]]\n', encoding="utf-8")
             docker.chmod(0o700)
             env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
-                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker")}
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker"), "DOCKER_HOST": "unix:///test.sock"}
             result = subprocess.run([str(root / "bin" / "start_vm.sh"), "debian"], env=env,
                                     capture_output=True, text=True)
             identity = json.loads((root / "runtime.json").read_text())["vms"]["debian"]
@@ -106,7 +106,7 @@ class VMFixtureGenerationTests(unittest.TestCase):
                               '[[ "$1" == info || "$1 $2" == "image inspect" ]]\n', encoding="utf-8")
             docker.chmod(0o700)
             env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
-                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker")}
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker"), "DOCKER_HOST": "unix:///test.sock"}
             result = subprocess.run([str(root / "bin" / "start_vm.sh"), "debian"], env=env,
                                     capture_output=True, text=True)
             identity = json.loads((root / "runtime.json").read_text())["vms"]["debian"]
@@ -127,7 +127,7 @@ class VMFixtureGenerationTests(unittest.TestCase):
             docker.write_text('#!/usr/bin/env bash\nprintf "called\\n" >> "$STUB_RECORD"\n', encoding="utf-8")
             docker.chmod(0o700)
             env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
-                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker")}
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker"), "DOCKER_HOST": "unix:///test.sock"}
             runtime_path = root / "runtime.json"
             runtime = json.loads(runtime_path.read_text())
             runtime_path.unlink()
@@ -139,6 +139,29 @@ class VMFixtureGenerationTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(record.exists())
+
+    def test_isolated_starter_does_not_start_colima_when_docker_is_unavailable(self):
+        with tempfile.TemporaryDirectory(prefix="termex-engine-unavailable-") as tmp:
+            base = Path(tmp)
+            root = base / "fixture"
+            subprocess.run([str(GENERATOR), "--root", str(root), "--vm-list", "debian", "--isolated",
+                            "--port", "debian=32100", "--generate-only"],
+                           cwd=REPO_ROOT, check=True, capture_output=True, text=True)
+            docker = base / "docker-stub"
+            docker.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            docker.chmod(0o700)
+            colima = base / "colima-stub"
+            colima.write_text('#!/bin/sh\ntouch "$STUB_RECORD"\n', encoding="utf-8")
+            colima.chmod(0o700)
+            record = base / "called"
+            env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "TERMEX_COLIMA_CMD": str(colima),
+                   "STUB_RECORD": str(record), "COLIMA_HOME": str(base / "colima"),
+                   "DOCKER_CONFIG": str(base / "config"), "DOCKER_HOST": "unix:///test.sock"}
+            result = subprocess.run([str(root / "bin" / "start_vm.sh"), "debian"], env=env,
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("require a running Docker engine", result.stderr)
+            self.assertFalse(record.exists())
 
     def test_generates_schema_compatible_matrix_assets(self):
         with tempfile.TemporaryDirectory(prefix="termex-vm-fixtures-") as tmp:
