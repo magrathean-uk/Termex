@@ -270,6 +270,80 @@ func migrateStaleRunningTransfers(in context: ModelContext) throws -> Int {
 
 @MainActor
 enum AppDataMaintenance {
+    private static let pendingServerSecretsKey = "com.magrathean.Termex.pendingDeletedServerSecrets"
+
+    /// Uses a dedicated context so a failed save cannot roll back edits in the UI context.
+    @discardableResult
+    static func deleteServer(
+        _ modelID: PersistentIdentifier,
+        in context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        defaults: UserDefaults = .standard,
+        beforeFetch: () throws -> Void = {},
+        commit: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> Bool {
+        context.autosaveEnabled = false
+        do {
+            try beforeFetch()
+            let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+            guard let server = servers.first(where: { $0.persistentModelID == modelID }) else {
+                throw ServerDeletionError.serverNotFound
+            }
+            let workplaces = try context.fetch(FetchDescriptor<Workplace>())
+            // Fetch before modifying anything so every failure leaves the store intact.
+            let transfers = try context.fetch(FetchDescriptor<TransferRecord>())
+            _ = try context.fetch(FetchDescriptor<KeyRecord>())
+            let serverID = server.id
+            let remaining = servers.filter { $0.persistentModelID != modelID }
+            let hasOtherCopy = remaining.contains { $0.id == serverID }
+            if !hasOtherCopy {
+                for candidate in remaining { _ = candidate.clearJumpHost(matching: serverID) }
+                for workplace in workplaces { _ = workplace.removeServerID(serverID) }
+                for transfer in transfers where transfer.serverID == serverID.uuidString {
+                    context.delete(transfer)
+                }
+            }
+            if let secretID = server.passwordKeychainID {
+                var pending = Set(defaults.stringArray(forKey: pendingServerSecretsKey) ?? [])
+                pending.insert(secretID)
+                defaults.set(Array(pending), forKey: pendingServerSecretsKey)
+            }
+            context.delete(server)
+            try commit(context)
+            // The pending item was recorded before the save, so it also survives a crash
+            // between model commit and the Keychain operation.
+            try? retryDeletedServerSecretCleanup(in: context, secureStore: secureStore, defaults: defaults)
+            return !hasOtherCopy
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    static func retryDeletedServerSecretCleanup(
+        in context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        defaults: UserDefaults = .standard
+    ) throws {
+        let pending = Set(defaults.stringArray(forKey: pendingServerSecretsKey) ?? [])
+        guard !pending.isEmpty else { return }
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        var referenced = SecretInventory.catalog(servers: servers, keys: keys).ownedSecretIDs
+        for server in servers { referenced.formUnion(server.preferredKeyIDs) }
+        var retry: Set<String> = []
+        for id in pending where !referenced.contains(id) {
+            secureStore.delete(id)
+            if secureStore.presenceStatus(id) != .missing { retry.insert(id) }
+        }
+        defaults.set(Array(retry), forKey: pendingServerSecretsKey)
+    }
+
+    enum ServerDeletionError: LocalizedError {
+        case serverNotFound
+        var errorDescription: String? { "The server could not be found. Refresh the list and try again." }
+    }
+
     @discardableResult
     static func deleteTransferRecords(for serverID: UUID, in context: ModelContext) throws -> Int {
         let id = serverID.uuidString

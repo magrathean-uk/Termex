@@ -36,6 +36,7 @@ struct RootView: View {
     @State private var showingTailnetImport = false
     @State private var quickConnectInput = ""
     @State private var quickConnectError: String?
+    @State private var serverDeletionError: String?
     @State private var serverSearch = ""
     #if DEBUG
     @State private var showingSettingsForTest = false
@@ -525,6 +526,14 @@ struct RootView: View {
             .sheet(isPresented: $showingTailnetImport) {
                 TailnetImportView()
             }
+            .alert("Could Not Delete Server", isPresented: Binding(
+                get: { serverDeletionError != nil },
+                set: { if !$0 { serverDeletionError = nil } }
+            )) {
+                Button("OK", role: .cancel) { serverDeletionError = nil }
+            } message: {
+                Text(serverDeletionError ?? "Please try again.")
+            }
             .alert("Quick Connect", isPresented: $showingQuickConnect) {
                 TextField("user@host:port", text: $quickConnectInput)
                     .textInputAutocapitalization(.never)
@@ -555,6 +564,7 @@ struct RootView: View {
                 showingSettingsForTest = true
             }
             #endif
+            try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
             consumeIncomingURLIfNeeded()
             if !sensitiveContentIsBlocked {
                 consumeShortcutRequestIfNeeded()
@@ -592,6 +602,7 @@ struct RootView: View {
                 sessionStore.applicationDidEnterBackground()
                 TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
             case .active:
+                try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
                 TransferEngineRegistry.shared.livenessGuard.handleAppWillEnterForeground()
                 if !appLock.isLocked {
                     sessionStore.applicationDidBecomeActive(using: modelContext)
@@ -606,6 +617,7 @@ struct RootView: View {
         }
         .onChange(of: appLock.isLocked) { wasLocked, isLocked in
             guard wasLocked, !isLocked, scenePhase == .active else { return }
+            try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
             sessionStore.applicationDidBecomeActive(using: modelContext)
             consumeIncomingURLIfNeeded()
             consumeShortcutRequestIfNeeded()
@@ -792,28 +804,16 @@ struct RootView: View {
     }
 
     private func deleteServer(_ server: ServerProfile) {
+        let serverID = server.id
+        let deletionContext = ModelContext(modelContext.container)
         do {
-            let allServers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
-            let workplaces = try modelContext.fetch(FetchDescriptor<Workplace>())
-
-            SessionStore.shared.remove(serverID: server.id)
-            for id in SecretInventory.forServer(server, keys: []).ownedSecretIDs {
-                LocalSecureStore.delete(id: id)
+            let removedLastCopy = try AppDataMaintenance.deleteServer(server.persistentModelID, in: deletionContext)
+            if removedLastCopy {
+                SessionStore.shared.remove(serverID: serverID)
             }
-
-            for candidate in allServers where candidate.id != server.id {
-                _ = candidate.clearJumpHost(matching: server.id)
-            }
-
-            for workplace in workplaces {
-                _ = workplace.removeServerID(server.id)
-            }
-
-            try AppDataMaintenance.deleteTransferRecords(for: server.id, in: modelContext)
-            modelContext.delete(server)
-            try modelContext.save()
         } catch {
             Log.general.error("Failed to delete server: \(error.localizedDescription, privacy: .private)")
+            serverDeletionError = error.localizedDescription
         }
     }
 

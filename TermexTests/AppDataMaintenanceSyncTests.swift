@@ -375,3 +375,113 @@ final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
         XCTAssertEqual(try AppDataMaintenance.deleteTransferRecords(for: serverID, in: context), 2)
     }
 }
+
+@MainActor
+final class ServerDeletionTests: XCTestCase {
+    private enum FixtureError: Error { case injected }
+
+    private func makeFixture() throws -> (ModelContext, ServerProfile, ArchiveImportMemoryStore, UserDefaults, String) {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(name: "Server", hostname: "example.test", username: "user", passwordKeychainID: "server-secret")
+        let dependent = ServerProfile(name: "Dependent", hostname: "other.test", username: "user", jumpHostID: server.id)
+        let workplace = Workplace(name: "Work")
+        workplace.serverIDs = [server.id]
+        context.insert(server)
+        context.insert(dependent)
+        context.insert(workplace)
+        context.insert(TransferRecord(serverID: server.id.uuidString, kind: .download, localPath: "/local", remotePath: "/remote", bytesTotal: 1))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("server-secret", "password")
+        let suite = "ServerDeletionTests.\(UUID().uuidString)"
+        return (context, server, store, try XCTUnwrap(UserDefaults(suiteName: suite)), suite)
+    }
+
+    private func assertPersistedFixture(_ container: ModelContainer, serverID: UUID, store: ArchiveImportMemoryStore) throws {
+        let context = ModelContext(container)
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers.first { $0.name == "Dependent" }?.jumpHostID, serverID)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).first?.serverIDs, [serverID])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<TransferRecord>()).count, 1)
+        XCTAssertEqual(store.value("server-secret"), "password")
+    }
+
+    func testFetchAndSaveFailurePreserveServerRelationshipsTransfersAndPassword() throws {
+        for failFetch in [true, false] {
+            let (context, server, store, defaults, suite) = try makeFixture()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let serverID = server.id
+            let deletionContext = ModelContext(context.container)
+            XCTAssertThrowsError(try AppDataMaintenance.deleteServer(
+                server.persistentModelID, in: deletionContext, secureStore: store.adapter, defaults: defaults,
+                beforeFetch: { if failFetch { throw FixtureError.injected } },
+                commit: { context in if !failFetch { throw FixtureError.injected }; try context.save() }
+            ))
+            try assertPersistedFixture(context.container, serverID: serverID, store: store)
+            try AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults)
+            XCTAssertEqual(store.value("server-secret"), "password")
+        }
+    }
+
+    func testSuccessfulDeletionCommitsBeforeRemovingPassword() throws {
+        let (context, server, store, defaults, suite) = try makeFixture()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let deletedID = server.id
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+        let persisted = ModelContext(context.container)
+        let servers = try persisted.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(servers.count, 1)
+        XCTAssertNil(servers.first?.jumpHostID)
+        XCTAssertEqual(try persisted.fetch(FetchDescriptor<Workplace>()).first?.serverIDs, [])
+        XCTAssertTrue(try persisted.fetch(FetchDescriptor<TransferRecord>()).isEmpty)
+        XCTAssertFalse(servers.contains { $0.id == deletedID })
+        XCTAssertNil(store.value("server-secret"))
+    }
+
+    func testDuplicateIDKeepsSharedRelationshipsTransfersAndPassword() throws {
+        let (context, server, store, defaults, suite) = try makeFixture()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let copy = ServerProfile(id: server.id, name: "Copy", hostname: "copy.test", username: "user", passwordKeychainID: "server-secret")
+        context.insert(copy)
+        try context.save()
+        XCTAssertFalse(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+        try assertPersistedFixture(context.container, serverID: server.id, store: store)
+    }
+
+    func testKeyOrPassphraseReferenceKeepsPasswordItem() throws {
+        for sharedPassphrase in [false, true] {
+            let (context, server, store, defaults, suite) = try makeFixture()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let key = KeyRecord(name: "Key", keyType: "ed25519", keychainID: sharedPassphrase ? "other" : "server-secret", passphraseKeychainID: sharedPassphrase ? "server-secret" : nil)
+            context.insert(key)
+            try context.save()
+            XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+            XCTAssertEqual(store.value("server-secret"), "password")
+        }
+    }
+
+    func testRetryKeepsSecretAdoptedByAnotherServer() throws {
+        let (context, server, store, defaults, suite) = try makeFixture()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var unavailable = store.adapter
+        unavailable.delete = { _ in }
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: unavailable, defaults: defaults))
+        let other = ServerProfile(name: "Other", hostname: "other.test", username: "user", passwordKeychainID: "server-secret")
+        context.insert(other)
+        try context.save()
+        try AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults)
+        XCTAssertEqual(store.value("server-secret"), "password")
+    }
+
+    func testFailedSecretCleanupRetriesOnlyWhileUnreferenced() throws {
+        let (context, server, store, defaults, suite) = try makeFixture()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var unavailable = store.adapter
+        unavailable.delete = { _ in }
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: unavailable, defaults: defaults))
+        XCTAssertEqual(store.value("server-secret"), "password")
+        try AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults)
+        XCTAssertNil(store.value("server-secret"))
+    }
+}
