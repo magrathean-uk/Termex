@@ -310,6 +310,9 @@ enum AppDataMaintenance {
             }
             context.delete(server)
             try commit(context)
+            if !hasOtherCopy {
+                try? reclaimUploadStaging(in: context, serverID: serverID)
+            }
             // The pending item was recorded before the save, so it also survives a crash
             // between model commit and the Keychain operation.
             try? retryDeletedServerSecretCleanup(in: context, secureStore: secureStore, defaults: defaults)
@@ -355,8 +358,58 @@ enum AppDataMaintenance {
         }
         if !records.isEmpty {
             try context.save()
+            try? reclaimUploadStaging(in: context, serverID: serverID)
         }
         return records.count
+    }
+
+    /// Reclaim only UUID-named directories created by upload staging. Every
+    /// persisted path remains protected, including failed and retryable uploads.
+    private static func reclaimUploadStaging(in context: ModelContext, serverID: UUID? = nil) throws {
+        let fileManager = FileManager.default
+        guard let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let root = support.appendingPathComponent("UploadStaging", isDirectory: true)
+        guard isRealDirectory(root, fileManager: fileManager) else { return }
+        // Preserve both committed rows and any pending inserts in the caller's
+        // context. A pending deletion is not permission to remove its file.
+        let persistedContext = ModelContext(context.container)
+        let records = try context.fetch(FetchDescriptor<TransferRecord>())
+            + persistedContext.fetch(FetchDescriptor<TransferRecord>())
+        let paths = records.flatMap { [$0.localPath, $0.temporaryPath].compactMap { $0 } }
+            .filter { $0.hasPrefix("/") }
+            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        let servers = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        for server in servers {
+            guard let id = UUID(uuidString: server.lastPathComponent),
+                  serverID == nil || serverID == id,
+                  isRealDirectory(server, fileManager: fileManager) else { continue }
+            do {
+                let stagingDirectories = try fileManager.contentsOfDirectory(at: server, includingPropertiesForKeys: nil)
+                for directory in stagingDirectories {
+                    guard UUID(uuidString: directory.lastPathComponent) != nil,
+                          isRealDirectory(directory, fileManager: fileManager) else { continue }
+                    let directoryPath = directory.standardizedFileURL.path
+                    guard !paths.contains(where: { $0 == directoryPath || $0.hasPrefix(directoryPath + "/") }) else { continue }
+                    do {
+                        // Removing a non-empty directory can partially delete its
+                        // contents before failing to unlink it from its parent.
+                        guard fileManager.isWritableFile(atPath: server.path) else { continue }
+                        try fileManager.removeItem(at: directory)
+                    } catch {
+                        maintenanceLog.error("Could not reclaim an upload staging directory: \(error.localizedDescription, privacy: .private)")
+                    }
+                }
+                if try fileManager.contentsOfDirectory(atPath: server.path).isEmpty {
+                    try fileManager.removeItem(at: server)
+                }
+            } catch {
+                maintenanceLog.error("Could not inspect upload staging: \(error.localizedDescription, privacy: .private)")
+            }
+        }
+    }
+
+    private static func isRealDirectory(_ url: URL, fileManager: FileManager) -> Bool {
+        (try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory
     }
 
     static func repairDanglingReferences(
@@ -367,6 +420,12 @@ enum AppDataMaintenance {
         var result = AppDataMaintenanceResult()
         var gate = DanglingReferenceGate(policy: policy)
         result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context)
+
+        // During an incomplete iCloud import a missing row is not proof that
+        // its staged file is orphaned. Retry on a later maintenance pass.
+        if !policy.syncEnabled || policy.importState.isSettled {
+            try? reclaimUploadStaging(in: context)
+        }
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())
