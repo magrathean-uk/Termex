@@ -39,7 +39,7 @@ Reviews keep finding (paste into every coding brief):
 - Provision a disposable independent OpenSSH peer for the required direct and jump routes.
 
 ## 5. Next 3 actions
-1. Complete review and the integrated gate for the build 28 source. Run commerce UI before the hosted StoreKit assertions on the same clean simulator.
+1. Verify the corrected build 28 source. The app peer lane must connect with the production saved-profile resolver and known-host validator. Run commerce UI before the hosted StoreKit assertions on the same clean simulator.
 2. Export the matching signed IPA offline and record the exact source SHA, digest, archive metadata and all lane results. The signed-device sandbox preflight found a locked iPhone and unavailable iPad connectivity. Device evidence is in the corrective record.
 3. Submit the qualified replacement under Production autopilot and verify its App Store state. Record a concrete dependency in the Goal and passover if one remains.
 

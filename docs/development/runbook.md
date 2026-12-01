@@ -113,6 +113,13 @@ trial are approved; existing subscribers can manage it from Settings.
 
 ## Live SSH UI
 
+For the corrective release, run `scripts/check_ssh_peer.sh` for SSHCore and
+`scripts/check_ssh_peer.sh --app` for the required saved-profile route check.
+The app lane supplies two disposable loopback OpenSSH peers and validates the
+stored host and port through the production known-host trust path. Both checks
+fail if the required fixture or a named passing result is missing. The
+general app lane excludes the dedicated live fixture class.
+
 Prepare one or two real VMs before running live UI coverage:
 
 ```bash

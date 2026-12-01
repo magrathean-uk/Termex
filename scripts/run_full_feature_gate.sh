@@ -172,6 +172,7 @@ TERMEX_UI_TESTING=1 TERMEX_UI_TEST_RESET=1 \
   -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
   -parallel-testing-enabled NO \
   -only-testing:TermexTests \
+  -skip-testing:TermexTests/SavedSSHOpenSSHPeerTests \
   test
 
 run_package_tests() {
