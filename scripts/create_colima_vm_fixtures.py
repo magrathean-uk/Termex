@@ -371,9 +371,10 @@ def write_executable(path: Path, content: str) -> None:
 
 def dockerfile_for(spec: VMSpec, isolated: bool = False) -> str:
     image = ISOLATED_IMAGES.get(spec.name, spec.image) if isolated else spec.image
+    remove_host_keys = "; rm -f /etc/ssh/ssh_host_*" if isolated else ""
     return f"""FROM {image}
 
-RUN set -eux; {spec.install_command}; mkdir -p /run/sshd /var/run/sshd
+RUN set -eux; {spec.install_command}{remove_host_keys}; mkdir -p /run/sshd /var/run/sshd
 
 COPY entrypoint.sh /usr/local/bin/termex-fixture-entrypoint
 RUN chmod 755 /usr/local/bin/termex-fixture-entrypoint

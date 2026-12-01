@@ -48,6 +48,12 @@ class VMFixtureGenerationTests(unittest.TestCase):
                                  "FROM fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c")
                 self.assertEqual(stat.S_IMODE((root / "login.json").stat().st_mode), 0o600)
                 for vm in ("debian", "fedora"):
+                    dockerfile = (root / "docker" / vm / "Dockerfile").read_text().splitlines()
+                    install_line = next(line for line in dockerfile if line.startswith("RUN set -eux;"))
+                    self.assertIn("openssh-server", install_line)
+                    self.assertIn("; rm -f /etc/ssh/ssh_host_*;", install_line)
+                    self.assertGreater(install_line.index("rm -f /etc/ssh/ssh_host_*"), install_line.index("openssh-server"))
+                    self.assertIn("ssh-keygen -A", (root / "docker" / vm / "entrypoint.sh").read_text())
                     subprocess.run([str(root / "bin" / "start_vm.sh"), vm], env=env, check=True,
                                    capture_output=True, text=True)
                     results.append((runtime["vms"][vm], matrix[vm]["port"]))
@@ -206,6 +212,9 @@ class VMFixtureGenerationTests(unittest.TestCase):
 
             self.assertEqual((root / "docker" / "debian" / "Dockerfile").read_text().splitlines()[0], "FROM debian:12")
             self.assertEqual((root / "docker" / "fedora" / "Dockerfile").read_text().splitlines()[0], "FROM fedora:latest")
+            for vm in ("debian", "fedora", "alma", "opensuse"):
+                dockerfile = (root / "docker" / vm / "Dockerfile").read_text()
+                self.assertNotIn("rm -f /etc/ssh/ssh_host_*", dockerfile)
 
             start_vm = root / "bin" / "start_vm.sh"
             self.assertTrue(start_vm.is_file())
