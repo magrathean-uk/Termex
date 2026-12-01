@@ -58,8 +58,10 @@ public actor SSHClient {
     private let reconnectRandomFraction: @Sendable () -> Double
     /// Awaited keepalive probe behind the #56 keep-or-reconnect decision.
     private let livenessProbe: @Sendable (SSHConnection, Channel) async -> Bool
+    private let beforeShellOpen: @Sendable () async throws -> Void
 
     public init() {
+        self.beforeShellOpen = {}
         self.livenessProbe = { await $0.checkLiveness(on: $1) }
         self.reconnectBackoff = .default
         self.reconnectSleep = { seconds in
@@ -77,8 +79,10 @@ public actor SSHClient {
         reconnectBackoff: ExponentialBackoff,
         reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void,
         reconnectRandomFraction: @escaping @Sendable () -> Double,
-        livenessProbe: @escaping @Sendable (SSHConnection, Channel) async -> Bool = { await $0.checkLiveness(on: $1) }
+        livenessProbe: @escaping @Sendable (SSHConnection, Channel) async -> Bool = { await $0.checkLiveness(on: $1) },
+        beforeShellOpen: @escaping @Sendable () async throws -> Void = {}
     ) {
+        self.beforeShellOpen = beforeShellOpen
         self.livenessProbe = livenessProbe
         self.reconnectBackoff = reconnectBackoff
         self.reconnectSleep = reconnectSleep
@@ -155,7 +159,8 @@ public actor SSHClient {
                 }
                 let slot = ChildChannelSlot()
                 return try await openLeasedShell(on: connection, key: key, timeout: timeouts.shellChannelOpen, slot: slot) {
-                    try await self.createShellSession(
+                    try await self.beforeShellOpen()
+                    return try await self.createShellSession(
                         on: channel,
                         host: host,
                         slot: slot,
