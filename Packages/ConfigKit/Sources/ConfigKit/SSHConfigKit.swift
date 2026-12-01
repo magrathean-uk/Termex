@@ -145,20 +145,21 @@ public struct SSHConfigResolver {
             host: host,
             properties: properties,
             explicit: explicit,
-            isExplicitHostAlias: properties.hostname != nil && hasConcreteAlias(host)
+            isExplicitHostAlias: hasConcreteAlias(host)
         )
     }
 
     private func hasConcreteAlias(_ host: String) -> Bool {
-        config.hosts.contains { candidate in
-            let aliases = candidate.alias.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard aliases.contains(where: {
-                isConcreteHostAlias(String($0)) && $0.caseInsensitiveCompare(host) == .orderedSame
-            }) else { return false }
+        for candidate in config.hosts where candidate.properties.hostname != nil {
             var probe = candidate.properties
             probe.hostKeyAlias = matchProbeSentinel
-            return ssh.Config(ssh.Host(candidate.alias, probe)).resolve(for: host).hostKeyAlias == matchProbeSentinel
+            guard ssh.Config(ssh.Host(candidate.alias, probe)).resolve(for: host).hostKeyAlias == matchProbeSentinel else { continue }
+            let aliases = candidate.alias.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            return aliases.contains(where: {
+                isConcreteHostAlias(String($0)) && $0.caseInsensitiveCompare(host) == .orderedSame
+            })
         }
+        return false
     }
 
     /// SshConfig merges every lookup over `ssh.Properties.defaults` (IdentitiesOnly no,
@@ -172,6 +173,7 @@ public struct SSHConfigResolver {
             guard candidateProperties.identityFile != nil
                 || candidateProperties.identitiesOnly != nil
                 || candidateProperties.forwardAgent != nil
+                || candidateProperties.port != nil
             else { continue }
             // Host.match is internal to SshConfig; probe it through the public resolve with a
             // sentinel, so matching stays identical to the library's own.
@@ -183,6 +185,7 @@ public struct SSHConfigResolver {
             overrides.identityFile = overrides.identityFile ?? candidateProperties.identityFile
             overrides.identitiesOnly = overrides.identitiesOnly ?? candidateProperties.identitiesOnly
             overrides.forwardAgent = overrides.forwardAgent ?? candidateProperties.forwardAgent
+            overrides.port = overrides.port ?? candidateProperties.port
         }
         return overrides
     }
@@ -245,6 +248,7 @@ private struct ExplicitHostOverrides {
     var identityFile: [String]?
     var identitiesOnly: ssh.YesNo?
     var forwardAgent: ssh.ForwardAgent?
+    var port: UInt16?
 }
 
 private func resolvedHostConfig(
@@ -282,7 +286,7 @@ private func resolvedHostConfig(
         hostName: properties.hostname ?? host,
         isExplicitHostAlias: isExplicitHostAlias,
         user: properties.user,
-        port: properties.port.map { Int($0) },
+        port: explicit.port.map { Int($0) },
         identityFiles: (explicit.identityFile ?? []).map(expandTilde),
         identitiesOnly: explicit.identitiesOnly.map { $0 == .yes },
         forwardAgent: forwardAgent,

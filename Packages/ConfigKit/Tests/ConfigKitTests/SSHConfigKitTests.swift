@@ -2,6 +2,24 @@ import XCTest
 @testable import ConfigKit
 
 final class SSHConfigKitTests: XCTestCase {
+    func testFirstMatchingHostnameMustComeFromConcreteAlias() throws {
+        let resolver = try loadConfig("""
+        Host display-prod
+          User alias-account
+        Host display-*
+          HostName wildcard.example
+        Host display-prod
+          HostName later.example
+        Host explicit
+          HostName intended.example
+        Host *
+          HostName fallback.example
+        """)
+        XCTAssertEqual(resolver.resolve(host: "display-prod")?.hostName, "wildcard.example")
+        XCTAssertEqual(resolver.resolve(host: "display-prod")?.isExplicitHostAlias, false)
+        XCTAssertEqual(resolver.resolve(host: "explicit")?.isExplicitHostAlias, true)
+    }
+
     func testOnlyConcreteAliasesWithHostNameSelectTheSavedName() throws {
         let resolver = try loadConfig("""
         Host real-alias
@@ -15,6 +33,8 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(resolver.resolve(host: "plain-alias")?.isExplicitHostAlias, false)
         XCTAssertEqual(resolver.resolve(host: "other.example")?.isExplicitHostAlias, false)
         XCTAssertEqual(resolver.resolve(host: "other.example")?.port, 2222)
+        XCTAssertNil(resolver.resolve(host: "plain-alias")?.port)
+        XCTAssertNil(resolver.resolve(host: "unmatched")?.port)
     }
 
     func testResolveIncludedHostWithProxyJumpForwardAgentAndIdentities() throws {

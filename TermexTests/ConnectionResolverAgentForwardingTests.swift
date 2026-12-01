@@ -7,6 +7,53 @@ import XCTest
 
 @MainActor
 final class ConnectionResolverAgentForwardingTests: XCTestCase {
+    func testWildcardHostnameDoesNotTurnDisplayNamesIntoSavedAliases() async throws {
+        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
+                             KnownHostRecord.self, Workplace.self, Snippet.self])
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        ])
+        let context = ModelContext(container)
+        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: configURL)
+        }
+        try """
+        Host display-target display-jump
+          User alias-account
+        Host display-*
+          HostName wrong.example
+        Host *.example
+          Port 2222
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        try ConfigStore.saveBookmark(for: configURL)
+        let gateway = ServerProfile(name: "display-jump", hostname: "jump.example", username: "jump", passwordKeychainID: "password")
+        context.insert(gateway)
+        try context.save()
+        let store = AgentForwardingTestStore(keyID: "password", key: Data("password".utf8))
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+        let server = ServerProfile(name: "display-target", hostname: "target.example", username: "target", jumpHostID: gateway.id)
+        let plan = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: server), context: context,
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password")
+        XCTAssertEqual(plan.host.hostname, "target.example")
+        XCTAssertEqual(plan.host.port, 2222)
+        XCTAssertEqual(plan.host.username, "target")
+        XCTAssertEqual(plan.proxyHops.first?.host.hostname, "jump.example")
+        XCTAssertEqual(plan.proxyHops.first?.host.port, 2222)
+        XCTAssertEqual(plan.proxyHops.first?.host.username, "jump")
+
+        gateway.hostname = "127.0.0.1"
+        gateway.port = 2223
+        try context.save()
+        server.hostname = "127.0.0.1"
+        server.port = 2224
+        let customPorts = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: server), context: context,
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password")
+        XCTAssertEqual(customPorts.host.port, 2224)
+        XCTAssertEqual(customPorts.proxyHops.first?.host.port, 2223)
+    }
+
     func testSavedDestinationIsUsedWithUnrelatedSSHConfig() async throws {
         let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
                              KnownHostRecord.self, Workplace.self, Snippet.self])
@@ -136,6 +183,93 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
     }
 
 
+}
+
+@MainActor
+final class SavedSSHOpenSSHPeerTests: XCTestCase {
+    func testSavedRoutesConnectToDisposableOpenSSHPeers() async throws {
+        let fixtureURL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("tmp/termex-saved-route-peer.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixtureURL.path), "Disposable OpenSSH fixture is required")
+        let fixture = try JSONDecoder().decode(SavedRoutePeerFixture.self, from: Data(contentsOf: fixtureURL))
+        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
+                             KnownHostRecord.self, Workplace.self, Snippet.self])
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        ])
+        let context = ModelContext(container)
+        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: configURL)
+        }
+        try """
+        Host display-target display-jump
+          User wrong-user
+        Host display-*
+          HostName 127.0.0.2
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        try ConfigStore.saveBookmark(for: configURL)
+        let keyID = UUID().uuidString
+        context.insert(KeyRecord(name: "fixture", keyType: "ssh-ed25519", keychainID: keyID))
+        let preferred = try JSONEncoder().encode([keyID])
+        let gateway = ServerProfile(name: "display-jump", hostname: "127.0.0.1", port: fixture.jumpPort,
+            username: fixture.username, authModeRaw: AuthMode.key.rawValue, preferredKeyIDsData: preferred, identitiesOnly: true)
+        context.insert(gateway)
+        let target = ServerProfile(name: "display-target", hostname: "127.0.0.1", port: fixture.targetPort,
+            username: fixture.username, authModeRaw: AuthMode.key.rawValue, preferredKeyIDsData: preferred, identitiesOnly: true)
+        context.insert(KnownHostRecord(hostname: "127.0.0.1", port: fixture.targetPort, keyFingerprint: fixture.targetFingerprint, keyType: "ssh-ed25519"))
+        context.insert(KnownHostRecord(hostname: "127.0.0.1", port: fixture.jumpPort, keyFingerprint: fixture.jumpFingerprint, keyType: "ssh-ed25519"))
+        try context.save()
+        let store = AgentForwardingTestStore(keyID: keyID, key: Data(fixture.clientKey.utf8))
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+        let direct = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: target), context: context,
+            keyResolver: resolver, secureStore: store.adapter)
+        XCTAssertEqual(direct.report.effectiveHost, "\(fixture.username)@127.0.0.1:\(fixture.targetPort)")
+        let client = SSHClient()
+        addTeardownBlock { try? await client.shutdown() }
+        await client.setHostKeyValidator(KnownHostsValidator(container: container))
+        let marker = UUID().uuidString
+        let first = try await client.executeCommand("printf '%s' '\(marker)'", on: direct.host, auth: direct.auth)
+        XCTAssertEqual(first.exitStatus, 0)
+        XCTAssertEqual(String(decoding: first.stdout, as: UTF8.self), marker)
+        target.jumpHostID = gateway.id
+        let jumped = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: target), context: context,
+            keyResolver: resolver, secureStore: store.adapter)
+        XCTAssertEqual(jumped.report.proxySummary, "\(fixture.username)@127.0.0.1:\(fixture.jumpPort)")
+        let second = try await client.executeCommand("printf '%s' '\(marker)'", on: jumped.host, auth: jumped.auth, proxyHops: jumped.proxyHops)
+        XCTAssertEqual(second.exitStatus, 0)
+        XCTAssertEqual(String(decoding: second.stdout, as: UTF8.self), marker)
+        try await client.shutdown()
+
+        let badContainer = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        ])
+        let badContext = ModelContext(badContainer)
+        badContext.insert(KnownHostRecord(hostname: "127.0.0.1", port: fixture.targetPort,
+            keyFingerprint: fixture.jumpFingerprint, keyType: "ssh-ed25519"))
+        try badContext.save()
+        let rejected = SSHClient()
+        addTeardownBlock { try? await rejected.shutdown() }
+        await rejected.setHostKeyValidator(KnownHostsValidator(container: badContainer))
+        do {
+            _ = try await rejected.executeCommand("printf must-not-run", on: direct.host, auth: direct.auth)
+            XCTFail("A changed known host key must reject the connection")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("keyMismatch") || error.localizedDescription.contains("Host key mismatch"), "Unexpected rejection: \(error)")
+        }
+        try await rejected.shutdown()
+        print("TERMEX_SAVED_ROUTES_OPENSSH_PASSED")
+    }
+
+}
+
+private struct SavedRoutePeerFixture: Decodable {
+    let username: String
+    let jumpPort: Int
+    let targetPort: Int
+    let jumpFingerprint: String
+    let targetFingerprint: String
+    let clientKey: String
 }
 
 /// #33 check findings 3/4: with no IdentityFile directive, imported keys still match OpenSSH's

@@ -4,11 +4,12 @@ set -euo pipefail
 
 if [[ "${1:-}" == "--help" ]]; then
   cat <<'USAGE'
-Usage: run-job --timeout 2400 OUTDIR -- scripts/check_ssh_peer.sh
+Usage: run-job --timeout 2400 OUTDIR -- scripts/check_ssh_peer.sh [--app]
 
 Creates two loopback-only OpenSSH servers and disposable keys under TMPDIR,
 runs the SSHCore client and SFTP peer checks, and removes the fixture. The
-injected shared-transport timeout test is run as a separate lane.
+injected shared-transport timeout test is run as a separate lane. --app runs
+the saved-profile resolver and known-host validation on a clean simulator.
 USAGE
   exit 0
 fi
@@ -17,19 +18,26 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck disable=SC1090
 source "${TERMEX_BUILD_ENV:-$HOME/dev/machine/bin/build-env.sh}"
 export BOLYKI_JOB_SIZE=medium
-if [[ "${1:-}" != "--in-slot" ]]; then
-  exec hostload run --pool xcode --size medium --label termex-disposable-openssh --wait 1800 --timeout 2100 -- "$0" --in-slot
+if [[ "${1:-}" != "--in-slot" && "${1:-}" != "--app-in-slot" ]]; then
+  case "${1:-}" in
+    --app) mode=--app-in-slot ;;
+    "") mode=--in-slot ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+  exec hostload run --pool xcode --size medium --label termex-disposable-openssh --wait 1800 --timeout 2100 -- "$0" "$mode"
 fi
 
 cd "$root"
-python3 - <<'PY'
+python3 - "${1:-}" <<'PY'
 import getpass
+import json
 import os
 import pathlib
 import re
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -48,7 +56,7 @@ def interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def run_tests(command, expected, env, timeout):
+def run_tests(command, expected, env, timeout, marker=None):
     result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, timeout=timeout)
     print(result.stdout, end='', flush=True)
@@ -59,6 +67,8 @@ def run_tests(command, expected, env, timeout):
             raise RuntimeError(f'Required test did not pass: {name}')
     if re.search(r'Test Case .* skipped ', result.stdout):
         raise RuntimeError('A required peer test was skipped')
+    if marker and marker not in result.stdout:
+        raise RuntimeError(f'Required fixture witness missing: {marker}')
 
 
 signal.signal(signal.SIGTERM, interrupt)
@@ -107,8 +117,10 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
         version = subprocess.run(['/usr/bin/ssh', '-V'], capture_output=True, text=True, check=True)
         print(version.stderr.strip(), flush=True)
+        fingerprints = {}
         for name in ('jump', 'target'):
             fingerprint = subprocess.check_output(['/usr/bin/ssh-keygen', '-lf', str(root / (name + '.pub'))], text=True).split()[1]
+            fingerprints[name] = fingerprint
             print(f'{name} port={ports[name]} fingerprint={fingerprint}', flush=True)
         env = os.environ.copy()
         env.update({
@@ -118,6 +130,58 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
             'TERMEX_UI_TEST_LIVE_HOST': '127.0.0.1', 'TERMEX_UI_TEST_LIVE_PORT': str(ports['target']),
             'TERMEX_UI_TEST_LIVE_USERNAME': user, 'TERMEX_UI_TEST_KEY_TEXT': (root / 'client').read_text(),
         })
+        if sys.argv[1] == '--app-in-slot':
+            # Only the installed simulator app needs the disposable key in this mode.
+            env.pop('TERMEX_UI_TEST_KEY_TEXT', None)
+            run('hostload', 'admit', '--pool', 'sim', '--wait', '1200', timeout=1250)
+            sim = subprocess.check_output([
+                'xcrun', 'simctl', 'create', 'termex-saved-route-peer',
+                'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro',
+                'com.apple.CoreSimulator.SimRuntime.iOS-27-2'
+            ], text=True).strip()
+            try:
+                derived = env.get('TERMEX_XCODE_DERIVED_DATA_PATH') or str(
+                    pathlib.Path(env['CLEAN_DEV_BUILDS']) / 'termex-saved-route-derived'
+                )
+                common = ['-project', 'Termex.xcodeproj', '-scheme', 'Termex (Dev)',
+                          '-destination', f'platform=iOS Simulator,id={sim}', '-jobs', '4',
+                          '-parallel-testing-enabled', 'NO', '-derivedDataPath', derived,
+                          '-clonedSourcePackagesDirPath', env['SWIFTPM_SHARED_CACHE']]
+                run('xcodebuild', *common, 'build-for-testing', env=env, timeout=1200)
+                run('xcrun', 'simctl', 'boot', sim, timeout=30)
+                run('xcrun', 'simctl', 'bootstatus', sim, '-b', timeout=180)
+                app = pathlib.Path(derived) / 'Build/Products/Debug-iphonesimulator/Termex.app'
+                run('xcrun', 'simctl', 'install', sim, str(app), timeout=60)
+                container = pathlib.Path(subprocess.check_output(
+                    ['xcrun', 'simctl', 'get_app_container', sim, 'com.magrathean.TermexApp', 'data'],
+                    text=True, timeout=30).strip())
+                fixture = container / 'tmp/termex-saved-route-peer.json'
+                fixture.parent.mkdir(parents=True, exist_ok=True)
+                fixture.write_text(json.dumps({
+                    'username': user, 'jumpPort': ports['jump'], 'targetPort': ports['target'],
+                    # KnownHostsStore persists SHA-256 in padded Base64.
+                    'jumpFingerprint': fingerprints['jump'] + '=',
+                    'targetFingerprint': fingerprints['target'] + '=',
+                    'clientKey': (root / 'client').read_text()
+                }))
+                os.chmod(fixture, 0o600)
+                try:
+                    run_tests(['xcodebuild', *common,
+                               '-only-testing:TermexTests/SavedSSHOpenSSHPeerTests',
+                               '-only-testing:TermexTests/ConnectionResolverAgentForwardingTests',
+                               '-only-testing:TermexTests/IntegrityVerifierTests', 'test-without-building'],
+                              ['testSavedRoutesConnectToDisposableOpenSSHPeers',
+                               'testWildcardHostnameDoesNotTurnDisplayNamesIntoSavedAliases',
+                               'testFilenameEscapesDoNotChangeTheDigest',
+                               'testFailedOrMalformedHashCommandHasNoDigest'], env, 900,
+                              marker='TERMEX_SAVED_ROUTES_OPENSSH_PASSED')
+                finally:
+                    fixture.unlink(missing_ok=True)
+            finally:
+                subprocess.run(['xcrun', 'simctl', 'shutdown', sim], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(['xcrun', 'simctl', 'delete', sim], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            sys.exit(0)
+
         scratch = str(pathlib.Path(env['CLEAN_DEV_BUILDS']) / 'termex-openssh-spm')
         base = ['/usr/bin/swift', 'test', '--package-path', 'Packages/SSHCore', '-j', '4', '--scratch-path', scratch]
         print('OpenSSH peer tests (direct, jump, changed key, agent and SFTP)', flush=True)
