@@ -4,6 +4,114 @@ import Foundation
 import XCTest
 
 final class SFTPClientTests: XCTestCase {
+    func testStagedDownloadPreservesDestinationUntilPublication() async throws {
+        let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+        let task = Task {
+            try await sftp.stageResumableDownload(
+                remotePath: "/remote/source.bin", temporaryLocalURL: temporary,
+                resumeOffset: 3, resumeFingerprint: SFTPResumeFingerprint(size: 4, modifiedTime: 100)
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: .init(size: 4, mtime: 100))
+        guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        XCTAssertEqual(offset, 3)
+        await session.receive(.data(requestID: readID, data: Data([3])))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        let staged = try await task.value
+        XCTAssertEqual(staged.sha256, "054edec1d0211f624fed0cbca9d4f9400b0e491c43742af2c5b0abebf0c990d8")
+        XCTAssertEqual(staged.resumedOffset, 3)
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+        try SFTPClient.publishStagedDownload(temporaryLocalURL: temporary, localURL: destination, overwrite: true)
+        XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2, 3]))
+    }
+
+    func testStagedPublicationPreservesLateDestinationWithoutOverwrite() async throws {
+        let (_, _, _, destination, temporary) = try await makeResumableDownloadFixture()
+        let original = Data("late arrival".utf8)
+        try original.write(to: destination)
+        XCTAssertThrowsError(try SFTPClient.publishStagedDownload(
+            temporaryLocalURL: temporary, localURL: destination, overwrite: false
+        ))
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+        XCTAssertEqual(try Data(contentsOf: temporary), Data([0, 1, 2]))
+    }
+
+    func testStagedDownloadReportsRestartAfterFingerprintChange() async throws {
+        let (sftp, session, writer, _, temporary) = try await makeResumableDownloadFixture()
+        let task = Task {
+            try await sftp.stageResumableDownload(
+                remotePath: "/remote/source.bin", temporaryLocalURL: temporary,
+                resumeOffset: 3, resumeFingerprint: SFTPResumeFingerprint(size: 4, modifiedTime: 100)
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: .init(size: 1, mtime: 200))
+        guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        XCTAssertEqual(offset, 0)
+        await session.receive(.data(requestID: readID, data: Data([9])))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        let staged = try await task.value
+        XCTAssertEqual(staged.resumedOffset, 0)
+        XCTAssertEqual(try Data(contentsOf: temporary), Data([9]))
+    }
+
+    func testStagedPublicationInstallsNewDestinationWithoutOverwrite() async throws {
+        let (_, _, _, destination, temporary) = try await makeResumableDownloadFixture()
+        try SFTPClient.publishStagedDownload(temporaryLocalURL: temporary, localURL: destination, overwrite: false)
+        XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
+    }
+
+    func testFailedStagedPublicationPreservesDestination() async throws {
+        let (_, _, _, destination, temporary) = try await makeResumableDownloadFixture()
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+        try FileManager.default.removeItem(at: temporary)
+        XCTAssertThrowsError(try SFTPClient.publishStagedDownload(
+            temporaryLocalURL: temporary, localURL: destination, overwrite: true
+        ))
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+    }
+
+    func testFailedResumablePromotionPreservesExistingDestination() async throws {
+        let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+
+        let task = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin", localURL: destination,
+                temporaryLocalURL: temporary, resumeOffset: 0
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: .init(size: 1))
+        guard case .read(let readID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ")
+        }
+        await session.receive(.data(requestID: readID, data: Data([1])))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        try FileManager.default.removeItem(at: temporary)
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("Expected promotion failure")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+    }
+
     func testUploadPipelinesWritesAndReportsProgress() async throws {
         let writer = ManualSFTPWriter()
         let session = SFTPSession(writer: writer)

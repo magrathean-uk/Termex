@@ -1,9 +1,40 @@
 import Crypto
+import Darwin
 import Foundation
 
 public struct SFTPClient: Sendable {
     public static let defaultChunkSize = 32 * 1024
     public static let defaultInFlightWindow = 32
+
+    public struct StagedDownload: Sendable {
+        public let sha256: String
+        public let resumedOffset: UInt64
+    }
+
+    /// Publish a closed and verified staged file. Both paths must be on the
+    /// same volume so the rename is atomic. A failed rename leaves the old
+    /// destination in place.
+    public static func publishStagedDownload(
+        temporaryLocalURL: URL,
+        localURL: URL,
+        overwrite: Bool
+    ) throws {
+        guard temporaryLocalURL.standardizedFileURL != localURL.standardizedFileURL else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let result = temporaryLocalURL.withUnsafeFileSystemRepresentation { source in
+            localURL.withUnsafeFileSystemRepresentation { destination in
+                guard let source, let destination else {
+                    errno = EINVAL
+                    return Int32(-1)
+                }
+                return overwrite ? Darwin.rename(source, destination) : renamex_np(source, destination, UInt32(RENAME_EXCL))
+            }
+        }
+        guard result == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: localURL.path])
+        }
+    }
 
     public struct DirectoryEntry: Identifiable, Hashable, Sendable {
         public enum Kind: Hashable, Sendable {
@@ -258,14 +289,13 @@ public struct SFTPClient: Sendable {
                 },
                 progress: progress
             )
-            try? file.close()
+            try file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            if FileManager.default.fileExists(atPath: localURL.path) {
-                try FileManager.default.removeItem(at: localURL)
-            }
-            try FileManager.default.moveItem(at: tmpURL, to: localURL)
-            return hasher.finalize().hexString
+            let hash = hasher.finalize().hexString
+            try Task.checkCancellation()
+            try Self.publishStagedDownload(temporaryLocalURL: tmpURL, localURL: localURL, overwrite: true)
+            return hash
         } catch {
             try? file.close()
             if !closedHandle {
@@ -410,6 +440,36 @@ public struct SFTPClient: Sendable {
         // After `progress`, so a trailing closure still binds to `progress`.
         onOpened: (SFTPFileAttributes) -> Void = { _ in }
     ) async throws -> String {
+        guard localURL.standardizedFileURL != temporaryLocalURL.standardizedFileURL else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let staged = try await stageResumableDownload(
+            remotePath: remotePath,
+            temporaryLocalURL: temporaryLocalURL,
+            resumeOffset: resumeOffset,
+            resumeFingerprint: resumeFingerprint,
+            chunkSize: chunkSize,
+            inFlightWindow: inFlightWindow,
+            progress: progress,
+            onOpened: onOpened
+        )
+        try Task.checkCancellation()
+        try Self.publishStagedDownload(temporaryLocalURL: temporaryLocalURL, localURL: localURL, overwrite: true)
+        return staged.sha256
+    }
+
+    /// Downloads into a caller-owned partial file and hashes it after closing.
+    /// The caller verifies the digest before publishing the staged file.
+    public func stageResumableDownload(
+        remotePath: String,
+        temporaryLocalURL: URL,
+        resumeOffset: UInt64,
+        resumeFingerprint: SFTPResumeFingerprint? = nil,
+        chunkSize: Int = Self.defaultChunkSize,
+        inFlightWindow: Int = Self.defaultInFlightWindow,
+        progress: @Sendable (Progress) -> Void = { _ in },
+        onOpened: (SFTPFileAttributes) -> Void = { _ in }
+    ) async throws -> StagedDownload {
         let handle = try await session.openHandle(path: remotePath, flags: [.read])
         if !FileManager.default.fileExists(atPath: temporaryLocalURL.path) {
             FileManager.default.createFile(atPath: temporaryLocalURL.path, contents: nil)
@@ -464,14 +524,12 @@ public struct SFTPClient: Sendable {
             if let size = opened.size, try file.offset() != size {
                 throw SFTPError.serverFailure(message: "The remote file changed during the download.")
             }
-            try? file.close()
+            try file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            if FileManager.default.fileExists(atPath: localURL.path) {
-                try FileManager.default.removeItem(at: localURL)
-            }
-            try FileManager.default.moveItem(at: temporaryLocalURL, to: localURL)
-            return try hashLocalFile(localURL)
+            try Task.checkCancellation()
+            let hash = try hashLocalFile(temporaryLocalURL)
+            return StagedDownload(sha256: hash, resumedOffset: startOffset)
         } catch {
             try? file.close()
             if !closedHandle {
