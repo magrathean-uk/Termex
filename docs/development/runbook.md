@@ -181,6 +181,7 @@ App Store text metadata for the current release lives in `marketing/app-store/v6
 - If you change archive transfer, diagnostics, port forwarding, or tmux attach behavior, treat it as a cross-cutting change and verify the related package and UI lanes.
 - Do not commit `/tmp/termex-ui-test-config.plist`, VM login material, App Store Connect keys, `.derived-data/`, `DerivedData/`, `.build/`, `.swiftpm/`, `artifacts/`, archives, or generated screenshots.
 - Treat vendored `Packages/SwiftTerm` and `Packages/swift-nio-ssh` as source in this repo. Update them only when the task explicitly needs vendored code changes.
+- The SSH fork is based on Joannis `swift-nio-ssh` 0.3.5 at `791437a67f5394b13060314c778c0f63124803b1`. Eleven restored upstream `Tests/NIOSSHTests` files match their Git blob IDs. Seven carry changes for the fork’s parser roles, version rules, expanded authentication responses, packet limits, scaled flow-control window and removal of embedded private-key fixtures. Certificate authentication tests generate ephemeral signing keys in memory, while public certificate parser vectors remain. The unused example server rejects `.authAgent` channels explicitly. `AgentForwardingWireTests.swift` is Termex coverage for its agent request delta. The Termex maintainer owns the fork, the standalone `swift test --package-path Packages/swift-nio-ssh -j 4` lane, and the independent OpenSSH peer gate.
 
 ## Done when
 
