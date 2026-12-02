@@ -23,18 +23,17 @@ and the listing text in [App Store metadata](marketing/app-store/).
 
 - Native terminal sessions with tmux attach and resume.
 - iOS 27 support with native Liquid Glass terminal sheets and Face ID for App Lock.
-- Native SFTP file transfer (Full Access). See the [file transfer guide](docs/guides/file-transfer.md).
+- Native SFTP file transfer. See the [file transfer guide](docs/guides/file-transfer.md).
 - Jump hosts, port forwarding, SOCKS5 proxying, and agent forwarding.
 - Tailnet import and known-host trust with explicit prompts for unknown or changed keys.
 - Local secrets in Keychain-backed storage, with an optional Apple/iCloud sync mode for
   non-secret metadata.
 
-## Full Access
+## Free and open source
 
-Termex offers a seven-day trial of every app feature, followed by an optional
-$9.99 one-time Full Access purchase (US price; local prices vary). The trial has
-no automatic charge. Basic SSH with two saved servers remains free after expiry.
-Existing active subscriptions and previous Full Access purchases are honoured.
+Every Termex feature is available without payment, including unlimited servers,
+SFTP, port forwarding, workspaces and snippets. The app has no in-app purchases
+or subscription requirement.
 
 ## Getting started
 
@@ -53,7 +52,7 @@ workflow.
 
 - `Termex/App/` - app entry, gating, scene wiring
 - `Termex/Core/` - SSH, security, storage, sync, diagnostics, transfer
-- `Termex/Features/` - onboarding, terminal, servers, settings, keys, known hosts, paywall, snippets
+- `Termex/Features/` - onboarding, terminal, servers, settings, keys, known hosts, snippets
 - `Termex/UI/` - shared design system and common UI
 - `TermexWidgets/` - Live Activity and widget extension
 - `Packages/SSHCore/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/` - local packages
@@ -64,7 +63,7 @@ workflow.
 ## Runtime shape
 
 1. `TermexApp` initializes SwiftData, secure storage, sync mode, crypto, and the shared SSH client.
-2. `ContentGate` chooses onboarding, paywall, or the main shell.
+2. `ContentGate` chooses onboarding, demo mode, or the main shell.
 3. `RootView` restores the last route when possible.
 4. `TerminalScreen` and `TerminalSessionViewModel` resolve auth, tmux attach, and forwards before opening the shell.
 5. `KnownHostsPromptCoordinator` serializes host-key trust prompts while `KnownHostsStore` enforces trust at the SSH layer.

@@ -104,7 +104,7 @@ struct OnboardingView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(AppModeManager.self) private var appModeManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
     @Query(sort: \ServerProfile.name) private var allServers: [ServerProfile]
@@ -1241,7 +1241,7 @@ struct OnboardingView: View {
     }
 
     private var isDemoModeEnabled: Bool {
-        subscriptionManager.isDemoMode
+        appModeManager.isDemoMode
     }
 
     private func buildServerDraft() -> OnboardingServerDraft? {
@@ -2421,7 +2421,7 @@ private extension String {
 
 #Preview {
     OnboardingView(onComplete: { _ in })
-        .environment(SubscriptionManager.shared)
+        .environment(AppModeManager.shared)
         .modelContainer(
             for: [
                 ServerProfile.self,

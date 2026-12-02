@@ -63,19 +63,15 @@ enum UITestBootstrap {
             defaults.removeObject(forKey: "missingLocalSecretsCount")
             defaults.removeObject(forKey: "missingLocalSecretsSummary")
             defaults.removeObject(forKey: "termex.lastRootRoute")
-            defaults.removeObject(forKey: SubscriptionManager.demoModeDefaultsKey)
-            defaults.removeObject(forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
-            defaults.removeObject(forKey: SubscriptionManager.entitlementCacheKey)
-            defaults.removeObject(forKey: SubscriptionManager.trialClaimedKey)
-            defaults.removeObject(forKey: "com.magrathean.TermexApp.subscriptionStatus")
-            defaults.removeObject(forKey: "com.magrathean.Termex.subscriptionStatus")
+            defaults.removeObject(forKey: AppModeManager.demoModeDefaultsKey)
+            defaults.removeObject(forKey: AppModeManager.legacyDemoModeDefaultsKey)
             defaults.removeObject(forKey: TerminalRenderingBackend.userDefaultsKey)
         }
 
         if shouldStartDemoRoot {
             defaults.set(true, forKey: "hasCompletedOnboarding")
-            defaults.set(true, forKey: SubscriptionManager.demoModeDefaultsKey)
-            defaults.set(true, forKey: SubscriptionManager.legacyDemoModeDefaultsKey)
+            defaults.set(true, forKey: AppModeManager.demoModeDefaultsKey)
+            defaults.set(true, forKey: AppModeManager.legacyDemoModeDefaultsKey)
         }
     }
 

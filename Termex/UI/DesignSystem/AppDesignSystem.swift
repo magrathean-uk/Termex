@@ -86,7 +86,7 @@ enum TermexDesign {
         static let quick: Animation = .spring(response: 0.22, dampingFraction: 0.78)
         /// Default for content updates: list inserts, value changes, badge toggles.
         static let standard: Animation = .spring(response: 0.32, dampingFraction: 0.86)
-        /// Hero transitions: paywall ↔ main, onboarding step changes, sheet entrance.
+        /// Hero transitions: onboarding ↔ main, onboarding step changes, sheet entrance.
         static let emphasis: Animation = .spring(response: 0.42, dampingFraction: 0.86)
         /// Close / dismiss easing — directional, slightly faster than entrance.
         static let dismissal: Animation = .easeIn(duration: 0.20)

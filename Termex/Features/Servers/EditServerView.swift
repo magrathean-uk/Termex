@@ -101,7 +101,6 @@ struct EditServerView: View {
     @State private var jumpHostChoiceMessage: String?
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
-    @State private var showingServerLimitAlert = false
     @FocusState private var focusedField: EditServerFocusedField?
 
     init(server: ServerProfile?, seed: ServerDraftSeed? = nil) {
@@ -484,15 +483,6 @@ struct EditServerView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .alert("Server Limit Reached", isPresented: $showingServerLimitAlert) {
-                Button("See Full Access") {
-                    dismiss()
-                    PaywallPresenter.shared.requestUpgradeAfterSheetDismissal(for: .unlimitedServers)
-                }
-                Button("Keep Editing", role: .cancel) {}
-            } message: {
-                Text(PremiumFeature.unlimitedServers.upgradeReason)
-            }
             .navigationTitle(server == nil ? "Add Server" : "Edit Server")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -623,10 +613,6 @@ struct EditServerView: View {
                 mode: server.map(ServerProfileWriterMode.update) ?? .insert,
                 context: modelContext
             )
-        } catch ServerProfileWriterError.serverLimitReached {
-            // Keep the form and the typed draft; the user chooses (D29).
-            showingServerLimitAlert = true
-            return
         } catch {
             errorMessage = error.localizedDescription
             return

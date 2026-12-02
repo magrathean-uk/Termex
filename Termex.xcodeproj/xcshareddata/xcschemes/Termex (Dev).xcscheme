@@ -59,9 +59,6 @@
             </BuildableReference>
          </TestableReference>
       </Testables>
-      <StoreKitConfigurationFileReference
-         identifier = "../../Termex/Resources/Products.storekit">
-      </StoreKitConfigurationFileReference>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
@@ -83,9 +80,6 @@
             ReferencedContainer = "container:Termex.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
-      <StoreKitConfigurationFileReference
-         identifier = "../../Termex/Resources/Products.storekit">
-      </StoreKitConfigurationFileReference>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"

@@ -6,7 +6,7 @@ struct TerminalWorkspaceView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(AppModeManager.self) private var appModeManager
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @State private var activeServers: [ServerProfile]
     @State private var showingPicker = false
@@ -206,7 +206,7 @@ struct TerminalWorkspaceView: View {
     }
 
     private var shouldShowDemoBanner: Bool {
-        subscriptionManager.isDemoMode && !activeServers.isEmpty
+        appModeManager.isDemoMode && !activeServers.isEmpty
     }
 
     private var demoModeBanner: some View {
@@ -321,12 +321,7 @@ struct TerminalWorkspaceView: View {
 
     private var addServerButton: some View {
         Button("Add Server", systemImage: "server.rack") {
-            // The writer enforces the free limit; this avoids a form that would be refused.
-            if ServerProfileWriter.hasRoom(context: modelContext) {
-                showingAddServer = true
-            } else {
-                PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
-            }
+            showingAddServer = true
         }
     }
 }

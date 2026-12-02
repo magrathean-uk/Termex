@@ -41,9 +41,9 @@ final class OverwritePromptQueueTests: XCTestCase {
 
     func testRegistryDownloadWaitsForPromptThenKeepsBothFiles() async throws {
         let defaults = UserDefaults.standard
-        let previous = defaults.object(forKey: SubscriptionManager.demoModeDefaultsKey)
-        defaults.set(true, forKey: SubscriptionManager.demoModeDefaultsKey)
-        defer { defaults.set(previous, forKey: SubscriptionManager.demoModeDefaultsKey) }
+        let previous = defaults.object(forKey: AppModeManager.demoModeDefaultsKey)
+        defaults.set(true, forKey: AppModeManager.demoModeDefaultsKey)
+        defer { defaults.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
 
         let container = try ModelContainer(
             for: TransferRecord.self,

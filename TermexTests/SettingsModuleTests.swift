@@ -118,7 +118,6 @@ final class SettingsModuleTests: XCTestCase {
         var didResetSettings = false
         var didResetAppLock = false
         var didDisableDemoMode = false
-        var didRefreshSubscription = false
 
         context.insert(ServerProfile(name: "Prod", hostname: "prod.example", username: "root", passwordKeychainID: "server-password"))
         context.insert(KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "private-key", passphraseKeychainID: "key-passphrase"))
@@ -129,8 +128,8 @@ final class SettingsModuleTests: XCTestCase {
         try context.save()
 
         defaults.bools["hasCompletedOnboarding"] = true
-        defaults.bools[SubscriptionManager.demoModeDefaultsKey] = true
-        defaults.bools[SubscriptionManager.legacyDemoModeDefaultsKey] = true
+        defaults.bools[AppModeManager.demoModeDefaultsKey] = true
+        defaults.bools[AppModeManager.legacyDemoModeDefaultsKey] = true
 
         let policy = AppDataWipePolicy(
             secureStore: secureStore.adapter,
@@ -143,7 +142,6 @@ final class SettingsModuleTests: XCTestCase {
             resetSettings: { didResetSettings = true },
             setAppLockEnabled: { enabled in didResetAppLock = !enabled },
             setDemoModeEnabled: { enabled in didDisableDemoMode = !enabled },
-            refreshSubscriptionStatus: { didRefreshSubscription = true }
         )
 
         let result = try await policy.wipeAllAppData(in: context)
@@ -160,15 +158,14 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).count, 0)
         XCTAssertTrue(defaults.didRemovePersistentDomain)
         XCTAssertEqual(defaults.bools["hasCompletedOnboarding"], false)
-        XCTAssertEqual(defaults.bools[SubscriptionManager.demoModeDefaultsKey], false)
-        XCTAssertEqual(defaults.bools[SubscriptionManager.legacyDemoModeDefaultsKey], false)
+        XCTAssertEqual(defaults.bools[AppModeManager.demoModeDefaultsKey], false)
+        XCTAssertEqual(defaults.bools[AppModeManager.legacyDemoModeDefaultsKey], false)
         XCTAssertTrue(didClearBookmark)
         XCTAssertTrue(didClearUnlockCache)
         XCTAssertTrue(didClearSessionStore)
         XCTAssertTrue(didResetSettings)
         XCTAssertTrue(didResetAppLock)
         XCTAssertTrue(didDisableDemoMode)
-        XCTAssertTrue(didRefreshSubscription)
     }
 
     private func makeContainer() throws -> ModelContainer {

@@ -21,7 +21,7 @@ For iOS 27 verification, use Xcode 27 and set `TERMEX_UI_TEST_DESTINATION` to an
 
 Use the shared schemes in `Termex.xcodeproj/xcshareddata/xcschemes/`:
 
-- `Termex (Dev)` - Debug build, local app iteration, unit tests, UI tests, StoreKit config.
+- `Termex (Dev)` - Debug build, local app iteration, unit tests, UI tests.
 - `Termex (Release)` - Release build/archive checks; no testables are enabled in the scheme.
 
 ## Local lanes
@@ -34,7 +34,7 @@ cd Packages/TerminalKit && swift test
 ./scripts/run_full_feature_gate.sh
 ```
 
-Use `Termex (Dev)` for local iteration. The shared StoreKit config lives at `Termex/Resources/Products.storekit`.
+Use `Termex (Dev)` for local iteration.
 
 When running manual `xcodebuild`, always include `-derivedDataPath "$XCODE_DERIVED_DATA_PATH"` and `-clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE"` from `build-env.sh`.
 
@@ -59,58 +59,28 @@ The full feature gate passes `--scratch-path` and `--cache-path` to every packag
 
 Set `TERMEX_UI_TEST_BATCH=1` to run non-live UI checks together and each VM's live checks together. Each test still resets app state, and UI tests run serially on the selected simulator. `TERMEX_UI_TEST_TIMEOUT_SECONDS` applies to the entire batch in this mode; use `3600` for the full matrix. The default keeps separate runner invocations per test.
 
-## Purchase verification
+## Free feature verification
 
-The paywall sells the existing non-consumable `06` (Termex Full Access, US $9.99)
-and the free non-consumable `com.magrathean.TermexApp.trial7days` (7-day Trial).
-App Store Connect records: Full Access `6759594297` (metadata version 2) and
-7-day Trial `6817857437` (metadata version 1), with en-GB/en-US localizations
-and review screenshots. New trial and changed Full Access metadata require
-Apple review before release.
+Termex has no in-app purchases, subscription state, entitlement checks, or
+purchase screens. Terminal sessions, unlimited saved servers, SFTP, port
+forwarding, workspaces, snippets and iCloud sync are available without payment.
+Demo mode remains a separate local-only sample environment and disables live
+network connections.
 
-The trial starts at the verified original StoreKit purchase date and expires after
-seven days. Restore does not restart it. Both unlock every premium feature; the
-free tier remains available after trial expiry. Legacy `03`/`04` subscriptions
-are recognised while active and are not offered for new purchases.
+`TermexTests/UnlimitedServerCreationTests` verifies that saving more than the
+old two-server allowance and importing a server batch both succeed. The Xcode
+build catches stale purchase UI, StoreKit configuration and deleted commerce
+symbols. On a clean simulator, use the app normally and confirm Add Server,
+Remote Files, Port Forwards and Snippets open directly without a purchase
+prompt. The regular app test lane remains:
 
-Trial eligibility belongs to the purchasing Apple Account. Reinstalling or
-clearing local app data does not erase the non-consumable transaction, and
-restoring uses its original purchase date. This is not a one-trial-per-person
-guarantee across different Apple Accounts. Expiry currently uses the device
-clock; changing that clock can affect access. Do not describe the client-only
-trial as tamper-proof or claim device/account abuse prevention. Stronger
-enforcement requires a separate account and trusted server-time design.
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination "$TERMEX_UI_TEST_DESTINATION" -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" test
+```
 
-Use `Products.storekit` for local purchase, cancellation, pending approval,
-restore, refund and trial-expiry checks. Dev normally grants Pro locally; launch
-with `-TERMEX_UI_TEST_FORCE_FREE` to exercise actual entitlements and
-`-TERMEX_UI_TEST_OPEN_PAYWALL` to open the paywall. `PurchaseEntitlementTests`
-covers date boundaries, restore dates, entitlement priority and revocation.
-`StoreKitPurchaseTests` exercises the actual local StoreKit catalog, verified
-purchases, refunds and trial refreshes, including an expired trial after the
-local purchase cache and trial flag are deleted. `PaywallPurchaseUITests` checks the
-displayed price, trial option, pinned purchase controls and dismissal. It also
-taps both purchase buttons, checks access after relaunch with the local
-entitlement cache cleared, and verifies that restore keeps the trial expiry.
-If concurrent projects need different
-package versions, pass `-clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE/Termex"`
-to manual Xcode checks to isolate checkouts within the routed cache. Use
-`-derivedDataPath "$XCODE_DERIVED_DATA_PATH/TermexPurchaseVerification"` for an
-isolated verification build when other Xcode projects are running concurrently.
-
-Run `TermexUITests/PaywallPurchaseUITests` first on a clean simulator. Its
-automated setup launches and stops the app once to register the bundle before
-configuring `SKTestSession`. Then run `TermexTests/StoreKitPurchaseTests` on the
-same simulator, with the app still installed. `scripts/run_full_feature_gate.sh`
-uses this order. Both lanes assert actual local StoreKit outcomes, including
-verified Xcode transactions observed by the app and completion of restore.
-An Apple Account sign-in or `Sandbox noAccount` in this local lane indicates
-that setup failed. Save the result and fail the required lane.
-
-Before release, verify both products in Apple sandbox on a device and attach
-the trial and updated Full Access metadata to App Review with a build containing
-this flow. Keep the annual product available until the replacement build and
-trial are approved; existing subscribers can manage it from Settings.
+For an isolated Xcode check, use
+`-clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE/Termex"` and
+`-derivedDataPath "$XCODE_DERIVED_DATA_PATH/TermexFreeVerification"`.
 
 ## Live SSH UI
 

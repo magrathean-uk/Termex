@@ -334,10 +334,6 @@ struct SnippetEditorView: View {
     }
 
     private func generateCommand() {
-        guard SubscriptionManager.shared.isEntitled(to: .snippets) else {
-            PaywallPresenter.shared.requestUpgrade(for: .snippets)
-            return
-        }
         let request = nlPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty else { return }
         generating = true

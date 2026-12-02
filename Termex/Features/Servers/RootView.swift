@@ -13,7 +13,7 @@ struct RootView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(AppModeManager.self) private var appModeManager
 
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
@@ -58,7 +58,7 @@ struct RootView: View {
         ZStack {
             NavigationStack(path: $path) {
                 List {
-                    if subscriptionManager.isDemoMode {
+                    if appModeManager.isDemoMode {
                         Section {
                             HStack(spacing: 10) {
                                 Image(systemName: "sparkles")
@@ -731,13 +731,8 @@ struct RootView: View {
         .accessibilityLabel("\(title): \(value)")
     }
 
-    /// Free-tier gate for adding a saved server.
     private func requestAddServer() {
-        if ServerProfileWriter.hasRoom(context: modelContext) {
-            showingAddServer = true
-        } else {
-            PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
-        }
+        showingAddServer = true
     }
 
     private func handleQuickConnect() {
@@ -773,10 +768,6 @@ struct RootView: View {
             routeServerCache[server.id] = server
             RootRoutePersistence.save(.server(server.id))
             path.append(Route.server(server.id))
-        } catch ServerProfileWriterError.serverLimitReached {
-            quickConnectInput = ""
-            showingQuickConnect = false
-            PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
         } catch {
             quickConnectError = "Could not save quick connect target."
             showingQuickConnect = true

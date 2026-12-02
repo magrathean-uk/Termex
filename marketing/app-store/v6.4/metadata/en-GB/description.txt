@@ -46,11 +46,9 @@ Single-file transfers can resume after network drops or app pauses. Keep Termex 
 
 Termex is not affiliated with OpenSSH, tmux, Apple, or any server provider.
 
-FULL ACCESS (ONE-TIME PURCHASE)
+FREE AND OPEN SOURCE
 
-Try every Termex feature free for seven days, then unlock Full Access permanently with a single $9.99 purchase (US price; local prices vary). The trial does not renew or charge automatically. You choose whether to buy.
-
-The trial includes the entire app: unlimited servers, terminal workspaces, SFTP, port forwarding, jump hosts, snippets and iCloud sync. After the trial, basic SSH with up to two saved servers remains free. Premium features require Full Access, and your saved data stays on your device. Restore Purchases recovers your unlock or the remaining original trial period. Existing active subscriptions are honoured.
+Every feature is available for free, with no Termex account or in-app purchases. Use unlimited server profiles, terminal workspaces, SFTP, port forwarding, jump hosts, snippets and iCloud sync. Termex is open source under the MIT licence.
 
 Privacy Policy: https://magrathean.uk/solutions/termex/privacy/
 Terms of Use (EULA): https://magrathean.uk/solutions/termex/terms/

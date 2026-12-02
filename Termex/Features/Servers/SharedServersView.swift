@@ -190,12 +190,7 @@ struct SharedServersView: View {
 
             if service.canSave {
                 Button("Save") {
-                    // The writer enforces the free limit; this avoids a form that would be refused.
-                    if ServerProfileWriter.hasRoom(context: modelContext) {
-                        seedToSave = service.serverSeed
-                    } else {
-                        PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
-                    }
+                    seedToSave = service.serverSeed
                 }
                 .font(TermexDesign.Typography.chromeTitle)
                 .buttonStyle(.borderless)

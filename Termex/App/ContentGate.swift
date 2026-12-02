@@ -2,22 +2,18 @@ import SwiftUI
 import SwiftData
 import os
 
-/// Root-level shell. Termex is freemium: the app is usable on the free tier;
-/// premium features present a dismissible upgrade sheet via `PaywallPresenter`.
+/// Root-level shell for onboarding, demo mode and the main app.
 struct ContentGate: View {
-    @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(AppModeManager.self) private var appModeManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @Bindable private var appLock = AppLockCoordinator.shared
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage("missingLocalSecretsSummary") private var missingLocalSecretsSummary = ""
-    @State private var showPaywall = false
-    private var paywallPresenter = PaywallPresenter.shared
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
     @State private var onboardingSaveError: String?
-    @State private var showingOnboardingServerLimit = false
     @State private var lastStartupMaintenanceSignature = ""
     @State private var startupMaintenanceAlert: StartupMaintenanceAlert?
 
@@ -26,7 +22,6 @@ struct ContentGate: View {
             if !hasCompletedOnboarding {
                 OnboardingView(
                     onComplete: { draft in
-                        // Freemium: free users enter the app; no forced paywall.
                         pendingOnboardingServer = draft
                         finishOnboarding()
                     },
@@ -50,14 +45,6 @@ struct ContentGate: View {
                     )
                 )
             }
-        }
-        .sheet(isPresented: $showPaywall, onDismiss: { paywallPresenter.clear() }) {
-            PaywallView(
-                feature: paywallPresenter.requestedFeature,
-                onSubscribed: { showPaywall = false },
-                onDemoMode: { enterDemoMode() }
-            )
-            .environment(subscriptionManager)
         }
         .background {
             AppLockWindowShield(
@@ -88,18 +75,7 @@ struct ContentGate: View {
         } message: {
             Text(onboardingSaveError ?? "Try saving the server again.")
         }
-        .alert("Server Limit Reached", isPresented: $showingOnboardingServerLimit) {
-            Button("See Full Access") {
-                paywallPresenter.requestUpgradeAfterSheetDismissal(for: .unlimitedServers)
-            }
-            Button("Keep Editing", role: .cancel) {}
-        } message: {
-            Text(PremiumFeature.unlimitedServers.upgradeReason)
-        }
-        .onChange(of: paywallPresenter.requestedFeature) { _, feature in
-            showPaywall = feature != nil
-        }
-        .onChange(of: subscriptionManager.isDemoMode) { _, isDemoMode in
+        .onChange(of: appModeManager.isDemoMode) { _, isDemoMode in
             if isDemoMode {
                 seedDemoData()
             }
@@ -111,7 +87,6 @@ struct ContentGate: View {
             case .active:
                 appLock.applicationDidBecomeActive()
                 runStartupMaintenance()
-                Task { await subscriptionManager.updateSubscriptionStatus() }
             case .inactive:
                 break
             @unknown default:
@@ -122,13 +97,8 @@ struct ContentGate: View {
             if scenePhase == .active {
                 appLock.applicationDidBecomeActive()
             }
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_OPEN_PAYWALL") {
-                paywallPresenter.requestUpgrade(for: .sftp)
-            }
-            #endif
             runStartupMaintenance()
-            if subscriptionManager.isDemoMode {
+            if appModeManager.isDemoMode {
                 seedDemoData()
             }
         }
@@ -226,8 +196,6 @@ struct ContentGate: View {
             hasPendingDraft: pendingOnboardingServer != nil
         ) {
         case .stayOnboarding:
-            // A server-limit refusal already raised its own alert; the draft stays either way.
-            guard !showingOnboardingServerLimit else { return }
             onboardingSaveError = "Your server details are still here. Try saving again."
         case .enterRoot(let serverID):
             onboardingTerminalServerID = serverID
@@ -236,11 +204,10 @@ struct ContentGate: View {
     }
 
     private func enterDemoMode() {
-        showPaywall = false
         hasCompletedOnboarding = true
         pendingOnboardingServer = nil
         onboardingTerminalServerID = nil
-        subscriptionManager.isDemoMode = true
+        appModeManager.isDemoMode = true
         seedDemoData()
     }
 
@@ -256,11 +223,6 @@ struct ContentGate: View {
             pendingOnboardingServer = nil
             Log.sessionDebug("onboarding createPendingOnboardingServerIfNeeded created server id=\(serverID.uuidString)")
             return serverID
-        } catch ServerProfileWriterError.serverLimitReached {
-            // Keep the draft and stay in onboarding (D29): offer Full Access, then the user can
-            // save again after upgrading, or keep editing.
-            showingOnboardingServerLimit = true
-            return nil
         } catch {
             Log.general.error("Failed to save onboarding server: \(error.localizedDescription, privacy: .private)")
             return nil
@@ -290,5 +252,5 @@ enum OnboardingCompletionPolicy {
 
 #Preview("Onboarding") {
     ContentGate()
-        .environment(SubscriptionManager.shared)
+        .environment(AppModeManager.shared)
 }

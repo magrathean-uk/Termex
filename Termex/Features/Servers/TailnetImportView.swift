@@ -14,7 +14,6 @@ struct TailnetImportView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var errorMessage: String?
     @State private var summaryMessage: String?
-    @State private var hitServerLimit = false
     @State private var isLoading = false
     @State private var isImporting = false
 
@@ -59,13 +58,6 @@ struct TailnetImportView: View {
                 if let errorMessage {
                     Text(errorMessage)
                         .foregroundStyle(.red)
-                }
-                if hitServerLimit {
-                    Button("See Full Access") {
-                        dismiss()
-                        PaywallPresenter.shared.requestUpgradeAfterSheetDismissal(for: .unlimitedServers)
-                    }
-                    .accessibilityIdentifier("tailnet.upgrade")
                 }
             }
             .navigationTitle("Import Tailnet")
@@ -153,7 +145,6 @@ struct TailnetImportView: View {
     private func importSelected() {
         isImporting = true
         errorMessage = nil
-        hitServerLimit = false
         defer { isImporting = false }
 
         do {
@@ -164,8 +155,7 @@ struct TailnetImportView: View {
                 existingServers: servers
             )
             let selected = candidates.filter { selectedIDs.contains($0.id) && !$0.isDuplicate }
-            // Whole batch or nothing: a free user whose selection exceeds the remaining
-            // allowance imports none and is offered the upgrade.
+            // Import the selected servers as one batch.
             let imported = try ServerProfileWriter.insertImported(
                 selected.map {
                     ServerProfile(
@@ -181,7 +171,6 @@ struct TailnetImportView: View {
             summaryMessage = "\(imported) servers imported."
             selectedIDs = []
         } catch let error as ServerProfileWriterError {
-            if case .serverLimitReached = error { hitServerLimit = true }
             errorMessage = error.localizedDescription
         } catch {
             errorMessage = error.localizedDescription

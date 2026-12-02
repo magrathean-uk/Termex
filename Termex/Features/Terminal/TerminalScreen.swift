@@ -90,11 +90,6 @@ struct TerminalScreen: View {
     }
 
     private func requireTransferEngine(action: String) -> TransferEngine? {
-        // SFTP file transfer is a Termex Pro feature.
-        guard SubscriptionManager.shared.isEntitled(to: .sftp) else {
-            PaywallPresenter.shared.requestUpgrade(for: .sftp)
-            return nil
-        }
         guard let engine = currentTransferEngine() else {
             viewModel.errorMessage = "\(action) is available after SSH authentication is complete."
             return nil

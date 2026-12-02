@@ -18,7 +18,7 @@ struct TermexApp: App {
             initError = nil
             RSAKeySupport.registerAlgorithms()
             CrashDiagnosticsStore.shared.start()
-            let demoModeEnabled = SubscriptionManager.isDemoModeEnabled()
+            let demoModeEnabled = AppModeManager.isDemoModeEnabled()
             Task { [modelContainer, demoModeEnabled] in
                 await SSHClient.shared.setHostKeyValidator(
                     KnownHostsValidator(container: modelContainer)
@@ -35,7 +35,7 @@ struct TermexApp: App {
         WindowGroup {
             if let container {
                 ContentGate()
-                    .environment(SubscriptionManager.shared)
+                    .environment(AppModeManager.shared)
                     .modelContainer(container)
                     .onOpenURL { url in
                         IncomingURLRouter.shared.handle(url)

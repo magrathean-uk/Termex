@@ -36,9 +36,7 @@ struct AppDataWipePolicy {
     var resetSettings: () -> Void
     var setAppLockEnabled: (Bool) -> Void
     var setDemoModeEnabled: (Bool) -> Void
-    var refreshSubscriptionStatus: () async -> Void
-
-    static func live(subscriptionManager: SubscriptionManager) -> Self {
+    static func live(appModeManager: AppModeManager) -> Self {
         Self(
             secureStore: .live,
             deleteAllSecureItems: { LocalSecureStore.deleteAll() },
@@ -49,8 +47,7 @@ struct AppDataWipePolicy {
             clearSessionStore: { SessionStore.shared.removeAll() },
             resetSettings: { AppSettings.shared.resetToDefaults() },
             setAppLockEnabled: { AppLockCoordinator.shared.isEnabled = $0 },
-            setDemoModeEnabled: { subscriptionManager.isDemoMode = $0 },
-            refreshSubscriptionStatus: { await subscriptionManager.updateSubscriptionStatus() }
+            setDemoModeEnabled: { appModeManager.isDemoMode = $0 }
         )
     }
 
@@ -90,11 +87,9 @@ struct AppDataWipePolicy {
 
         resetSettings()
         defaults.setBool(false, "hasCompletedOnboarding")
-        defaults.setBool(false, SubscriptionManager.demoModeDefaultsKey)
-        defaults.setBool(false, SubscriptionManager.legacyDemoModeDefaultsKey)
+        defaults.setBool(false, AppModeManager.demoModeDefaultsKey)
+        defaults.setBool(false, AppModeManager.legacyDemoModeDefaultsKey)
         setAppLockEnabled(false)
-        await refreshSubscriptionStatus()
-
         return AppDataWipeResult(
             deletedServers: servers.count,
             deletedKeys: keys.count,

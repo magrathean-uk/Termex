@@ -287,7 +287,7 @@ final class TerminalSessionEngine {
 
     init(
         server: ServerProfile,
-        isDemoModeEnabled: @escaping () -> Bool = { SubscriptionManager.isDemoModeEnabled() },
+        isDemoModeEnabled: @escaping () -> Bool = { AppModeManager.isDemoModeEnabled() },
         transport: SSHTransportAdapter = .live,
         transportRegistry: TerminalTransportRegistry? = nil,
         secureStore: SecureStoreAdapter = .live,

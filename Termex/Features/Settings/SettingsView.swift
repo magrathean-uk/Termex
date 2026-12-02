@@ -548,14 +548,13 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(AppModeManager.self) private var appModeManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
     @State private var wipeErrorMessage: String?
     @State private var wipeResultMessage: String?
-    @State private var restoreResultMessage: String?
 
     init() {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
@@ -725,71 +724,14 @@ struct SettingsView: View {
                 Text("Changing iCloud sync takes effect the next time Termex launches.")
             }
 
-            Section("Full Access") {
-                switch subscriptionManager.status {
-                case .unlocked:
-                    LabeledContent("Status") { Text("Purchased — Full Access") }
-                        .accessibilityIdentifier("settings.purchaseStatus")
-                        #if DEBUG
-                        .accessibilityValue(subscriptionManager.verifiedTransactionEnvironment)
-                        #endif
-
-                case .active:
-                    LabeledContent("Status") { Text("Legacy Subscription") }
-                        .accessibilityIdentifier("settings.purchaseStatus")
-
-                case .trial(let endDate):
-                    LabeledContent("Status") { Text("Trial") }
-                        .accessibilityIdentifier("settings.purchaseStatus")
-                        #if DEBUG
-                        .accessibilityValue(subscriptionManager.verifiedTransactionEnvironment)
-                        #endif
-                    LabeledContent("Ends On") {
-                        Text(endDate, format: .dateTime.month().day().year())
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityIdentifier("settings.trialEndDate")
-
-                case .inactive:
-                    LabeledContent("Status") { Text(subscriptionManager.isDemoMode ? "Demo Mode" : "Free") }
-                        .accessibilityIdentifier("settings.purchaseStatus")
-                }
-
-                if subscriptionManager.isDemoMode {
+            if appModeManager.isDemoMode {
+                Section("Demo Mode") {
                     Button("Exit Demo Mode") {
                         SessionStore.shared.removeAll()
-                        subscriptionManager.isDemoMode = false
+                        appModeManager.isDemoMode = false
                     }
                     .accessibilityIdentifier("settings.exitDemoMode")
                 }
-
-                // Demo mode unlocks features but is not a purchase, so the
-                // purchase page stays reachable from here.
-                if !subscriptionManager.isSubscribed || subscriptionManager.status.isTrial {
-                    Button {
-                        PaywallPresenter.shared.requestUpgrade(for: .unlimitedServers)
-                    } label: {
-                        Label("Unlock Full Access", systemImage: "sparkles")
-                    }
-                    .accessibilityIdentifier("settings.upgrade")
-                }
-
-                if subscriptionManager.hasLegacySubscription,
-                   let url = URL(string: "https://apps.apple.com/account/subscriptions") {
-                    Link("Manage Legacy Subscription", destination: url)
-                }
-
-                Button("Restore Purchases") {
-                    Task {
-                        guard let restored = await subscriptionManager.restorePurchases() else { return }
-                        restoreResultMessage = restored
-                            ? "Your purchases have been restored."
-                            : subscriptionManager.errorMessage
-                        subscriptionManager.errorMessage = nil
-                    }
-                }
-                .disabled(subscriptionManager.isLoading)
-                .accessibilityIdentifier("settings.restore")
             }
 
             Section("Diagnostics") {
@@ -866,14 +808,6 @@ struct SettingsView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbarVisibility(.hidden, for: .navigationBar)
-        .alert("Restore Purchases", isPresented: Binding(
-            get: { restoreResultMessage != nil },
-            set: { if !$0 { restoreResultMessage = nil } }
-        )) {
-            Button("OK") { restoreResultMessage = nil }
-        } message: {
-            Text(restoreResultMessage ?? "")
-        }
         .alert(
             "Wipe All App Data?",
             isPresented: $showingWipeConfirmation
@@ -998,7 +932,7 @@ struct SettingsView: View {
         Task {
             do {
                 let result = try await AppDataWipePolicy
-                    .live(subscriptionManager: subscriptionManager)
+                    .live(appModeManager: appModeManager)
                     .wipeAllAppData(in: modelContext)
                 fontSize = settings.terminalFontSize
                 wipeResultMessage = result.message

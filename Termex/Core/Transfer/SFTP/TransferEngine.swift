@@ -251,7 +251,7 @@ final class TransferEngine {
         modelContext: ModelContext,
         backendFactory: @escaping TransferBackendFactory = { context in
             // Demo mode has no network; transfers run against the demo server sandbox.
-            if SubscriptionManager.isDemoModeEnabled() {
+            if AppModeManager.isDemoModeEnabled() {
                 return DemoTransferBackend()
             }
             return LiveTransferBackend(
