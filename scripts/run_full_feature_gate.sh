@@ -147,19 +147,7 @@ reset_simulator_app_if_possible() {
 }
 
 reset_simulator_app_if_possible
-# The UI fixture registers Termex with StoreKit on the simulator. The hosted
-# tests must follow it on the same device with the application still installed.
-TERMEX_XCODEBUILD_TIMEOUT_SECONDS="$TERMEX_UI_TEST_TIMEOUT_SECONDS" \
-  run_simulator_xcodebuild \
-  "${XCODEBUILD_FLAGS[@]}" \
-  -project Termex.xcodeproj \
-  -scheme "Termex (Dev)" \
-  -destination "$DESTINATION" \
-  -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
-  -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
-  -parallel-testing-enabled NO \
-  -only-testing:TermexUITests/PaywallPurchaseUITests \
-  test
+# Start the app-hosted suite from a clean install on the selected simulator.
 
 TERMEX_UI_TESTING=1 TERMEX_UI_TEST_RESET=1 \
   TERMEX_XCODEBUILD_TIMEOUT_SECONDS="${TERMEX_APP_TEST_TIMEOUT_SECONDS:-600}" \
