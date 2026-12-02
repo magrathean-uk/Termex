@@ -83,6 +83,6 @@ forwarding and proxying.
 
 ## Licence
 
-Termex is proprietary; all rights reserved. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Termex is licensed under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party licences.
 
 <sub>© 2026 MAGRATHEAN UK LTD · [Legal](https://github.com/magrathean-uk/.github/blob/main/LEGAL.md)</sub>
