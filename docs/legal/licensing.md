@@ -12,6 +12,4 @@ obligations. Escalate a missing, conflicting, or unknown component licence befor
 distribution — including the `Packages/MoshCore/` binary targets, whose licence review is
 separate, owner-led work.
 
-Changing the proprietary grant, adding a second licence, making ownership claims beyond the
-existing root text, or adding trademark terms requires an owner decision and appropriate
-legal review.
+Termex is licensed under MIT. Vendored components retain their own licences and notices.

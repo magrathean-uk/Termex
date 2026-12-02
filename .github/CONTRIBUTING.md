@@ -1,6 +1,6 @@
 # Contributing to Termex
 
-Termex source is proprietary. Read [LICENSE](../LICENSE) and [licensing notes](../docs/legal/licensing.md) before preparing or sharing source changes. Repository access does not grant permission beyond those terms. For contribution or licensing questions, use the existing contact at [contact@magrathean.uk](mailto:contact@magrathean.uk).
+Termex source is available under the [MIT License](../LICENSE). See the [licensing notes](../docs/legal/licensing.md) for third-party components. For contribution or licensing questions, use the existing contact at [contact@magrathean.uk](mailto:contact@magrathean.uk).
 
 ## Prepare a focused change
 
