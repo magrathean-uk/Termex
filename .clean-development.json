@@ -7,5 +7,37 @@
     "Packages/SSHCore/.build",
     "Packages/TerminalKit/.build"
   ],
-  "depDirs": []
+  "depDirs": [],
+  "lanes": {
+    "sshcore-test": {
+      "host": "linux",
+      "cmd": "cd Packages/SSHCore && swift test",
+      "reason": "SwiftPM on NIO/swift-crypto; verify on Hostman, Darwin and os imports may need canImport guards"
+    },
+    "configkit-test": {
+      "host": "linux",
+      "cmd": "cd Packages/ConfigKit && swift test",
+      "reason": "no Apple-only imports found; verify on Hostman"
+    },
+    "agentkit-test": {
+      "host": "linux",
+      "cmd": "cd Packages/AgentKit && swift test",
+      "reason": "no Apple-only imports found; verify on Hostman"
+    },
+    "terminalkit-test": {
+      "host": "mac",
+      "cmd": "cd Packages/TerminalKit && swift test",
+      "reason": "imports UIKit and SwiftUI"
+    },
+    "app-build": {
+      "host": "mac",
+      "cmd": "xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath \"$XCODE_DERIVED_DATA_PATH\" -clonedSourcePackagesDirPath \"$SWIFTPM_SHARED_CACHE\" build",
+      "reason": "Xcode and iOS Simulator; iOS SwiftUI app with widgets"
+    },
+    "release-scripts": {
+      "host": "mac",
+      "cmd": "export TERMEX_BUILD_ENV=~/dev/machine/bin/build-env.sh; ./scripts/test_release_dispatch.sh && ./scripts/test_release_paths.sh",
+      "reason": "zsh scripts wrap xcodebuild and ASC signing flow"
+    }
+  }
 }
