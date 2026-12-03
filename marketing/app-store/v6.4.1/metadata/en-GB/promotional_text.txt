@@ -1,0 +1,1 @@
+Free and open source, no subscription. SSH and SFTP with tmux sessions that survive a dropped connection. Secrets stay in your device's secure storage.

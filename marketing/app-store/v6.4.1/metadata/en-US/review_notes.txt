@@ -1,0 +1,15 @@
+Termex is an SSH client for the user's own servers. All features are available immediately. There is no Termex account, subscription, trial or in-app purchase. The source is open under the MIT licence.
+
+HOW TO REVIEW FEATURES (DEMO MODE)
+1. Tap "Try Demo" on the first screen to open the local sample environment. It includes sample servers, a workspace and snippets. Demo mode uses an on-device simulated server.
+   (If onboarding is complete: Settings > Demo Mode > Enter Demo Mode.)
+2. Terminal: tap "Demo Server". Try: ls -la, cat README.md, tail logs/app.log, grep ERROR logs/app.log, ./scripts/deploy.sh staging, echo hello > hello.txt, help.
+3. Files (SFTP): tap the Actions button (three sliders, top right of the terminal) > Remote Files. Browse folders, open and edit notes/todo.md, rename, change permissions, create folders and delete files. In backups, swipe right on site-backup-2026-09-30.tar.gz and tap Download.
+4. Transfers: tap the progress bar above the terminal toolbar to open Transfers. Try an upload or download.
+5. Port forwarding: Actions > Port Forwards. The 127.0.0.1:8080 -> localhost:3000 forward is available for the preview.
+6. Snippets: Actions > Snippets, then tap "System info" or "Deploy". Snippets are also on the home screen.
+7. Workspaces and split panes: open "Demo Workspace" on the home screen. "Staging (via Demo Server)" shows a jump-host server with persistent tmux enabled.
+8. Settings > Demo Mode > Exit Demo Mode returns to the normal app.
+
+LIVE SSH
+Live SSH requires a server controlled by the reviewer. Add it with Add Server. SSH credentials and keys are stored in the device Keychain. Demo mode disables live network connections. Import Tailnet sends an authenticated request to Tailscale when Fetch Devices is used.
