@@ -7,6 +7,8 @@ let package = Package(
     products: [.library(name: "SSHHybridKEX", targets: ["SSHHybridKEX"])],
     targets: [
         .target(name: "SSHHybridKEX"),
-        .testTarget(name: "SSHHybridKEXTests", dependencies: ["SSHHybridKEX"]),
+        .testTarget(name: "SSHHybridKEXTests", dependencies: ["SSHHybridKEX"],
+                    exclude: ["Fixtures/generate-vectors.py"],
+                    resources: [.copy("Fixtures/vectors.json")]),
     ]
 )
