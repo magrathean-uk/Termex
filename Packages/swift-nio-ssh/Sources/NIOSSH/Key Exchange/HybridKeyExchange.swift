@@ -4,7 +4,7 @@ import Foundation
 import NIOCore
 import SSHHybridKEX
 
-/// Explicitly selectable RFC 10042 key exchange. It is not in the default list.
+/// RFC 10042 key exchange, preferred when available.
 @available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
 public struct NIOSSHMLKEM768X25519: NIOSSHKeyExchangeAlgorithmProtocol {
     public static let keyExchangeInitMessageId: UInt8 = 30

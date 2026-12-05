@@ -519,16 +519,26 @@ struct SSHKeyExchangeStateMachine {
 }
 
 extension SSHKeyExchangeStateMachine {
-    // Curve25519 first to match OpenSSH client preference: X25519 is faster in
-    // software than the NIST P-curves and is what server operators expect to
-    // see negotiated. The client's first mutually-supported algorithm wins
-    // (RFC 4253), so ordering here is the effective preference.
-    static let bundledKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
+    // Keep the classical order for peers or platforms without the hybrid exchange.
+    static let classicalKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
         EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
         EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
         EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
         EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
     ]
+
+    static var bundledKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] {
+        keyExchangeImplementations(hybridEnabled: true)
+    }
+
+    static func keyExchangeImplementations(hybridEnabled: Bool) -> [NIOSSHKeyExchangeAlgorithmProtocol.Type] {
+        #if canImport(CryptoKit) && compiler(>=6.2)
+        if hybridEnabled, #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) {
+            return [NIOSSHMLKEM768X25519.self] + classicalKeyExchangeImplementations
+        }
+        #endif
+        return classicalKeyExchangeImplementations
+    }
 
     /// All known host key algorithms.
     static let bundledServerHostKeyAlgorithms: [Substring] = ["ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp521"]

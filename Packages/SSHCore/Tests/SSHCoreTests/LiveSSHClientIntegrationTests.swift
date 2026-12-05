@@ -12,7 +12,9 @@ final class LiveSSHClientIntegrationTests: XCTestCase {
         guard let username = env["TERMEX_HYBRID_USER"], let port = env["TERMEX_HYBRID_PORT"].flatMap(Int.init),
               let keyPath = env["TERMEX_HYBRID_KEY"] else { throw XCTSkip("Hybrid fixture not configured") }
         let client = SSHClient()
-        await client.selectHybridKeyExchangeForTesting()
+        if env["TERMEX_HYBRID_DEFAULT"] != "1" {
+            await client.selectHybridKeyExchangeForTesting()
+        }
         await client.setHostKeyValidator(AcceptAllHostKeyValidator())
         addTeardownBlock { try? await client.shutdown() }
         let session = try await client.openShell(on: SSHHost(hostname: "127.0.0.1", port: port, username: username),

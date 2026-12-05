@@ -315,6 +315,21 @@ final class SSHKeyExchangeStateMachineTests: XCTestCase {
         self.assertCompatibleProtection(client: clientInboundProtection, server: serverInboundProtection)
     }
 
+    func testHybridDefaultPreferenceAndClassicalFallbackOrder() {
+        let classical = SSHKeyExchangeStateMachine.keyExchangeImplementations(hybridEnabled: false).flatMap { $0.keyExchangeAlgorithmNames }
+        XCTAssertEqual(classical, ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"])
+        let defaults = SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations.flatMap { $0.keyExchangeAlgorithmNames }
+        #if canImport(CryptoKit) && compiler(>=6.2)
+        if #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) {
+            XCTAssertEqual(defaults, ["mlkem768x25519-sha256"] + classical)
+        } else {
+            XCTAssertEqual(defaults, classical)
+        }
+        #else
+        XCTAssertEqual(defaults, classical)
+        #endif
+    }
+
     #if canImport(CryptoKit) && compiler(>=6.2)
     @available(macOS 26, iOS 26, tvOS 26, watchOS 26, *)
     func testHybridKeyExchangeWithOriginalSessionID() throws {
