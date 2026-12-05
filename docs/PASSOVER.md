@@ -54,6 +54,7 @@ Reviews keep finding (paste into every coding brief):
 
 ## 7. Known issues
 - The open issues in section 4.
+- Post-auth rekey stall (crypto chat review, 5 Dec 2026, pre-existing at c71637b): after a server-forced rekey (OpenSSH 10.5, `RekeyLimit 256`) both sides exchange NEWKEYS, then the client sends nothing and the session hangs; same with curve25519 and mlkem768x25519. Evidence: `~/dev/records/crypto/jobs/r2-termex/result.md`, Medium 2.
 
 ## 8. Free-app conversion follow-up
 
