@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 @testable import SSHHybridKEX
 
 #if canImport(CryptoKit)
@@ -26,32 +29,33 @@ final class SSHKeyScheduleTests: XCTestCase {
             serverField: Data((0..<1120).map { UInt8(($0 * 11 + 5) % 256) }))
         for (name, first) in [("leading_zero", UInt8(0)), ("high_bit", UInt8(0x80))] {
             let vector = try XCTUnwrap(vectors[name])
-            let secret = Data([first] + Array(1..<32).map(UInt8.init))
-            let h = try SSHKeySchedule.exchangeHash(transcript: transcript, sharedSecret: secret)
+            let secret = SymmetricKey(data: Data([first] + Array(1..<32).map(UInt8.init)))
+            let h = Data(try SSHKeySchedule.exchangeHash(transcript: transcript, sharedSecret: secret))
             XCTAssertEqual(hex(h), vector.h)
             XCTAssertNotEqual(hex(h), vector.mpint_h)
             let session = name == "high_bit" ? Data((32..<64).map(UInt8.init)) : nil
             XCTAssertEqual(hex(session ?? h), vector.session_id)
+            let schedule = try SSHKeySchedule.Derivation(sharedSecret: secret, exchangeHash: h, sessionID: session)
             for key in SSHKeySchedule.Key.allCases {
-                let result = try SSHKeySchedule.derive(key: key, length: 64, sharedSecret: secret,
-                                                       exchangeHash: h, sessionID: session)
+                let result = try schedule.derive(key: key, length: 64).withUnsafeBytes { Data($0) }
                 XCTAssertEqual(hex(result), vector.keys[String(UnicodeScalar(key.rawValue))])
-                XCTAssertEqual(try SSHKeySchedule.derive(key: key, length: 17, sharedSecret: secret,
-                                                          exchangeHash: h, sessionID: session), result.prefix(17))
+                XCTAssertEqual(try schedule.derive(key: key, length: 17).withUnsafeBytes { Data($0) }, result.prefix(17))
             }
             if session != nil {
-                XCTAssertNotEqual(try SSHKeySchedule.derive(key: .clientIV, length: 32, sharedSecret: secret, exchangeHash: h),
-                                  try SSHKeySchedule.derive(key: .clientIV, length: 32, sharedSecret: secret, exchangeHash: h, sessionID: session))
+                let initial = try SSHKeySchedule.Derivation(sharedSecret: secret, exchangeHash: h)
+                XCTAssertNotEqual(try initial.derive(key: .clientIV, length: 32), try schedule.derive(key: .clientIV, length: 32))
             }
         }
     }
 
     func testInvalidLengths() throws {
-        let k = Data(repeating: 0, count: 32)
-        XCTAssertThrowsError(try SSHKeySchedule.derive(key: .clientIV, length: -1, sharedSecret: k, exchangeHash: k))
-        XCTAssertThrowsError(try SSHKeySchedule.derive(key: .clientIV, length: 1, sharedSecret: k, exchangeHash: k, sessionID: Data()))
-        XCTAssertEqual(try SSHKeySchedule.derive(key: .clientIV, length: 0, sharedSecret: k, exchangeHash: k), Data())
-        XCTAssertEqual(try SSHKeySchedule.derive(key: .clientIV, length: 32, sharedSecret: k, exchangeHash: k, sessionID: Data(repeating: 1, count: 64)).count, 32)
+        let k = SymmetricKey(data: Data(repeating: 0, count: 32))
+        let h = Data(repeating: 0, count: 32)
+        let schedule = try SSHKeySchedule.Derivation(sharedSecret: k, exchangeHash: h)
+        XCTAssertThrowsError(try schedule.derive(key: .clientIV, length: -1))
+        XCTAssertThrowsError(try SSHKeySchedule.Derivation(sharedSecret: k, exchangeHash: h, sessionID: Data()))
+        XCTAssertEqual(try schedule.derive(key: .clientIV, length: 0).bitCount, 0)
+        XCTAssertEqual(try SSHKeySchedule.Derivation(sharedSecret: k, exchangeHash: h, sessionID: Data(repeating: 1, count: 64)).derive(key: .clientIV, length: 32).bitCount, 256)
     }
 }
 #endif

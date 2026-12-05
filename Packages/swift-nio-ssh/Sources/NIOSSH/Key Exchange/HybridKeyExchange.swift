@@ -53,25 +53,25 @@ public struct NIOSSHMLKEM768X25519: NIOSSHKeyExchangeAlgorithmProtocol {
         return result
     }
 
-    private func finish(clientField: Data, serverField: Data, secret: Data, hostKey: NIOSSHPublicKey,
+    private func finish(clientField: Data, serverField: Data, secret: SymmetricKey, hostKey: NIOSSHPublicKey,
         prefix: inout ByteBuffer, allocator: ByteBufferAllocator, sizes: ExpectedKeySizes) throws -> (KeyExchangeResult, SHA256.Digest) {
         prefix.writeCompositeSSHString { $0.writeSSHHostKey(hostKey) }
         prefix.writeCompositeSSHString { $0.writeBytes(clientField) }
         prefix.writeCompositeSSHString { $0.writeBytes(serverField) }
-        prefix.writeCompositeSSHString { $0.writeBytes(secret) }
-        let hash = SHA256.hash(data: prefix.readableBytesView)
+        let hash = try SSHKeySchedule.exchangeHash(prefix: Data(prefix.readableBytesView), sharedSecret: secret)
         let hashData = Data(hash)
         let session = previousSessionIdentifier.map { Data($0.readableBytesView) } ?? hashData
-        func key(_ kind: SSHKeySchedule.Key, _ length: Int) throws -> Data {
-            try SSHKeySchedule.derive(key: kind, length: length, sharedSecret: secret, exchangeHash: hashData, sessionID: session)
+        let schedule = try SSHKeySchedule.Derivation(sharedSecret: secret, exchangeHash: hashData, sessionID: session)
+        func key(_ kind: SSHKeySchedule.Key, _ length: Int) throws -> SymmetricKey {
+            try schedule.derive(key: kind, length: length)
         }
         let a = try key(.clientIV, sizes.ivSize), b = try key(.serverIV, sizes.ivSize)
         let c = try key(.clientEncryption, sizes.encryptionKeySize), d = try key(.serverEncryption, sizes.encryptionKeySize)
         let e = try key(.clientIntegrity, sizes.macKeySize), f = try key(.serverIntegrity, sizes.macKeySize)
         let isClient = role.isClient
-        let keys = NIOSSHSessionKeys(initialInboundIV: Array(isClient ? b : a), initialOutboundIV: Array(isClient ? a : b),
-            inboundEncryptionKey: SymmetricKey(data: isClient ? d : c), outboundEncryptionKey: SymmetricKey(data: isClient ? c : d),
-            inboundMACKey: SymmetricKey(data: isClient ? f : e), outboundMACKey: SymmetricKey(data: isClient ? e : f))
+        let keys = NIOSSHSessionKeys(initialInboundIV: (isClient ? b : a).withUnsafeBytes { Array($0) }, initialOutboundIV: (isClient ? a : b).withUnsafeBytes { Array($0) },
+            inboundEncryptionKey: isClient ? d : c, outboundEncryptionKey: isClient ? c : d,
+            inboundMACKey: isClient ? f : e, outboundMACKey: isClient ? e : f)
         return (.init(sessionID: allocator.buffer(bytes: session), keys: keys), hash)
     }
 }

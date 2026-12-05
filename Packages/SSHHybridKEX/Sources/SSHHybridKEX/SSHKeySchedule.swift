@@ -28,40 +28,81 @@ public enum SSHKeySchedule {
         case clientIV = 65, serverIV, clientEncryption, serverEncryption, clientIntegrity, serverIntegrity
     }
 
-    public static func exchangeHash(transcript: Transcript, sharedSecret: Data) throws -> Data {
-        guard sharedSecret.count == 32, transcript.clientField.count == 1216,
-              transcript.serverField.count == 1120 else { throw ScheduleError.invalidLength }
-        var hash = SHA256()
-        for field in [transcript.clientVersion, transcript.serverVersion, transcript.clientKexInit,
-                      transcript.serverKexInit, transcript.hostKey, transcript.clientField,
-                      transcript.serverField, sharedSecret] {
-            hash.update(data: try sshString(field))
+    public static func exchangeHash(transcript: Transcript, sharedSecret: SymmetricKey) throws -> SHA256.Digest {
+        guard transcript.clientField.count == 1216, transcript.serverField.count == 1120 else {
+            throw ScheduleError.invalidLength
         }
-        return Data(hash.finalize())
+        var prefix = Data()
+        for field in [transcript.clientVersion, transcript.serverVersion, transcript.clientKexInit,
+                      transcript.serverKexInit, transcript.hostKey, transcript.clientField, transcript.serverField] {
+            prefix.append(try sshString(field))
+        }
+        return try exchangeHash(prefix: prefix, sharedSecret: sharedSecret)
     }
 
-    /// Pass the first exchange hash as sessionID on rekey; nil selects this exchange's hash.
-    public static func derive(key: Key, length: Int, sharedSecret: Data,
-                              exchangeHash: Data, sessionID: Data? = nil) throws -> Data {
-        let session = sessionID ?? exchangeHash
-        guard length >= 0, sharedSecret.count == 32, exchangeHash.count == 32,
-              !session.isEmpty else { throw ScheduleError.invalidLength }
-        if length == 0 { return Data() }
-        let encodedSecret = try sshString(sharedSecret)
-        var first = SHA256()
-        first.update(data: encodedSecret)
-        first.update(data: exchangeHash)
-        first.update(data: Data([key.rawValue]))
-        first.update(data: session)
-        var result = Data(first.finalize())
-        while result.count < length {
-            var next = SHA256()
-            next.update(data: encodedSecret)
-            next.update(data: exchangeHash)
-            next.update(data: result)
-            result.append(contentsOf: next.finalize())
+    /// The prefix contains the framed transcript up to, but excluding, K.
+    public static func exchangeHash(prefix: Data, sharedSecret: SymmetricKey) throws -> SHA256.Digest {
+        guard sharedSecret.bitCount == 256 else { throw ScheduleError.invalidLength }
+        var hash = SHA256()
+        hash.update(data: prefix)
+        updateSecret(&hash, sharedSecret)
+        return hash.finalize()
+    }
+
+    /// Reuse the K || H state for each letter and each continuation block.
+    public struct Derivation {
+        private let base: SHA256
+        private let session: Data
+
+        public init(sharedSecret: SymmetricKey, exchangeHash: Data, sessionID: Data? = nil) throws {
+            let session = sessionID ?? exchangeHash
+            guard sharedSecret.bitCount == 256, exchangeHash.count == 32, !session.isEmpty else {
+                throw ScheduleError.invalidLength
+            }
+            var hash = SHA256()
+            SSHKeySchedule.updateSecret(&hash, sharedSecret)
+            hash.update(data: exchangeHash)
+            self.base = hash
+            self.session = session
         }
-        return Data(result.prefix(length))
+
+        public func derive(key: Key, length: Int) throws -> SymmetricKey {
+            guard length >= 0 else { throw ScheduleError.invalidLength }
+            guard length > 0 else { return SymmetricKey(data: Data()) }
+            // Allocate once so intermediate derived bytes have no abandoned copies.
+            var result = Data(count: length)
+            defer {
+                result.withUnsafeMutableBytes { bytes in
+                    _ = memset_s(bytes.baseAddress!, bytes.count, 0, bytes.count)
+                }
+            }
+            var written = 0
+            while written < length {
+                var hash = base
+                if written == 0 {
+                    var letter = key.rawValue
+                    withUnsafeBytes(of: &letter) { hash.update(data: $0) }
+                    hash.update(data: session)
+                } else {
+                    result.withUnsafeBytes { hash.update(data: UnsafeRawBufferPointer(rebasing: $0.prefix(written))) }
+                }
+                let digest = hash.finalize()
+                let count = min(SHA256.Digest.byteCount, length - written)
+                result.withUnsafeMutableBytes { destination in
+                    digest.withUnsafeBytes { source in
+                        destination.baseAddress!.advanced(by: written).copyMemory(from: source.baseAddress!, byteCount: count)
+                    }
+                }
+                written += count
+            }
+            return SymmetricKey(data: result)
+        }
+    }
+
+    private static func updateSecret(_ hash: inout SHA256, _ secret: SymmetricKey) {
+        var length = UInt32(32).bigEndian
+        withUnsafeBytes(of: &length) { hash.update(data: $0) }
+        secret.withUnsafeBytes { hash.update(data: $0) }
     }
 
     private static func sshString(_ value: Data) throws -> Data {

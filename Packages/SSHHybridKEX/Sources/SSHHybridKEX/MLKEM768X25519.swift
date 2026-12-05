@@ -24,7 +24,7 @@ public enum MLKEM768X25519 {
             publicField = kem.publicKey.rawRepresentation + curve.publicKey.rawRepresentation
         }
 
-        public func finish(serverField: Data) throws -> Data {
+        public func finish(serverField: Data) throws -> SymmetricKey {
             guard let (kem, curve) = keys else { throw ExchangeError.alreadyUsed }
             keys = nil
             guard serverField.count == serverFieldLength else { throw ExchangeError.invalidLength }
@@ -36,7 +36,7 @@ public enum MLKEM768X25519 {
         }
     }
 
-    public static func respond(to clientField: Data) throws -> (publicField: Data, sharedSecret: Data) {
+    public static func respond(to clientField: Data) throws -> (publicField: Data, sharedSecret: SymmetricKey) {
         guard clientField.count == clientFieldLength else { throw ExchangeError.invalidLength }
         let publicBytes = Data(clientField.prefix(1184))
         guard canonical(publicBytes) else { throw ExchangeError.invalidMLKEMPublicKey }
@@ -72,11 +72,11 @@ public enum MLKEM768X25519 {
         }
     }
 
-    private static func combine(kem: SymmetricKey, curve: SharedSecret) -> Data {
+    private static func combine(kem: SymmetricKey, curve: SharedSecret) -> SymmetricKey {
         var hash = SHA256()
         kem.withUnsafeBytes { hash.update(data: $0) }
         curve.withUnsafeBytes { hash.update(data: $0) }
-        return Data(hash.finalize())
+        return SymmetricKey(data: hash.finalize())
     }
 }
 #endif
