@@ -560,6 +560,43 @@ class EndToEndTests: XCTestCase {
         self.channel = nil
     }
 
+    #if canImport(CryptoKit) && compiler(>=6.2)
+    @available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
+    func testHybridInvalidPeerSendsDisconnectAndCloses() throws {
+        var harness = TestHarness()
+        harness.keyExchangeAlgorithms = [NIOSSHMLKEM768X25519.self]
+        try channel.configureWithHarness(harness)
+        try channel.activate()
+        var injected = false
+        for _ in 0..<20 where !injected {
+            channel.run()
+            if let outgoing = try channel.client.readOutbound(as: IOData.self) {
+                guard case .byteBuffer(var packet) = outgoing else { return XCTFail("Unexpected file region") }
+                if packet.getInteger(at: packet.readerIndex + 5, as: UInt8.self) == 30 {
+                    // The KEM public key is intact; an all-zero X25519 peer must be rejected.
+                    XCTAssertEqual(packet.getInteger(at: packet.readerIndex + 6, as: UInt32.self), 1216)
+                    packet.setBytes(Array(repeating: UInt8(0), count: 32), at: packet.readerIndex + 10 + 1184)
+                    XCTAssertThrowsError(try channel.server.writeInbound(packet))
+                    injected = true
+                } else {
+                    _ = try channel.server.writeInbound(packet)
+                }
+            }
+            if !injected, let outgoing = try channel.server.readOutbound(as: IOData.self) {
+                _ = try channel.client.writeInbound(outgoing)
+            }
+        }
+        XCTAssertTrue(injected)
+        channel.run()
+        XCTAssertFalse(channel.server.isActive)
+        let outbound = try XCTUnwrap(channel.server.readOutbound(as: IOData.self))
+        guard case .byteBuffer(let packet) = outbound else { return XCTFail("Unexpected file region") }
+        XCTAssertEqual(packet.getInteger(at: packet.readerIndex + 5, as: UInt8.self), 1)
+        XCTAssertEqual(packet.getInteger(at: packet.readerIndex + 6, as: UInt32.self), 3)
+        XCTAssertNil(try channel.server.readOutbound(as: IOData.self))
+    }
+    #endif
+
     /// This test validates that all the channel requests round-trip appropriately.
     func testChannelRequests() throws {
         XCTAssertNoThrow(try self.channel.configureWithHarness(TestHarness()))

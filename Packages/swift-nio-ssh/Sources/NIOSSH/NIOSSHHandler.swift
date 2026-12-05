@@ -39,6 +39,7 @@ public final class NIOSSHHandler {
     private var outboundFrameBuffer: ByteBuffer
 
     /// Whether there's a pending unflushed write.
+    private var failedKeyExchange = false
     private var pendingWrite: Bool
 
     private var context: ChannelHandlerContext?
@@ -157,6 +158,7 @@ extension NIOSSHHandler: ChannelDuplexHandler {
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !self.failedKeyExchange else { return }
         self.expectingChannelReadComplete = true
 
         var data = self.unwrapInboundIn(data)
@@ -166,12 +168,27 @@ extension NIOSSHHandler: ChannelDuplexHandler {
             while let result = try self.stateMachine.processInboundMessage(allocator: context.channel.allocator, loop: context.eventLoop) {
                 try self.processInboundMessageResult(result, context: context)
             }
+        } catch let failure as KeyExchangeFailure {
+            self.failedKeyExchange = true
+            // Writing the disconnect moves the state machine to its terminal state, releasing
+            // the exchanger even when the failed inbound operation worked on a state copy.
+            do {
+                let promise = context.eventLoop.makePromise(of: Void.self)
+                try self.writeMessage(.init(.disconnect(.init(reason: 3, description: "Key exchange failed", tag: ""))), context: context, promise: promise)
+                self.pendingWrite = false
+                context.flush()
+                promise.futureResult.whenComplete { _ in context.close(promise: nil) }
+            } catch {
+                context.close(promise: nil)
+            }
+            context.fireErrorCaught(failure.underlying)
         } catch {
             context.fireErrorCaught(error)
         }
     }
 
     public func channelReadComplete(context: ChannelHandlerContext) {
+        guard !self.failedKeyExchange else { return }
         self.multiplexer?.parentChannelReadComplete()
         self.expectingChannelReadComplete = false
 
@@ -204,6 +221,7 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         case .possibleFutureMessage(let future):
             // TODO(cory): This is not right, but for now it's good enough.
             future.whenComplete { result in
+                guard !self.failedKeyExchange else { return }
                 switch result {
                 case .success(.some(let message)):
                     do {

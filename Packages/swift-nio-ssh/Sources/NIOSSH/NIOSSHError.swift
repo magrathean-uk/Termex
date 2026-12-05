@@ -309,3 +309,8 @@ extension NIOSSHError.ErrorType: CustomStringConvertible {
         String(describing: self.base)
     }
 }
+
+/// Marks an error raised while processing key exchange, without exposing peer data on the wire.
+internal struct KeyExchangeFailure: Error {
+    let underlying: Error
+}

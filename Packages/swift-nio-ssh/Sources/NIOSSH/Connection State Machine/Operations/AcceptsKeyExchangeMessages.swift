@@ -12,6 +12,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+import NIOCore
+
 protocol AcceptsKeyExchangeMessages {
     var keyExchangeStateMachine: SSHKeyExchangeStateMachine { get set }
 
@@ -20,9 +22,11 @@ protocol AcceptsKeyExchangeMessages {
 
 extension AcceptsKeyExchangeMessages {
     mutating func receiveKeyExchangeMessage(_ message: SSHMessage.KeyExchangeMessage) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
-        let message = try self.keyExchangeStateMachine.handle(keyExchange: message)
+        let result: SSHMultiMessage?
+        do { result = try self.keyExchangeStateMachine.handle(keyExchange: message) }
+        catch { throw KeyExchangeFailure(underlying: error) }
 
-        if let message = message {
+        if let message = result {
             return .emitMessage(message)
         } else {
             return .noMessage
@@ -30,9 +34,11 @@ extension AcceptsKeyExchangeMessages {
     }
 
     mutating func receiveKeyExchangeInitMessage(_ message: SSHMessage.KeyExchangeECDHInitMessage) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
-        let message = try self.keyExchangeStateMachine.handle(keyExchangeInit: message.publicKey)
+        let result: SSHMultiMessage?
+        do { result = try self.keyExchangeStateMachine.handle(keyExchangeInit: message.publicKey) }
+        catch { throw KeyExchangeFailure(underlying: error) }
 
-        if let message = message {
+        if let message = result {
             return .emitMessage(message)
         } else {
             return .noMessage
@@ -40,8 +46,10 @@ extension AcceptsKeyExchangeMessages {
     }
 
     mutating func receiveKeyExchangeReplyMessage(_ message: SSHMessage.KeyExchangeECDHReplyMessage) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
-        let message = try self.keyExchangeStateMachine.handle(keyExchangeReply: message)
-        return .possibleFutureMessage(message)
+        let result: EventLoopFuture<SSHMultiMessage?>
+        do { result = try self.keyExchangeStateMachine.handle(keyExchangeReply: message) }
+        catch { throw KeyExchangeFailure(underlying: error) }
+        return .possibleFutureMessage(result)
     }
 
     mutating func receiveNewKeysMessage() throws {
