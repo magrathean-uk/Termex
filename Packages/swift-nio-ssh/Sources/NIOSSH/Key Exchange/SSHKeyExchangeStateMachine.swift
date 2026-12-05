@@ -470,7 +470,7 @@ struct SSHKeyExchangeStateMachine {
     private func exchangerForAlgorithm(_ algorithm: Substring) throws -> NIOSSHKeyExchangeAlgorithmProtocol {
         for implementation in self.keyExchangeAlgorithms {
             if implementation.keyExchangeAlgorithmNames.contains(algorithm) {
-                return implementation.init(ourRole: self.role, previousSessionIdentifier: self.previousSessionIdentifier)
+                return try implementation.init(ourRole: self.role, previousSessionIdentifier: self.previousSessionIdentifier)
             }
         }
 

@@ -5,6 +5,30 @@ import AgentKit
 import XCTest
 
 final class LiveSSHClientIntegrationTests: XCTestCase {
+    func testHybridKeyAuthAgainstConfiguredLiveHost() async throws {
+        #if canImport(CryptoKit) && compiler(>=6.2)
+        guard #available(macOS 26, iOS 26, *) else { throw XCTSkip("ML-KEM unavailable") }
+        let env = ProcessInfo.processInfo.environment
+        guard let username = env["TERMEX_HYBRID_USER"], let port = env["TERMEX_HYBRID_PORT"].flatMap(Int.init),
+              let keyPath = env["TERMEX_HYBRID_KEY"] else { throw XCTSkip("Hybrid fixture not configured") }
+        let client = SSHClient()
+        await client.selectHybridKeyExchangeForTesting()
+        await client.setHostKeyValidator(AcceptAllHostKeyValidator())
+        addTeardownBlock { try? await client.shutdown() }
+        let session = try await client.openShell(on: SSHHost(hostname: "127.0.0.1", port: port, username: username),
+            auth: .keys([SSHKeyMaterial(keyData: try Data(contentsOf: URL(fileURLWithPath: keyPath)))]))
+        addTeardownBlock { await session.close() }
+        try await session.send("printf TERMEX_HYBRID_READY\\n\n")
+        var iterator = session.output.makeAsyncIterator()
+        while let chunk = await iterator.next() {
+            if String(decoding: chunk, as: UTF8.self).contains("TERMEX_HYBRID_READY") { return }
+        }
+        XCTFail("Hybrid shell closed before readiness marker")
+        #else
+        throw XCTSkip("CryptoKit unavailable")
+        #endif
+    }
+
     func testKeyAuthAgainstConfiguredLiveHost() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let host = env["TERMEX_UI_TEST_LIVE_HOST"],

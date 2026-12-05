@@ -37,6 +37,10 @@ public actor SSHClient {
     public static let shared = SSHClient()
 
     private let group: EventLoopGroup
+    // Explicit opt-in for the interoperability fixture; production defaults stay unchanged.
+    private var hybridKeyExchangeOnly = false
+
+    func selectHybridKeyExchangeForTesting() { hybridKeyExchangeOnly = true }
     private var connections: [ConnectionKey: SSHConnection] = [:]
     private var hostKeyValidator: SSHHostKeyValidating?
     /// Leases are keyed by connection identity, not route, so a holder of a
@@ -548,6 +552,7 @@ public actor SSHClient {
         progress: (@Sendable (SSHConnectionProgress) -> Void)? = nil
     ) async throws -> (Channel, String?) {
         let validator = hostKeyValidator
+        let hybridOnly = hybridKeyExchangeOnly
         let authBox = AuthPromiseBox()
 
         let clampedTransportTimeout = max(1, timeouts.transportConnect)
@@ -563,8 +568,20 @@ public actor SSHClient {
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
 
+                var configuration = SSHClientConfiguration(userAuthDelegate: authDelegate, serverAuthDelegate: serverAuth)
+                #if canImport(CryptoKit) && compiler(>=6.2)
+                if hybridOnly {
+                    if #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) {
+                        configuration.keyExchangeAlgorithms = [NIOSSHMLKEM768X25519.self]
+                    } else {
+                        preconditionFailure("Hybrid key exchange is unavailable")
+                    }
+                }
+                #else
+                precondition(!hybridOnly, "Hybrid key exchange is unavailable")
+                #endif
                 let handler = NIOSSHHandler(
-                    role: .client(.init(userAuthDelegate: authDelegate, serverAuthDelegate: serverAuth)),
+                    role: .client(configuration),
                     allocator: channel.allocator,
                     inboundChildChannelInitializer: connection.inboundChildChannelInitializer
                 )
@@ -630,6 +647,7 @@ public actor SSHClient {
     ) async throws -> (Channel, String?) {
         let authBox = AuthPromiseBox()
         let validator = hostKeyValidator
+        let hybridOnly = hybridKeyExchangeOnly
 
         let channel: Channel
         do {
@@ -647,8 +665,20 @@ public actor SSHClient {
                     authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
+                var configuration = SSHClientConfiguration(userAuthDelegate: authDelegate, serverAuthDelegate: serverAuth)
+                #if canImport(CryptoKit) && compiler(>=6.2)
+                if hybridOnly {
+                    if #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) {
+                        configuration.keyExchangeAlgorithms = [NIOSSHMLKEM768X25519.self]
+                    } else {
+                        preconditionFailure("Hybrid key exchange is unavailable")
+                    }
+                }
+                #else
+                precondition(!hybridOnly, "Hybrid key exchange is unavailable")
+                #endif
                 let handler = NIOSSHHandler(
-                    role: .client(.init(userAuthDelegate: authDelegate, serverAuthDelegate: serverAuth)),
+                    role: .client(configuration),
                     allocator: childChannel.allocator,
                     inboundChildChannelInitializer: connection.inboundChildChannelInitializer
                 )

@@ -35,7 +35,7 @@ public protocol NIOSSHKeyExchangeAlgorithmProtocol {
     static var keyExchangeInitMessageId: UInt8 { get }
     static var keyExchangeReplyMessageId: UInt8 { get }
 
-    init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?)
+    init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?) throws
 
     func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> ByteBuffer
 

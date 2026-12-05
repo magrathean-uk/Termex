@@ -315,6 +315,72 @@ final class SSHKeyExchangeStateMachineTests: XCTestCase {
         self.assertCompatibleProtection(client: clientInboundProtection, server: serverInboundProtection)
     }
 
+    #if canImport(CryptoKit) && compiler(>=6.2)
+    @available(macOS 26, iOS 26, tvOS 26, watchOS 26, *)
+    func testHybridKeyExchangeWithOriginalSessionID() throws {
+        let allocator = ByteBufferAllocator()
+        let loop = EmbeddedEventLoop()
+
+        var clientConfig = SSHClientConfiguration(userAuthDelegate: ExplodingAuthDelegate(), serverAuthDelegate: AcceptAllHostKeysDelegate())
+        clientConfig.keyExchangeAlgorithms = [NIOSSHMLKEM768X25519.self]
+        var serverConfig = SSHServerConfiguration(hostKeys: [.init(ed25519Key: .init())], userAuthDelegate: DenyAllServerAuthDelegate())
+        serverConfig.keyExchangeAlgorithms = [NIOSSHMLKEM768X25519.self]
+        let originalSession = allocator.buffer(bytes: [UInt8](repeating: 42, count: 32))
+
+        var client = SSHKeyExchangeStateMachine(
+            allocator: allocator,
+            loop: loop,
+            role: .client(clientConfig),
+            remoteVersion: Constants.version,
+            keyExchangeAlgorithms: [NIOSSHMLKEM768X25519.self],
+            transportProtectionSchemes: [AES256CTRSHA512TransportProtection.self],
+            previousSessionIdentifier: originalSession
+        )
+        var server = SSHKeyExchangeStateMachine(
+            allocator: allocator,
+            loop: loop,
+            role: .server(serverConfig),
+            remoteVersion: Constants.version,
+            keyExchangeAlgorithms: [NIOSSHMLKEM768X25519.self],
+            transportProtectionSchemes: [AES256CTRSHA512TransportProtection.self],
+            previousSessionIdentifier: originalSession
+        )
+
+        // Both sides begin by generating a key exchange message.
+        let serverMessage = server.createKeyExchangeMessage()
+        let clientMessage = client.createKeyExchangeMessage()
+        server.send(keyExchange: serverMessage)
+        client.send(keyExchange: clientMessage)
+
+        // The server does not generate a response message, but the client does.
+        try self.assertGeneratesNoMessage(server.handle(keyExchange: clientMessage))
+        let ecdhInit = try assertGeneratesECDHKeyExchangeInit(client.handle(keyExchange: serverMessage))
+        client.send(keyExchangeInit: ecdhInit)
+
+        // Now the server receives the ECDH init message and generates the reply, as well as the newKeys message.
+        let ecdhReply = try assertGeneratesECDHKeyExchangeReplyAndNewKeys(server.handle(keyExchangeInit: ecdhInit))
+        XCTAssertNoThrow(try server.send(keyExchangeReply: ecdhReply))
+        let serverOutboundProtection = server.sendNewKeys()
+
+        // Now the client receives the reply, and generates a newKeys message.
+        try self.assertGeneratesNewKeysSynchronously(client.handle(keyExchangeReply: ecdhReply))
+        let clientOutboundProtection = client.sendNewKeys()
+
+        // Both peers receive the newKeys messages.
+        let clientInboundProtection = try assertNoThrowWithValue(client.handleNewKeys())
+        let serverInboundProtection = try assertNoThrowWithValue(server.handleNewKeys())
+
+        // Each peer has generated the exact same protection object for both directions.
+        XCTAssertTrue(clientInboundProtection === clientOutboundProtection)
+        XCTAssertTrue(serverInboundProtection === serverOutboundProtection)
+
+        XCTAssertEqual(client.sessionID, originalSession)
+        XCTAssertEqual(server.sessionID, originalSession)
+        self.assertCompatibleProtection(client: clientInboundProtection, server: serverInboundProtection)
+    }
+
+    #endif
+
     func testKeyExchangeWithInvalidGuess() throws {
         // This test verifies that the server will tolerate an invalid guessed negotiation. For this reason we only drive a server,
         // as our code never actually guesses.
@@ -951,6 +1017,76 @@ final class SSHKeyExchangeStateMachineTests: XCTestCase {
             XCTAssertEqual(error as? TestError, .bang)
         }
     }
+
+    #if canImport(CryptoKit) && compiler(>=6.2)
+    @available(macOS 26, iOS 26, tvOS 26, watchOS 26, *)
+    func testHybridClientRejectsUntrustedHostKey() throws {
+        // This test runs a full key exchange where the client rejects the server's host key. This should
+        // error.
+        let allocator = ByteBufferAllocator()
+        let loop = EmbeddedEventLoop()
+
+        enum TestError: Error {
+            case bang
+        }
+
+        struct RejectHostKeyDelegate: NIOSSHClientServerAuthenticationDelegate {
+            func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+                validationCompletePromise.fail(TestError.bang)
+            }
+        }
+
+        var clientConfig = SSHClientConfiguration(userAuthDelegate: ExplodingAuthDelegate(), serverAuthDelegate: RejectHostKeyDelegate())
+        clientConfig.keyExchangeAlgorithms = [NIOSSHMLKEM768X25519.self]
+        var serverConfig = SSHServerConfiguration(hostKeys: [NIOSSHPrivateKey(p256Key: .init())], userAuthDelegate: DenyAllServerAuthDelegate())
+        serverConfig.keyExchangeAlgorithms = [NIOSSHMLKEM768X25519.self]
+
+        var client = SSHKeyExchangeStateMachine(
+            allocator: allocator,
+            loop: loop,
+            role: .client(clientConfig),
+            remoteVersion: Constants.version,
+            keyExchangeAlgorithms: [NIOSSHMLKEM768X25519.self],
+            transportProtectionSchemes: [AES256GCMOpenSSHTransportProtection.self],
+            previousSessionIdentifier: nil
+        )
+        var server = SSHKeyExchangeStateMachine(
+            allocator: allocator,
+            loop: loop,
+            role: .server(serverConfig),
+            remoteVersion: Constants.version,
+            keyExchangeAlgorithms: [NIOSSHMLKEM768X25519.self],
+            transportProtectionSchemes: [AES256GCMOpenSSHTransportProtection.self],
+            previousSessionIdentifier: nil
+        )
+
+        // Both sides begin by generating a key exchange message.
+        let serverMessage = server.createKeyExchangeMessage()
+        let clientMessage = client.createKeyExchangeMessage()
+        server.send(keyExchange: serverMessage)
+        client.send(keyExchange: clientMessage)
+
+        // The server does not generate a response message, but the client does.
+        try self.assertGeneratesNoMessage(server.handle(keyExchange: clientMessage))
+
+        let ecdhInit = try assertGeneratesECDHKeyExchangeInit(client.handle(keyExchange: serverMessage))
+        client.send(keyExchangeInit: ecdhInit)
+
+        // Now the server receives the ECDH init message and generates the reply. We ignore newKeys here as we
+        // won't get that far.
+        let ecdhReply = try assertGeneratesECDHKeyExchangeReplyAndNewKeys(server.handle(keyExchangeInit: ecdhInit))
+        XCTAssertNoThrow(try server.send(keyExchangeReply: ecdhReply))
+
+        // Now the client receives the reply. A future is generated.
+        let response = try assertNoThrowWithValue(client.handle(keyExchangeReply: ecdhReply))
+
+        // This future will error.
+        XCTAssertThrowsError(try response.wait()) { error in
+            XCTAssertEqual(error as? TestError, .bang)
+        }
+    }
+
+    #endif
 
     func testKeyExchangeClientRejectsHostKeyAsynchronously() throws {
         // This test runs a full key exchange where the client rejects the server's host key, on a delay. This should
