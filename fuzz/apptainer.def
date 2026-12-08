@@ -1,0 +1,19 @@
+Bootstrap: docker
+From: swift:6.4.3-noble
+
+# Apptainer twin of fuzz/Containerfile (build on an AIRR login node: apptainer build termex-fuzz.sif fuzz/apptainer.def).
+%post
+    apt-get update
+    apt-get install -y --no-install-recommends python3 openssh-client git ca-certificates curl util-linux \
+        protobuf-compiler libprotobuf-dev zlib1g-dev libncurses-dev
+    rm -rf /var/lib/apt/lists/*
+
+%environment
+    export LC_ALL=C.UTF-8
+
+%labels
+    Project termex-fuzz
+    Toolchain swift-6.4.3-noble
+
+%runscript
+    exec "$@"

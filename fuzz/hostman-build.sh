@@ -45,4 +45,10 @@ for t in $TARGETS; do
     -j "$JOBS" "${SANITIZE[@]}"
   cp -f "$FZ/build/release/$t" "$FZ/bin/$t"
 done
+
+# C++ targets against upstream mosh 1.4.0 (needs protoc, libprotobuf-dev, zlib1g-dev, libncurses-dev). FUZZ_MOSH=0 skips.
+if [ "${FUZZ_MOSH:-1}" = 1 ] && [ -z "${FUZZ_TARGETS:-}" ]; then
+  echo "== building mosh-terminal mosh-fragment"
+  FZ="$FZ" HOSTMAN_JOBS="${HOSTMAN_JOBS:-8}" bash "$HERE/mosh/build-mosh.sh"
+fi
 ls -l "$FZ/bin"
