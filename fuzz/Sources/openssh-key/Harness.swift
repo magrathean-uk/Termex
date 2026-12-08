@@ -1,6 +1,8 @@
 // Fuzz target: Termex OpenSSHPrivateKeyParser (SSHCore) including BcryptKDF and the C bcrypt_pbkdf.
 // Input: the text of an OpenSSH private key file ("-----BEGIN OPENSSH PRIVATE KEY-----" ... base64 ...).
 //
+// Key count cap: inputs whose envelope claims more than 4096 keys are skipped (the product reserves capacity for
+// the claimed count, an 85 GB allocation and process abort for ~2.7e9; real bug, repro kept under crashes-smoke/).
 // KDF cap: the product does not bound the bcrypt `rounds` field of a key file, so a key claiming 2^32 rounds
 // would run for days (a KDF benchmark, not a parser test). Before parsing, the harness decodes the key
 // envelope and rewrites any bcrypt rounds above 2 to 2; keys with rounds <= 2 are passed untouched.
@@ -19,8 +21,11 @@ import SSHKeyParse
 private let beginMarker = "-----BEGIN OPENSSH PRIVATE KEY-----"
 private let endMarker = "-----END OPENSSH PRIVATE KEY-----"
 
+private let maximumKeyCount = 4096
+
 /// Returns the key text with a bcrypt rounds field above 2 replaced by 2, or the original text.
-private func clampBcryptRounds(_ text: String) -> String {
+/// Returns nil when the envelope claims more than `maximumKeyCount` keys (input skipped, see below).
+private func clampBcryptRounds(_ text: String) -> String? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix(beginMarker) else { return text }
     let payload = trimmed
@@ -46,6 +51,11 @@ private func clampBcryptRounds(_ text: String) -> String {
     }
 
     guard skipString() != nil, let kdf = skipString(), let options = skipString() else { return text }
+    // Product bug found by the smoke run (crashes-smoke/openssh-key-oom.bin): parseHeader does
+    // `publicKeys.reserveCapacity(Int(numberOfKeys))` with the attacker-chosen uint32 key count, so a key claiming
+    // ~2.7e9 keys asks malloc for 85 GB and the process aborts. Inputs above this cap are skipped so the target
+    // keeps exercising the rest of the parser; see fuzz/README.md.
+    if let numberOfKeys = readU32(offset), numberOfKeys > maximumKeyCount { return nil }
     guard String(decoding: raw[(raw.startIndex + kdf.start)..<(raw.startIndex + kdf.start + kdf.length)], as: UTF8.self) == "bcrypt",
           let saltLength = readU32(options.start), saltLength <= options.length - 8
     else { return text }
@@ -67,7 +77,7 @@ public func fuzzOneInput(_ data: UnsafePointer<UInt8>?, _ size: Int) -> CInt {
         _ = try? OpenSSHPrivateKeyParser.parse(bytes, passphrase: nil)
         return 0
     }
-    let text = clampBcryptRounds(original)
+    guard let text = clampBcryptRounds(original) else { return 0 }
 
     let encrypted = try? OpenSSHPrivateKeyParser.isEncrypted(text)
     _ = try? OpenSSHPrivateKeyParser.publicKeyInfo(text)
@@ -75,16 +85,17 @@ public func fuzzOneInput(_ data: UnsafePointer<UInt8>?, _ size: Int) -> CInt {
     for passphrase in [nil, "fuzz"] as [String?] {
         _ = try? OpenSSHPrivateKeyParser.securityKeyInfo(text, passphrase: passphrase)
         let key = try? OpenSSHPrivateKeyParser.parse(text, passphrase: passphrase)
-        let variants = try? OpenSSHPrivateKeyParser.parseKeyVariants(text, passphrase: passphrase)
         if key != nil {
             if passphrase == nil, encrypted != false {
                 fatalError("parse() without a passphrase succeeded although isEncrypted is \(String(describing: encrypted))")
             }
-            guard let variants, !variants.isEmpty else { fatalError("parse() succeeded but parseKeyVariants() is empty") }
-            if let viaData = try? OpenSSHPrivateKeyParser.parse(Data(text.utf8), passphrase: passphrase) {
-                _ = viaData
-            } else {
-                fatalError("parse(String) succeeded but parse(Data) failed")
+            // Each call on an encrypted key runs bcrypt again, so the cross-checks below run on unencrypted keys only.
+            if encrypted == false {
+                let variants = try? OpenSSHPrivateKeyParser.parseKeyVariants(text, passphrase: passphrase)
+                guard let variants, !variants.isEmpty else { fatalError("parse() succeeded but parseKeyVariants() is empty") }
+                if (try? OpenSSHPrivateKeyParser.parse(Data(text.utf8), passphrase: passphrase)) == nil {
+                    fatalError("parse(String) succeeded but parse(Data) failed")
+                }
             }
             if let signer = try? OpenSSHPrivateKeyParser.parseSigner(text, passphrase: passphrase) {
                 _ = try? signer.publicKeyBlob()

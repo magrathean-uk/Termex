@@ -9,7 +9,7 @@
 //   so mutators can flip to 254/255 cheaply; every other value also decodes as a message.
 //
 // Oracle: round trip. A message that decodes and is writable must satisfy decode(write(m)) == m (the Equatable
-// of SSHMessage), and a second write must reproduce the first byte for byte. Cases the product refuses to write
+// of SSHMessage) with nothing left unread. Cases the product refuses to write
 // (preconditionFailure on user-auth requests with an unknown key type, channel requests of unknown type) are
 // skipped. Cap: input at most 64 KiB; no allocation depends on a length field without bounds checks in the product.
 import Foundation
@@ -43,9 +43,9 @@ private func roundTrip(_ message: SSHMessage) {
     guard let decoded else { fatalError("re-decoding a written message returned nil for \(message)") }
     if decoded != message { fatalError("round trip changed the message:\n\(message)\n\(decoded)") }
     if reread.readableBytes != 0 { fatalError("round trip left \(reread.readableBytes) unread bytes") }
-    var second = allocator.buffer(capacity: 256)
-    second.writeSSHMessage(decoded)
-    if second != first { fatalError("second write differs from first for \(message)") }
+    // Not checked: byte-identical re-encoding. pty-req terminal modes come from a Swift Dictionary, whose iteration
+    // order is per-instance random, so two writes of the same message may order the opcodes differently (smoke
+    // run finding, harness bug, see crashes-smoke/ssh-message-pty-order.bin).
 }
 
 @_cdecl("LLVMFuzzerTestOneInput")
