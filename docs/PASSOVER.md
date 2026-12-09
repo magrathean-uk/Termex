@@ -7,15 +7,15 @@ Continue in `/Users/bolyki/dev/source/Termex`. Read this file and `AGENTS.md`, v
 
 ## 2. Goal
 - G expanded the active Codex Goal on 1 December to continue the December review. Work through the [numbered review items and findings](/Users/bolyki/dev/records/Termex/plan-review-2026-12/implementation/STATUS.md), with quality and native design work in sequence.
-- Keep the December review backlog and existing build 28 receipt. Build 28 is the prior paid-flow candidate and must not be reused for the free OSS app. Build 29 is the replacement candidate; mark 28 superseded only after 29 qualifies.
-- G's free-app instruction extends the existing 6.4 production grant. The lead owns App Store Connect and GitHub mutations; additional review work uses normal local integration gates.
+- Keep the December review backlog and existing build 28 receipt. Build 28 is the prior paid-flow candidate and must not be reused for the free OSS app. The Xcode project's current build is the replacement candidate; mark 28 superseded only after it qualifies.
+- G's free-app instruction extends the production grant, which covers any version (G, 9 December 2026). The lead owns App Store Connect and GitHub mutations; additional review work uses normal local integration gates.
 ## 3. State
 | Branch | Merged | Pushed | Notes |
 |---|---|---|---|
 | main | yes | yes | Archived candidate source `4e747066ab4068dea08716ce94b9ed0f0ccd779a`. Later documentation commits checkpoint the release. The existing `v6.4` tag at `4fab435` identifies held build 27. |
 | `oss-free-20261202` | no | no | App and current-doc changes committed at `7f0c42bb077fe576bd08085f13da9b7997e03b86`, with the follow-up fixes on this branch. It is two commits behind updated `origin/main`; integrate onto current main. |
 
-The public UK listing still returns 6.3 (26). App Store Connect holds 6.4 draft `3d19d7a8-67aa-47e7-813e-36cf5c0216ee` at `PREPARE_FOR_SUBMISSION`, with `AFTER_APPROVAL`, the existing 6.4 en-GB metadata and build 28 (`ea255d36-529d-41aa-838e-e4e8369c6c71`, `VALID`). The readiness check against that attached build and signed IPA reported zero blockers; the dry-run named the same IDs. The app price is already $0 and the 7-day trial is off sale. Keep the $0 lifetime unlock available while 6.3 is live. After build 29 qualifies, replace build 28 in the draft; only after verified 6.4 public distribution remove the lifetime unlock from sale. Removing the yearly product requires the ASC Account Holder.
+The public UK listing still returns 6.3 (26). App Store Connect holds 6.4 draft `3d19d7a8-67aa-47e7-813e-36cf5c0216ee` at `PREPARE_FOR_SUBMISSION`, with `AFTER_APPROVAL`, the 6.4 en-GB metadata and build 28 (recorded 2 December; re-read with `asc versions list` before acting) (`ea255d36-529d-41aa-838e-e4e8369c6c71`, `VALID`). The readiness check against that attached build and signed IPA reported zero blockers; the dry-run named the same IDs. The app price is already $0 and the 7-day trial is off sale. Keep the $0 lifetime unlock available while 6.3 is live. After the current build qualifies, replace build 28 in the draft; only after verified public distribution of the replacement remove the lifetime unlock from sale. Removing the yearly product requires the ASC Account Holder.
 
 **6.4 (27) held. The upload and submission request is retired (D68).** The retained archive and IPA document the old build. Its gate exited 1, with three failing StoreKit cases, a vendor suite that did not build, and missing live SSH coverage. The replacement requires fresh evidence. Packet: `/Users/bolyki/dev/records/Termex/plan-review-2026-12/`.
 
@@ -37,19 +37,19 @@ Reviews keep finding (paste into every coding brief):
 7. Duplicate ids trapping or dropped silently.
 
 ## 4. Open backlog
-- M2 needs the build 29 free-app candidate to pass its host-gated lane, replace 28 in the draft, pass App Review, and receive public readback. Preserve build 28's receipt as historical evidence; do not reuse it. Keep the lifetime unlock on sale until 6.4 is publicly distributed.
+- M2 needs the current free-app candidate (version and build in the Xcode project) to pass its host-gated lane, replace 28 in the draft, pass App Review, and receive public readback. Preserve build 28's receipt as historical evidence; do not reuse it. Keep the lifetime unlock on sale until the replacement version is publicly distributed.
 - W04 upload-staging reclamation passed 78 tests and was integrated at `9c028b0`. W05 was integrated at `629dcd6` after live OpenSSH authentication, tmux session continuity and cleanup after `SIGTERM`. The next product milestone stays parked. Its work is tracked in the review implementation record.
 - Restore the marketing capture-fixture branch from the bundle if website screenshots are needed again.
 
 ## 5. Next 3 actions
 1. Integrate the OSS commit and this follow-up onto current `main`; run the scoped hostload Xcode test when admitted and complete the required feature smoke checks.
-2. Freeze build 29, qualify it, then have the lead attach it to the existing 6.4 draft and submit under Production autopilot. Keep the $0 lifetime unlock available while 6.3 remains live.
-3. Verify the public 6.4 listing. After verified distribution, remove the lifetime unlock from sale; route removal of the yearly product through an ASC Account Holder. Keep the next product milestone parked until authorised.
+2. Freeze the current build, qualify it, then have the lead attach it to the existing draft and submit under Production autopilot. Keep the $0 lifetime unlock available while 6.3 remains live.
+3. Verify the public listing of the new version. After verified distribution, remove the lifetime unlock from sale; route removal of the yearly product through an ASC Account Holder. Keep the next product milestone parked until authorised.
 
 ## 6. Hard rules
 - Push policy: no auto-deploy. The GitHub CI workflow is disabled manually (last run 22 Nov 2026) and stays so; nothing on GitHub that needs billing (bolyki-dev DEC-030). Gates run locally (package `swift test`, `Termex (Dev)` build).
 - December corrective release: one bounded in-session Codex worker at a time and one fresh-context correctness review on the frozen change. Use the host build and simulator gates.
-- Release policy: no GitHub Releases (G, 25 Nov 2026). Follow Production autopilot in AGENTS.md for the approved free 6.4 replacement. Preserve the old `v6.4` tag as the source marker for held build 27.
+- Release policy: no GitHub Releases (G, 25 Nov 2026). Follow Production autopilot in AGENTS.md for the approved free replacement release. Preserve the old `v6.4` tag as the source marker for held build 27.
 - External systems: App Store Connect.
 
 ## 7. Known issues
@@ -60,7 +60,7 @@ Reviews keep finding (paste into every coding brief):
 
 Commit `7f0c42bb077fe576bd08085f13da9b7997e03b86` removes app purchase and StoreKit paths, their project configuration, the paywall UI, and server and feature purchase gates; it retains demo mode and its preference migration. It adds a regression for saving and importing more servers than the previous cap, updates current 6.4 metadata and runbook, and sets build 29. No Xcode compile or test has run: `hostload` refused the Swift parse with exit 75 due to memory pressure level 2. `plutil`, scheme XML and `git diff --check` passed.
 
-The follow-up removes the deleted commerce test invocation from `scripts/run_full_feature_gate.sh` while preserving the general app and package stages. It restores this passover's December review backlog and build 28 receipt. Integrate both commits onto current `main`; that branch is two commits ahead of this worktree's base. Preserve the lifetime unlock until build 29 qualifies, replaces build 28 in the draft, and is publicly distributed. The yearly product requires an ASC Account Holder to remove from sale.
+The follow-up removes the deleted commerce test invocation from `scripts/run_full_feature_gate.sh` while preserving the general app and package stages. It restores this passover's December review backlog and build 28 receipt. Integrate both commits onto current `main`; that branch is two commits ahead of this worktree's base. Preserve the lifetime unlock until the current build qualifies, replaces build 28 in the draft, and is publicly distributed. The yearly product requires an ASC Account Holder to remove from sale.
 
 When hostload admits the Apple test lane:
 
