@@ -11,7 +11,7 @@
 #       env FZ=/fz HOSTMAN_JOBS=16 bash /src/fuzz/hostman-build.sh          # build (needs github.com for SwiftPM once)
 #   apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" termex-fuzz.sif \
 #       taskset -c 0-3 /fz/bin/ssh-packet -max_len=16384 -dict=/src/fuzz/dicts/ssh-packet.dict /fz/corpus/ssh-packet /src/fuzz/seeds/ssh-packet
-FROM docker.io/library/swift:6.4.3-noble
+FROM docker.io/library/swift:6.4.3-noble@sha256:2bc2056cd84d930f86b8a292858f7696b0e469e95d06cd74f4a542666dd32222
 
 # python3 + ssh-keygen only for fuzz/seedgen.py (seed regeneration); git for SwiftPM dependency checkouts;
 # protobuf, zlib and ncurses headers for the C++ mosh targets (fuzz/mosh/build-mosh.sh).
@@ -20,6 +20,7 @@ RUN apt-get update \
       protobuf-compiler libprotobuf-dev zlib1g-dev libncurses-dev \
  && rm -rf /var/lib/apt/lists/*
 
-ENV LC_ALL=C.UTF-8
+ENV LC_ALL=C.UTF-8 \
+    SWIFT_BACKTRACE=enable=no
 WORKDIR /src
 CMD ["bash"]
