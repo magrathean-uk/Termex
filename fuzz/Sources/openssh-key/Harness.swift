@@ -22,6 +22,8 @@ private let beginMarker = "-----BEGIN OPENSSH PRIVATE KEY-----"
 private let endMarker = "-----END OPENSSH PRIVATE KEY-----"
 
 private let maximumKeyCount = 4096
+// FUZZ_STRICT=1 lifts the key-count skip (reproduces the reserveCapacity abort, KNOWN-CRASHES.md); the bcrypt rounds clamp stays.
+private let strictMode = ProcessInfo.processInfo.environment["FUZZ_STRICT"] == "1"
 
 /// Returns the key text with a bcrypt rounds field above 2 replaced by 2, or the original text.
 /// Returns nil when the envelope claims more than `maximumKeyCount` keys (input skipped, see below).
@@ -55,7 +57,7 @@ private func clampBcryptRounds(_ text: String) -> String? {
     // `publicKeys.reserveCapacity(Int(numberOfKeys))` with the attacker-chosen uint32 key count, so a key claiming
     // ~2.7e9 keys asks malloc for 85 GB and the process aborts. Inputs above this cap are skipped so the target
     // keeps exercising the rest of the parser; see fuzz/README.md.
-    if let numberOfKeys = readU32(offset), numberOfKeys > maximumKeyCount { return nil }
+    if !strictMode, let numberOfKeys = readU32(offset), numberOfKeys > maximumKeyCount { return nil }
     guard String(decoding: raw[(raw.startIndex + kdf.start)..<(raw.startIndex + kdf.start + kdf.length)], as: UTF8.self) == "bcrypt",
           let saltLength = readU32(options.start), saltLength <= options.length - 8
     else { return text }

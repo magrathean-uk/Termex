@@ -113,3 +113,16 @@ always identical to the source terminal. Seen on a 2x2 screen (cursor one column
 with non-ASCII input in the last column, and on a 24-bit background colour plus reverse index sequence at 28x51. These are
 display-fidelity edge cases without a memory-safety impact that I did not root-cause, so the equality oracle is off by default
 and `MOSH_FUZZ_STRICT=1` turns it back on (ASCII input, screens of at least 10x5) for anyone who wants to chase them.
+
+## Known-crash guards (`FUZZ_STRICT`)
+Product crashes that are already written up must not eat campaign cores, so each is guarded in the harness, on by
+default. `FUZZ_STRICT=1` in the environment switches the guards off to reproduce the crash. Product code is untouched.
+
+| Guard | Harness | Default | `FUZZ_STRICT=1` | Repro |
+|---|---|---|---|---|
+| OpenSSH key count: `OpenSSHPrivateKeyParser.parseHeader` calls `reserveCapacity(Int(numberOfKeys))` with the attacker's uint32 (85 GB malloc, abort) | `openssh-key` | inputs claiming more than 4096 keys are skipped | not skipped | `crashes-smoke/openssh-key-oom.bin` |
+| IPv6 zone id: a channel open with an originator address such as `::%1` does not satisfy `decode(write(m)) == m` | `ssh-message` | a mismatch is tolerated when the message mentions `%` | fatal | `crashes-smoke/ssh-message-ipv6-zone-id.bin` (first prefix byte selects the decoder) |
+
+The bcrypt rounds clamp (rounds above 2 become 2) stays on under `FUZZ_STRICT=1`: the product has no cap, an unclamped key hangs
+for days and is not a parser finding. `MOSH_FUZZ_STRICT=1` still switches the mosh-terminal equality oracle on.
+All guards are also listed in `/Users/bolyki/dev/records/fuzzing/KNOWN-CRASHES.md`.
