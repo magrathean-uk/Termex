@@ -1,0 +1,26 @@
+# Build image for the Termex fuzz targets on aarch64 (AIRR Isambard-AI, Grace Neoverse-V2) or x86_64.
+# swift.org's official multi-arch image: swift:6.4.3-noble (Ubuntu 24.04, ships the aarch64 toolchain with the
+# libFuzzer and ASan runtimes under /usr/lib/clang/*/lib/linux). Verified for x86_64 on hm-build-2 with the
+# identical swift.org toolchain tarball; the aarch64 variant of the same release is the one this tag resolves to.
+#
+#   docker/podman:  podman build -f fuzz/Containerfile -t termex-fuzz .
+#   apptainer:      apptainer build termex-fuzz.sif fuzz/apptainer.def      (same contents, no Docker daemon needed)
+#
+# The image holds tools only. Sources and outputs are bind-mounted so one image serves every campaign segment:
+#   apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" termex-fuzz.sif \
+#       env FZ=/fz HOSTMAN_JOBS=16 bash /src/fuzz/hostman-build.sh          # build (needs github.com for SwiftPM once)
+#   apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" termex-fuzz.sif \
+#       taskset -c 0-3 /fz/bin/ssh-packet -max_len=16384 -dict=/src/fuzz/dicts/ssh-packet.dict /fz/corpus/ssh-packet /src/fuzz/seeds/ssh-packet
+FROM docker.io/library/swift:6.4.3-noble@sha256:2bc2056cd84d930f86b8a292858f7696b0e469e95d06cd74f4a542666dd32222
+
+# python3 + ssh-keygen only for fuzz/seedgen.py (seed regeneration); git for SwiftPM dependency checkouts;
+# protobuf, zlib and ncurses headers for the C++ mosh targets (fuzz/mosh/build-mosh.sh).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 openssh-client git ca-certificates curl util-linux \
+      protobuf-compiler libprotobuf-dev zlib1g-dev libncurses-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV LC_ALL=C.UTF-8 \
+    SWIFT_BACKTRACE=enable=no
+WORKDIR /src
+CMD ["bash"]

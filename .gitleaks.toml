@@ -1,0 +1,16 @@
+title = "Termex gitleaks config"
+
+[extend]
+useDefault = true
+
+# fuzz/seeds and fuzz/crashes-smoke hold throwaway OpenSSH key files generated with ssh-keygen by fuzz/seedgen.py
+# (passphrase "fuzz" or none, never used anywhere). They are parser inputs on purpose.
+[allowlist]
+description = "synthetic fuzz seeds and crash repros"
+paths = [
+  '''fuzz/seeds/''',
+  '''fuzz/crashes-smoke/''',
+  '''fuzz/dicts/openssh-key\.dict''',
+  '''fuzz/seedgen\.py''',
+  '''fuzz/Sources/openssh-key/Harness\.swift''',
+]

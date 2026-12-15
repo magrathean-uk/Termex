@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+hostman-results/
+# symlinks to product sources are recreated by make-links.sh
+Sources/NIOSSH
+Sources/SSHHybridKEX
+Sources/CBcrypt
+Sources/SSHKeyParse/
