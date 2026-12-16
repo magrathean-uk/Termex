@@ -177,6 +177,10 @@ final class TermexUITests: XCTestCase {
 
         let editButton = app.buttons["root.server.Saved Local Server.edit"].firstMatch
         XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+        // iOS 27 can show "Save Password?" after the first wait has ended.
+        if !editButton.isHittable {
+            dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 8)
+        }
         XCTAssertTrue(scrollToElement(editButton, in: app))
         editButton.tap()
 
