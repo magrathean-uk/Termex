@@ -19,8 +19,32 @@ Planned to ship with every app as 2027.1.0; version numbers are untouched here.
 | Host key prompt | Fake sheet with grabber, shadow and custom pill buttons | Floating glass panel with system glass buttons |
 | Onboarding | Gradient background, custom glass slab footer, gradient primary button | Grouped background, `safeAreaBar` footer, `.glassProminent` / `.glass` buttons, field fills without outlines |
 | Design system | Custom button styles, glass cards with strokes, unused icon button and gradients | `termexPrimaryAction()` / `termexSecondaryAction()` wrap system glass styles; content cards use the grouped background, not glass (HIG: no Liquid Glass in the content layer) |
+| Onboarding steps | Scroll view of hand-made cards: labelled fields on filled rounded backgrounds, custom chevron disclosure cards, radio-card pickers, metric pills, hand-drawn step capsules | Grouped `Form` per step: `LabeledContent` text fields, `DisclosureGroup` sections, inline `Picker` for the jump-host mode, `Toggle` rows for key and certificate selection, `LabeledContent` review rows, `ProgressView` for the step |
+| Colour scheme picker | Cards with strokes and a selection outline | Inset grouped list with one row per theme and a checkmark |
+| Workspace | Demo banner slab, dashed "Add Session" tile | Navigation subtitle (session count, or the demo notice), system bordered button for the empty pane slot |
+| Transfers list | Tinted status chips and pill action buttons | Coloured status text and small `.bordered` Resume/Retry buttons |
+| Transcript search results | Capsule "Visible"/"Current" badges | SF Symbols (eye, checkmark) at the trailing edge |
+| Terminal status capsules | Theme-coloured capsules | Thin material capsules (HIG: materials, not glass, over content) |
+| Status dot, icons | Custom pulse animation, fixed icon point sizes | `circle.fill` with the system pulse symbol effect; icons use Dynamic Type text styles |
+| App lock settings, renderer, workplace and file rows | Icon on a rounded tile, plain-style buttons | `Label` row, standard list buttons with a checkmark |
 
 SwiftTerm rendering is unchanged.
+
+## Custom looks that stay, and why
+
+- Terminal surface, its colour themes and the terminal samples in Settings and the colour picker: this is terminal
+  rendering, which has no system equivalent.
+- Extra keys bar: a keyboard accessory row of terminal keys (Esc, Ctrl, arrows) with lock states; it uses system glass,
+  but the key layout itself has no system control.
+- Terminal pane header in the workspace: a compact title strip over each terminal pane, drawn in the terminal theme.
+- Host key prompt: a floating glass panel over whatever screen asked for trust, since it can appear above a sheet where
+  a second system sheet cannot be presented.
+- Root server rows keep plain-style buttons: one row holds two actions (open and edit), and a list row with two
+  default buttons would fire both.
+- Welcome-step app icon keeps its rounded clip: it is the app icon, not chrome.
+- `StatusBadge` tags (key state, session badge): several short coloured tags can sit in one row; iOS has no tag
+  control, and `.badge()` allows one per row.
+- Host key fingerprint box keeps a system `.fill.quaternary` background so the monospaced fingerprint reads as one value.
 
 ## Known trade-off
 

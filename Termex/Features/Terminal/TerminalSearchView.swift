@@ -70,39 +70,31 @@ struct TerminalSearchView: View {
                         Button {
                             _ = controller.selectSearchResult(at: index)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 4) {
                                     Text("Line \(match.lineIndex + 1)")
                                         .font(TermexDesign.Typography.badge)
                                         .foregroundStyle(.secondary)
-                                    if controller.lastVisibleRange.contains(match.lineIndex) {
-                                        Text("Visible")
-                                            .font(TermexDesign.Typography.badge)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.blue.opacity(0.15))
-                                            .foregroundStyle(.blue)
-                                            .clipShape(Capsule())
-                                    }
-                                    if index == controller.currentSearchIndex {
-                                        Text("Current")
-                                            .font(TermexDesign.Typography.badge)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.15))
-                                            .foregroundStyle(Color.accentColor)
-                                            .clipShape(Capsule())
-                                    }
+                                    Text(match.preview.isEmpty ? " " : match.preview)
+                                        .font(TermexDesign.Typography.body.monospaced())
+                                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                Text(match.preview.isEmpty ? " " : match.preview)
-                                    .font(TermexDesign.Typography.body.monospaced())
-                                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if controller.lastVisibleRange.contains(match.lineIndex) {
+                                    Image(systemName: "eye")
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityLabel("Visible")
+                                }
+                                if index == controller.currentSearchIndex {
+                                    Image(systemName: "checkmark")
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(.tint)
+                                        .accessibilityLabel("Current")
+                                }
                             }
                             .padding(.vertical, 4)
                         }
-                        .buttonStyle(.plain)
                         .listRowBackground(Color(uiColor: theme.backgroundColor))
                     }
                     .listStyle(.plain)

@@ -373,8 +373,7 @@ struct TerminalStatusBar: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
-            .background(Color(uiColor: theme.chromeOverlayColor))
-            .clipShape(Capsule())
+            .background(.thinMaterial, in: .capsule)
 
             Spacer()
 
@@ -387,13 +386,13 @@ struct TerminalStatusBar: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
-                .background(Color.accentColor.opacity(theme == .whiteOnBlack ? 0.34 : 0.18))
-                .clipShape(Capsule())
+                .background(.thinMaterial, in: .capsule)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(theme == .whiteOnBlack ? 0.82 : 0.7))
+        .foregroundStyle(.secondary)
+        .environment(\.colorScheme, theme.preferredChromeColorScheme)
     }
 
     private var healthColor: Color {

@@ -48,20 +48,15 @@ struct TerminalWorkspaceView: View {
                 let layout = WorkspaceLayout(
                     size: proxy.size,
                     maxPanes: max(1, activeServers.count),
-                    topInset: shouldShowDemoBanner ? 40 : 0
+                    topInset: 0
                 )
 
                 ZStack {
                     if activeServers.isEmpty {
                         emptyWorkspaceState
                     } else {
-                        VStack(spacing: 8) {
-                            if shouldShowDemoBanner {
-                                demoModeBanner
-                            }
-                            grid(layout: layout)
-                        }
-                        .padding(layout.padding)
+                        grid(layout: layout)
+                            .padding(layout.padding)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -72,6 +67,7 @@ struct TerminalWorkspaceView: View {
                 .ignoresSafeArea()
         }
         .navigationTitle(workspaceTitle)
+        .navigationSubtitle(workspaceSubtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(activeServers.isEmpty ? nil : theme.preferredChromeColorScheme, for: .navigationBar)
         .toolbar {
@@ -166,29 +162,16 @@ struct TerminalWorkspaceView: View {
         }
     }
 
-    private var shouldShowDemoBanner: Bool {
-        appModeManager.isDemoMode && !activeServers.isEmpty
+    /// Always set (never empty) so the title area keeps one stable layout.
+    private var workspaceSubtitle: String {
+        if shouldShowDemoBanner {
+            return "Demo mode"
+        }
+        return "\(activeServers.count) of \(maxPanes) sessions"
     }
 
-    private var demoModeBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "sparkles")
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-                .foregroundStyle(.yellow)
-            Text("Demo mode: every server opens the simulated demo server on this device.")
-                .font(TermexDesign.Typography.badge)
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
-                .lineLimit(2)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: theme.chromeElevatedColor))
-        .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.control))
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.control)
-                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
-        )
+    private var shouldShowDemoBanner: Bool {
+        appModeManager.isDemoMode && !activeServers.isEmpty
     }
 
     private func grid(layout: WorkspaceLayout) -> some View {
@@ -324,24 +307,13 @@ private struct AddPaneTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 8) {
-                Image(systemName: "plus")
-                    .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
-                Text("Add Session")
-                    .font(TermexDesign.Typography.badge)
-            }
-            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(uiColor: theme.chromeElevatedColor))
-            .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card))
-            .overlay(
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.card)
-                    .stroke(
-                        Color(uiColor: theme.chromeBorderColor), style: StrokeStyle(lineWidth: 1, dash: [6, 4])
-                    )
-            )
+            Label("Add Session", systemImage: "plus")
+                .font(TermexDesign.Typography.rowTitle)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: TermexDesign.Radius.card))
+        .tint(Color(uiColor: theme.chromeForegroundColor))
         .accessibilityIdentifier("workspace.addSession")
     }
 }

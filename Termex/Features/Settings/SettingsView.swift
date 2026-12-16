@@ -870,18 +870,18 @@ struct SettingsView: View {
                 Text(settings.terminalColorScheme.displayName)
                     .font(TermexDesign.Typography.badge)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
             }
 
             Text("AaBbCc 123 ~!@#")
                 .font(AppSettings.previewFont(named: settings.terminalFontName, size: fontSize))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
-                .background(Color(uiColor: settings.terminalColorScheme.backgroundColor))
+                // Terminal sample in the theme's own colours; this is terminal rendering, not chrome.
+                .background(
+                    Color(uiColor: settings.terminalColorScheme.backgroundColor),
+                    in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous)
+                )
                 .foregroundStyle(Color(uiColor: settings.terminalColorScheme.foregroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .padding(.vertical, 4)
     }
@@ -991,13 +991,12 @@ private struct TerminalRendererPickerView: View {
 
                             if settings.terminalRenderingBackend == backend {
                                 Image(systemName: "checkmark")
-                                    .foregroundStyle(.accent)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.tint)
                                     .accessibilityHidden(true)
                             }
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings.renderer.\(backend.accessibilityIdentifierSuffix)")
                     .accessibilityValue(settings.terminalRenderingBackend == backend ? "Selected" : "Not Selected")
                 }

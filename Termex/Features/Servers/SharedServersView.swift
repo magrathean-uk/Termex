@@ -72,7 +72,7 @@ struct SharedServersView: View {
     private var discoverySummaryRow: some View {
         HStack(spacing: 12) {
             Image(systemName: "dot.radiowaves.left.and.right")
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(TermexDesign.Brand.accent)
                 .frame(width: 24)
 
@@ -133,7 +133,7 @@ struct SharedServersView: View {
     private func messageState(title: String, systemImage: String, message: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 24)
             TermexRowLabel(title, subtitle: message)
@@ -144,7 +144,7 @@ struct SharedServersView: View {
     private func serviceRow(_ service: DiscoveredSSHService) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "server.rack")
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(TermexDesign.Brand.accent)
                 .frame(width: 24)
 

@@ -5,25 +5,16 @@ struct ColorSchemePickerView: View {
     private var settings = AppSettings.shared
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                ForEach(TerminalThemeGroup.allCases) { group in
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(group.displayName)
-                            .font(TermexDesign.Typography.rowTitle)
-                            .padding(.horizontal, 18)
-
-                        VStack(spacing: 16) {
-                            ForEach(groupedSchemes[group, default: []], id: \.rawValue) { scheme in
-                                themeCard(for: scheme)
-                            }
-                        }
+        List {
+            ForEach(TerminalThemeGroup.allCases) { group in
+                Section(group.displayName) {
+                    ForEach(groupedSchemes[group, default: []], id: \.rawValue) { scheme in
+                        themeRow(for: scheme)
                     }
                 }
             }
-            .padding(.vertical, 18)
         }
-        .background(Color(.systemGroupedBackground))
+        .listStyle(.insetGrouped)
         .navigationTitle("Color Scheme")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -32,12 +23,12 @@ struct ColorSchemePickerView: View {
         Dictionary(grouping: TerminalColorScheme.allCases, by: \.group)
     }
 
-    private func themeCard(for scheme: TerminalColorScheme) -> some View {
+    private func themeRow(for scheme: TerminalColorScheme) -> some View {
         Button {
             settings.terminalColorScheme = scheme
         } label: {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(scheme.displayName)
                             .font(TermexDesign.Typography.rowTitle)
@@ -51,46 +42,30 @@ struct ColorSchemePickerView: View {
 
                     if settings.terminalColorScheme == scheme {
                         Image(systemName: "checkmark")
-                            .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.tint)
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     ForEach(Array(scheme.swatches.enumerated()), id: \.offset) { entry in
                         Circle()
                             .fill(Color(uiColor: entry.element))
                             .frame(width: 14, height: 14)
-                            .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 1))
                     }
                 }
 
+                // Terminal sample in the theme's own colours; this is terminal rendering, not chrome.
                 Text("ssh prod && tmux attach -t work")
                     .font(AppSettings.previewFont(named: settings.terminalFontName, size: 14))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(Color(uiColor: scheme.backgroundColor))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: scheme.backgroundColor), in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous))
                     .foregroundStyle(Color(uiColor: scheme.foregroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
-                            .stroke(Color(uiColor: scheme.chromeBorderColor), lineWidth: 1)
-                    )
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                    .stroke(
-                        settings.terminalColorScheme == scheme ? Color.accentColor.opacity(0.35) : Color(.separator).opacity(0.18),
-                        lineWidth: 1
-                    )
-            )
-            .padding(.horizontal, 18)
+            .padding(.vertical, 4)
         }
-        .buttonStyle(.plain)
         .accessibilityIdentifier("settings.theme.\(scheme.rawValue)")
     }
 }

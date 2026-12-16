@@ -43,14 +43,15 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[keyName].waitForExistence(timeout: 5))
+        XCTAssertTrue(importedItem(named: keyName, in: app).waitForExistence(timeout: 5))
 
         app.buttons["onboarding.connection.continue"].tap()
 
         XCTAssertTrue(app.staticTexts["Finish"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["onboarding.createServer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.switches["onboarding.tmux.enabled"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["UITest Server"].exists)
+        // The review row reads "Name, UITest Server" (label and value of one row).
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "UITest Server")).firstMatch.exists)
     }
 
     @MainActor
@@ -105,7 +106,7 @@ final class TermexUITests: XCTestCase {
         let importButton = onboardingDestinationImportKeyButton(in: app)
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
-        XCTAssertTrue(app.staticTexts[configuredKeyName()].waitForExistence(timeout: 5))
+        XCTAssertTrue(importedItem(named: configuredKeyName(), in: app).waitForExistence(timeout: 5))
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -115,6 +116,7 @@ final class TermexUITests: XCTestCase {
 
         let testButton = app.buttons["Test Connection"].firstMatch
         XCTAssertTrue(scrollToElement(testButton, in: app))
+        scrollAboveOnboardingFooter(testButton, footer: createButton, in: app)
         XCTAssertTrue(tapWhenHittable(testButton, in: app))
 
         let failure = app.staticTexts.containing(
@@ -170,28 +172,34 @@ final class TermexUITests: XCTestCase {
         app.typeText("secret")
         dismissEditServerKeyboard(in: app)
         app.buttons["editServer.save"].tap()
-        dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 5)
+        // iOS 27 offers "Save Password?" in a sheet several seconds after the
+        // server is saved; it blocks touches and typing until it is declined.
+        dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 15)
 
         let savedRow = app.descendants(matching: .any).matching(identifier: "root.server.Saved Local Server").firstMatch
         XCTAssertTrue(savedRow.waitForExistence(timeout: 5))
 
         let editButton = app.buttons["root.server.Saved Local Server.edit"].firstMatch
         XCTAssertTrue(editButton.waitForExistence(timeout: 5))
-        // iOS 27 can show "Save Password?" after the first wait has ended.
-        if !editButton.isHittable {
-            dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 8)
-        }
+        dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 0.5)
         XCTAssertTrue(scrollToElement(editButton, in: app))
         editButton.tap()
 
         let nameField = app.textFields["editServer.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
-        nameField.clearAndTypeText("Edited Local Server")
+        for _ in 0..<3 where nameField.value as? String != "Edited Local Server" {
+            dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 0.5)
+            nameField.clearAndTypeText("Edited Local Server")
+        }
+        XCTAssertEqual(nameField.value as? String, "Edited Local Server")
         dismissEditServerKeyboard(in: app)
         let startupField = app.textFields["editServer.startupCommand"]
-        // Scroll the edit sheet, not the server list behind it.
+        // Scroll the edit sheet's form, not the server list behind it.
+        let editForm = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
+        XCTAssertTrue(editForm.waitForExistence(timeout: 5))
         for _ in 0..<12 where !startupField.isHittable {
-            app.swipeUp()
+            dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 0.2)
+            editForm.swipeUp()
         }
         XCTAssertTrue(startupField.isHittable)
         startupField.clearAndTypeText("pwd")
@@ -1340,6 +1348,27 @@ final class TermexUITests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// Form rows scroll under the pinned onboarding footer and still report
+    /// themselves hittable there; move the row fully above the footer first.
+    @MainActor
+    private func scrollAboveOnboardingFooter(_ element: XCUIElement, footer: XCUIElement, in app: XCUIApplication) {
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<6 where element.frame.maxY > footer.frame.minY - 8 {
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+    }
+
+    /// An imported key or certificate row. Onboarding lists them as toggle rows, whose
+    /// label starts with the item's name; other screens show it as plain text.
+    @MainActor
+    private func importedItem(named name: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + ","))
+            .firstMatch
     }
 
     @MainActor

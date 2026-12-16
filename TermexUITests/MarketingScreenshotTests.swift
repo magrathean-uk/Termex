@@ -124,6 +124,124 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "13-transcript-search", to: outputDirectory)
     }
 
+    /// App Store set for 2027.1.0: eight shots on demo data only, with a
+    /// scripted shell session on the on-device demo server. Runs only when
+    /// TERMEX_ASC_SCREENSHOT_DIR is set (see scripts/capture_asc_screenshots.sh).
+    @MainActor
+    func testAppStoreScreenshots() throws {
+        guard let outputPath = ProcessInfo.processInfo.environment["TERMEX_ASC_SCREENSHOT_DIR"] else {
+            throw XCTSkip("Set TERMEX_ASC_SCREENSHOT_DIR to capture the App Store set.")
+        }
+        let family = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let outputDirectory = URL(fileURLWithPath: outputPath, isDirectory: true)
+            .appendingPathComponent(family, isDirectory: true)
+        try resetOutputDirectory(outputDirectory)
+        XCUIDevice.shared.orientation = .portrait
+
+        // Server setup, keys and tmux: onboarding with demo values only.
+        let app = configuredApp()
+        app.launch()
+        tap(app.buttons["onboarding.startSetup"])
+        fillConnectionFields(in: app)
+        scrollToTop(of: formContainer(in: app))
+        try saveScreenshot(named: "04-setup-ssh-server", to: outputDirectory)
+
+        selectKeyAuthMode(in: app)
+        scrollToElement(app.buttons["Import Key"], in: app)
+        try saveScreenshot(named: "05-keys-certificates-auth", to: outputDirectory)
+
+        tap(app.segmentedControls.buttons["Password"])
+        let passwordField = app.secureTextFields["Enter password"]
+        waitFor(passwordField, timeout: 10)
+        passwordField.tap()
+        app.typeText("demo-secret")
+        let doneButton = app.buttons["onboarding.keyboardDone"]
+        if doneButton.waitForExistence(timeout: 2), doneButton.isHittable {
+            doneButton.tap()
+        }
+        tap(app.buttons["onboarding.connection.continue"])
+        // iOS offers to save the typed demo password a few seconds later and the
+        // offer can swallow the Continue tap; decline it and continue again if needed.
+        let notNow = app.buttons["Not Now"]
+        if notNow.waitForExistence(timeout: 10) {
+            notNow.tap()
+        }
+        if !app.staticTexts["Finish"].waitForExistence(timeout: 3) {
+            tap(app.buttons["onboarding.connection.continue"])
+            if notNow.waitForExistence(timeout: 5) {
+                notNow.tap()
+            }
+        }
+        waitFor(app.staticTexts["Finish"], timeout: 10)
+        let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
+        scrollToElement(tmuxSwitch, in: app)
+        if tmuxSwitch.value as? String != "1" {
+            // The switch control sits at the trailing edge of the form row.
+            tmuxSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        }
+        scrollToTop(of: formContainer(in: app))
+        try saveScreenshot(named: "03-tmux-session-resume", to: outputDirectory)
+        app.terminate()
+
+        // Terminal, transfers, workspace, sharing and settings: demo root.
+        let rootApp = configuredRootApp()
+        rootApp.launch()
+        waitFor(rootApp.buttons["root.server.Demo Server"], timeout: 10)
+
+        openRootElement(identifier: "root.server.Demo Server", in: rootApp)
+        let terminal = rootApp.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch
+        waitFor(terminal, timeout: 10)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        terminal.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        for command in ["uptime", "df -h", "ls -lh", "tmux ls"] {
+            rootApp.typeText(command + "\n")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        }
+        // A second tap on the terminal hands keyboard focus back, so the shot shows the whole screen.
+        terminal.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        try saveScreenshot(named: "01-ssh-terminal", to: outputDirectory)
+        tap(rootApp.buttons["terminal.disconnect"])
+        waitFor(rootApp.buttons["root.server.Demo Server"], timeout: 10)
+
+        tap(rootApp.buttons["transfers.toolbarBadge"])
+        waitFor(rootApp.staticTexts["upload-demo.bin"], timeout: 10)
+        try saveScreenshot(named: "02-sftp-file-transfers", to: outputDirectory)
+        tap(rootApp.buttons["transfers.done"])
+
+        let workspaceRow = rootApp.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Demo Workspace"))
+            .firstMatch
+        scrollToRootRow(workspaceRow, in: rootApp)
+        tap(workspaceRow)
+        waitFor(rootApp.buttons["workspace.snippets"], timeout: 10)
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        try saveScreenshot(named: "06-multi-terminal-workspace", to: outputDirectory)
+        dismissTopScreen(in: rootApp)
+
+        openRootElement(identifier: "root.sharedServers", in: rootApp)
+        waitFor(rootApp.navigationBars["Shared Servers"], timeout: 10)
+        try saveScreenshot(named: "07-shared-servers", to: outputDirectory)
+        dismissTopScreen(in: rootApp)
+
+        openRootElement(identifier: "root.settings", in: rootApp)
+        waitFor(rootApp.staticTexts["Terminal Preview"], timeout: 10)
+        try saveScreenshot(named: "08-terminal-settings", to: outputDirectory)
+    }
+
+    private func formContainer(in app: XCUIApplication) -> XCUIElement {
+        let collection = app.collectionViews.firstMatch
+        return collection.exists ? collection : app.scrollViews.firstMatch
+    }
+
+    private func scrollToTop(of container: XCUIElement) {
+        guard container.exists else { return }
+        for _ in 0..<6 {
+            container.swipeDown()
+        }
+    }
+
     private func configuredApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += [
@@ -244,7 +362,7 @@ final class MarketingScreenshotTests: XCTestCase {
                 if field.isHittable, field.frame.minY >= 100, field.frame.maxY < bottom - 8 {
                     break
                 }
-                scroll(app.scrollViews.firstMatch, upward: field.frame.maxY >= bottom - 8)
+                scroll(formContainer(in: app), upward: field.frame.maxY >= bottom - 8)
             }
             tap(field)
             if field.value as? String != value {

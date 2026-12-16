@@ -53,7 +53,7 @@ private struct FatalErrorView: View {
     var body: some View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: TermexDesign.Icon.emptyState, weight: .semibold))
+                .font(.largeTitle.weight(.semibold))
                 .foregroundStyle(.red)
             Text("Termex Failed to Start")
                 .font(TermexDesign.Typography.display)

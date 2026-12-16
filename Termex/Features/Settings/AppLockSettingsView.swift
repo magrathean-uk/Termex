@@ -6,12 +6,7 @@ struct AppLockSettingsView: View {
     var body: some View {
         Form {
             Section {
-                HStack(alignment: .top, spacing: 14) {
-                    Image(systemName: "faceid")
-                        .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
-                        .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
-
+                Label {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Protect Termex when you come back.")
                             .font(TermexDesign.Typography.rowTitle)
@@ -19,6 +14,10 @@ struct AppLockSettingsView: View {
                             .font(TermexDesign.Typography.helper)
                             .foregroundStyle(.secondary)
                     }
+                } icon: {
+                    Image(systemName: "faceid")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
                 }
                 .padding(.vertical, 4)
             }

@@ -171,17 +171,15 @@ struct OnboardingView: View {
         GeometryReader { proxy in
             let metrics = OnboardingLayoutMetrics(size: proxy.size)
 
-            ZStack {
-                backgroundLayer
-                animatedContent
-                    .frame(maxWidth: metrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                footer
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            animatedContent
+                .frame(maxWidth: metrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    footer
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
         }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .sheet(item: $activeDocumentImport) { request in
             switch request {
             case let .key(target):
@@ -258,11 +256,6 @@ struct OnboardingView: View {
         }
     }
 
-    private var backgroundLayer: some View {
-        Color(.systemGroupedBackground)
-            .ignoresSafeArea()
-    }
-
     private var animatedContent: some View {
         ZStack {
             stepContent
@@ -299,57 +292,60 @@ struct OnboardingView: View {
     }
 
     private var welcomeStep: some View {
-        onboardingStepScroll(
+        onboardingStepForm(
             title: "Termex",
-            subtitle: "Set up one server now, or jump into demo mode."
+            subtitle: "Set up one server now, or jump into demo mode.",
+            showsAppIcon: true
         ) {
-            VStack(spacing: 18) {
-                Image("AppIconOnboarding")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 82, height: 82)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 8)
-
-                TermexGlassCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        IntroFactRow(
-                            icon: "terminal.fill",
-                            tint: .blue,
-                            title: "SSH terminal",
-                            text: "Connect to your own servers with password or key auth."
-                        )
-                        Divider().padding(.leading, 64)
-                        IntroFactRow(
-                            icon: "key.horizontal.fill",
-                            tint: .green,
-                            title: "Local keys",
-                            text: "Private keys, certificates, and passwords stay on this device."
-                        )
-                        Divider().padding(.leading, 64)
-                        IntroFactRow(
-                            icon: "rectangle.connected.to.line.below",
-                            tint: .purple,
-                            title: "tmux resume",
-                            text: "Keep work alive across disconnects and app relaunches."
-                        )
-                    }
-                }
+            Section {
+                introFact(
+                    icon: "terminal.fill",
+                    tint: .blue,
+                    title: "SSH terminal",
+                    text: "Connect to your own servers with password or key auth."
+                )
+                introFact(
+                    icon: "key.horizontal.fill",
+                    tint: .green,
+                    title: "Local keys",
+                    text: "Private keys, certificates, and passwords stay on this device."
+                )
+                introFact(
+                    icon: "rectangle.connected.to.line.below",
+                    tint: .purple,
+                    title: "tmux resume",
+                    text: "Keep work alive across disconnects and app relaunches."
+                )
             }
         }
     }
 
+    private func introFact(icon: String, tint: Color, title: String, text: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: icon)
+                .imageScale(.large)
+                .foregroundStyle(tint)
+        }
+    }
+
     private var serverStep: some View {
-        onboardingStepScroll(
+        onboardingStepForm(
             title: OnboardingStep.server.title,
             subtitle: "Connection and access in one place."
         ) {
-            VStack(spacing: 14) {
-                serverConnectionSection
-                authenticationSection
+            serverConnectionSection
+            authenticationSection
 
-                OnboardingDisclosureSection(
+            Section {
+                disclosure(
                     title: "SSH Config",
                     subtitle: sshConfigSummary,
                     systemImage: "doc.text.magnifyingglass",
@@ -358,8 +354,10 @@ struct OnboardingView: View {
                 ) {
                     sshConfigContent
                 }
+            }
 
-                OnboardingDisclosureSection(
+            Section {
+                disclosure(
                     title: "Jump Host",
                     subtitle: jumpHostSummary,
                     systemImage: "point.3.connected.trianglepath.dotted",
@@ -368,8 +366,10 @@ struct OnboardingView: View {
                 ) {
                     jumpHostContent
                 }
+            }
 
-                OnboardingDisclosureSection(
+            Section {
+                disclosure(
                     title: "Port Forwarding",
                     subtitle: portForwards.isEmpty ? "No tunnels" : "\(portForwards.count) tunnel(s)",
                     systemImage: "arrow.left.and.right",
@@ -389,39 +389,99 @@ struct OnboardingView: View {
     }
 
     private var finishStep: some View {
-        onboardingStepScroll(
+        onboardingStepForm(
             title: OnboardingStep.finish.title,
             subtitle: "Check the setup, optionally test it, then create the server."
         ) {
-            VStack(spacing: 12) {
-                reviewSummarySection
-                terminalSection
-                testConnectionSection
+            reviewSummarySection
+            terminalSection
+            testConnectionSection
+        }
+    }
+
+    private func disclosure<Content: View>(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        accessibilityID: String,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let disclosedContent = content()
+        return DisclosureGroup(isExpanded: isExpanded) {
+            disclosedContent
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: systemImage)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(accessibilityID)
+        }
+    }
+
+    /// A labelled text field row for the grouped Form. Focus is wired only when `focus` is given.
+    @ViewBuilder
+    private func textRow(
+        _ title: String,
+        prompt: String,
+        text: Binding<String>,
+        id: String,
+        focus: Field? = nil,
+        submitLabel: SubmitLabel = .done,
+        onSubmit: (() -> Void)? = nil
+    ) -> some View {
+        let field = TextField(prompt, text: text)
+            .textContentType(.none)
+            .accessibilityIdentifier(id)
+            .submitLabel(submitLabel)
+            .onSubmit { onSubmit?() }
+
+        LabeledContent(title) {
+            if let focus {
+                field.focused($focusedField, equals: focus)
+            } else {
+                field
             }
         }
     }
 
+    private func passwordRow(_ title: String, prompt: String, text: Binding<String>, id: String? = nil) -> some View {
+        LabeledContent(title) {
+            SecureField(prompt, text: text)
+                .textContentType(.oneTimeCode)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier(id ?? prompt)
+        }
+    }
+
     private var serverConnectionSection: some View {
-        OnboardingSection(title: "Server", style: .compact) {
-            OnboardingField(
-                title: "Name",
-                placeholder: "Server Name",
+        Section("Server") {
+            textRow(
+                "Name",
+                prompt: "Server Name",
                 text: $name,
-                accessibilityID: "onboarding.connection.name",
-                focusedField: $focusedField,
-                focusValue: .name,
+                id: "onboarding.connection.name",
+                focus: .name,
                 submitLabel: .next
             ) {
                 focusedField = .host
             }
 
-            OnboardingField(
-                title: "Host",
-                placeholder: "server.example.com",
+            textRow(
+                "Host",
+                prompt: "server.example.com",
                 text: $hostname,
-                accessibilityID: "onboarding.connection.host",
-                focusedField: $focusedField,
-                focusValue: .host,
+                id: "onboarding.connection.host",
+                focus: .host,
                 submitLabel: .next
             ) {
                 focusedField = .username
@@ -430,32 +490,28 @@ struct OnboardingView: View {
             .autocorrectionDisabled()
             .keyboardType(.URL)
 
-            HStack(spacing: 12) {
-                OnboardingField(
-                    title: "Port",
-                    placeholder: "22",
-                    text: $port,
-                    accessibilityID: "onboarding.connection.port"
-                )
-                .keyboardType(.numberPad)
-                .frame(width: 90)
+            textRow(
+                "Port",
+                prompt: "22",
+                text: $port,
+                id: "onboarding.connection.port"
+            )
+            .keyboardType(.numberPad)
 
-                OnboardingField(
-                    title: "Username",
-                    placeholder: "root",
-                    text: $username,
-                    accessibilityID: "onboarding.connection.username",
-                    focusedField: $focusedField,
-                    focusValue: .username
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            }
+            textRow(
+                "Username",
+                prompt: "root",
+                text: $username,
+                id: "onboarding.connection.username",
+                focus: .username
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
         }
     }
 
     private var authenticationSection: some View {
-        OnboardingSection(title: "Access", style: .compact) {
+        Section("Access") {
             Picker("Auth Mode", selection: $authMode) {
                 Text("Password").tag(AuthMode.password)
                 Text("Key").tag(AuthMode.key)
@@ -463,19 +519,7 @@ struct OnboardingView: View {
             .pickerStyle(.segmented)
 
             if authMode == .password {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Password")
-                        .font(TermexDesign.Typography.badge)
-                        .foregroundStyle(.secondary)
-                    SecureField("Enter password", text: $password)
-                        .textContentType(.oneTimeCode)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
-                        .accessibilityIdentifier("onboarding.password")
-                }
+                passwordRow("Password", prompt: "Enter password", text: $password, id: "onboarding.password")
             }
 
             if authMode == .key {
@@ -489,76 +533,81 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var destinationKeyContent: some View {
-        HStack {
-            Text("Keys")
-                .font(TermexDesign.Typography.action)
-            Spacer()
-            Button("Import Key") {
-                beginKeyImport(for: .destination)
-            }
-            .font(TermexDesign.Typography.action)
-            .accessibilityIdentifier("onboarding.importKey.destination")
+        Button("Import Key", systemImage: "key.horizontal") {
+            beginKeyImport(for: .destination)
         }
+        .accessibilityIdentifier("onboarding.importKey.destination")
 
         if keys.isEmpty {
             Text("No keys imported yet.")
-                .font(TermexDesign.Typography.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
         } else {
             ForEach(keys) { key in
-                SelectionRow(
+                selectionToggle(
                     title: key.displayName,
                     subtitle: key.keyType,
-                    selected: selectedKeyIDs.contains(key.keychainID)
-                ) {
-                    toggleKeySelection(key.keychainID)
-                }
+                    isOn: selectionBinding(key.keychainID, in: $selectedKeyIDs)
+                )
             }
         }
     }
 
     @ViewBuilder
     private var destinationCertificateContent: some View {
-        HStack {
-            Text("Certificates")
-                .font(TermexDesign.Typography.action)
-            Spacer()
-            Button("Import Certificate") {
-                beginCertificateImport(for: .destination)
-            }
-            .font(TermexDesign.Typography.action)
-            .accessibilityIdentifier("onboarding.importCertificate.destination")
+        Button("Import Certificate", systemImage: "checkmark.seal") {
+            beginCertificateImport(for: .destination)
         }
+        .accessibilityIdentifier("onboarding.importCertificate.destination")
 
         if certificates.isEmpty {
             Text("No certificates imported yet.")
-                .font(TermexDesign.Typography.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
         } else {
             ForEach(certificates) { certificate in
-                SelectionRow(
+                selectionToggle(
                     title: certificate.displayName,
                     subtitle: certificate.certType,
-                    selected: selectedCertificateIDs.contains(certificate.id)
-                ) {
-                    toggleCertificateSelection(certificate.id)
-                }
+                    isOn: selectionBinding(certificate.id, in: $selectedCertificateIDs)
+                )
             }
         }
+    }
+
+    private func selectionToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func selectionBinding<ID: Hashable>(_ id: ID, in set: Binding<Set<ID>>) -> Binding<Bool> {
+        Binding(
+            get: { set.wrappedValue.contains(id) },
+            set: { isSelected in
+                if isSelected {
+                    set.wrappedValue.insert(id)
+                } else {
+                    set.wrappedValue.remove(id)
+                }
+            }
+        )
     }
 
     @ViewBuilder
     private var selectedKeyCertificateSummary: some View {
         if !selectedKeyIDs.isEmpty {
             ForEach(selectedKeys) { key in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(key.displayName)
-                        .font(TermexDesign.Typography.badge)
-                    let attached = attachedCertificateNames(for: key)
-                    Text(attached.isEmpty ? "No certificates attached." : attached.joined(separator: ", "))
-                        .font(TermexDesign.Typography.caption)
-                        .foregroundStyle(.secondary)
-                }
+                let attached = attachedCertificateNames(for: key)
+                LabeledContent(
+                    key.displayName,
+                    value: attached.isEmpty ? "No certificates attached." : attached.joined(separator: ", ")
+                )
             }
         }
     }
@@ -570,66 +619,70 @@ struct OnboardingView: View {
                 Button {
                     applyConfigHost(host)
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "server.rack")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26)
-                        VStack(alignment: .leading, spacing: 3) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(host.hostAlias)
-                                .font(TermexDesign.Typography.action)
                                 .foregroundStyle(.primary)
                             Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
-                                .font(TermexDesign.Typography.caption)
+                                .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
+                    } icon: {
+                        Image(systemName: "server.rack")
+                            .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
             }
         } else if let configError {
             OnboardingInlineNotice(text: configError, kind: .info)
         } else {
             Text("Import or refresh your SSH config to fill this form.")
-                .font(TermexDesign.Typography.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
         }
 
-        HStack(spacing: 10) {
-            Button {
-                loadConfigHosts()
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
+        Button {
+            loadConfigHosts()
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise")
+        }
 
-            Button {
-                showingConfigImport = true
-            } label: {
-                Label("Import", systemImage: "square.and.arrow.down")
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
+        Button {
+            showingConfigImport = true
+        } label: {
+            Label("Import", systemImage: "square.and.arrow.down")
         }
     }
 
-    @ViewBuilder
-    private var jumpHostContent: some View {
-        ForEach(jumpHostModeOptions) { mode in
-            JumpHostModeCard(
-                mode: mode,
-                isSelected: jumpHostMode == mode,
-                subtitle: mode.subtitle
-            ) {
+    private var jumpHostModeBinding: Binding<JumpHostMode> {
+        Binding(
+            get: { jumpHostMode },
+            set: { mode in
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
                     jumpHostMode = mode
                 }
                 // Direct and Create are explicit choices; Existing waits for the picker below.
                 if mode != .existing { jumpHostChoiceMessage = nil }
             }
+        )
+    }
+
+    @ViewBuilder
+    private var jumpHostContent: some View {
+        Picker("Jump Host Mode", selection: jumpHostModeBinding) {
+            ForEach(jumpHostModeOptions) { mode in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mode.label)
+                    Text(mode.subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("onboarding.jump.mode.\(mode.rawValue)")
+                .tag(mode)
+            }
         }
+        .pickerStyle(.inline)
+        .labelsHidden()
 
         if let jumpHostChoiceMessage {
             OnboardingInlineNotice(text: jumpHostChoiceMessage, kind: .warning)
@@ -638,7 +691,7 @@ struct OnboardingView: View {
         switch jumpHostMode {
         case .direct:
             Text("Termex connects straight to the target host.")
-                .font(TermexDesign.Typography.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
 
         case .existing:
@@ -662,172 +715,130 @@ struct OnboardingView: View {
             }
 
         case .custom:
-            customJumpHostDetailsSection
-            customJumpHostAuthenticationSection
+            customJumpHostDetailsRows
+            customJumpHostAuthenticationRows
         }
     }
 
-    private var customJumpHostDetailsSection: some View {
-        OnboardingSection(title: "Jump Host Details") {
-            OnboardingField(
-                title: "Jump Host Name",
-                placeholder: "Bastion",
-                text: $jumpName,
-                accessibilityID: "onboarding.jump.name",
-                focusedField: $focusedField,
-                focusValue: .jumpName,
-                submitLabel: .next
-            ) {
-                focusedField = .jumpHost
-            }
-
-            OnboardingField(
-                title: "Jump Host",
-                placeholder: "bastion.example.com",
-                text: $jumpHostname,
-                accessibilityID: "onboarding.jump.host",
-                focusedField: $focusedField,
-                focusValue: .jumpHost,
-                submitLabel: .next
-            ) {
-                focusedField = .jumpPort
-            }
-
-            HStack(spacing: 12) {
-                OnboardingField(
-                    title: "Port",
-                    placeholder: "22",
-                    text: $jumpPort,
-                    accessibilityID: "onboarding.jump.port",
-                    focusedField: $focusedField,
-                    focusValue: .jumpPort,
-                    submitLabel: .next
-                ) {
-                    focusedField = .jumpUsername
-                }
-                .keyboardType(.numberPad)
-                .frame(width: 90)
-
-                OnboardingField(
-                    title: "Username",
-                    placeholder: "ubuntu",
-                    text: $jumpUsername,
-                    accessibilityID: "onboarding.jump.username",
-                    focusedField: $focusedField,
-                    focusValue: .jumpUsername,
-                    submitLabel: .done
-                ) {
-                    focusedField = nil
-                }
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            }
+    @ViewBuilder
+    private var customJumpHostDetailsRows: some View {
+        textRow(
+            "Jump Host Name",
+            prompt: "Bastion",
+            text: $jumpName,
+            id: "onboarding.jump.name",
+            focus: .jumpName,
+            submitLabel: .next
+        ) {
+            focusedField = .jumpHost
         }
+
+        textRow(
+            "Jump Host",
+            prompt: "bastion.example.com",
+            text: $jumpHostname,
+            id: "onboarding.jump.host",
+            focus: .jumpHost,
+            submitLabel: .next
+        ) {
+            focusedField = .jumpPort
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .keyboardType(.URL)
+
+        textRow(
+            "Port",
+            prompt: "22",
+            text: $jumpPort,
+            id: "onboarding.jump.port",
+            focus: .jumpPort,
+            submitLabel: .next
+        ) {
+            focusedField = .jumpUsername
+        }
+        .keyboardType(.numberPad)
+
+        textRow(
+            "Username",
+            prompt: "ubuntu",
+            text: $jumpUsername,
+            id: "onboarding.jump.username",
+            focus: .jumpUsername,
+            submitLabel: .done
+        ) {
+            focusedField = nil
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
     }
 
-    private var customJumpHostAuthenticationSection: some View {
-        OnboardingSection(title: "Jump Host Authentication") {
-            Toggle("Use same auth + identities as destination", isOn: $jumpReuseMainAuthentication)
+    @ViewBuilder
+    private var customJumpHostAuthenticationRows: some View {
+        Toggle("Use same auth + identities as destination", isOn: $jumpReuseMainAuthentication)
 
-            if jumpReuseMainAuthentication {
-                Text(jumpReuseSummary)
-                    .font(TermexDesign.Typography.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Picker("Jump Auth Mode", selection: $jumpAuthMode) {
-                    Text("Password").tag(AuthMode.password)
-                    Text("Key").tag(AuthMode.key)
+        if jumpReuseMainAuthentication {
+            Text(jumpReuseSummary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            Picker("Jump Auth Mode", selection: $jumpAuthMode) {
+                Text("Password").tag(AuthMode.password)
+                Text("Key").tag(AuthMode.key)
+            }
+            .pickerStyle(.segmented)
+
+            if jumpAuthMode == .password {
+                passwordRow("Jump Password", prompt: "Enter jump-host password", text: $jumpPassword)
+            }
+
+            if jumpAuthMode == .key {
+                Toggle("Jump IdentitiesOnly", isOn: $jumpIdentitiesOnly)
+
+                Button("Import Key", systemImage: "key.horizontal") {
+                    beginKeyImport(for: .jumpHost)
                 }
-                .pickerStyle(.segmented)
+                .accessibilityIdentifier("onboarding.importKey.jumpHost")
 
-                if jumpAuthMode == .password {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Jump Password")
-                            .font(TermexDesign.Typography.badge)
-                            .foregroundStyle(.secondary)
-                        SecureField("Enter jump-host password", text: $jumpPassword)
-                            .textContentType(.oneTimeCode)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
+                Button("Import Certificate", systemImage: "checkmark.seal") {
+                    beginCertificateImport(for: .jumpHost)
+                }
+                .accessibilityIdentifier("onboarding.importCertificate.jumpHost")
+
+                if keys.isEmpty {
+                    Text("No keys imported yet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(keys) { key in
+                        selectionToggle(
+                            title: key.displayName,
+                            subtitle: key.keyType,
+                            isOn: selectionBinding(key.keychainID, in: $jumpSelectedKeyIDs)
+                        )
                     }
                 }
 
-                if jumpAuthMode == .key {
-                    Toggle("Jump IdentitiesOnly", isOn: $jumpIdentitiesOnly)
-
-                    HStack {
-                        Button {
-                            beginKeyImport(for: .jumpHost)
-                        } label: {
-                            Text("Import Key")
-                        }
-                        .font(TermexDesign.Typography.action)
-                        .accessibilityIdentifier("onboarding.importKey.jumpHost")
-
-                        Spacer()
-
-                        Button {
-                            beginCertificateImport(for: .jumpHost)
-                        } label: {
-                            Text("Import Certificate")
-                        }
-                        .font(TermexDesign.Typography.action)
-                        .accessibilityIdentifier("onboarding.importCertificate.jumpHost")
+                if certificates.isEmpty {
+                    Text("No certificates imported yet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(certificates) { certificate in
+                        selectionToggle(
+                            title: certificate.displayName,
+                            subtitle: certificate.certType,
+                            isOn: selectionBinding(certificate.id, in: $jumpSelectedCertificateIDs)
+                        )
                     }
+                }
 
-                    if keys.isEmpty {
-                        Text("No keys imported yet.")
-                            .font(TermexDesign.Typography.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(keys) { key in
-                            SelectionRow(
-                                title: key.displayName,
-                                subtitle: key.keyType,
-                                selected: jumpSelectedKeyIDs.contains(key.keychainID)
-                            ) {
-                                toggleJumpKeySelection(key.keychainID)
-                            }
-                        }
-                    }
-
-                    if certificates.isEmpty {
-                        Text("No certificates imported yet.")
-                            .font(TermexDesign.Typography.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(certificates) { certificate in
-                            SelectionRow(
-                                title: certificate.displayName,
-                                subtitle: certificate.certType,
-                                selected: jumpSelectedCertificateIDs.contains(certificate.id)
-                            ) {
-                                toggleJumpCertificateSelection(certificate.id)
-                            }
-                        }
-                    }
-
-                    if !jumpSelectedKeyIDs.isEmpty {
-                        ForEach(jumpSelectedKeys) { key in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(key.displayName)
-                                    .font(TermexDesign.Typography.badge)
-                                let attached = attachedCertificateNames(for: key)
-                                if attached.isEmpty {
-                                    Text("No certificates attached to this key.")
-                                        .font(TermexDesign.Typography.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text(attached.joined(separator: ", "))
-                                        .font(TermexDesign.Typography.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
+                ForEach(jumpSelectedKeys) { key in
+                    let attached = attachedCertificateNames(for: key)
+                    LabeledContent(
+                        key.displayName,
+                        value: attached.isEmpty ? "No certificates attached to this key." : attached.joined(separator: ", ")
+                    )
                 }
             }
         }
@@ -837,7 +848,7 @@ struct OnboardingView: View {
     private var portForwardingContent: some View {
         if portForwards.isEmpty {
             Text("No port forwards configured.")
-                .font(TermexDesign.Typography.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
         } else {
             ForEach($portForwards) { $forward in
@@ -845,74 +856,62 @@ struct OnboardingView: View {
                     PortForwardRow(forward: $forward)
                     HStack {
                         Spacer()
-                        Button(role: .destructive) {
+                        Button("Remove", role: .destructive) {
                             deletePortForward(id: forward.id)
-                        } label: {
-                            Text("Remove")
                         }
-                        .font(TermexDesign.Typography.badge)
+                        .buttonStyle(.borderless)
                     }
                 }
-                .padding(12)
-                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
             }
         }
 
         Button("Add Port Forward") {
             portForwards.append(PortForwardConfig())
         }
-        .font(TermexDesign.Typography.action)
         .accessibilityIdentifier("onboarding.forward.add")
     }
 
     private var reviewSummarySection: some View {
-        OnboardingSection(title: "Review", style: .compact) {
-            SummaryRow(label: "Name", value: name.trimmingCharacters(in: .whitespacesAndNewlines).ifEmpty("No name"))
-            SummaryRow(label: "Host", value: "\(hostname.trimmingCharacters(in: .whitespacesAndNewlines)):\(port.trimmingCharacters(in: .whitespacesAndNewlines))")
-            SummaryRow(label: "Username", value: username.trimmingCharacters(in: .whitespacesAndNewlines))
-            SummaryRow(label: "Auth", value: authMode.rawValue.capitalized)
-            SummaryRow(label: "Jump Host", value: jumpHostSummary)
-
-            ReviewMetricStrip(
-                metrics: [
-                    ReviewMetric(label: "Keys", value: "\(selectedKeyIDs.count)"),
-                    ReviewMetric(label: "Certs", value: "\(selectedCertificateIDs.count)"),
-                    ReviewMetric(label: "Tunnels", value: "\(portForwards.count)"),
-                ]
-            )
+        Section("Review") {
+            LabeledContent("Name", value: name.trimmingCharacters(in: .whitespacesAndNewlines).ifEmpty("No name"))
+            LabeledContent("Host", value: "\(hostname.trimmingCharacters(in: .whitespacesAndNewlines)):\(port.trimmingCharacters(in: .whitespacesAndNewlines))")
+            LabeledContent("Username", value: username.trimmingCharacters(in: .whitespacesAndNewlines))
+            LabeledContent("Auth", value: authMode.rawValue.capitalized)
+            LabeledContent("Jump Host", value: jumpHostSummary)
+            LabeledContent("Keys", value: "\(selectedKeyIDs.count)")
+            LabeledContent("Certs", value: "\(selectedCertificateIDs.count)")
+            LabeledContent("Tunnels", value: "\(portForwards.count)")
         }
     }
 
     private var terminalSection: some View {
-        OnboardingSection(title: "Terminal", style: .compact) {
-            ReviewToggleRow(title: "Persistent tmux", isOn: $usePersistentTmux)
+        Section("Terminal") {
+            Toggle("Persistent tmux", isOn: $usePersistentTmux)
                 .accessibilityIdentifier("onboarding.tmux.enabled")
 
             if usePersistentTmux {
-                OnboardingField(
-                    title: "Directory",
-                    placeholder: "~/",
+                textRow(
+                    "Directory",
+                    prompt: "~/",
                     text: $tmuxWorkingDirectory,
-                    accessibilityID: "onboarding.tmux.directory"
+                    id: "onboarding.tmux.directory"
                 )
             }
 
-            OnboardingField(
-                title: "Startup Command",
-                placeholder: "Optional",
+            textRow(
+                "Startup Command",
+                prompt: "Optional",
                 text: $startupCommand,
-                accessibilityID: "onboarding.startupCommand"
+                id: "onboarding.startupCommand"
             )
         }
     }
 
     private var testConnectionSection: some View {
-        OnboardingSection(title: "Test", style: .compact) {
+        Section {
             switch sshProbeStatus {
             case .idle:
-                Text("Optional. You can create the server without testing.")
-                    .font(TermexDesign.Typography.caption)
-                    .foregroundStyle(.secondary)
+                EmptyView()
             case .testing:
                 OnboardingInlineNotice(text: "Testing SSH connection", kind: .info)
             case let .success(message):
@@ -927,34 +926,43 @@ struct OnboardingView: View {
                 HStack(spacing: 8) {
                     if sshProbeStatus.isTesting {
                         ProgressView()
-                            .scaleEffect(0.8)
                     }
                     Text(sshProbeStatus.isTesting ? "Testing" : "Test Connection")
                 }
             }
-            .termexSecondaryAction()
             .disabled(sshProbeStatus.isTesting)
             .accessibilityIdentifier("onboarding.testConnection")
+        } header: {
+            Text("Test")
+        } footer: {
+            if case .idle = sshProbeStatus {
+                Text("Optional. You can create the server without testing.")
+            }
         }
     }
 
-    private func onboardingStepScroll<Content: View>(
+    private func onboardingStepForm<Content: View>(
         title: String,
         subtitle: String? = nil,
+        showsAppIcon: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                OnboardingStepHeader(title: title, subtitle: subtitle, progress: currentProgress)
-                content()
+        Form {
+            Section {
+                OnboardingStepHeader(
+                    title: title,
+                    subtitle: subtitle,
+                    progress: currentProgress,
+                    showsAppIcon: showsAppIcon
+                )
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .listRowBackground(Color.clear)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 150)
+
+            content()
         }
+        .formStyle(.grouped)
         .scrollDismissesKeyboard(.interactively)
-        .scrollIndicators(.hidden)
     }
 
     private var footer: some View {
@@ -1319,38 +1327,6 @@ struct OnboardingView: View {
         }
     }
 
-    private func toggleKeySelection(_ id: String) {
-        if selectedKeyIDs.contains(id) {
-            selectedKeyIDs.remove(id)
-        } else {
-            selectedKeyIDs.insert(id)
-        }
-    }
-
-    private func toggleCertificateSelection(_ id: UUID) {
-        if selectedCertificateIDs.contains(id) {
-            selectedCertificateIDs.remove(id)
-        } else {
-            selectedCertificateIDs.insert(id)
-        }
-    }
-
-    private func toggleJumpKeySelection(_ id: String) {
-        if jumpSelectedKeyIDs.contains(id) {
-            jumpSelectedKeyIDs.remove(id)
-        } else {
-            jumpSelectedKeyIDs.insert(id)
-        }
-    }
-
-    private func toggleJumpCertificateSelection(_ id: UUID) {
-        if jumpSelectedCertificateIDs.contains(id) {
-            jumpSelectedCertificateIDs.remove(id)
-        } else {
-            jumpSelectedCertificateIDs.insert(id)
-        }
-    }
-
     private func deletePortForward(id: UUID) {
         portForwards.removeAll { $0.id == id }
     }
@@ -1642,168 +1618,10 @@ private enum Field: Hashable {
 }
 
 private struct OnboardingLayoutMetrics {
-    let horizontalPadding: CGFloat
-    let topPadding: CGFloat
-    let bottomPadding: CGFloat
-    let stackSpacing: CGFloat
     let maxContentWidth: CGFloat
 
     init(size: CGSize) {
-        let isWide = size.width >= 700
-        horizontalPadding = isWide ? 40 : 20
-        topPadding = isWide ? 36 : 20
-        bottomPadding = isWide ? 24 : 16
-        stackSpacing = isWide ? 22 : 16
-        maxContentWidth = isWide ? 860 : .infinity
-    }
-}
-
-private enum OnboardingSectionStyle {
-    case regular
-    case compact
-
-    var spacing: CGFloat {
-        switch self {
-        case .regular:
-            return 12
-        case .compact:
-            return 10
-        }
-    }
-
-    var padding: CGFloat {
-        switch self {
-        case .regular:
-            return 16
-        case .compact:
-            return 14
-        }
-    }
-
-    var titleFont: Font {
-        switch self {
-        case .regular:
-            return TermexDesign.Typography.rowTitle
-        case .compact:
-            return TermexDesign.Typography.action
-        }
-    }
-}
-
-private struct OnboardingField: View {
-    let title: String
-    let placeholder: String
-    @Binding var text: String
-    let accessibilityID: String?
-    let focusedField: FocusState<Field?>.Binding?
-    let focusValue: Field?
-    let submitLabel: SubmitLabel
-    let onSubmit: (() -> Void)?
-
-    init(
-        title: String,
-        placeholder: String,
-        text: Binding<String>,
-        accessibilityID: String? = nil,
-        focusedField: FocusState<Field?>.Binding? = nil,
-        focusValue: Field? = nil,
-        submitLabel: SubmitLabel = .done,
-        onSubmit: (() -> Void)? = nil
-    ) {
-        self.title = title
-        self.placeholder = placeholder
-        _text = text
-        self.accessibilityID = accessibilityID
-        self.focusedField = focusedField
-        self.focusValue = focusValue
-        self.submitLabel = submitLabel
-        self.onSubmit = onSubmit
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(TermexDesign.Typography.badge)
-                .foregroundStyle(.secondary)
-
-            field
-        }
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                guard let focusedField, let focusValue else { return }
-                focusedField.wrappedValue = focusValue
-            }
-        )
-    }
-
-    @ViewBuilder
-    private var field: some View {
-        if let focusedField, let focusValue {
-            TextField(placeholder, text: $text)
-                .textContentType(.none)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous))
-                .accessibilityIdentifier(accessibilityID ?? placeholder)
-                .focused(focusedField, equals: focusValue)
-                .submitLabel(submitLabel)
-                .onSubmit {
-                    onSubmit?()
-                }
-                .simultaneousGesture(
-                    TapGesture().onEnded {
-                        focusedField.wrappedValue = focusValue
-                    }
-                )
-        } else {
-            TextField(placeholder, text: $text)
-                .textContentType(.none)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous))
-                .accessibilityIdentifier(accessibilityID ?? placeholder)
-                .submitLabel(submitLabel)
-                .onSubmit {
-                    onSubmit?()
-                }
-        }
-    }
-}
-
-private struct OnboardingSection<Content: View>: View {
-    let title: String
-    let style: OnboardingSectionStyle
-    @ViewBuilder let content: () -> Content
-
-    @State private var isVisible = false
-
-    init(
-        title: String,
-        style: OnboardingSectionStyle = .regular,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.title = title
-        self.style = style
-        self.content = content
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: style.spacing) {
-            Text(title)
-                .font(style.titleFont)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(style.padding)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-        .opacity(isVisible ? 1 : 0.001)
-        .offset(y: isVisible ? 0 : 10)
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.28)) {
-                isVisible = true
-            }
-        }
+        maxContentWidth = size.width >= 700 ? 860 : .infinity
     }
 }
 
@@ -1811,22 +1629,29 @@ private struct OnboardingStepHeader: View {
     let title: String
     let subtitle: String?
     let progress: (current: Int, total: Int)?
+    let showsAppIcon: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let progress {
-                HStack(spacing: 6) {
-                    ForEach(1 ... progress.total, id: \.self) { index in
-                        Capsule()
-                            .fill(index <= progress.current ? Color.primary : Color.secondary.opacity(0.24))
-                            .frame(height: 4)
-                    }
-                }
-                .padding(.bottom, 4)
+                ProgressView(value: Double(progress.current), total: Double(progress.total))
+                    .accessibilityLabel("Step \(progress.current) of \(progress.total)")
+                    .padding(.bottom, 4)
+            }
+
+            if showsAppIcon {
+                Image("AppIconOnboarding")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 82, height: 82)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .accessibilityHidden(true)
             }
 
             Text(title)
-                .font(TermexDesign.Typography.display)
+                .font(.largeTitle.bold())
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1834,91 +1659,13 @@ private struct OnboardingStepHeader: View {
 
             if let subtitle {
                 Text(subtitle)
-                    .font(TermexDesign.Typography.body)
+                    .font(.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 4)
-    }
-}
-
-private struct OnboardingDisclosureSection<Content: View>: View {
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    let accessibilityID: String?
-    @Binding var isExpanded: Bool
-    let content: () -> Content
-
-    init(
-        title: String,
-        subtitle: String,
-        systemImage: String,
-        accessibilityID: String? = nil,
-        isExpanded: Binding<Bool>,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.systemImage = systemImage
-        self.accessibilityID = accessibilityID
-        _isExpanded = isExpanded
-        self.content = content
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(TermexDesign.Typography.chromeTitle)
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(TermexDesign.Typography.chromeMeta)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 0)
-
-                Image(systemName: "chevron.down")
-                    .font(TermexDesign.Typography.badge)
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                toggleExpansion()
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(accessibilityID ?? title)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction {
-                toggleExpansion()
-            }
-
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 10) {
-                    content()
-                }
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-    }
-
-    private func toggleExpansion() {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            isExpanded.toggle()
-        }
     }
 }
 
@@ -1934,36 +1681,28 @@ private struct OnboardingInlineNotice: View {
     let kind: Kind
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: iconName)
-                .font(TermexDesign.Typography.action)
+        Label {
             Text(text)
-                .font(TermexDesign.Typography.helper)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } icon: {
+            Image(systemName: iconName)
+                .foregroundStyle(tint)
         }
-        .foregroundStyle(foregroundColor)
-        .padding(12)
-        .background(
-            foregroundColor.opacity(0.1),
-            in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-        )
     }
 
     private var iconName: String {
         switch kind {
-        case .error:
+        case .error, .warning:
             return "exclamationmark.triangle.fill"
         case .success:
-            return "checkmark"
+            return "checkmark.circle.fill"
         case .info:
-            return "info"
-        case .warning:
-            return "exclamationmark.triangle.fill"
+            return "info.circle.fill"
         }
     }
 
-    private var foregroundColor: Color {
+    private var tint: Color {
         switch kind {
         case .error:
             return .red
@@ -1974,205 +1713,6 @@ private struct OnboardingInlineNotice: View {
         case .warning:
             return .orange
         }
-    }
-}
-
-private struct IntroFactRow: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let icon: String
-    let tint: Color
-    let title: String
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(TermexDesign.Typography.rowTitle)
-                Text(text)
-                    .font(TermexDesign.Typography.rowSubtitle)
-                    .foregroundStyle(colorScheme == .light ? Color.primary.opacity(0.78) : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-    }
-}
-
-private struct SelectionRow: View {
-    let title: String
-    let subtitle: String
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(TermexDesign.Typography.rowTitle)
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(TermexDesign.Typography.helper)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(selected ? Color.primary : .secondary)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct SummaryRow: View {
-    let label: String
-    let value: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer()
-            Text(value)
-                .multilineTextAlignment(.trailing)
-        }
-        .font(TermexDesign.Typography.helper)
-    }
-}
-
-private struct ReviewMetric: Identifiable {
-    let label: String
-    let value: String
-
-    var id: String {
-        label
-    }
-}
-
-private struct ReviewMetricStrip: View {
-    let metrics: [ReviewMetric]
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(metrics) { metric in
-                ReviewMetricPill(metric: metric)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct ReviewMetricPill: View {
-    let metric: ReviewMetric
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(metric.value)
-                .font(TermexDesign.Typography.helper.weight(.semibold))
-                .foregroundStyle(.primary)
-            Text(metric.label)
-                .font(TermexDesign.Typography.chromeMeta.weight(.medium))
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: TermexDesign.Radius.control, style: .continuous))
-    }
-}
-
-private struct ReviewToggleRow: View {
-    let title: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(TermexDesign.Typography.helper.weight(.semibold))
-                .foregroundStyle(.primary)
-            Spacer()
-            Toggle("", isOn: $isOn)
-                .labelsHidden()
-        }
-    }
-}
-
-private struct FeatureRow: View {
-    let icon: String
-    let title: String
-    let description: String
-
-    var body: some View {
-        TermexGlassCard(padding: TermexDesign.Spacing.m) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: TermexDesign.Control.compactPillMinHeight, height: TermexDesign.Control.compactPillMinHeight)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .font(TermexDesign.Typography.chromeTitle)
-                        .foregroundStyle(.primary)
-                    Text(description)
-                        .font(TermexDesign.Typography.chromeMeta)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 0)
-            }
-        }
-    }
-}
-
-private struct JumpHostModeCard: View {
-    let mode: JumpHostMode
-    let isSelected: Bool
-    let subtitle: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
-                    .foregroundStyle(isSelected ? selectedForeground : .secondary)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mode.label)
-                        .font(TermexDesign.Typography.chromeTitle)
-                        .foregroundStyle(isSelected ? selectedForeground : .primary)
-                    Text(subtitle)
-                        .font(TermexDesign.Typography.chromeMeta)
-                        .foregroundStyle(isSelected ? selectedForeground.opacity(0.84) : .secondary)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill),
-                in: .rect(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-            )
-        }
-        .buttonStyle(.plain)
-        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: isSelected)
-        .accessibilityIdentifier("onboarding.jump.mode.\(mode.rawValue)")
-    }
-
-    private var selectedForeground: Color {
-        .accentColor
     }
 }
 

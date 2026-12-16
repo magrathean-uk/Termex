@@ -62,7 +62,7 @@ struct RootView: View {
                         Section {
                             HStack(spacing: 10) {
                                 Image(systemName: "sparkles")
-                                    .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
+                                    .font(.title3.weight(.semibold))
                                     .foregroundStyle(TermexDesign.Brand.accent)
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 3) {

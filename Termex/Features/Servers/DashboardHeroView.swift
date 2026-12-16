@@ -28,7 +28,7 @@ struct DashboardHeroView: View {
         return VStack(spacing: 2) {
             HStack(spacing: 4) {
                 Image(systemName: metric.systemImage)
-                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(isLive ? metric.tint : Color.secondary)
                 Text("\(metric.value)")
                     .font(TermexDesign.Typography.rowTitle.monospacedDigit())
