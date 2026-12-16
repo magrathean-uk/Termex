@@ -74,10 +74,7 @@ struct RootView: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.vertical, 6)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                            .padding(.vertical, 4)
                         }
                     }
 
@@ -90,7 +87,6 @@ struct RootView: View {
                                 .init(title: "Issues", value: credentialIssueCount, systemImage: "exclamationmark.triangle.fill", tint: .orange, emphasizeWhenNonZero: true),
                             ]
                         )
-                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
                     }
 
                     Section("Connect") {
@@ -196,10 +192,6 @@ struct RootView: View {
                     }
 
                     Section("Servers") {
-                        if !servers.isEmpty {
-                            RootServerSearchRow(text: $serverSearch)
-                        }
-
                         if servers.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Add a server to start a session.")
@@ -268,14 +260,13 @@ struct RootView: View {
                                     Button {
                                         serverIDToEdit = server.id
                                     } label: {
-                                        Image(systemName: "pencil")
-                                            .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                                        Label("Edit \(server.displayName)", systemImage: "pencil")
+                                            .labelStyle(.iconOnly)
                                             .foregroundStyle(.secondary)
                                             .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel("Edit \(server.displayName)")
                                     .accessibilityIdentifier("root.server.\(server.displayName).edit")
                                 }
                                 .contextMenu {
@@ -374,23 +365,18 @@ struct RootView: View {
                     }
 
                     Section {
-                        Button {
-                            path.append(Route.settings)
-                        } label: {
-                            HStack {
-                                Label("Settings", systemImage: "gearshape")
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
+                        NavigationLink(value: Route.settings) {
+                            Label("Settings", systemImage: "gearshape")
                         }
-                        .buttonStyle(.plain)
                         .accessibilityIdentifier("root.settings")
                     }
                 }
                 .navigationTitle("Termex")
-                .navigationBarTitleDisplayMode(.inline)
-                .listSectionSpacing(.compact)
-                .listStyle(.plain)
+                .navigationBarTitleDisplayMode(.large)
+                .listStyle(.insetGrouped)
+                .searchable(text: $serverSearch, prompt: "Search servers")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
                 .toolbar {
                     if servers.count > 4 {
                         ToolbarItem(placement: .topBarLeading) {
@@ -414,7 +400,6 @@ struct RootView: View {
                             } label: {
                                 TransferToolbarBadge(registry: transferRegistry)
                             }
-                            .buttonStyle(.plain)
                             .accessibilityLabel("Transfers")
                             .accessibilityIdentifier("transfers.toolbarBadge")
                         }
@@ -984,25 +969,6 @@ struct RootView: View {
             serversByID[server.id] = server
         }
         return ids.compactMap { serversByID[$0] }
-    }
-}
-
-private struct RootServerSearchRow: View {
-    @Binding var text: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            TextField("Search servers", text: $text)
-                .font(TermexDesign.Typography.body)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-        }
-        .accessibilityIdentifier("root.serverSearch")
     }
 }
 

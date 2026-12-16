@@ -17,11 +17,7 @@ struct ExtraKeysSettingsView: View {
 
                     ExtraKeysView(ctrlMode: .inactive, altMode: .inactive) { _, _ in }
                         .allowsHitTesting(false)
-                        .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                                .stroke(Color(.separator).opacity(0.18), lineWidth: 1)
-                        )
+                        .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
                 }
                 .padding(.vertical, 4)
             }

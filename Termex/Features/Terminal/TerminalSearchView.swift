@@ -16,8 +16,6 @@ struct TerminalSearchView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 16) {
-                searchField
-
                 HStack(spacing: 12) {
                     Button {
                         _ = controller.selectPreviousSearchResult()
@@ -48,6 +46,7 @@ struct TerminalSearchView: View {
                     }
                 }
                 .padding(.horizontal)
+                .padding(.top, 8)
 
                 if !hasQuery {
                     Spacer()
@@ -111,6 +110,14 @@ struct TerminalSearchView: View {
                 }
             }
         }
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "Search transcript"
+        )
+        .searchFocused($isQueryFocused)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
         .navigationTitle("Find")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
@@ -119,16 +126,6 @@ struct TerminalSearchView: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") {
                     dismiss()
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if hasQuery {
-                    Button("Clear") {
-                        query = ""
-                        controller.resetSearch()
-                        hasSearched = false
-                        isQueryFocused = true
-                    }
                 }
             }
         }
@@ -149,36 +146,6 @@ struct TerminalSearchView: View {
             searchTask?.cancel()
             controller.suspendLiveSearch()
         }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-
-            TextField(
-                "Search transcript",
-                text: $query,
-                prompt: Text("Search transcript").foregroundStyle(Color.secondary)
-            )
-                .focused($isQueryFocused)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(uiColor: theme.chromeElevatedColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
-        )
-        .padding(.horizontal)
-        .padding(.top)
     }
 
     private var hasQuery: Bool {

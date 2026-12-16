@@ -10,6 +10,6 @@ struct StatusBadge: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .foregroundStyle(color)
-            .termexGlassCapsule(tint: color.opacity(0.18))
+            .background(color.opacity(0.16), in: .capsule)
     }
 }

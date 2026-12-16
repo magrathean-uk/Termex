@@ -11,9 +11,7 @@ struct TransfersSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            transfersHeader
-
+        NavigationStack {
             List {
                 if activeRecords.isEmpty && recentRecords.isEmpty {
                     ContentUnavailableView(
@@ -69,27 +67,16 @@ struct TransfersSheet: View {
             }
             .animation(TermexDesign.Motion.standard, value: activeRecords.map(\.id))
             .animation(TermexDesign.Motion.standard, value: recentRecords.map(\.id))
-        }
-    }
-
-    private var transfersHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("Transfers")
-                .font(TermexDesign.Typography.display)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("transfers.title")
-
-            Button("Done") {
-                dismiss()
+            .navigationTitle("Transfers")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("transfers.done")
+                }
             }
-            .font(TermexDesign.Typography.action)
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("transfers.done")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 18)
-        .padding(.bottom, 10)
-        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private var activeRecords: [TransferRecord] {

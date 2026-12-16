@@ -325,23 +325,14 @@ struct KnownHostsPromptPresenter: View {
         Group {
             if let request = coordinator.pendingRequest {
                 ZStack {
-                    Color(.systemBackground)
-                        .opacity(0.36)
-                        .ignoresSafeArea()
-
                     Color.black
-                        .opacity(0.18)
+                        .opacity(0.2)
                         .ignoresSafeArea()
 
                     VStack {
                         Spacer()
 
-                        TermexGlassCard(padding: TermexDesign.Spacing.m) {
-                            Capsule()
-                                .fill(Color.secondary.opacity(0.24))
-                                .frame(width: 34, height: 5)
-                                .frame(maxWidth: .infinity)
-
+                        VStack(alignment: .leading, spacing: TermexDesign.Spacing.m) {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text("Verify Host Key")
                                     .font(TermexDesign.Typography.sheetTitle)
@@ -361,27 +352,27 @@ struct KnownHostsPromptPresenter: View {
                             }
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                Color(.secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                            )
+                            .background(.fill.quaternary, in: .rect(cornerRadius: 16, style: .continuous))
 
-                            HStack(spacing: 8) {
-                                Button("Cancel", role: .cancel) {
-                                    coordinator.respond(to: request, approved: false)
-                                }
-                                .buttonStyle(KnownHostPromptPillButtonStyle(role: .secondary))
-                                .accessibilityIdentifier("knownHostsPrompt.cancel")
+                            GlassEffectContainer(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Button("Cancel", role: .cancel) {
+                                        coordinator.respond(to: request, approved: false)
+                                    }
+                                    .termexSecondaryAction()
+                                    .accessibilityIdentifier("knownHostsPrompt.cancel")
 
-                                Button("Trust") {
-                                    coordinator.respond(to: request, approved: true)
+                                    Button("Trust") {
+                                        coordinator.respond(to: request, approved: true)
+                                    }
+                                    .termexPrimaryAction()
+                                    .accessibilityIdentifier("knownHostsPrompt.trust")
                                 }
-                                .buttonStyle(KnownHostPromptPillButtonStyle(role: .primary))
-                                .accessibilityIdentifier("knownHostsPrompt.trust")
                             }
                         }
+                        .padding(20)
                         .frame(maxWidth: 420, alignment: .leading)
-                        .shadow(color: .black.opacity(0.12), radius: 18, x: 0, y: 10)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 32, style: .continuous))
                         .padding(.horizontal, 16)
                         .padding(.bottom, keyboardAvoidanceBottomPadding)
                     }
@@ -450,58 +441,3 @@ struct KnownHostsPromptPresenter: View {
     }
 }
 
-private struct KnownHostPromptPillButtonStyle: ButtonStyle {
-    enum Role {
-        case primary
-        case secondary
-    }
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    let role: Role
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(TermexDesign.Typography.action)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: TermexDesign.Control.compactPillMinHeight)
-            .padding(.horizontal, TermexDesign.Spacing.m)
-            .foregroundStyle(foreground)
-            .termexGlassCapsule(tint: background, interactive: true)
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(border, lineWidth: 1)
-            )
-            .contentShape(Capsule(style: .continuous))
-            .opacity(configuration.isPressed ? 0.86 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-
-    private var background: Color {
-        switch role {
-        case .primary:
-            colorScheme == .dark ? Color.white : Color.black
-        case .secondary:
-            Color(.secondarySystemBackground)
-        }
-    }
-
-    private var foreground: Color {
-        switch role {
-        case .primary:
-            colorScheme == .dark ? Color.black : Color.white
-        case .secondary:
-            .primary
-        }
-    }
-
-    private var border: Color {
-        switch role {
-        case .primary:
-            .clear
-        case .secondary:
-            Color(.separator).opacity(0.22)
-        }
-    }
-}

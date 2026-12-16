@@ -5,6 +5,7 @@
 - [Architecture and local builds](architecture.md) — repository map, runtime shape and build commands.
 - [Runbook](development/runbook.md) — build, test and release workflow.
 - [File transfer](guides/file-transfer.md) — SFTP upload, download and remote browsing.
+- [iOS 27 design pass](design-ios27.md): native navigation, controls and Liquid Glass.
 - [Licensing guidance](legal/licensing.md) — the release review boundary for third-party
   components.
 - [Trademarks](legal/trademarks.md)

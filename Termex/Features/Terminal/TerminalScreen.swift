@@ -119,20 +119,7 @@ struct TerminalScreen: View {
                         viewModel.requestReconnect(using: modelContext)
                     }, onReconnectWithoutTmux: {
                         viewModel.requestReconnectWithoutTmux(using: modelContext)
-                    }, onClose: {
-                        disconnectAndClose()
-                    }, onShowForwards: {
-                        // The screen's Forwards sheet can open the web preview.
-                        showingForwards = true
-                    }, onShowSearch: {
-                        showingSearch = true
-                    }, onShowActions: {
-                        showingActions = true
-                    }, onUpload: {
-                        showingUploadImporter = true
-                    }, onDownload: {
-                        showingRemoteFiles = true
-                    }, transfersAvailable: transfersAvailable)
+                    })
 
                     TerminalTransferChrome(
                         engine: transferChromeEngine,
@@ -146,10 +133,21 @@ struct TerminalScreen: View {
                 }
             }
         }
-        .navigationTitle(viewModel.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .statusBarHidden(true)
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .terminalNavigationChrome(
+            title: viewModel.title,
+            subtitle: viewModel.isDemoSession ? "Simulated session" : nil,
+            theme: theme
+        )
+        .toolbar {
+            TerminalSessionToolbar(
+                isConnected: viewModel.isConnected,
+                onClose: { disconnectAndClose() },
+                // The screen's Forwards sheet can open the web preview.
+                onForwards: { showingForwards = true },
+                onSearch: { showingSearch = true },
+                onActions: { showingActions = true }
+            )
+        }
         .onAppear {
             Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
             RootRoutePersistence.save(.server(viewModel.server.id))
@@ -583,6 +581,7 @@ private struct WebPreviewRequest: Identifiable {
 }
 
 private struct TerminalActionsSheet: View {
+    @Environment(\.dismiss) private var dismiss
     let onPalette: () -> Void
     let onConnectionReport: () -> Void
     let onForwards: () -> Void
@@ -593,48 +592,36 @@ private struct TerminalActionsSheet: View {
     let onExportTranscript: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Terminal Actions")
-                    .font(TermexDesign.Typography.sheetTitle)
-                    .foregroundStyle(.primary)
-
-                VStack(spacing: 8) {
+        NavigationStack {
+            List {
+                Section {
                     actionButton("Command Palette", systemName: "command", action: onPalette)
                     actionButton("Connection Report", systemName: "waveform.path.ecg", action: onConnectionReport)
                     actionButton("Port Forwards", systemName: "arrow.triangle.branch", action: onForwards)
                     actionButton("Remote Files", systemName: "folder", action: onFiles)
                     actionButton("Snippets", systemName: "text.badge.plus", action: onSnippets)
                     actionButton("Install Public Key", systemName: "key", action: onInstallKey)
+                }
+                Section {
                     actionButton("Share Diagnostics", systemName: "square.and.arrow.up", action: onShareDiagnostics)
                     actionButton("Export Transcript", systemName: "doc.text", action: onExportTranscript)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 20)
-            .padding(.bottom, 24)
+            .tint(.primary)
+            .navigationTitle("Terminal Actions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) {
+                        dismiss()
+                    }
+                }
+            }
         }
     }
 
     private func actionButton(_ title: String, systemName: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: systemName)
-                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-                    .frame(width: 24)
-                Text(title)
-                    .font(TermexDesign.Typography.body.weight(.medium))
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(TermexDesign.Typography.helper.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            .termexGlassSurface(cornerRadius: 14, interactive: true)
-        }
-        .buttonStyle(.plain)
+        Button(title, systemImage: systemName, action: action)
     }
 }
 

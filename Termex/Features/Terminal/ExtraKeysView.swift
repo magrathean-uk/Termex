@@ -36,47 +36,48 @@ struct ExtraKeysView: View {
             let hasHideButton = onHideKeyboard != nil
             let gapWidth: CGFloat = hasHideButton ? 8 : 0
             let reservedWidth: CGFloat = hasHideButton ? hideKeyboardSlotWidth + gapWidth : 0
-            let scrollWidth = max(0, proxy.size.width - reservedWidth)
+            let barWidth = max(0, proxy.size.width - reservedWidth)
 
-            HStack(alignment: .center, spacing: gapWidth) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(activeKeys) { key in
-                            extraKeyButton(for: key)
+            GlassEffectContainer(spacing: gapWidth) {
+                HStack(alignment: .center, spacing: gapWidth) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 2) {
+                            ForEach(activeKeys) { key in
+                                extraKeyButton(for: key)
+                            }
                         }
+                        .padding(.horizontal, 6)
+                    }
+                    .scrollDismissesKeyboard(.never)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .mask(extraKeyFadeMask)
+                    .frame(width: barWidth, height: barHeight)
+                    .glassEffect(.regular, in: .capsule)
+                    .contentShape(Rectangle())
+
+                    if let onHideKeyboard {
+                        hideKeyboardSlot(onHideKeyboard)
+                            .frame(width: hideKeyboardSlotWidth, height: barHeight)
                     }
                 }
-                .scrollDismissesKeyboard(.never)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .frame(width: scrollWidth, height: extraKeyHeight)
-                .mask(extraKeyFadeMask)
-                .clipped()
-                .contentShape(Rectangle())
-
-                if let onHideKeyboard {
-                    hideKeyboardSlot(onHideKeyboard)
-                        .frame(width: hideKeyboardSlotWidth, height: extraKeyHeight)
-                }
+                .frame(width: proxy.size.width, height: barHeight, alignment: .leading)
             }
-            .frame(width: proxy.size.width, height: extraKeyHeight, alignment: .leading)
         }
-        .frame(height: extraKeyHeight)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            Rectangle()
-                .fill(barBackgroundColor)
-                .overlay(alignment: .top) {
-                    Divider()
-                        .overlay(Color(uiColor: theme.chromeBorderColor))
-                }
-        )
+        .frame(height: barHeight)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(uiColor: theme.backgroundColor))
+        .environment(\.colorScheme, theme.preferredChromeColorScheme)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Extra terminal keys")
         .accessibilityIdentifier("terminal.extraKeys")
     }
 
-    private var hideKeyboardSlotWidth: CGFloat { 52 }
+    /// The glass bar is one key row plus a small inset, so the whole accessory
+    /// keeps its previous height.
+    private var barHeight: CGFloat { extraKeyHeight + 8 }
+
+    private var hideKeyboardSlotWidth: CGFloat { barHeight }
 
     private func modifierMode(for key: ExtraKey) -> TerminalModifierMode {
         switch key {
@@ -87,10 +88,6 @@ struct ExtraKeysView: View {
         default:
             .inactive
         }
-    }
-
-    private func buttonBackground(for key: ExtraKey) -> some View {
-        buttonBackground(isActive: modifierMode(for: key).isActive, isLocked: modifierMode(for: key) == .locked)
     }
 
     private func extraKeyButton(for key: ExtraKey) -> some View {
@@ -104,59 +101,31 @@ struct ExtraKeysView: View {
                 hapticGenerator.impactOccurred()
                 onKey(key, false)
             }
+        let mode = modifierMode(for: key)
 
-        return VStack(spacing: 2) {
+        return HStack(spacing: 3) {
             Text(key.label)
                 .font(TermexDesign.Typography.body.monospaced())
-            if modifierMode(for: key) == .locked {
+            if mode == .locked {
                 Image(systemName: "lock.fill")
                     .font(TermexDesign.Typography.caption)
             }
         }
-        .frame(minWidth: 44, minHeight: 36)
-        .foregroundStyle(foregroundColor(for: key))
-        .background(buttonBackground(for: key))
-        .contentShape(Rectangle())
+        .padding(.horizontal, 8)
+        .frame(minWidth: 44, minHeight: extraKeyHeight)
+        .foregroundStyle(mode.isActive ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        .background {
+            if mode.isActive {
+                Capsule().fill(Color.accentColor)
+            }
+        }
+        .contentShape(.capsule)
         .gesture(doubleTap.exclusively(before: singleTap))
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(key.accessibilityName)
         .accessibilityHint(accessibilityHint(for: key))
         .accessibilityValue(accessibilityValue(for: key))
         .accessibilityIdentifier("terminal.extraKey.\(key.rawValue)")
-    }
-
-    private func buttonBackground(isActive: Bool, isLocked: Bool = false) -> some View {
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .fill(keyTintColor(isActive: isActive))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(keyBorderColor(isActive: isActive), lineWidth: isLocked ? 2 : 1)
-            )
-    }
-
-    private func foregroundColor(for key: ExtraKey) -> Color {
-        if modifierMode(for: key).isActive {
-            return .white
-        }
-        return Color(uiColor: theme.chromeForegroundColor).opacity(0.9)
-    }
-
-    private var barBackgroundColor: Color {
-        Color(uiColor: theme.chromeBackgroundColor).opacity(theme.group == .dark ? 0.94 : 0.9)
-    }
-
-    private func keyTintColor(for key: ExtraKey) -> Color {
-        keyTintColor(isActive: modifierMode(for: key).isActive)
-    }
-
-    private func keyTintColor(isActive: Bool) -> Color {
-        if isActive { return .accentColor }
-        return theme.group == .dark ? Color.white.opacity(0.1) : Color.black.opacity(0.1)
-    }
-
-    private func keyBorderColor(isActive: Bool) -> Color {
-        if isActive { return Color.accentColor.opacity(0.9) }
-        return theme.group == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.14)
     }
 
     private func hideKeyboardSlot(_ onHideKeyboard: @escaping () -> Void) -> some View {
@@ -169,15 +138,13 @@ struct ExtraKeysView: View {
                 hapticGenerator.impactOccurred()
                 onHideKeyboard()
             } label: {
-                Image(systemName: "keyboard.chevron.compact.down")
-                    .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                    .frame(width: 44, height: extraKeyHeight)
+                Label("Hide Keyboard", systemImage: "keyboard.chevron.compact.down")
+                    .labelStyle(.iconOnly)
+                    .frame(width: barHeight, height: barHeight)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.9))
-            .frame(width: 44, height: extraKeyHeight)
-            .contentShape(Rectangle())
-            .accessibilityLabel("Hide Keyboard")
+            .foregroundStyle(.primary)
+            .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityHint("Hides the keyboard")
             .accessibilityIdentifier("terminal.extraKey.hideKeyboard")
         }
@@ -187,15 +154,13 @@ struct ExtraKeysView: View {
         LinearGradient(
             stops: [
                 .init(color: .black, location: 0),
-                .init(color: .black, location: onHideKeyboard == nil ? 1 : 0.82),
-                .init(color: .black.opacity(onHideKeyboard == nil ? 1 : 0.12), location: onHideKeyboard == nil ? 1 : 0.96),
-                .init(color: .clear, location: 1),
+                .init(color: .black, location: 0.9),
+                .init(color: .black.opacity(0.2), location: 1),
             ],
             startPoint: .leading,
             endPoint: .trailing
         )
     }
-
 
     private func accessibilityHint(for key: ExtraKey) -> String {
         switch key {

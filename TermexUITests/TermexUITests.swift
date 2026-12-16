@@ -177,6 +177,7 @@ final class TermexUITests: XCTestCase {
 
         let editButton = app.buttons["root.server.Saved Local Server.edit"].firstMatch
         XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToElement(editButton, in: app))
         editButton.tap()
 
         let nameField = app.textFields["editServer.name"]
@@ -184,7 +185,11 @@ final class TermexUITests: XCTestCase {
         nameField.clearAndTypeText("Edited Local Server")
         dismissEditServerKeyboard(in: app)
         let startupField = app.textFields["editServer.startupCommand"]
-        XCTAssertTrue(scrollToElement(startupField, in: app))
+        // Scroll the edit sheet, not the server list behind it.
+        for _ in 0..<12 where !startupField.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(startupField.isHittable)
         startupField.clearAndTypeText("pwd")
         dismissEditServerKeyboard(in: app)
         app.buttons["editServer.save"].tap()
@@ -657,7 +662,7 @@ final class TermexUITests: XCTestCase {
         let diagnosticsButton = app.buttons["settings.diagnostics"]
         XCTAssertTrue(scrollToElement(diagnosticsButton, in: app))
         diagnosticsButton.tap()
-        XCTAssertTrue(app.staticTexts["diagnostics.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Share App Diagnostics"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Delete Local Diagnostics"].waitForExistence(timeout: 5))
     }
@@ -1037,8 +1042,9 @@ final class TermexUITests: XCTestCase {
         functionRowPreset.tap()
 
         app.navigationBars["Extra Keys"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["settings.back"].waitForExistence(timeout: 5))
-        app.buttons["settings.back"].tap()
+        let settingsBackButton = app.navigationBars["Settings"].buttons.element(boundBy: 0)
+        XCTAssertTrue(settingsBackButton.waitForExistence(timeout: 5))
+        settingsBackButton.tap()
 
         let demoTerminalButton = app.buttons["root.openDemoTerminal"]
         XCTAssertTrue(scrollToElement(demoTerminalButton, in: app))
@@ -1208,7 +1214,7 @@ final class TermexUITests: XCTestCase {
             }
         }
 
-        XCTAssertTrue(app.staticTexts["demoTerminal.title"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Demo Terminal"].waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -1258,7 +1264,7 @@ final class TermexUITests: XCTestCase {
         let settingsButton = app.buttons["root.settings"]
         XCTAssertTrue(scrollToElement(settingsButton, in: app))
         settingsButton.tap()
-        XCTAssertTrue(app.staticTexts["settings.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
     }
 
     @MainActor

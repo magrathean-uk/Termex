@@ -42,14 +42,8 @@ struct TerminalWorkspaceView: View {
         return activeServers.map { $0.displayName }.joined(separator: " + ")
     }
 
-    private var headerForeground: Color {
-        activeServers.isEmpty ? .primary : Color(uiColor: theme.chromeForegroundColor)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
-            workspaceHeader
-
             GeometryReader { proxy in
                 let layout = WorkspaceLayout(
                     size: proxy.size,
@@ -77,8 +71,28 @@ struct TerminalWorkspaceView: View {
             Color(uiColor: activeServers.isEmpty ? .systemBackground : theme.backgroundColor)
                 .ignoresSafeArea()
         }
-        .navigationBarBackButtonHidden(true)
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .navigationTitle(workspaceTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarColorScheme(activeServers.isEmpty ? nil : theme.preferredChromeColorScheme, for: .navigationBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !activeServers.isEmpty {
+                    Button("Snippets", systemImage: "text.badge.plus") {
+                        showingSnippets = true
+                    }
+                    .accessibilityIdentifier("workspace.snippets")
+                }
+
+                Button("Add Session", systemImage: "plus") {
+                    if activeServers.count < maxPanes {
+                        showingPicker = true
+                    } else {
+                        selectionError = "Workspace limit reached."
+                    }
+                }
+                .accessibilityIdentifier("workspace.addSessionToolbar")
+            }
+        }
         .sheet(isPresented: $showingPicker) {
             WorkspaceServerPicker(
                 servers: servers,
@@ -150,59 +164,6 @@ struct TerminalWorkspaceView: View {
                 saveCurrentRoute(for: activeServers.map { $0.id })
             }
         }
-    }
-
-    private var workspaceHeader: some View {
-        HStack(spacing: 10) {
-            headerIcon("chevron.left", label: "Back") {
-                dismiss()
-            }
-            .accessibilityIdentifier("BackButton")
-
-            Text(workspaceTitle)
-                .font(TermexDesign.Typography.display)
-                .foregroundStyle(headerForeground)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("workspace.title")
-
-            if !activeServers.isEmpty {
-                headerIcon("text.badge.plus", label: "Snippets") {
-                    showingSnippets = true
-                }
-                .accessibilityIdentifier("workspace.snippets")
-            }
-
-            headerIcon("plus", label: "Add Session") {
-                if activeServers.count < maxPanes {
-                    showingPicker = true
-                } else {
-                    selectionError = "Workspace limit reached."
-                }
-            }
-            .accessibilityIdentifier("workspace.addSessionToolbar")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: activeServers.isEmpty ? .systemBackground : theme.chromeBackgroundColor))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(uiColor: activeServers.isEmpty ? .separator : theme.chromeBorderColor))
-                .frame(height: 1)
-        }
-    }
-
-    private func headerIcon(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                .foregroundStyle(headerForeground)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private var shouldShowDemoBanner: Bool {

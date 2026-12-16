@@ -202,7 +202,8 @@ private struct AppLockOverlay: View {
                     await appLock.authenticateIfNeeded()
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
             .disabled(appLock.isAuthenticating)
             .padding(24)
         }

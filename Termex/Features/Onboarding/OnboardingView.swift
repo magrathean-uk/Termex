@@ -177,7 +177,7 @@ struct OnboardingView: View {
                     .frame(maxWidth: metrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 footer
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -259,15 +259,8 @@ struct OnboardingView: View {
     }
 
     private var backgroundLayer: some View {
-        LinearGradient(
-            colors: [
-                Color(.systemBackground),
-                Color(.secondarySystemBackground).opacity(0.38),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .ignoresSafeArea()
+        Color(.systemGroupedBackground)
+            .ignoresSafeArea()
     }
 
     private var animatedContent: some View {
@@ -316,13 +309,6 @@ struct OnboardingView: View {
                     .scaledToFit()
                     .frame(width: 82, height: 82)
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 6)
-                    .background {
-                        Circle()
-                            .fill(TermexDesign.Brand.accent.opacity(0.28))
-                            .frame(width: 150, height: 150)
-                            .blur(radius: 44)
-                    }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 8)
 
@@ -487,14 +473,7 @@ struct OnboardingView: View {
                         .autocorrectionDisabled()
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
-                        .background(
-                            Color(.systemBackground),
-                            in: RoundedRectangle(cornerRadius: 12)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(Color(.separator), lineWidth: 1)
-                        )
+                        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
                         .accessibilityIdentifier("onboarding.password")
                 }
             }
@@ -772,14 +751,7 @@ struct OnboardingView: View {
                             .autocorrectionDisabled()
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
-                            .background(
-                                Color(.systemBackground),
-                                in: RoundedRectangle(cornerRadius: 12)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(Color(.separator), lineWidth: 1)
-                            )
+                            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
                     }
                 }
 
@@ -882,14 +854,7 @@ struct OnboardingView: View {
                     }
                 }
                 .padding(12)
-                .background(
-                    Color(.systemBackground),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Color(.separator), lineWidth: 1)
-                )
+                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
             }
         }
 
@@ -966,9 +931,8 @@ struct OnboardingView: View {
                     }
                     Text(sshProbeStatus.isTesting ? "Testing" : "Test Connection")
                 }
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(TermexSecondaryButtonStyle())
+            .termexSecondaryAction()
             .disabled(sshProbeStatus.isTesting)
             .accessibilityIdentifier("onboarding.testConnection")
         }
@@ -1012,7 +976,7 @@ struct OnboardingView: View {
             } label: {
                 Text(footerPrimaryButtonTitle)
             }
-            .buttonStyle(TermexPrimaryButtonStyle())
+            .termexPrimaryAction()
             .accessibilityIdentifier(primaryButtonAccessibilityIdentifier)
 
             if !isKeyboardVisible {
@@ -1025,24 +989,21 @@ struct OnboardingView: View {
                             Button(isDemoModeEnabled ? "Demo Enabled" : "Try Demo") {
                                 onDemoMode()
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.regular)
-                            .tint(isDemoModeEnabled ? .green : TermexDesign.Brand.accent)
+                            .buttonStyle(.glass)
+                            .tint(isDemoModeEnabled ? .green : nil)
                             .accessibilityIdentifier("onboarding.demoMode")
                         }
                     } else {
                         Button("Back") {
                             retreat()
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
+                        .buttonStyle(.glass)
                     }
 
                     Button("Add Later") {
                         onComplete(nil)
                     }
                     .buttonStyle(.borderless)
-                    .controlSize(.regular)
                     .accessibilityIdentifier("onboarding.addLater")
 
                     if !dynamicTypeSize.isAccessibilitySize {
@@ -1783,11 +1744,7 @@ private struct OnboardingField: View {
                 .textContentType(.none)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.field))
-                .overlay(
-                    RoundedRectangle(cornerRadius: TermexDesign.Radius.field)
-                        .stroke(Color(.separator), lineWidth: 1)
-                )
+                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous))
                 .accessibilityIdentifier(accessibilityID ?? placeholder)
                 .focused(focusedField, equals: focusValue)
                 .submitLabel(submitLabel)
@@ -1804,11 +1761,7 @@ private struct OnboardingField: View {
                 .textContentType(.none)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.field))
-                .overlay(
-                    RoundedRectangle(cornerRadius: TermexDesign.Radius.field)
-                        .stroke(Color(.separator), lineWidth: 1)
-                )
+                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous))
                 .accessibilityIdentifier(accessibilityID ?? placeholder)
                 .submitLabel(submitLabel)
                 .onSubmit {
@@ -1844,10 +1797,6 @@ private struct OnboardingSection<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(style.padding)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                .stroke(Color(.separator).opacity(0.22), lineWidth: 1)
-        )
         .opacity(isVisible ? 1 : 0.001)
         .offset(y: isVisible ? 0 : 10)
         .onAppear {
@@ -1964,10 +1913,6 @@ private struct OnboardingDisclosureSection<Content: View>: View {
         }
         .padding(12)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
-                .stroke(Color(.separator).opacity(0.22), lineWidth: 1)
-        )
     }
 
     private func toggleExpansion() {
@@ -2141,14 +2086,7 @@ private struct ReviewMetricPill: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(
-            Color(.systemBackground),
-            in: RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                .stroke(Color(.separator), lineWidth: 1)
-        )
+        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: TermexDesign.Radius.control, style: .continuous))
     }
 }
 
@@ -2202,12 +2140,10 @@ private struct JumpHostModeCard: View {
     let subtitle: String
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
                     .foregroundStyle(isSelected ? selectedForeground : .secondary)
 
@@ -2226,12 +2162,8 @@ private struct JumpHostModeCard: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                    .fill(isSelected ? selectedBackground : Color(.systemBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                    .stroke(isSelected ? selectedBorder : Color(.separator), lineWidth: 1)
+                isSelected ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill),
+                in: .rect(cornerRadius: TermexDesign.Radius.control, style: .continuous)
             )
         }
         .buttonStyle(.plain)
@@ -2239,16 +2171,8 @@ private struct JumpHostModeCard: View {
         .accessibilityIdentifier("onboarding.jump.mode.\(mode.rawValue)")
     }
 
-    private var selectedBackground: Color {
-        colorScheme == .dark ? Color.white : Color.black
-    }
-
     private var selectedForeground: Color {
-        colorScheme == .dark ? Color.black : Color.white
-    }
-
-    private var selectedBorder: Color {
-        colorScheme == .dark ? Color.white : Color.black
+        .accentColor
     }
 }
 

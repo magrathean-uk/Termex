@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// A grouped content surface. Content-layer cards use the system grouped
+/// background, not Liquid Glass: glass belongs to controls and navigation that
+/// float above content (HIG, Materials).
 struct TermexGlassCard<Content: View>: View {
     let padding: CGFloat
     let content: Content
@@ -16,35 +19,41 @@ struct TermexGlassCard<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .termexGlassSurface(cornerRadius: TermexDesign.Radius.card)
+            .termexContentSurface()
     }
 }
 
 extension View {
     func termexGlassCard(padding: CGFloat = TermexDesign.Spacing.m) -> some View {
-        modifier(TermexGlassCardModifier(padding: padding))
+        self.padding(padding)
+            .termexContentSurface()
     }
 
+    /// Grouped content background with the system's container corner radius.
+    func termexContentSurface() -> some View {
+        background(
+            Color(.secondarySystemGroupedBackground),
+            in: .rect(cornerRadius: TermexDesign.Radius.card, style: .continuous)
+        )
+    }
+
+    /// Liquid Glass for a floating control. Use only for controls above content.
     func termexGlassSurface(
         cornerRadius: CGFloat = TermexDesign.Radius.card,
         tint: Color? = nil,
         interactive: Bool = false
     ) -> some View {
-        modifier(TermexGlassSurfaceModifier(cornerRadius: cornerRadius, tint: tint, interactive: interactive))
+        glassEffect(
+            .regular.tint(tint).interactive(interactive),
+            in: .rect(cornerRadius: cornerRadius)
+        )
     }
 
     func termexGlassCapsule(
         tint: Color? = nil,
         interactive: Bool = false
     ) -> some View {
-        modifier(TermexGlassCapsuleModifier(tint: tint, interactive: interactive))
-    }
-
-    func termexGlassCircle(
-        tint: Color? = nil,
-        interactive: Bool = false
-    ) -> some View {
-        modifier(TermexGlassCircleModifier(tint: tint, interactive: interactive))
+        glassEffect(.regular.tint(tint).interactive(interactive), in: .capsule)
     }
 }
 
@@ -61,53 +70,5 @@ struct TermexGlassGroup<Content: View>: View {
         GlassEffectContainer(spacing: spacing) {
             content
         }
-    }
-}
-
-private struct TermexGlassCardModifier: ViewModifier {
-    let padding: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .padding(padding)
-            .termexGlassSurface(cornerRadius: TermexDesign.Radius.card)
-    }
-}
-
-private struct TermexGlassSurfaceModifier: ViewModifier {
-    let cornerRadius: CGFloat
-    let tint: Color?
-    let interactive: Bool
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .glassEffect(
-                .regular.tint(tint).interactive(interactive),
-                in: .rect(cornerRadius: cornerRadius)
-            )
-            .overlay(shape.stroke(Color(.separator).opacity(0.22), lineWidth: 1))
-    }
-}
-
-private struct TermexGlassCapsuleModifier: ViewModifier {
-    let tint: Color?
-    let interactive: Bool
-
-    func body(content: Content) -> some View {
-        let shape = Capsule(style: .continuous)
-        content
-            .glassEffect(.regular.tint(tint).interactive(interactive), in: .capsule)
-            .overlay(shape.stroke(Color(.separator).opacity(0.2), lineWidth: 1))
-    }
-}
-
-private struct TermexGlassCircleModifier: ViewModifier {
-    let tint: Color?
-    let interactive: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .glassEffect(.regular.tint(tint).interactive(interactive), in: Circle())
     }
 }

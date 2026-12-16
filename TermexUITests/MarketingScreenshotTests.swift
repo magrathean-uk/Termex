@@ -60,7 +60,7 @@ final class MarketingScreenshotTests: XCTestCase {
         openRootButton(label: "Demo Terminal", in: rootApp)
         waitForAny(
             [
-                rootApp.staticTexts["demoTerminal.title"],
+                rootApp.navigationBars["Demo Terminal"],
                 rootApp.otherElements["demoTerminal.screen"],
                 rootApp.buttons["BackButton"]
             ],
@@ -70,7 +70,7 @@ final class MarketingScreenshotTests: XCTestCase {
         dismissTopScreen(in: rootApp)
 
         openRootButton(label: "Multi-Terminal", in: rootApp)
-        waitFor(rootApp.staticTexts["workspace.title"], timeout: 10)
+        waitFor(rootApp.buttons["workspace.addSessionToolbar"], timeout: 10)
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
@@ -103,7 +103,7 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "08-diagnostics", to: outputDirectory)
 
         dismissTopScreen(in: rootApp)
-        tap(rootApp.buttons["settings.back"])
+        tap(rootApp.navigationBars["Settings"].buttons.element(boundBy: 0))
         tap(rootApp.buttons["transfers.toolbarBadge"])
         waitFor(rootApp.staticTexts["upload-demo.bin"], timeout: 10)
         try saveScreenshot(named: "09-transfers", to: outputDirectory)
@@ -167,6 +167,8 @@ final class MarketingScreenshotTests: XCTestCase {
     }
 
     private func saveScreenshot(named name: String, to directory: URL) throws {
+        // Let sheet presentations and terminal output settle before capture.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         let screenshot = XCUIScreen.main.screenshot()
         let destination = directory.appendingPathComponent(name).appendingPathExtension("png")
         try screenshot.pngRepresentation.write(to: destination, options: .atomic)
