@@ -1,88 +1,65 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/magrathean-uk/magrathean-uk/main/assets/icons/termex.png" width="96" height="96" alt="">
+  <img src=".github/icon.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">Termex</h1>
 
-<p align="center">An iOS SSH client built around reliable terminal work on real servers, with tmux-backed session continuity.</p>
+<p align="center">SSH client for iPhone and iPad that keeps terminal sessions alive through tmux.</p>
 
 <p align="center">
   <a href="https://magrathean.uk/solutions/termex/">Website</a> ·
-  <a href="docs/index.md">Documentation</a> ·
+  <a href="https://github.com/magrathean-uk/Termex/tree/main/docs">Documentation</a> ·
+  <a href="https://apps.apple.com/app/id6759266993">App Store</a> ·
   <a href="https://magrathean.uk/solutions/termex/privacy/">Privacy</a>
 </p>
 
-## Overview
+- Native **iOS** app in Swift and SwiftUI, with a local package for SSH, terminal and configuration code.
+- Sessions run in **tmux** on the server, so they survive a disconnect or an app relaunch.
+- Secrets stay in Keychain-backed storage; an optional Apple/iCloud mode syncs non-secret metadata.
+- Free and open source, with no in-app purchases or subscription.
 
-Termex uses tmux to keep server sessions available when you disconnect or relaunch the app.
-The Xcode project records the build and version used by `scripts/release_to_asc.sh`.
-Find the published version in the [App Store listing](https://apps.apple.com/app/id6759266993)
-and the listing text in [App Store metadata](marketing/app-store/).
+## Documentation
+
+The [documentation index](docs/index.md) links the runbook, the
+[file transfer guide](docs/guides/file-transfer.md), release notes and legal notices.
+[Architecture and local builds](docs/architecture.md) holds the repository map, runtime
+shape and the build command. Rules for contributors are in [AGENTS.md](AGENTS.md); the
+workflow is in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) and support in
+[.github/SUPPORT.md](.github/SUPPORT.md).
+
+Getting started: open `Termex.xcodeproj` in Xcode and run the `Termex (Dev)` scheme on an
+iOS simulator. The full command-line build is in the runbook.
 
 ## Features
 
 - Native terminal sessions with tmux attach and resume.
-- iOS 27 support with native Liquid Glass terminal sheets and Face ID for App Lock.
-- Native SFTP file transfer. See the [file transfer guide](docs/guides/file-transfer.md).
-- Jump hosts, port forwarding, SOCKS5 proxying, and agent forwarding.
-- Tailnet import and known-host trust with explicit prompts for unknown or changed keys.
-- Local secrets in Keychain-backed storage, with an optional Apple/iCloud sync mode for
-  non-secret metadata.
+- Native SFTP file transfer.
+- Jump hosts, port forwarding, SOCKS5 proxying and agent forwarding.
+- Tailnet import.
+- Known-host trust with explicit prompts for unknown or changed keys.
+- Liquid Glass terminal sheets and Face ID App Lock on iOS 27.
+- Unlimited servers, workspaces and snippets.
 
-## Free and open source
+## Screenshots
 
-Every Termex feature is available without payment, including unlimited servers,
-SFTP, port forwarding, workspaces and snippets. The app has no in-app purchases
-or subscription requirement.
+<p>
+  <img src="marketing/app-store/v4.0.0/iPhone17ProMax/01-ssh-terminal.png" width="200" alt="SSH terminal">
+  <img src="marketing/app-store/v4.0.0/iPhone17ProMax/02-sftp-file-transfers.png" width="200" alt="SFTP file transfers">
+  <img src="marketing/app-store/v4.0.0/iPhone17ProMax/03-tmux-session-resume.png" width="200" alt="tmux session resume">
+</p>
 
-## Getting started
+More are in [marketing/app-store](marketing/app-store).
 
-Local build and test commands use shared DerivedData and SwiftPM cache paths. Source the
-workstation-local environment file or override it with `TERMEX_BUILD_ENV`:
+## Security
 
-```bash
-source "${TERMEX_BUILD_ENV:-./build-env.sh}"
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
-```
-
-See the [runbook](docs/development/runbook.md) for the full build, test, and release
-workflow.
-
-## Repo map
-
-- `Termex/App/` - app entry, gating, scene wiring
-- `Termex/Core/` - SSH, security, storage, sync, diagnostics, transfer
-- `Termex/Features/` - onboarding, terminal, servers, settings, keys, known hosts, snippets
-- `Termex/UI/` - shared design system and common UI
-- `TermexWidgets/` - Live Activity and widget extension
-- `Packages/SSHCore/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/` - local packages
-- `TermexTests/` - unit and integration coverage
-- `TermexUITests/` - UI and marketing screenshot flows
-- `scripts/` - live SSH, release, and gate helpers
-
-## Runtime shape
-
-1. `TermexApp` initializes SwiftData, secure storage, sync mode, crypto, and the shared SSH client.
-2. `ContentGate` chooses onboarding, demo mode, or the main shell.
-3. `RootView` restores the last route when possible.
-4. `TerminalScreen` and `TerminalSessionViewModel` resolve auth, tmux attach, and forwards before opening the shell.
-5. `KnownHostsPromptCoordinator` serializes host-key trust prompts while `KnownHostsStore` enforces trust at the SSH layer.
-6. `DiagnosticsArchiveBuilder` and `TermexArchiveTransfer` package support and migration data.
-
-## Documentation
-
-- [docs/index.md](docs/index.md) — documentation index.
-- [AGENTS.md](./AGENTS.md) — agent guide.
-- [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) — contribution workflow.
-- [.github/SUPPORT.md](.github/SUPPORT.md) — support.
-- [.github/SECURITY.md](.github/SECURITY.md) — vulnerability reporting.
-
-Only connect to systems you own or are explicitly authorised to access. See the
-[terms of use](https://magrathean.uk/solutions/termex/terms/) for the full conditions, including port
-forwarding and proxying.
+Report vulnerabilities privately; see [SECURITY.md](.github/SECURITY.md).
 
 ## Licence
 
-Termex is licensed under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party licences.
+[MIT](LICENSE). Third-party licences are listed in [NOTICE](NOTICE). Connect only to
+systems you own or are authorised to access; see the
+[terms of use](https://magrathean.uk/solutions/termex/terms/).
 
-<sub>© 2026 MAGRATHEAN UK LTD · [Legal](https://github.com/magrathean-uk/.github/blob/main/LEGAL.md)</sub>
+## Credits
+
+Built by [Magrathean UK](https://magrathean.uk).
