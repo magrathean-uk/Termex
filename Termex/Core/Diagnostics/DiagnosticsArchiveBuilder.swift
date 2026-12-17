@@ -20,7 +20,6 @@ private struct DiagnosticsArchiveManifest: Codable {
     var sessionEventCount: Int
     var diagnosticsLogCount: Int
     var mirroredLogBytes: Int
-    var crashDiagnosticCount: Int
 }
 
 @MainActor
@@ -51,8 +50,6 @@ enum DiagnosticsArchiveBuilder {
         let redactedMirroredLogData = redacted(filteredMirroredLogData(serverID: request.serverID))
         let redactedConnectionReport = request.connectionReport.map(redacted)
         let redactedTranscript = redacted(request.transcript)
-        let crashDiagnostics = CrashDiagnosticsStore.shared.storedPayloadJSON()
-            .compactMap { redactedJSON($0) }
         let manifest = DiagnosticsArchiveManifest(
             generatedAt: Date(),
             scopeName: request.scopeName,
@@ -64,8 +61,7 @@ enum DiagnosticsArchiveBuilder {
             transcriptBytes: redactedTranscript?.count ?? 0,
             sessionEventCount: redactedSessionEvents.count,
             diagnosticsLogCount: redactedDiagnosticsEntries.count,
-            mirroredLogBytes: redactedMirroredLogData?.count ?? 0,
-            crashDiagnosticCount: crashDiagnostics.count
+            mirroredLogBytes: redactedMirroredLogData?.count ?? 0
         )
 
         let archiveURL = archiveBaseURL()
@@ -105,25 +101,12 @@ enum DiagnosticsArchiveBuilder {
             try redactedTranscript.write(to: archiveURL.appendingPathComponent("transcript.txt"), options: .atomic)
         }
 
-        if !crashDiagnostics.isEmpty {
-            // Wrap the per-payload JSON blobs into one array document.
-            var combined = Data("[\n".utf8)
-            for (index, blob) in crashDiagnostics.enumerated() {
-                combined.append(blob)
-                let separator = index == crashDiagnostics.count - 1 ? "\n" : ",\n"
-                combined.append(Data(separator.utf8))
-            }
-            combined.append(Data("]\n".utf8))
-            try combined.write(to: archiveURL.appendingPathComponent("crash-diagnostics.json"), options: .atomic)
-        }
-
         return archiveURL
     }
 
     static func clearStoredDiagnostics() throws {
         SessionEventStore.shared.clearAll()
         DiagnosticsLogStore.shared.clearAll()
-        CrashDiagnosticsStore.shared.clear()
         try? Log.clearMirroredLogs()
         try cleanupGeneratedArchives(removeAll: true)
     }
@@ -190,17 +173,6 @@ enum DiagnosticsArchiveBuilder {
         guard let data, !data.isEmpty else { return data }
         let text = String(decoding: data, as: UTF8.self)
         return Data(redacted(text).utf8)
-    }
-
-    /// Redacts a JSON blob as one compact line, so the redactor sees a line that parses as
-    /// JSON and stops each value at its string's closing quote; a pretty-printed member line
-    /// such as `"reason" : "Cookie: x",` is not JSON on its own and would be masked to its end.
-    private static func redactedJSON(_ data: Data) -> Data? {
-        guard let object = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed),
-              let compact = try? JSONSerialization.data(
-                  withJSONObject: object, options: [.fragmentsAllowed, .withoutEscapingSlashes])
-        else { return redacted(data) }
-        return redacted(compact)
     }
 
     private static func redacted(_ text: String) -> String {

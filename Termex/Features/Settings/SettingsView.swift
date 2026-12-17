@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import MagratheanTelemetry
 import SwiftUI
 import TerminalKit
 import UIKit
@@ -765,6 +766,8 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
+
+        TelemetrySettingsSection(appName: "Termex")
 
         Section("Legal & Support") {
             if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {

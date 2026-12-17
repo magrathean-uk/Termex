@@ -5,6 +5,7 @@ import Crypto
 import Observation
 import SSHCore
 import SwiftData
+import MagratheanTelemetry
 import SwiftUI
 import TerminalKit
 import UIKit
@@ -707,6 +708,7 @@ final class TerminalSessionEngine {
     }
 
     func disconnect() {
+        noteTelemetryEnded()
         userInitiatedDisconnect = true
         shouldAutoReconnectOnResume = false
         autoResumeReconnectBudget.clear()
@@ -855,7 +857,29 @@ final class TerminalSessionEngine {
         trustPromptMonitorTask = nil
     }
 
+    @ObservationIgnored private var telemetryConnectedAt: Date?
+
+    /// Counts a successful SSH connection once per connection, and the tmux feature when it is in use.
+    private func noteTelemetryConnected() {
+        guard !isDemoModeEnabledProvider(), telemetryConnectedAt == nil else { return }
+        telemetryConnectedAt = Date()
+        TermexTelemetry.connection(ok: true)
+        if server.usePersistentTmux { TermexTelemetry.feature("tmux") }
+    }
+
+    /// Reports the length of a session that was connected.
+    private func noteTelemetryEnded() {
+        guard let start = telemetryConnectedAt else { return }
+        telemetryConnectedAt = nil
+        TermexTelemetry.session(lasted: Date().timeIntervalSince(start))
+    }
+
     private func handleConnectionFailure(_ error: Error) {
+        if !isDemoModeEnabledProvider() {
+            if telemetryConnectedAt == nil { TermexTelemetry.connection(ok: false) }
+            Telemetry.count(.error, "connection_failed")
+        }
+        noteTelemetryEnded()
         let diagnostic = SSHDiagnostic.from(error)
         stopStallWatchdog()
         stopTrustPromptMonitor()
@@ -1051,6 +1075,7 @@ final class TerminalSessionEngine {
                 backgroundDisconnectMessagePending = false
                 lifecycleState = .connected
                 connectionPhase = .connected
+                noteTelemetryConnected()
                 sessionBadge = .connected
                 return
             }
@@ -1060,6 +1085,7 @@ final class TerminalSessionEngine {
             backgroundDisconnectMessagePending = false
             lifecycleState = .connected
             connectionPhase = .connected
+            noteTelemetryConnected()
             sessionBadge = .connected
             return
         }
@@ -1703,6 +1729,7 @@ final class TerminalSessionEngine {
         isConnected = true
         lifecycleState = .connected
         connectionPhase = .connected
+        noteTelemetryConnected()
         sessionBadge = resumedConnection ? .reconnected : .connected
         connectionReport.lastStatus = "Connected"
         connectionReport.lastError = nil
@@ -1778,6 +1805,7 @@ final class TerminalSessionEngine {
     }
 
     private func recordEvent(kind: String, message: String) {
+        if kind == "forward.start" { TermexTelemetry.feature("port_forward") }
         SessionEventStore.shared.record(serverID: server.id, kind: kind, message: message)
     }
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/termex-release-path-test.XXXXXX")"
+export SKIP_DSYM_UPLOAD=1
 trap 'rm -rf "$test_root"' EXIT
 mkdir -p "$test_root/scripts" "$test_root/bin" "$test_root/Payload/Termex.app" "$test_root/derived" "$test_root/cache"
 cat > "$test_root/build-env.sh" <<ENV

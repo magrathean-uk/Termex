@@ -5,6 +5,11 @@ release metadata, not here.
 
 ## 2027.1.0 (build 32), unreleased
 
+- Crash reports go to Magrathean's own crash server (sentry-cocoa sending to a self-hosted GlitchTip) with
+  no user, install or device identifier and no IP address. Settings > Share anonymous usage and crash data,
+  on by default, turns it off and deletes anything not yet sent; a remote switch can stop all uploads. The
+  on-device crash store and its part of the diagnostics bundle are gone.
+  Anonymous usage counts (opens per day, setup size in buckets, auth mix, connection success, session length buckets, SFTP, tmux, port forwards and snippets used) go to Magrathean's own statistics server (Umami), never hostnames, commands or keys.
 - Redesigned for iOS 27. Every screen uses system navigation bars and toolbars, inset grouped lists and forms,
   system glass, bordered and borderless buttons, segmented and inline pickers, toggles, disclosure groups,
   navigation-bar search and system sheets. Liquid Glass is kept to controls and bars, not content.

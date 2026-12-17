@@ -76,6 +76,7 @@ struct TerminalScreen: View {
     /// Single entry point for running a snippet. Snippets with `{{placeholders}}`
     /// present a fill sheet first; everything else sends immediately.
     private func runSnippet(_ snippet: Snippet) {
+        TermexTelemetry.feature("snippets")
         if SnippetPlaceholders.hasPlaceholders(snippet.command) {
             snippetToFill = snippet
         } else {
@@ -232,6 +233,7 @@ struct TerminalScreen: View {
         .sheet(isPresented: $showingRemoteFiles) {
             if let browserViewModel = remoteFileBrowserViewModel() {
                 RemoteFileBrowserSheet(viewModel: browserViewModel)
+                    .onAppear { TermexTelemetry.feature("sftp") }
             } else {
                 NavigationStack {
                     ContentUnavailableView(

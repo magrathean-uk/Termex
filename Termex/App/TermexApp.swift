@@ -10,6 +10,7 @@ struct TermexApp: App {
 
     init() {
         UITestBootstrap.prepareProcess()
+        TermexTelemetry.start()
         syncMode = SyncMode.current
         do {
             let modelContainer = try TermexModelContainerFactory.sharedContainer()
@@ -17,7 +18,6 @@ struct TermexApp: App {
             container = modelContainer
             initError = nil
             RSAKeySupport.registerAlgorithms()
-            CrashDiagnosticsStore.shared.start()
             let demoModeEnabled = AppModeManager.isDemoModeEnabled()
             Task { [modelContainer, demoModeEnabled] in
                 await SSHClient.shared.setHostKeyValidator(

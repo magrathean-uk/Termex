@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		649A8221D48CC8CD01535BD7 /* MagratheanTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 3237F2640D4B495E61DA1EE8 /* MagratheanTelemetry */; };
 		1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 0C297FB9CD2A4F268BFF87A4 /* NIOSSH */; };
 		4A0FD59788A1468EB5B59125 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6F3BDD965AEE46EA8A4E5A30 /* NIOCore */; };
 		5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */ = {isa = PBXBuildFile; productRef = F73C5724CA9B4877A09B8DA8 /* SshConfig */; };
@@ -123,6 +124,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				649A8221D48CC8CD01535BD7 /* MagratheanTelemetry in Frameworks */,
 				C1C5D2E3F4B5A6C7D8E9F021 /* SSHCore in Frameworks */,
 				C1C5D2E3F4B5A6C7D8E9F022 /* ConfigKit in Frameworks */,
 				C1C5D2E3F4B5A6C7D8E9F023 /* TerminalKit in Frameworks */,
@@ -205,6 +207,7 @@
 			);
 			name = Termex;
 			packageProductDependencies = (
+				3237F2640D4B495E61DA1EE8 /* MagratheanTelemetry */,
 				B1C5D2E3F4B5A6C7D8E9F011 /* SSHCore */,
 				B1C5D2E3F4B5A6C7D8E9F012 /* ConfigKit */,
 				B1C5D2E3F4B5A6C7D8E9F013 /* TerminalKit */,
@@ -326,6 +329,7 @@
 			mainGroup = 5036BA162EFD49F000F25F10;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				D324BE6AACD1BB4131563DBB /* XCRemoteSwiftPackageReference "magrathean-telemetry" */,
 				A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "SSHCore" */,
 				A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "ConfigKit" */,
 				A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "TerminalKit" */,
@@ -948,6 +952,14 @@
 				minimumVersion = 2.103.0;
 			};
 		};
+		D324BE6AACD1BB4131563DBB /* XCRemoteSwiftPackageReference "magrathean-telemetry" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/magrathean-uk/magrathean-telemetry.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.2.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1005,6 +1017,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */;
 			productName = NIOPosix;
+		};
+		3237F2640D4B495E61DA1EE8 /* MagratheanTelemetry */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D324BE6AACD1BB4131563DBB /* XCRemoteSwiftPackageReference "magrathean-telemetry" */;
+			productName = MagratheanTelemetry;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

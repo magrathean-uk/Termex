@@ -587,6 +587,8 @@ struct RootView: View {
                 sessionStore.applicationDidEnterBackground()
                 TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
             case .active:
+                TermexTelemetry.sceneBecameActive()
+                if !AppModeManager.isDemoModeEnabled() { TermexTelemetry.recordSetup(authModes: servers.map(\.authModeRaw)) }
                 try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
                 TransferEngineRegistry.shared.livenessGuard.handleAppWillEnterForeground()
                 if !appLock.isLocked {

@@ -344,34 +344,6 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
     // MARK: - Archive
 
-    /// MetricKit blobs may be pretty-printed; a line like `"reason" : "Cookie: x",` is not
-    /// JSON on its own, so text redaction alone would mask past the closing quote.
-    @MainActor
-    func testPrettyPrintedCrashPayloadStaysValidJSON() throws {
-        defer {
-            CrashDiagnosticsStore.shared.clear()
-            try? DiagnosticsArchiveBuilder.clearStoredDiagnostics()
-        }
-        let payload: [String: Any] = [
-            "exceptionReason": "failed Cookie: sid=Cr4sH9; theme=dark",
-            "command": "deploy --token Tk7pQ2 -v",
-            "count": 3,
-        ]
-        let blob = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-        UserDefaults.standard.set([blob], forKey: "termex.crashDiagnostics")
-
-        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(scopeName: "crash", serverID: nil, connectionReport: nil, transcript: nil)
-        )
-        let written = try Data(contentsOf: archiveURL.appendingPathComponent("crash-diagnostics.json"))
-        let text = String(decoding: written, as: UTF8.self)
-
-        XCTAssertFalse(text.contains("Cr4sH9"), text)
-        XCTAssertFalse(text.contains("Tk7pQ2"), text)
-        let array = try XCTUnwrap(JSONSerialization.jsonObject(with: written) as? [[String: Any]], text)
-        XCTAssertEqual(array.first?["count"] as? Int, 3)
-    }
-
     @MainActor
     func testArchiveTranscriptIsRedacted() throws {
         defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
