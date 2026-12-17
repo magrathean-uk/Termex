@@ -19,8 +19,10 @@ let package = Package(
         ),
         .binaryTarget(
             name: "Protobuf_C_",
-            url: "https://github.com/blinksh/protobuf-apple/releases/download/v3.21.1/Protobuf_C_-static.xcframework.zip",
-            checksum: "a74e23890cf2093047544e18e999f493cf90be42a0ebd1bf5d4c0252d7cf377a"
+            // blinksh/protobuf-apple v3.21.1 with four dangling symlinks removed, which Xcode 27.3 refuses to
+            // extract; every regular file is unchanged. Release notes: magrathean-uk/protobuf-apple.
+            url: "https://github.com/magrathean-uk/protobuf-apple/releases/download/v3.21.1-magrathean.1/Protobuf_C_-static.xcframework.zip",
+            checksum: "92cd8f726bccc3f837eb9fb2a0ae215c5cfcc67673c01768b7f557dfaa39b493"
         ),
         .target(
             name: "MoshCoreBridge",

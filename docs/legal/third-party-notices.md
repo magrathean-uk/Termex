@@ -24,7 +24,7 @@ The app target links these components.
 | Swift Collections | 1.7.1 (`98ef3c9`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-collections |
 | SshConfig | 1.0.1 (`7974cd3`) | Apache-2.0 | Artem Labazin | https://github.com/xxlabaza/SshConfig |
 | `mosh` binary target (`Packages/MoshCore`) | Release `v1.4.0+blink-18.4.5` | GPL-3.0 | See the Mosh project | https://github.com/blinksh/mosh-apple |
-| `Protobuf_C_` binary target (`Packages/MoshCore`) | Release `v3.21.1` of the wrapper; Protocol Buffers 3.21.9 | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple |
+| `Protobuf_C_` binary target (`Packages/MoshCore`) | Release `v3.21.1` of the wrapper, repackaged as `v3.21.1-magrathean.1`; Protocol Buffers 3.21.9 | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple (fetched from https://github.com/magrathean-uk/protobuf-apple) |
 
 Swift Atomics and Swift Collections are used by SwiftNIO and, for Swift Atomics, by
 swift-nio-ssh. SwiftASN1 is used by Swift Crypto's CryptoExtras. `Apache-2.0 WITH
@@ -137,7 +137,7 @@ URLs, with no licence or notice text bundled in this checkout:
 | Target | Source | Release | Recorded licence |
 | --- | --- | --- | --- |
 | `mosh` | https://github.com/blinksh/mosh-apple | `v1.4.0+blink-18.4.5` | GPL-3.0 |
-| `Protobuf_C_` | https://github.com/blinksh/protobuf-apple | `v3.21.1` | BSD-3-Clause |
+| `Protobuf_C_` | https://github.com/blinksh/protobuf-apple, repackaged at https://github.com/magrathean-uk/protobuf-apple | `v3.21.1`, repackaged as `v3.21.1-magrathean.1` | BSD-3-Clause |
 
 The `Protobuf_C_` licence was established from its source. The blinksh/protobuf-apple
 repository at tag `v3.21.1` builds the framework from the CocoaPods pod `Protobuf-C++`,
@@ -147,6 +147,12 @@ Google Inc. All rights reserved." The release's published SHA-256 for
 `Protobuf_C_-static.xcframework.zip` matches the checksum in the manifest. The wrapper
 repository has no licence file. The headers inside that archive define
 `GOOGLE_PROTOBUF_VERSION 3021009`, so the binary is Protocol Buffers 3.21.9.
+
+Since 17 December 2026 MoshCore fetches the archive from the magrathean-uk fork's release
+`v3.21.1-magrathean.1` (SHA-256 `92cd8f72...b493`). It is the upstream archive with four
+dangling symlinks removed from the macOS and Mac Catalyst slices (`PrivateHeaders` and
+`Versions/A/Headers/Headers`), which Xcode 27.3 refuses to extract. All 1,093 regular files are
+byte-identical to upstream.
 
 This is a factual record of what the manifest declares and what the owner has confirmed
 for `mosh`; it does not draw a conclusion about Termex's distribution obligations under
