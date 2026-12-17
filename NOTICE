@@ -49,3 +49,7 @@ statement of Termex's distribution obligations under these licences.
 
 Termex is independent. It is not affiliated with, endorsed by or supported by the Linux,
 OpenSSH, tmux or Mosh projects, or by Apple Inc.
+
+magrathean-stats (Packages/magrathean-stats), Magrathean's anonymous usage-statistics
+package, is vendored in this repository under the MIT License, Copyright (c) 2026 MAGRATHEAN
+UK LTD; its licence text is Packages/magrathean-stats/LICENSE.

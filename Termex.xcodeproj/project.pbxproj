@@ -329,7 +329,7 @@
 			mainGroup = 5036BA162EFD49F000F25F10;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				D324BE6AACD1BB4131563DBB /* XCRemoteSwiftPackageReference "magrathean-stats" */,
+				D324BE6AACD1BB4131563DBB /* XCLocalSwiftPackageReference "magrathean-stats" */,
 				A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "SSHCore" */,
 				A1C5D2E3F4B5A6C7D8E9F002 /* XCLocalSwiftPackageReference "ConfigKit" */,
 				A1C5D2E3F4B5A6C7D8E9F003 /* XCLocalSwiftPackageReference "TerminalKit" */,
@@ -897,6 +897,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		D324BE6AACD1BB4131563DBB /* XCLocalSwiftPackageReference "magrathean-stats" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/magrathean-stats;
+		};
 		A1C5D2E3F4B5A6C7D8E9F001 /* XCLocalSwiftPackageReference "SSHCore" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/SSHCore;
@@ -950,14 +954,6 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 2.103.0;
-			};
-		};
-		D324BE6AACD1BB4131563DBB /* XCRemoteSwiftPackageReference "magrathean-stats" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/magrathean-uk/magrathean-stats.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.1.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -1020,7 +1016,7 @@
 		};
 		3237F2640D4B495E61DA1EE8 /* MagratheanStats */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = D324BE6AACD1BB4131563DBB /* XCRemoteSwiftPackageReference "magrathean-stats" */;
+			package = D324BE6AACD1BB4131563DBB /* XCLocalSwiftPackageReference "magrathean-stats" */;
 			productName = MagratheanStats;
 		};
 /* End XCSwiftPackageProductDependency section */

@@ -2,15 +2,6 @@
   "originHash" : "4e47e76095afddf7761fdc882697d153f3e98e24de89915407b70f41d2cbe9fd",
   "pins" : [
     {
-      "identity" : "magrathean-stats",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/magrathean-uk/magrathean-stats.git",
-      "state" : {
-        "revision" : "8b41e9f3ef17bd4b60f49614ffeb7edbb392b624",
-        "version" : "0.1.0"
-      }
-    },
-    {
       "identity" : "sshconfig",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/xxlabaza/SshConfig.git",
