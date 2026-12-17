@@ -263,7 +263,11 @@ struct OnboardingView: View {
                 .transition(stepTransition)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .clipped()
+        // Clip the step transition to the column, but let the form run under the
+        // status bar and the footer so the system scroll edge effect applies.
+        .mask {
+            Rectangle().ignoresSafeArea()
+        }
     }
 
     private var stepTransition: AnyTransition {

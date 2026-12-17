@@ -8,8 +8,10 @@ Eight framed screenshots per device, iOS 27 design, demo data only. Not uploaded
 
 Captured on iOS 27.2 simulators (iPhone 17 Pro Max, iPad Pro 13-inch M5) by
 `MarketingScreenshotTests/testAppStoreScreenshots`: onboarding with demo values, then the demo root with a scripted
-shell session (`uptime`, `df -h`, `ls -lh`, `tmux ls`) on the on-device demo server, seeded demo transfers and the
-fake shared-server list. No real accounts, hosts, keys or terminal output.
+shell session (`uptime`, `df -h`, `ls -lh`, `tmux ls`; the iPad also runs `free -h`, `ps` and `top`) on the on-device
+demo server, seeded demo transfers and the fake shared-server list. The keys shot imports the UI tests' throwaway ed25519 key under
+the name `demo-ed25519`, with a certificate for it from a throwaway CA made only for these screenshots. No real accounts, hosts, keys or terminal
+output. Form shots are scrolled so no row is cut in half at the pinned footer.
 
 Regenerate:
 

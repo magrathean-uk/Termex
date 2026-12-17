@@ -4,7 +4,7 @@ final class TermexUITests: XCTestCase {
     private let runtimeConfigPath = "/tmp/termex-ui-test-config.plist"
     private let fixtureKeyName = "test_id_ed25519"
     private let seededTransfersArgument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
-    private let fixtureKeyText = """
+    static let fixtureKeyText = """
     -----BEGIN OPENSSH PRIVATE KEY-----
     b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
     QyNTUxOQAAACD4FkGeg+txkd9tkY15eybq1CyZ0Y3tNn1tjeuHJbfIkAAAAKBxuGwHcbhs
@@ -1170,7 +1170,7 @@ final class TermexUITests: XCTestCase {
         }
         app.launchArguments = arguments
         app.launchEnvironment["TERMEX_UI_TEST_KEY_NAME"] = keyName ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_NAME") ?? fixtureKeyName
-        app.launchEnvironment["TERMEX_UI_TEST_KEY_TEXT"] = keyText ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_TEXT") ?? fixtureKeyText
+        app.launchEnvironment["TERMEX_UI_TEST_KEY_TEXT"] = keyText ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_TEXT") ?? Self.fixtureKeyText
         if let certificateName = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_CERT_NAME") {
             app.launchEnvironment["TERMEX_UI_TEST_CERT_NAME"] = certificateName
         }

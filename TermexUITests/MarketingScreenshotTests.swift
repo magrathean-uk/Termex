@@ -5,6 +5,13 @@ import XCTest
 final class MarketingScreenshotTests: XCTestCase {
     private static let fakeSharedServersArgument = "-TERMEX_UI_TEST_FAKE_SHARED_SERVERS"
     private static let seededTransfersArgument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
+    // Demo identity for the App Store set: the UI tests' throwaway ed25519 key
+    // (shown under a demo name) and a certificate for it from a throwaway CA made
+    // for these screenshots. Neither is trusted anywhere.
+    private static let demoKeyName = "demo-ed25519"
+    private static let demoKeyText = TermexUITests.fixtureKeyText
+    private static let demoCertificateName = "demo-ed25519-cert"
+    private static let demoCertificateText = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAICGKBG/Zwrx96oouNUye0qm9Jmey90OyztqpnVfgV6rfAAAAIPgWQZ6D63GR322RjXl7JurULJnRje02fW2N64clt8iQAAAAAAAAAAAAAAABAAAACGRlbW8ta2V5AAAACAAAAARkZW1vAAAAAAAAAAD//////////wAAAAAAAACCAAAAFXBlcm1pdC1YMTEtZm9yd2FyZGluZwAAAAAAAAAXcGVybWl0LWFnZW50LWZvcndhcmRpbmcAAAAAAAAAFnBlcm1pdC1wb3J0LWZvcndhcmRpbmcAAAAAAAAACnBlcm1pdC1wdHkAAAAAAAAADnBlcm1pdC11c2VyLXJjAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIL6buyT9C45IsqCOda8eaKYbXlLUeai4AlsQHbZF91nJAAAAUwAAAAtzc2gtZWQyNTUxOQAAAEA8puzWpXGPN7SNEEkKAyzfp5ejml8nKu3y+zqVJrhTK2SJasj6HDw0HRP0yW1fPLmEQXzR0FTPiqvQA5A66vED bolyki@bolyki-mac.local"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -138,16 +145,52 @@ final class MarketingScreenshotTests: XCTestCase {
         try resetOutputDirectory(outputDirectory)
         XCUIDevice.shared.orientation = .portrait
 
-        // Server setup, keys and tmux: onboarding with demo values only.
-        let app = configuredApp()
-        app.launch()
-        tap(app.buttons["onboarding.startSetup"])
-        fillConnectionFields(in: app)
-        scrollToTop(of: formContainer(in: app))
-        try saveScreenshot(named: "04-setup-ssh-server", to: outputDirectory)
+        // Server setup, keys and tmux: onboarding with demo values only. The
+        // direct-import hook occasionally does not reach a fresh launch (the
+        // Files picker opens instead), so relaunch and try again.
+        var app = XCUIApplication()
+        var imported = false
+        for _ in 0..<3 where !imported {
+            app = configuredApp()
+            app.launchArguments += ["-TERMEX_UI_TEST_DIRECT_IMPORT"]
+            app.launchEnvironment["TERMEX_UI_TEST_KEY_NAME"] = Self.demoKeyName
+            app.launchEnvironment["TERMEX_UI_TEST_KEY_TEXT"] = Self.demoKeyText
+            app.launchEnvironment["TERMEX_UI_TEST_CERT_NAME"] = Self.demoCertificateName
+            app.launchEnvironment["TERMEX_UI_TEST_CERT_TEXT"] = Self.demoCertificateText
+            app.launch()
+            tap(app.buttons["onboarding.startSetup"])
+            fillConnectionFields(in: app)
+            scrollToTop(of: formContainer(in: app))
+            settleAboveOnboardingFooter(
+                [app.descendants(matching: .any).matching(identifier: "onboarding.section.jumpHost").firstMatch],
+                in: app
+            )
+            try saveScreenshot(named: "04-setup-ssh-server", to: outputDirectory)
 
-        selectKeyAuthMode(in: app)
-        scrollToElement(app.buttons["Import Key"], in: app)
+            selectKeyAuthMode(in: app)
+            imported = importDemoIdentity(
+                using: app.buttons["onboarding.importKey.destination"],
+                expecting: Self.demoKeyName,
+                in: app
+            ) && importDemoIdentity(
+                using: app.buttons["onboarding.importCertificate.destination"],
+                expecting: Self.demoCertificateName,
+                in: app
+            )
+            if !imported {
+                app.terminate()
+            }
+        }
+        XCTAssertTrue(imported, "Demo key and certificate were not imported")
+        let importCertificate = app.buttons["onboarding.importCertificate.destination"]
+        scrollToTop(of: formContainer(in: app))
+        settleAboveOnboardingFooter(
+            [
+                importedRow(named: Self.demoCertificateName, in: app),
+                importCertificate
+            ],
+            in: app
+        )
         try saveScreenshot(named: "05-keys-certificates-auth", to: outputDirectory)
 
         tap(app.segmentedControls.buttons["Password"])
@@ -162,24 +205,22 @@ final class MarketingScreenshotTests: XCTestCase {
         tap(app.buttons["onboarding.connection.continue"])
         // iOS offers to save the typed demo password a few seconds later and the
         // offer can swallow the Continue tap; decline it and continue again if needed.
-        let notNow = app.buttons["Not Now"]
-        if notNow.waitForExistence(timeout: 10) {
-            notNow.tap()
-        }
+        declineSavePasswordOffer(in: app, timeout: 10)
         if !app.staticTexts["Finish"].waitForExistence(timeout: 3) {
             tap(app.buttons["onboarding.connection.continue"])
-            if notNow.waitForExistence(timeout: 5) {
-                notNow.tap()
-            }
+            declineSavePasswordOffer(in: app, timeout: 5)
         }
         waitFor(app.staticTexts["Finish"], timeout: 10)
         let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
         scrollToElement(tmuxSwitch, in: app)
+        settleAboveOnboardingFooter([tmuxSwitch], maxScroll: 600, in: app)
         if tmuxSwitch.value as? String != "1" {
             // The switch control sits at the trailing edge of the form row.
             tmuxSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         }
         scrollToTop(of: formContainer(in: app))
+        declineSavePasswordOffer(in: app, timeout: 1)
+        // At the top of the step the tmux row ends at the footer's edge.
         try saveScreenshot(named: "03-tmux-session-resume", to: outputDirectory)
         app.terminate()
 
@@ -194,7 +235,11 @@ final class MarketingScreenshotTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         terminal.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(1))
-        for command in ["uptime", "df -h", "ls -lh", "tmux ls"] {
+        // iPhone fits a narrow session; the iPad terminal has room for wider output.
+        let commands = family == "ipad"
+            ? ["uptime", "df -h", "free -h", "ps", "ls -lh", "tmux ls", "top"]
+            : ["uptime", "df -h", "ls -lh", "tmux ls"]
+        for command in commands {
             rootApp.typeText(command + "\n")
             RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         }
@@ -228,6 +273,84 @@ final class MarketingScreenshotTests: XCTestCase {
         openRootElement(identifier: "root.settings", in: rootApp)
         waitFor(rootApp.staticTexts["Terminal Preview"], timeout: 10)
         try saveScreenshot(named: "08-terminal-settings", to: outputDirectory)
+    }
+
+    /// Scrolls the onboarding form so the first candidate row that fits ends just
+    /// above the pinned footer, so no row is cut in half at the footer's edge. A
+    /// candidate that would need more than `maxScroll` points is skipped, which
+    /// keeps the step title on screen.
+    private func settleAboveOnboardingFooter(
+        _ candidates: [XCUIElement],
+        maxScroll: CGFloat = 56,
+        in app: XCUIApplication
+    ) {
+        let primary = app.buttons.matching(
+            NSPredicate(format: "identifier IN %@", ["onboarding.connection.continue", "onboarding.createServer"])
+        ).firstMatch
+        guard primary.waitForExistence(timeout: 5) else { return }
+        let footerTop = primary.frame.minY - 12
+        guard let row = candidates.first(where: { candidate in
+            guard candidate.exists else { return false }
+            let delta = candidate.frame.maxY - (footerTop - 4)
+            return delta <= maxScroll
+        }) else { return }
+        let form = formContainer(in: app)
+        // A slow drag that holds at the end moves the content by the drag distance
+        // less the scroll view's small start threshold; correct once more after measuring.
+        for _ in 0..<3 {
+            let delta = row.frame.maxY - (footerTop - 4)
+            if delta <= 2 { break }
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let end = start.withOffset(CGVector(dx: 0, dy: -(delta + 10)))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
+        }
+    }
+
+    /// Taps an import button (direct import in UI tests) and waits for the demo
+    /// item. If the Files picker opens instead, closes it and reports failure.
+    private func importDemoIdentity(using button: XCUIElement, expecting name: String, in app: XCUIApplication) -> Bool {
+        let row = importedRow(named: name, in: app)
+        scrollToElement(button, in: app)
+        dismissPopoverIfPresent(in: app)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        tap(button)
+        if row.waitForExistence(timeout: 5) {
+            return true
+        }
+        for title in ["Cancel", "Close"] where app.buttons[title].exists {
+            app.buttons[title].firstMatch.tap()
+        }
+        dismissPopoverIfPresent(in: app)
+        return false
+    }
+
+    /// On iPad, a text field can leave a system suggestion popover open; it dims
+    /// the app's tint and swallows the next tap. Tapping its dismiss region closes it.
+    private func dismissPopoverIfPresent(in app: XCUIApplication) {
+        let region = app.otherElements["PopoverDismissRegion"]
+        guard region.exists else { return }
+        region.tap()
+        _ = region.waitForNonExistence(timeout: 2)
+    }
+
+    /// Declines iOS's "Save Password?" offer. It arrives a few seconds after the
+    /// password field goes away and ignores taps while it is still animating in.
+    private func declineSavePasswordOffer(in app: XCUIApplication, timeout: TimeInterval) {
+        let notNow = app.buttons["Not Now"]
+        guard notNow.waitForExistence(timeout: timeout) else { return }
+        for _ in 0..<5 where notNow.exists {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+            if notNow.exists, notNow.isHittable {
+                notNow.tap()
+            }
+            _ = notNow.waitForNonExistence(timeout: 2)
+        }
+    }
+
+    private func importedRow(named name: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", name + ","))
+            .firstMatch
     }
 
     private func formContainer(in app: XCUIApplication) -> XCUIElement {
@@ -285,6 +408,7 @@ final class MarketingScreenshotTests: XCTestCase {
     }
 
     private func saveScreenshot(named name: String, to directory: URL) throws {
+        dismissPopoverIfPresent(in: XCUIApplication())
         // Let sheet presentations and terminal output settle before capture.
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         let screenshot = XCUIScreen.main.screenshot()
