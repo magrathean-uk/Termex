@@ -2,9 +2,9 @@ import Foundation
 
 /// Anonymous usage events on their own: call `UsageTelemetry.start` once at launch.
 ///
-/// Order of checks before anything leaves the device: the person's choice (`TelemetryConsent`, on by default),
-/// then the remote kill switch (`RemoteSwitch`). Turning sharing off deletes events not yet sent.
-/// magrathean-telemetry builds crash reporting on top of this through `onSwitchChanged` and `onSharingTurnedOff`.
+/// Always on and anonymous: there is no setting in the app. The only gate before anything leaves the device is the
+/// remote kill switch (`RemoteSwitch`), which fails closed.
+/// magrathean-telemetry builds crash reporting on top of this through `onSwitchChanged`.
 @MainActor
 public final class UsageTelemetry {
     public struct Configuration: Sendable {
@@ -25,14 +25,11 @@ public final class UsageTelemetry {
 
     public let configuration: Configuration
     public let remoteSwitch: RemoteSwitch
-    /// Usage events, when the app has an Umami website. Record through the static helpers below, which check the
-    /// person's choice first.
+    /// Usage events, when the app has an Umami website. Record through the static helpers below.
     public let usage: UsageReporter?
     /// The kill switch as last read: the cached value at launch, closed when there is none.
     public private(set) var state: RemoteSwitchState
     private var switchHandlers: [@MainActor (RemoteSwitchState) -> Void] = []
-    private var consentOffHandlers: [@MainActor () -> Void] = []
-    private var observer: NSObjectProtocol?
     private var isSending = false
 
     private init(configuration: Configuration) {
@@ -52,14 +49,9 @@ public final class UsageTelemetry {
         return telemetry
     }
 
-    /// True when usage data may be sent now: sharing on and the switch, read within 24 hours, allows it.
+    /// True when usage data may be sent now: the switch, read within 24 hours, allows it.
     public var isUsageAllowed: Bool {
-        TelemetryConsent.isEnabled() && (remoteSwitch.cachedState()?.usage ?? false)
-    }
-
-    /// Runs when the person turns sharing off, after the unsent events are deleted; apps delete their own queues here.
-    public func onSharingTurnedOff(_ handler: @escaping @MainActor () -> Void) {
-        consentOffHandlers.append(handler)
+        remoteSwitch.cachedState()?.usage ?? false
     }
 
     /// Runs after each read of the kill switch with the state just read.
@@ -69,14 +61,12 @@ public final class UsageTelemetry {
 
     /// Reads the kill switch again and applies it.
     public func refresh() async {
-        guard TelemetryConsent.isEnabled() else { return }
         state = await remoteSwitch.refresh()
         switchHandlers.forEach { $0(state) }
     }
 
     /// Call when the app comes to the foreground: records `active` for the day and sends a due batch.
     public func sceneBecameActive() {
-        guard TelemetryConsent.isEnabled() else { return }
         usage?.recordActive()
         Task {
             await refresh()
@@ -85,12 +75,6 @@ public final class UsageTelemetry {
     }
 
     private func begin() {
-        observer = NotificationCenter.default.addObserver(
-            forName: TelemetryConsent.didChange, object: nil, queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { UsageTelemetry.shared?.consentChanged() }
-        }
-        guard TelemetryConsent.isEnabled() else { return }
         usage?.recordFirstLaunch()
         sceneBecameActive()
     }
@@ -102,19 +86,10 @@ public final class UsageTelemetry {
         isSending = false
     }
 
-    private func consentChanged() {
-        if TelemetryConsent.isEnabled() {
-            Task { await refresh() }
-        } else {
-            usage?.deleteQueue()
-            consentOffHandlers.forEach { $0() }
-        }
-    }
-
-    // MARK: Recording usage (nothing is recorded while sharing is off)
+    // MARK: Recording usage
 
     private static var recorder: UsageReporter? {
-        TelemetryConsent.isEnabled() ? shared?.usage : nil
+        shared?.usage
     }
 
     /// One use of a main screen (`server_list`), action (`refresh`) or error type (`connection_failed`).

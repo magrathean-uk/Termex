@@ -284,8 +284,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         return parts
     }
 
-    /// Deletes everything not yet sent (sharing turned off). What was reported once stays marked, so turning
-    /// sharing on again starts from new events only.
+    /// Deletes everything not yet sent. What was reported once stays marked.
     public func deleteQueue() {
         mutate { state in
             state.queue = []
@@ -301,7 +300,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
     /// Events waiting, including today's aggregates (for tests and diagnostics).
     var pendingCount: Int { lock.withLock { load().queue.count } }
 
-    /// Sends the due batch when `allowed` (sharing on and the kill switch open). Returns the events sent.
+    /// Sends the due batch when `allowed` (the kill switch is open). Returns the events sent.
     @discardableResult
     public func sendDue(now: Date = Date(), allowed: Bool) async -> Int {
         guard allowed else { return 0 }

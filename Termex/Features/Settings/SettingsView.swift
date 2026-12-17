@@ -1,6 +1,5 @@
 import Foundation
 import SwiftData
-import MagratheanStats
 import SwiftUI
 import TerminalKit
 import UIKit
@@ -766,8 +765,6 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-
-        SharingSettingsSection(appName: "Termex")
 
         Section("Legal & Support") {
             if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {

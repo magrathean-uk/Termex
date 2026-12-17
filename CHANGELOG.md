@@ -7,9 +7,9 @@ release metadata, not here.
 
 - Anonymous usage counts (opens per day, setup size in buckets, auth mix, connection success, session length
   buckets, SFTP, tmux, port forwards and snippets used) go to Magrathean's own statistics server (Umami), with no
-  user, install or device identifier, no IP address and never hostnames, commands or keys. Settings > Share
-  anonymous usage data, on by default, turns it off and deletes anything not yet sent; a remote switch can stop
-  all uploads. Crash reports stay on the device (MetricKit) and leave only in a diagnostics bundle you share.
+  user, install or device identifier, no IP address and never hostnames, commands or keys. They are always on
+  and anonymous, with no setting; only Magrathean's remote switch can stop all uploads. Crash reports stay on the device (MetricKit) and leave
+  only in a diagnostics bundle you share.
 - Redesigned for iOS 27. Every screen uses system navigation bars and toolbars, inset grouped lists and forms,
   system glass, bordered and borderless buttons, segmented and inline pickers, toggles, disclosure groups,
   navigation-bar search and system sheets. Liquid Glass is kept to controls and bars, not content.

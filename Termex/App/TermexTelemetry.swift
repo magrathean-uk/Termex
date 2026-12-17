@@ -1,8 +1,9 @@
 import Foundation
 import MagratheanStats
 
-/// Termex's anonymous usage statistics (magrathean-stats). Nothing is sent unless "Share anonymous usage data" is
-/// on in Settings and the remote kill switch allows it. Termex sends no crash reports: crashes stay in the on-device
+/// Termex's anonymous usage statistics (magrathean-stats). Always on and anonymous; the only gate is Magrathean's
+/// remote kill switch (G, 17 December 2026). There is no in-app setting.
+/// Termex sends no crash reports: crashes stay in the on-device
 /// MetricKit store (`CrashDiagnosticsStore`) and leave only in a diagnostics bundle the person shares.
 enum TermexTelemetry {
     /// The Umami website for `termex` on data.magrathean.uk.
