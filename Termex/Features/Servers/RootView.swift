@@ -254,7 +254,7 @@ struct RootView: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.borderless)
                                     .accessibilityIdentifier("root.server.\(server.displayName)")
 
                                     Button {
@@ -266,7 +266,7 @@ struct RootView: View {
                                             .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
                                             .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.borderless)
                                     .accessibilityIdentifier("root.server.\(server.displayName).edit")
                                 }
                                 .contextMenu {

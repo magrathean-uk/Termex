@@ -40,7 +40,7 @@ struct TerminalPaneView: View {
                         .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .accessibilityIdentifier("terminal.pane.close")
             }
             .padding(.leading, 10)

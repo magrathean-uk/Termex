@@ -27,6 +27,7 @@ Planned to ship with every app as 2027.1.0; version numbers are untouched here.
 | Terminal status capsules | Theme-coloured capsules | Thin material capsules (HIG: materials, not glass, over content) |
 | Status dot, icons | Custom pulse animation, fixed icon point sizes | `circle.fill` with the system pulse symbol effect; icons use Dynamic Type text styles |
 | App lock settings, renderer, workplace and file rows | Icon on a rounded tile, plain-style buttons | `Label` row, standard list buttons with a checkmark |
+| Transfer progress under the terminal | Tap gesture on a progress bar | System borderless button around the progress bar |
 
 SwiftTerm rendering is unchanged.
 
@@ -34,13 +35,15 @@ SwiftTerm rendering is unchanged.
 
 - Terminal surface, its colour themes and the terminal samples in Settings and the colour picker: this is terminal
   rendering, which has no system equivalent.
-- Extra keys bar: a keyboard accessory row of terminal keys (Esc, Ctrl, arrows) with lock states; it uses system glass,
-  but the key layout itself has no system control.
-- Terminal pane header in the workspace: a compact title strip over each terminal pane, drawn in the terminal theme.
+- Extra keys bar: a keyboard accessory row of terminal keys (Esc, Ctrl, arrows) with tap and double-tap lock
+  gestures; it sits in system glass, but the keys themselves have no system control. The hide-keyboard button is a
+  system glass button.
+- Terminal pane header in the workspace: a compact title strip over each terminal pane, drawn in the terminal theme,
+  with a system borderless close button.
 - Host key prompt: a floating glass panel over whatever screen asked for trust, since it can appear above a sheet where
   a second system sheet cannot be presented.
-- Root server rows keep plain-style buttons: one row holds two actions (open and edit), and a list row with two
-  default buttons would fire both.
+- Root server rows use two borderless buttons (open and edit), because a list row with two default buttons would fire
+  both.
 - Welcome-step app icon keeps its rounded clip: it is the app icon, not chrome.
 - `StatusBadge` tags (key state, session badge): several short coloured tags can sit in one row; iOS has no tag
   control, and `.badge()` allows one per row.

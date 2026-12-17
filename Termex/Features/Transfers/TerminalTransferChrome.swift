@@ -66,23 +66,19 @@ struct TerminalTransferChrome: View {
             .tint(Color(uiColor: theme.chromeForegroundColor))
 
             if hasRunningTransfers {
-                ZStack {
+                Button(action: onProgressTap) {
                     ProgressView(value: aggregateProgress(), total: 1)
                         .progressViewStyle(.linear)
                         .tint(.green)
                         .frame(height: 2)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: TermexDesign.Control.minTapSize)
+                        .contentShape(Rectangle())
                 }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: TermexDesign.Control.minTapSize)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onProgressTap)
-                    .accessibilityLabel("Transfer progress")
-                    .accessibilityHint("Opens transfer details")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction(named: "Open transfer details") {
-                        onProgressTap()
-                    }
-                    .accessibilityIdentifier("terminal.transfer.progress")
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Transfer progress")
+                .accessibilityHint("Opens transfer details")
+                .accessibilityIdentifier("terminal.transfer.progress")
             }
         }
         .background(Color(uiColor: theme.backgroundColor))

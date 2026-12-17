@@ -116,6 +116,7 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "09-transfers", to: outputDirectory)
 
         tap(rootApp.buttons["transfers.done"])
+
         openRootElement(identifier: "root.server.Demo Server", in: rootApp)
         tap(rootApp.buttons["terminal.more"])
         waitFor(rootApp.staticTexts["Terminal Actions"], timeout: 10)
@@ -193,35 +194,6 @@ final class MarketingScreenshotTests: XCTestCase {
         )
         try saveScreenshot(named: "05-keys-certificates-auth", to: outputDirectory)
 
-        tap(app.segmentedControls.buttons["Password"])
-        let passwordField = app.secureTextFields["Enter password"]
-        waitFor(passwordField, timeout: 10)
-        passwordField.tap()
-        app.typeText("demo-secret")
-        let doneButton = app.buttons["onboarding.keyboardDone"]
-        if doneButton.waitForExistence(timeout: 2), doneButton.isHittable {
-            doneButton.tap()
-        }
-        tap(app.buttons["onboarding.connection.continue"])
-        // iOS offers to save the typed demo password a few seconds later and the
-        // offer can swallow the Continue tap; decline it and continue again if needed.
-        declineSavePasswordOffer(in: app, timeout: 10)
-        if !app.staticTexts["Finish"].waitForExistence(timeout: 3) {
-            tap(app.buttons["onboarding.connection.continue"])
-            declineSavePasswordOffer(in: app, timeout: 5)
-        }
-        waitFor(app.staticTexts["Finish"], timeout: 10)
-        let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
-        scrollToElement(tmuxSwitch, in: app)
-        settleAboveOnboardingFooter([tmuxSwitch], maxScroll: 600, in: app)
-        if tmuxSwitch.value as? String != "1" {
-            // The switch control sits at the trailing edge of the form row.
-            tmuxSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        }
-        scrollToTop(of: formContainer(in: app))
-        declineSavePasswordOffer(in: app, timeout: 1)
-        // At the top of the step the tmux row ends at the footer's edge.
-        try saveScreenshot(named: "03-tmux-session-resume", to: outputDirectory)
         app.terminate()
 
         // Terminal, transfers, workspace, sharing and settings: demo root.
@@ -254,6 +226,46 @@ final class MarketingScreenshotTests: XCTestCase {
         waitFor(rootApp.staticTexts["upload-demo.bin"], timeout: 10)
         try saveScreenshot(named: "02-sftp-file-transfers", to: outputDirectory)
         tap(rootApp.buttons["transfers.done"])
+
+        // tmux: the seeded staging server keeps one persistent tmux session.
+        let stagingEdit = rootApp.buttons["root.server.Staging (via Demo Server).edit"]
+        scrollToRootRow(stagingEdit, in: rootApp)
+        tap(stagingEdit)
+        let editBar = rootApp.navigationBars.containing(.button, identifier: "editServer.save").firstMatch
+        waitFor(editBar, timeout: 10)
+        // The sheet covers the middle of the screen, so drags there scroll its form.
+        let tmuxHeader = rootApp.staticTexts["Persistent tmux Session"]
+        for _ in 0..<15 where !(tmuxHeader.exists && tmuxHeader.isHittable) {
+            rootApp.swipeUp()
+        }
+        // Rest the section header just under the navigation bar, so no row is cut
+        // in half beneath it.
+        align(tmuxHeader, toMinY: editBar.frame.maxY + 10, scrolling: rootApp)
+        // Fill the startup environment below with demo values so no section shows
+        // an empty editor; Cancel discards them afterwards.
+        let environment = rootApp.textViews["editServer.environment"]
+        if environment.exists {
+            environment.tap()
+            rootApp.typeText("LANG=en_GB.UTF-8\nEDITOR=vim")
+            let keyboardDone = rootApp.buttons["editServer.keyboardDone"]
+            if keyboardDone.waitForExistence(timeout: 2), keyboardDone.isHittable {
+                keyboardDone.tap()
+            }
+            // Typing scrolls the editor into view; drag slowly back to the header.
+            for _ in 0..<8 where !(tmuxHeader.exists && tmuxHeader.isHittable) {
+                let start = rootApp.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+                start.press(
+                    forDuration: 0.1,
+                    thenDragTo: start.withOffset(CGVector(dx: 0, dy: 250)),
+                    withVelocity: .slow,
+                    thenHoldForDuration: 0.3
+                )
+            }
+            align(tmuxHeader, toMinY: editBar.frame.maxY + 10, scrolling: rootApp)
+        }
+        XCTAssertEqual(rootApp.switches["editServer.tmux.enabled"].value as? String, "1")
+        try saveScreenshot(named: "03-tmux-session-resume", to: outputDirectory)
+        tap(editBar.buttons["Cancel"])
 
         let workspaceRow = rootApp.buttons
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Demo Workspace"))
@@ -327,23 +339,22 @@ final class MarketingScreenshotTests: XCTestCase {
     /// On iPad, a text field can leave a system suggestion popover open; it dims
     /// the app's tint and swallows the next tap. Tapping its dismiss region closes it.
     private func dismissPopoverIfPresent(in app: XCUIApplication) {
-        let region = app.otherElements["PopoverDismissRegion"]
+        let region = app.otherElements["PopoverDismissRegion"].firstMatch
         guard region.exists else { return }
         region.tap()
         _ = region.waitForNonExistence(timeout: 2)
     }
 
-    /// Declines iOS's "Save Password?" offer. It arrives a few seconds after the
-    /// password field goes away and ignores taps while it is still animating in.
-    private func declineSavePasswordOffer(in app: XCUIApplication, timeout: TimeInterval) {
-        let notNow = app.buttons["Not Now"]
-        guard notNow.waitForExistence(timeout: timeout) else { return }
-        for _ in 0..<5 where notNow.exists {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
-            if notNow.exists, notNow.isHittable {
-                notNow.tap()
-            }
-            _ = notNow.waitForNonExistence(timeout: 2)
+    /// Scrolls `container` with slow, held drags until `element` starts at `target`.
+    private func align(_ element: XCUIElement, toMinY target: CGFloat, scrolling container: XCUIElement) {
+        for _ in 0..<4 {
+            let delta = element.frame.minY - target
+            if abs(delta) <= 3 { return }
+            // The scroll view only starts tracking after a few points of movement.
+            let slop: CGFloat = delta > 0 ? 10 : -10
+            let start = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let end = start.withOffset(CGVector(dx: 0, dy: -(delta + slop)))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
         }
     }
 
@@ -408,7 +419,6 @@ final class MarketingScreenshotTests: XCTestCase {
     }
 
     private func saveScreenshot(named name: String, to directory: URL) throws {
-        dismissPopoverIfPresent(in: XCUIApplication())
         // Let sheet presentations and terminal output settle before capture.
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         let screenshot = XCUIScreen.main.screenshot()

@@ -140,11 +140,12 @@ struct ExtraKeysView: View {
             } label: {
                 Label("Hide Keyboard", systemImage: "keyboard.chevron.compact.down")
                     .labelStyle(.iconOnly)
-                    .frame(width: barHeight, height: barHeight)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.primary)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .tint(.primary)
+            .frame(width: barHeight, height: barHeight)
             .accessibilityHint("Hides the keyboard")
             .accessibilityIdentifier("terminal.extraKey.hideKeyboard")
         }
