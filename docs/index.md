@@ -1,6 +1,7 @@
 # Termex documentation
 
 - [Release notes](release-notes.md)
+- [Changelog](../CHANGELOG.md)
 
 - [Architecture and local builds](architecture.md) — repository map, runtime shape and build commands.
 - [Runbook](development/runbook.md) — build, test and release workflow.

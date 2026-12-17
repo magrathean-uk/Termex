@@ -2,7 +2,7 @@
 
 UI-only move to the system's own iOS 27 components and Liquid Glass, following the Human Interface Guidelines
 (Materials, Buttons, Toolbars, Sheets) and the Xcode 27.3 SDK. No feature, data or session-handling change.
-Planned to ship with every app as 2027.1.0; version numbers are untouched here.
+Ships as 2027.1.0 (build 32).
 
 ## What changed
 
