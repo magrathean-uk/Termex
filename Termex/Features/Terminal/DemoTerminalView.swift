@@ -15,8 +15,6 @@ struct DemoTerminalView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            demoHeader
-
             TerminalEmulatorView(
                 controller: terminalController,
                 fontName: settings.terminalFontName,
@@ -52,10 +50,19 @@ struct DemoTerminalView: View {
                 handleExtraKey(key, lock: lock)
             }
         }
-        .background(Color(settings.terminalColorScheme.backgroundColor).ignoresSafeArea())
-        .statusBarHidden(true)
-        .navigationBarBackButtonHidden(true)
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .terminalNavigationChrome(
+            title: "Demo Terminal",
+            subtitle: "Simulated demo server, no live connection",
+            theme: theme
+        )
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(role: .close) {
+                    dismiss()
+                }
+                .accessibilityIdentifier("BackButton")
+            }
+        }
         .onAppear {
             startSessionIfNeeded()
         }
@@ -71,44 +78,6 @@ struct DemoTerminalView: View {
             }
             session = nil
             terminalController.reset()
-        }
-    }
-
-    private var demoHeader: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                    .foregroundStyle(.red)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Done")
-            .accessibilityIdentifier("BackButton")
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Demo Terminal")
-                    .font(TermexDesign.Typography.chromeTitle)
-                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                    .lineLimit(1)
-                    .accessibilityIdentifier("demoTerminal.title")
-                Text("Simulated demo server, no live connection")
-                    .font(TermexDesign.Typography.chromeMeta)
-                    .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: theme.chromeBackgroundColor))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(uiColor: theme.chromeBorderColor))
-                .frame(height: 1)
         }
     }
 

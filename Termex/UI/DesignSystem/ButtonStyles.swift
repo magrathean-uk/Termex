@@ -1,39 +1,19 @@
 import SwiftUI
 
-struct TermexPrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(TermexDesign.Typography.action)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
-            .padding(.horizontal, TermexDesign.Spacing.m)
-            .foregroundStyle(.white)
-            .background {
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.control, style: .continuous)
-                    .fill(TermexDesign.Brand.gradient)
-            }
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: TermexDesign.Radius.control))
-            .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.92 : 1)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(TermexDesign.Motion.quick, value: configuration.isPressed)
+// Buttons use the system's own Liquid Glass styles. Size, shape, press,
+// focus, disabled and Reduce Transparency handling follow the current OS.
+extension View {
+    /// The one most likely action on a screen: prominent glass, full width.
+    func termexPrimaryAction() -> some View {
+        buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .buttonSizing(.flexible)
     }
-}
 
-struct TermexSecondaryButtonStyle: ButtonStyle {
-    var isEmphasized: Bool = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(TermexDesign.Typography.action)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: TermexDesign.Control.fullButtonMinHeight)
-            .padding(.horizontal, TermexDesign.Spacing.m)
-            .foregroundStyle(isEmphasized ? Color.green : .primary)
-            .termexGlassSurface(cornerRadius: TermexDesign.Radius.control, tint: Color(.secondarySystemBackground), interactive: true)
-            .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(TermexDesign.Motion.quick, value: configuration.isPressed)
+    /// A secondary full-width action beside or below the primary one.
+    func termexSecondaryAction() -> some View {
+        buttonStyle(.glass)
+            .controlSize(.large)
+            .buttonSizing(.flexible)
     }
 }

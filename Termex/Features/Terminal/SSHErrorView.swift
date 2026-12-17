@@ -507,7 +507,7 @@ struct SSHErrorView: View {
                     // Icon + summary
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: iconName)
-                            .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
+                            .font(.title3.weight(.semibold))
                             .foregroundStyle(iconColor)
                             .frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 4) {

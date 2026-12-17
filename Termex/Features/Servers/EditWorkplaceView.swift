@@ -39,6 +39,7 @@ struct EditWorkplaceView: View {
                                     VStack(alignment: .leading) {
                                         Text(server.displayName)
                                             .font(TermexDesign.Typography.rowTitle)
+                                            .foregroundStyle(.primary)
                                         Text("\(server.username)@\(server.hostname)")
                                             .font(TermexDesign.Typography.caption)
                                             .foregroundStyle(.secondary)
@@ -46,11 +47,11 @@ struct EditWorkplaceView: View {
                                     Spacer()
                                     if selectedServerIDs.contains(server.id) {
                                         Image(systemName: "checkmark")
-                                            .foregroundStyle(.blue)
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(.tint)
                                     }
                                 }
                             }
-                            .buttonStyle(.plain)
                             .accessibilityValue(selectedServerIDs.contains(server.id) ? "Selected" : "Not selected")
                         }
                     }

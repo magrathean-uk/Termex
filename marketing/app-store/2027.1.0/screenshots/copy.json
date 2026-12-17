@@ -1,0 +1,24 @@
+{
+  "en-GB": {
+    "title": "Termex",
+    "subtitle": "SSH, SFTP and tmux on iPhone and iPad.",
+    "scenes": {
+      "iphone/01-ssh-terminal.png": {"title": "SSH terminal on iPhone", "subtitle": "Run shell commands with keys, tmux, snippets, and extra controls."},
+      "iphone/02-sftp-file-transfers.png": {"title": "SFTP file transfers", "subtitle": "Upload, download, verify, and track server files from one SSH app."},
+      "iphone/03-tmux-session-resume.png": {"title": "tmux sessions that resume", "subtitle": "Keep terminal work alive across disconnects, app relaunches, and travel."},
+      "iphone/04-setup-ssh-server.png": {"title": "Set up SSH in minutes", "subtitle": "Add host, port, username, password, key, certificate, and SSH config."},
+      "iphone/05-keys-certificates-auth.png": {"title": "Keys and certificates", "subtitle": "Use local Keychain secrets, SSH keys, and certificate authentication."},
+      "iphone/06-multi-terminal-workspace.png": {"title": "Multi-terminal workspace", "subtitle": "Organise multiple server shells in a clean mobile workspace."},
+      "iphone/07-shared-servers.png": {"title": "Discover shared servers", "subtitle": "Find nearby SSH services and save resolved hosts straight to Termex."},
+      "iphone/08-terminal-settings.png": {"title": "Tune the terminal", "subtitle": "Adjust fonts, colours, renderer, extra keys, keep-alive, and links."},
+      "ipad/01-ssh-terminal.png": {"title": "SSH terminal on iPad", "subtitle": "Run shell commands with keys, tmux, snippets, and extra controls."},
+      "ipad/02-sftp-file-transfers.png": {"title": "SFTP file transfers", "subtitle": "Upload, download, verify, and track server files from one SSH app."},
+      "ipad/03-tmux-session-resume.png": {"title": "tmux sessions that resume", "subtitle": "Keep terminal work alive across disconnects, app relaunches, and travel."},
+      "ipad/04-setup-ssh-server.png": {"title": "Set up SSH in minutes", "subtitle": "Add host, port, username, password, key, certificate, and SSH config."},
+      "ipad/05-keys-certificates-auth.png": {"title": "Keys and certificates", "subtitle": "Use local Keychain secrets, SSH keys, and certificate authentication."},
+      "ipad/06-multi-terminal-workspace.png": {"title": "Multi-terminal workspace", "subtitle": "Organise multiple server shells in a clean workspace."},
+      "ipad/07-shared-servers.png": {"title": "Discover shared servers", "subtitle": "Find nearby SSH services and save resolved hosts straight to Termex."},
+      "ipad/08-terminal-settings.png": {"title": "Tune the terminal", "subtitle": "Adjust fonts, colours, renderer, extra keys, keep-alive, and links."}
+    }
+  }
+}

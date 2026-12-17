@@ -545,7 +545,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModeManager.self) private var appModeManager
@@ -568,246 +567,242 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            settingsHeader
+        Form {
+            Section("Terminal") {
+                terminalPreviewCard
 
-            Form {
-                Section("Terminal") {
-                    terminalPreviewCard
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Font Size")
-                            Spacer()
-                            Text("\(Int(fontSize)) pt")
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Slider(
-                            value: $fontSize,
-                            in: AppSettings.minFontSize...AppSettings.maxFontSize,
-                            step: 1
-                        ) {
-                            Text("Font Size")
-                        } minimumValueLabel: {
-                            Text("\(Int(AppSettings.minFontSize))")
-                                .font(TermexDesign.Typography.caption)
-                        } maximumValueLabel: {
-                            Text("\(Int(AppSettings.maxFontSize))")
-                                .font(TermexDesign.Typography.caption)
-                        }
-                        .onChange(of: fontSize) { _, newValue in
-                            settings.terminalFontSize = newValue
-                        }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Font Size")
+                        Spacer()
+                        Text("\(Int(fontSize)) pt")
+                            .foregroundStyle(.secondary)
                     }
 
-                    Picker("Font", selection: $settings.terminalFontName) {
-                        ForEach(AppSettings.availableFonts, id: \.self) { font in
-                            Text(AppSettings.fontDisplayName(for: font))
-                                .font(AppSettings.previewFont(named: font, size: 14))
-                                .tag(font)
-                        }
+                    Slider(
+                        value: $fontSize,
+                        in: AppSettings.minFontSize...AppSettings.maxFontSize,
+                        step: 1
+                    ) {
+                        Text("Font Size")
+                    } minimumValueLabel: {
+                        Text("\(Int(AppSettings.minFontSize))")
+                            .font(TermexDesign.Typography.caption)
+                    } maximumValueLabel: {
+                        Text("\(Int(AppSettings.maxFontSize))")
+                            .font(TermexDesign.Typography.caption)
                     }
+                    .onChange(of: fontSize) { _, newValue in
+                        settings.terminalFontSize = newValue
+                    }
+                }
 
-                    NavigationLink {
-                        ColorSchemePickerView()
-                    } label: {
-                        SettingsFeatureRow(
-                            title: "Color Scheme",
-                            subtitle: settings.terminalColorScheme.displayName
-                        )
+                Picker("Font", selection: $settings.terminalFontName) {
+                    ForEach(AppSettings.availableFonts, id: \.self) { font in
+                        Text(AppSettings.fontDisplayName(for: font))
+                            .font(AppSettings.previewFont(named: font, size: 14))
+                            .tag(font)
                     }
-                    .accessibilityIdentifier("settings.colorScheme")
+                }
 
                 NavigationLink {
-                    TerminalRendererPickerView()
+                    ColorSchemePickerView()
                 } label: {
                     SettingsFeatureRow(
-                        title: "Terminal Renderer",
-                        subtitle: settings.terminalRenderingBackend.displayName
+                        title: "Color Scheme",
+                        subtitle: settings.terminalColorScheme.displayName
                     )
                 }
-                .accessibilityIdentifier("settings.renderer")
-                .accessibilityValue(settings.terminalRenderingBackend.displayName)
+                .accessibilityIdentifier("settings.colorScheme")
 
-                Toggle("Keep Screen Awake During Session", isOn: $settings.keepScreenAwakeDuringSession)
+            NavigationLink {
+                TerminalRendererPickerView()
+            } label: {
+                SettingsFeatureRow(
+                    title: "Terminal Renderer",
+                    subtitle: settings.terminalRenderingBackend.displayName
+                )
+            }
+            .accessibilityIdentifier("settings.renderer")
+            .accessibilityValue(settings.terminalRenderingBackend.displayName)
 
-                NavigationLink {
-                    ExtraKeysSettingsView()
-                } label: {
-                    SettingsFeatureRow(
-                        title: "Extra Keys",
-                        subtitle: "\(settings.extraKeyIDs.count) enabled"
-                    )
-                }
-                .accessibilityIdentifier("settings.extraKeys")
+            Toggle("Keep Screen Awake During Session", isOn: $settings.keepScreenAwakeDuringSession)
 
-                Picker("Bell", selection: $settings.bellMode) {
-                    ForEach(BellMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
+            NavigationLink {
+                ExtraKeysSettingsView()
+            } label: {
+                SettingsFeatureRow(
+                    title: "Extra Keys",
+                    subtitle: "\(settings.extraKeyIDs.count) enabled"
+                )
+            }
+            .accessibilityIdentifier("settings.extraKeys")
 
-                Picker("Links", selection: $settings.linkHandlingMode) {
-                    ForEach(LinkHandlingMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
+            Picker("Bell", selection: $settings.bellMode) {
+                ForEach(BellMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
                 }
             }
 
-            Section("Connection") {
-                Toggle("Keep-Alive", isOn: $settings.keepAliveEnabled)
-
-                if settings.keepAliveEnabled {
-                    Picker("Keep-Alive Interval", selection: $settings.keepAliveInterval) {
-                        Text("15 seconds").tag(15)
-                        Text("30 seconds").tag(30)
-                        Text("60 seconds").tag(60)
-                        Text("120 seconds").tag(120)
-                    }
-                }
-
-                Picker("Connection Timeout", selection: $settings.connectionTimeout) {
-                    Text("10 seconds").tag(10)
-                    Text("15 seconds").tag(15)
-                    Text("30 seconds").tag(30)
-                    Text("60 seconds").tag(60)
-                }
-
-                Picker("Passphrase Cache", selection: $settings.passphraseLifetime) {
-                    ForEach(PassphraseLifetime.allCases) { lifetime in
-                        Text(lifetime.displayName).tag(lifetime)
-                    }
-                }
-
-                Picker("Default Key", selection: $settings.defaultKeyID) {
-                    Text("None").tag(nil as String?)
-                    ForEach(keys) { key in
-                        Text(key.displayName).tag(key.keychainID as String?)
-                    }
-                }
-                .accessibilityIdentifier("settings.defaultKey")
-
-                Picker("Idle Session Timeout", selection: $settings.idleTimeout) {
-                    ForEach(IdleTimeout.allCases) { timeout in
-                        Text(timeout.displayName).tag(timeout)
-                    }
-                }
-            }
-
-            Section("Security") {
-                NavigationLink {
-                    AppLockSettingsView()
-                } label: {
-                    SettingsFeatureRow(
-                        title: "App Lock",
-                        subtitle: AppLockCoordinator.shared.isEnabled ? "Enabled" : "Off"
-                    )
-                }
-                .accessibilityIdentifier("settings.appLock")
-            }
-
-            Section {
-                Toggle("Sync with iCloud", isOn: syncToICloudBinding)
-
-                NavigationLink {
-                    ServerTransferView()
-                } label: {
-                    SettingsFeatureRow(
-                        title: "Server Transfer",
-                        subtitle: "Export or import your setup"
-                    )
-                }
-            } header: {
-                Text("Data")
-            } footer: {
-                Text("Changing iCloud sync takes effect the next time Termex launches.")
-            }
-
-            if appModeManager.isDemoMode {
-                Section("Demo Mode") {
-                    Button("Exit Demo Mode") {
-                        SessionStore.shared.removeAll()
-                        appModeManager.isDemoMode = false
-                    }
-                    .accessibilityIdentifier("settings.exitDemoMode")
-                }
-            }
-
-            Section("Diagnostics") {
-                NavigationLink {
-                    AdvancedCapabilitiesView()
-                } label: {
-                    SettingsFeatureRow(
-                        title: "Capabilities",
-                        subtitle: AdvancedCapabilityCatalog.summary(statuses: advancedCapabilityStatuses)
-                    )
-                }
-                .accessibilityIdentifier("settings.capabilities")
-
-                NavigationLink {
-                    DiagnosticsView()
-                } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        SettingsFeatureRow(
-                            title: "Diagnostics",
-                            subtitle: "Reports, logs, and connection detail"
-                        )
-                        if missingLocalSecretsCount > 0 {
-                            Text("\(missingLocalSecretsCount) credential issue\(missingLocalSecretsCount == 1 ? "" : "s")")
-                                .font(TermexDesign.Typography.badge)
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                }
-                .accessibilityIdentifier("settings.diagnostics")
-                .accessibilityLabel("Diagnostics")
-
-                if missingLocalSecretsCount > 0 {
-                    Text("Some synced credentials need to be re-imported on this device before those servers or keys will work.")
-                        .font(TermexDesign.Typography.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("Legal & Support") {
-                if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {
-                    Link("Contact Developer", destination: contactURL)
-                }
-                if let termsURL = URL(string: "https://magrathean.uk/solutions/termex/terms/") {
-                    Link("Terms of Service", destination: termsURL)
-                }
-                if let privacyURL = URL(string: "https://magrathean.uk/solutions/termex/privacy/") {
-                    Link("Privacy Policy", destination: privacyURL)
-                }
-            }
-
-            Section("About") {
-                HStack {
-                    Text("Version")
-                    Spacer()
-                    Text(
-                        "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1")
-                    )
-                    .foregroundStyle(.secondary)
-                }
-            }
-
-                Section {
-                    Button("Reset to Defaults") {
-                        settings.resetToDefaults()
-                        fontSize = settings.terminalFontSize
-                    }
-                    .foregroundStyle(.red)
-
-                    Button("Wipe All App Data", role: .destructive) {
-                        showingWipeConfirmation = true
-                    }
+            Picker("Links", selection: $settings.linkHandlingMode) {
+                ForEach(LinkHandlingMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
                 }
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .toolbarVisibility(.hidden, for: .navigationBar)
+
+        Section("Connection") {
+            Toggle("Keep-Alive", isOn: $settings.keepAliveEnabled)
+
+            if settings.keepAliveEnabled {
+                Picker("Keep-Alive Interval", selection: $settings.keepAliveInterval) {
+                    Text("15 seconds").tag(15)
+                    Text("30 seconds").tag(30)
+                    Text("60 seconds").tag(60)
+                    Text("120 seconds").tag(120)
+                }
+            }
+
+            Picker("Connection Timeout", selection: $settings.connectionTimeout) {
+                Text("10 seconds").tag(10)
+                Text("15 seconds").tag(15)
+                Text("30 seconds").tag(30)
+                Text("60 seconds").tag(60)
+            }
+
+            Picker("Passphrase Cache", selection: $settings.passphraseLifetime) {
+                ForEach(PassphraseLifetime.allCases) { lifetime in
+                    Text(lifetime.displayName).tag(lifetime)
+                }
+            }
+
+            Picker("Default Key", selection: $settings.defaultKeyID) {
+                Text("None").tag(nil as String?)
+                ForEach(keys) { key in
+                    Text(key.displayName).tag(key.keychainID as String?)
+                }
+            }
+            .accessibilityIdentifier("settings.defaultKey")
+
+            Picker("Idle Session Timeout", selection: $settings.idleTimeout) {
+                ForEach(IdleTimeout.allCases) { timeout in
+                    Text(timeout.displayName).tag(timeout)
+                }
+            }
+        }
+
+        Section("Security") {
+            NavigationLink {
+                AppLockSettingsView()
+            } label: {
+                SettingsFeatureRow(
+                    title: "App Lock",
+                    subtitle: AppLockCoordinator.shared.isEnabled ? "Enabled" : "Off"
+                )
+            }
+            .accessibilityIdentifier("settings.appLock")
+        }
+
+        Section {
+            Toggle("Sync with iCloud", isOn: syncToICloudBinding)
+
+            NavigationLink {
+                ServerTransferView()
+            } label: {
+                SettingsFeatureRow(
+                    title: "Server Transfer",
+                    subtitle: "Export or import your setup"
+                )
+            }
+        } header: {
+            Text("Data")
+        } footer: {
+            Text("Changing iCloud sync takes effect the next time Termex launches.")
+        }
+
+        if appModeManager.isDemoMode {
+            Section("Demo Mode") {
+                Button("Exit Demo Mode") {
+                    SessionStore.shared.removeAll()
+                    appModeManager.isDemoMode = false
+                }
+                .accessibilityIdentifier("settings.exitDemoMode")
+            }
+        }
+
+        Section("Diagnostics") {
+            NavigationLink {
+                AdvancedCapabilitiesView()
+            } label: {
+                SettingsFeatureRow(
+                    title: "Capabilities",
+                    subtitle: AdvancedCapabilityCatalog.summary(statuses: advancedCapabilityStatuses)
+                )
+            }
+            .accessibilityIdentifier("settings.capabilities")
+
+            NavigationLink {
+                DiagnosticsView()
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingsFeatureRow(
+                        title: "Diagnostics",
+                        subtitle: "Reports, logs, and connection detail"
+                    )
+                    if missingLocalSecretsCount > 0 {
+                        Text("\(missingLocalSecretsCount) credential issue\(missingLocalSecretsCount == 1 ? "" : "s")")
+                            .font(TermexDesign.Typography.badge)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+            .accessibilityIdentifier("settings.diagnostics")
+            .accessibilityLabel("Diagnostics")
+
+            if missingLocalSecretsCount > 0 {
+                Text("Some synced credentials need to be re-imported on this device before those servers or keys will work.")
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Section("Legal & Support") {
+            if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {
+                Link("Contact Developer", destination: contactURL)
+            }
+            if let termsURL = URL(string: "https://magrathean.uk/solutions/termex/terms/") {
+                Link("Terms of Service", destination: termsURL)
+            }
+            if let privacyURL = URL(string: "https://magrathean.uk/solutions/termex/privacy/") {
+                Link("Privacy Policy", destination: privacyURL)
+            }
+        }
+
+        Section("About") {
+            HStack {
+                Text("Version")
+                Spacer()
+                Text(
+                    "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1")
+                )
+                .foregroundStyle(.secondary)
+            }
+        }
+
+            Section {
+                Button("Reset to Defaults") {
+                    settings.resetToDefaults()
+                    fontSize = settings.terminalFontSize
+                }
+                .foregroundStyle(.red)
+
+                Button("Wipe All App Data", role: .destructive) {
+                    showingWipeConfirmation = true
+                }
+            }
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
         .alert(
             "Wipe All App Data?",
             isPresented: $showingWipeConfirmation
@@ -855,39 +850,6 @@ struct SettingsView: View {
         }
     }
 
-    private var settingsHeader: some View {
-        HStack(spacing: 10) {
-            settingsHeaderButton("chevron.left", label: "Back") {
-                dismiss()
-            }
-            .accessibilityIdentifier("settings.back")
-
-            Text("Settings")
-                .font(TermexDesign.Typography.display)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .accessibilityIdentifier("settings.title")
-
-            Color.clear
-                .frame(width: 40, height: 40)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: .systemGroupedBackground))
-    }
-
-    private func settingsHeaderButton(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
     private var terminalPreviewCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             let layout = dynamicTypeSize.isAccessibilitySize
@@ -908,18 +870,18 @@ struct SettingsView: View {
                 Text(settings.terminalColorScheme.displayName)
                     .font(TermexDesign.Typography.badge)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
             }
 
             Text("AaBbCc 123 ~!@#")
                 .font(AppSettings.previewFont(named: settings.terminalFontName, size: fontSize))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
-                .background(Color(uiColor: settings.terminalColorScheme.backgroundColor))
+                // Terminal sample in the theme's own colours; this is terminal rendering, not chrome.
+                .background(
+                    Color(uiColor: settings.terminalColorScheme.backgroundColor),
+                    in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous)
+                )
                 .foregroundStyle(Color(uiColor: settings.terminalColorScheme.foregroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .padding(.vertical, 4)
     }
@@ -1029,13 +991,12 @@ private struct TerminalRendererPickerView: View {
 
                             if settings.terminalRenderingBackend == backend {
                                 Image(systemName: "checkmark")
-                                    .foregroundStyle(.accent)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.tint)
                                     .accessibilityHidden(true)
                             }
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings.renderer.\(backend.accessibilityIdentifierSuffix)")
                     .accessibilityValue(settings.terminalRenderingBackend == backend ? "Selected" : "Not Selected")
                 }

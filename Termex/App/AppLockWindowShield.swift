@@ -173,7 +173,7 @@ private struct PrivacyShieldOverlay: View {
         ZStack {
             Color(.systemBackground)
             Image(systemName: "lock.fill")
-                .font(.system(size: TermexDesign.Icon.feature, weight: .semibold))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
         .ignoresSafeArea()
@@ -202,7 +202,8 @@ private struct AppLockOverlay: View {
                     await appLock.authenticateIfNeeded()
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
             .disabled(appLock.isAuthenticating)
             .padding(24)
         }
@@ -211,7 +212,7 @@ private struct AppLockOverlay: View {
     private var lockInstructions: some View {
         VStack(spacing: 18) {
             Image(systemName: "lock.fill")
-                .font(.system(size: TermexDesign.Icon.emptyState, weight: .semibold))
+                .font(.largeTitle.weight(.semibold))
             Text("Termex Locked")
                 .font(TermexDesign.Typography.display)
             Text("Unlock with \(appLock.biometryName) or your device passcode to return to your sessions.")

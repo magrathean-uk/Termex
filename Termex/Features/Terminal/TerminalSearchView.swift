@@ -16,8 +16,6 @@ struct TerminalSearchView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 16) {
-                searchField
-
                 HStack(spacing: 12) {
                     Button {
                         _ = controller.selectPreviousSearchResult()
@@ -48,6 +46,7 @@ struct TerminalSearchView: View {
                     }
                 }
                 .padding(.horizontal)
+                .padding(.top, 8)
 
                 if !hasQuery {
                     Spacer()
@@ -71,39 +70,31 @@ struct TerminalSearchView: View {
                         Button {
                             _ = controller.selectSearchResult(at: index)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 4) {
                                     Text("Line \(match.lineIndex + 1)")
                                         .font(TermexDesign.Typography.badge)
                                         .foregroundStyle(.secondary)
-                                    if controller.lastVisibleRange.contains(match.lineIndex) {
-                                        Text("Visible")
-                                            .font(TermexDesign.Typography.badge)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.blue.opacity(0.15))
-                                            .foregroundStyle(.blue)
-                                            .clipShape(Capsule())
-                                    }
-                                    if index == controller.currentSearchIndex {
-                                        Text("Current")
-                                            .font(TermexDesign.Typography.badge)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.15))
-                                            .foregroundStyle(Color.accentColor)
-                                            .clipShape(Capsule())
-                                    }
+                                    Text(match.preview.isEmpty ? " " : match.preview)
+                                        .font(TermexDesign.Typography.body.monospaced())
+                                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                Text(match.preview.isEmpty ? " " : match.preview)
-                                    .font(TermexDesign.Typography.body.monospaced())
-                                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if controller.lastVisibleRange.contains(match.lineIndex) {
+                                    Image(systemName: "eye")
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityLabel("Visible")
+                                }
+                                if index == controller.currentSearchIndex {
+                                    Image(systemName: "checkmark")
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(.tint)
+                                        .accessibilityLabel("Current")
+                                }
                             }
                             .padding(.vertical, 4)
                         }
-                        .buttonStyle(.plain)
                         .listRowBackground(Color(uiColor: theme.backgroundColor))
                     }
                     .listStyle(.plain)
@@ -111,6 +102,14 @@ struct TerminalSearchView: View {
                 }
             }
         }
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "Search transcript"
+        )
+        .searchFocused($isQueryFocused)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
         .navigationTitle("Find")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
@@ -119,16 +118,6 @@ struct TerminalSearchView: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") {
                     dismiss()
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if hasQuery {
-                    Button("Clear") {
-                        query = ""
-                        controller.resetSearch()
-                        hasSearched = false
-                        isQueryFocused = true
-                    }
                 }
             }
         }
@@ -149,36 +138,6 @@ struct TerminalSearchView: View {
             searchTask?.cancel()
             controller.suspendLiveSearch()
         }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-
-            TextField(
-                "Search transcript",
-                text: $query,
-                prompt: Text("Search transcript").foregroundStyle(Color.secondary)
-            )
-                .focused($isQueryFocused)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(uiColor: theme.chromeElevatedColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
-        )
-        .padding(.horizontal)
-        .padding(.top)
     }
 
     private var hasQuery: Bool {

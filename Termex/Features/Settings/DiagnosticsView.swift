@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct DiagnosticsView: View {
-    @Environment(\.dismiss) private var dismiss
     private let sessionEventStore = SessionEventStore.shared
     private let diagnosticsLogStore = DiagnosticsLogStore.shared
 
@@ -12,53 +11,49 @@ struct DiagnosticsView: View {
     @State private var showingDeleteConfirmation = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            diagnosticsHeader
+        List {
+            if missingLocalSecretsCount > 0 {
+                Section("Credential Repair") {
+                    row("Missing Local Secrets", "\(missingLocalSecretsCount)")
 
-            List {
-                if missingLocalSecretsCount > 0 {
-                    Section("Credential Repair") {
-                        row("Missing Local Secrets", "\(missingLocalSecretsCount)")
-
-                        if !missingLocalSecretsSummary.isEmpty {
-                            Text(missingLocalSecretsSummary)
-                                .font(TermexDesign.Typography.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Text("Server metadata was kept. Re-enter passwords or passphrases, or re-import keys on this device before connecting.")
+                    if !missingLocalSecretsSummary.isEmpty {
+                        Text(missingLocalSecretsSummary)
                             .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     }
-                }
 
-                Section("Share") {
-                    Button("Share App Diagnostics") {
-                        prepareDiagnosticsExport()
-                    }
-
-                    Text("Creates a local diagnostics bundle. Nothing leaves the device until you explicitly share it.")
+                    Text("Server metadata was kept. Re-enter passwords or passphrases, or re-import keys on this device before connecting.")
                         .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
+            }
 
-                Section("Local Data") {
-                    row("Session Events", "\(sessionEventStore.events.count)")
-                    row("App Log Entries", "\(diagnosticsLogStore.entries.count)")
-                    row("Transcript Retention", "Per-session transcript is capped locally.")
+            Section("Share") {
+                Button("Share App Diagnostics") {
+                    prepareDiagnosticsExport()
                 }
 
-                Section {
-                    Button("Delete Local Diagnostics", role: .destructive) {
-                        showingDeleteConfirmation = true
-                    }
-                } footer: {
-                    Text("Deletes stored session events, app diagnostics logs, and previously generated local diagnostics bundles.")
+                Text("Creates a local diagnostics bundle. Nothing leaves the device until you explicitly share it.")
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Local Data") {
+                row("Session Events", "\(sessionEventStore.events.count)")
+                row("App Log Entries", "\(diagnosticsLogStore.entries.count)")
+                row("Transcript Retention", "Per-session transcript is capped locally.")
+            }
+
+            Section {
+                Button("Delete Local Diagnostics", role: .destructive) {
+                    showingDeleteConfirmation = true
                 }
+            } footer: {
+                Text("Deletes stored session events, app diagnostics logs, and previously generated local diagnostics bundles.")
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .navigationTitle("Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(
             isPresented: Binding(
                 get: { exportURL != nil },
@@ -98,39 +93,6 @@ struct DiagnosticsView: View {
         } message: {
             Text(errorMessage ?? "Unknown error")
         }
-    }
-
-    private var diagnosticsHeader: some View {
-        HStack(spacing: 10) {
-            diagnosticsHeaderButton("chevron.left", label: "Back") {
-                dismiss()
-            }
-            .accessibilityIdentifier("BackButton")
-
-            Text("Diagnostics")
-                .font(TermexDesign.Typography.display)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .accessibilityIdentifier("diagnostics.title")
-
-            Color.clear
-                .frame(width: 40, height: 40)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: .systemGroupedBackground))
-    }
-
-    private func diagnosticsHeaderButton(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private func row(_ title: String, _ value: String) -> some View {

@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Toolbar label for running transfers. The toolbar supplies the glass; the
+/// label shows overall progress for one transfer or the count for several.
 struct TransferToolbarBadge: View {
     var registry: TransferEngineRegistry
 
@@ -7,37 +9,24 @@ struct TransferToolbarBadge: View {
         let active = (registry.activeAcrossAllServers + TransferUITestFixtures.active).filter { $0.state == .running }
         if active.isEmpty {
             EmptyView()
-        } else if active.count == 1 {
-            pill(records: active, width: 84, label: "\(Int(percent(for: active) * 100))%")
         } else {
-            pill(records: active, width: 56, label: "\(active.count)")
-        }
-    }
-
-    private func pill(records: [TransferRecord], width: CGFloat, label: String) -> some View {
-        ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
-                .fill(Color.clear)
-            GeometryReader { geometry in
-                RoundedRectangle(cornerRadius: TermexDesign.Radius.field, style: .continuous)
-                    .fill(Color.green.opacity(0.75))
-                    .frame(width: geometry.size.width * percent(for: records))
-            }
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.up.arrow.down")
+            let label = active.count == 1 ? "\(Int(percent(for: active) * 100))%" : "\(active.count)"
+            HStack(spacing: 6) {
+                ProgressView(value: percent(for: active))
+                    .progressViewStyle(.circular)
+                    .controlSize(.mini)
                 Text(label)
-                    .font(TermexDesign.Typography.badge)
                     .monospacedDigit()
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize()
+                    .contentTransition(.numericText())
             }
-            .padding(.horizontal, 8)
-            .foregroundStyle(.primary)
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Transfers")
+            .accessibilityValue(label)
+            .accessibilityIdentifier("transfers.toolbarBadge")
         }
-        .frame(width: width, height: 32)
-        .termexGlassSurface(cornerRadius: 6, tint: Color(.secondarySystemBackground), interactive: true)
-        .accessibilityLabel("Transfers")
-        .accessibilityIdentifier("transfers.toolbarBadge")
     }
 
     private func percent(for records: [TransferRecord]) -> Double {

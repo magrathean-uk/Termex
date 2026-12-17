@@ -805,23 +805,23 @@ struct RemoteFileBrowserSheet: View {
             } label: {
                 entryLabel(for: entry)
             }
-            .buttonStyle(.plain)
         }
     }
 
     private func entryLabel(for entry: SFTPClient.DirectoryEntry) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon(for: entry))
+                .foregroundStyle(.tint)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.filename)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Text(detail(for: entry))
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
             }
         }
-        .contentShape(Rectangle())
     }
 
     private func open(_ entry: SFTPClient.DirectoryEntry) {

@@ -2,31 +2,32 @@ import SwiftData
 import SwiftUI
 
 struct SharedServersView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @State private var discovery = SharedServerDiscovery()
     @State private var seedToSave: ServerDraftSeed?
 
     var body: some View {
-        VStack(spacing: 0) {
-            sharedServersHeader
-
-            List {
-                Section {
-                    discoverySummaryRow
-                }
-
-                Section("Nearby") {
-                    stateContent
-                }
+        List {
+            Section {
+                discoverySummaryRow
             }
-            .listStyle(.plain)
-            .refreshable {
-                discovery.refresh()
+
+            Section("Nearby") {
+                stateContent
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .refreshable {
+            discovery.refresh()
+        }
+        .navigationTitle("Shared Servers")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    discovery.refresh()
+                }
+            }
+        }
         .onAppear {
             discovery.start()
         }
@@ -36,44 +37,6 @@ struct SharedServersView: View {
         .sheet(item: $seedToSave) { seed in
             EditServerView(server: nil, seed: seed)
         }
-    }
-
-    private var sharedServersHeader: some View {
-        HStack(spacing: 10) {
-            headerIcon("chevron.left", label: "Back") {
-                dismiss()
-            }
-            .accessibilityIdentifier("BackButton")
-
-            Text("Shared Servers")
-                .font(TermexDesign.Typography.display)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            headerIcon("arrow.clockwise", label: "Refresh") {
-                discovery.refresh()
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: .systemBackground))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(.separator).opacity(0.25))
-                .frame(height: 1)
-        }
-    }
-
-    private func headerIcon(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: TermexDesign.Icon.toolbar, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -109,7 +72,7 @@ struct SharedServersView: View {
     private var discoverySummaryRow: some View {
         HStack(spacing: 12) {
             Image(systemName: "dot.radiowaves.left.and.right")
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(TermexDesign.Brand.accent)
                 .frame(width: 24)
 
@@ -170,7 +133,7 @@ struct SharedServersView: View {
     private func messageState(title: String, systemImage: String, message: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 24)
             TermexRowLabel(title, subtitle: message)
@@ -181,7 +144,7 @@ struct SharedServersView: View {
     private func serviceRow(_ service: DiscoveredSSHService) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "server.rack")
-                .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(TermexDesign.Brand.accent)
                 .frame(width: 24)
 

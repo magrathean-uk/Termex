@@ -11,7 +11,7 @@ struct TransferRowView: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Image(systemName: record.kind == .upload ? "arrow.up.doc" : "arrow.down.doc")
-                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(fileName)
                     .font(TermexDesign.Typography.rowTitle)
@@ -76,10 +76,10 @@ struct TransferRowView: View {
         case .retrying:
             statusChip("retrying", tint: .orange)
         case .completedVerified:
-            Button(action: onReveal) {
-                statusChip("verified", tint: .green, systemImage: "checkmark")
-            }
-            .buttonStyle(.borderless)
+            Button("verified", systemImage: "checkmark", action: onReveal)
+                .font(TermexDesign.Typography.badge)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.green)
         case .completedUnverified:
             statusChip("unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
         case .failed:
@@ -96,31 +96,23 @@ struct TransferRowView: View {
     }
 
     private func statusChip(_ text: String, tint: Color, systemImage: String? = nil) -> some View {
-        HStack(spacing: 5) {
+        Group {
             if let systemImage {
-                Image(systemName: systemImage)
-                    .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
+                Label(text, systemImage: systemImage)
+            } else {
+                Text(text)
             }
-            Text(text)
-                .font(TermexDesign.Typography.badge)
-                .lineLimit(1)
         }
+        .font(TermexDesign.Typography.badge)
+        .lineLimit(1)
         .foregroundStyle(tint)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(tint.opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
         .fixedSize(horizontal: true, vertical: false)
     }
 
     private func trailingAction(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(TermexDesign.Typography.badge)
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.accentColor.opacity(0.10))
-            .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
     }
 
     private var percent: Double {

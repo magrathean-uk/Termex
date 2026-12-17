@@ -25,43 +25,34 @@ struct TerminalPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Thin macOS-style title bar
-            TermexGlassGroup(spacing: 6) {
-                HStack(spacing: 6) {
-                    TermexStatusDot(color: statusColor, isPending: isPending, size: 6)
-                    Text(server.displayName)
-                        .font(TermexDesign.Typography.chromeMeta)
-                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.85))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .clipped()
-                    Spacer(minLength: 4)
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: TermexDesign.Icon.inline, weight: .semibold))
-                            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(0.6))
-                            .frame(width: 30, height: 34)
-                    }
-                    .buttonStyle(.plain)
-                    .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
-                    .contentShape(Rectangle())
-                    .accessibilityIdentifier("terminal.pane.close")
+            // Pane header: session name, status and close.
+            HStack(spacing: 6) {
+                TermexStatusDot(color: statusColor, isPending: isPending, size: 6)
+                Text(server.displayName)
+                    .font(TermexDesign.Typography.chromeMeta)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onClose) {
+                    Label("Close \(server.displayName)", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                        .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("terminal.pane.close")
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
             .frame(height: TermexDesign.Control.compactPillMinHeight)
-            .background(Color(uiColor: theme.chromeBackgroundColor).opacity(theme.group == .dark ? 0.9 : 0.84))
+            .background(Color(uiColor: theme.chromeBackgroundColor))
+            .environment(\.colorScheme, theme.preferredChromeColorScheme)
 
             TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, onReconnect: {
                 viewModel.connect(using: modelContext)
             })
         }
-        .clipShape(RoundedRectangle(cornerRadius: TermexDesign.Radius.card))
-        .overlay(
-            RoundedRectangle(cornerRadius: TermexDesign.Radius.card)
-                .stroke(Color(uiColor: theme.chromeBorderColor), lineWidth: 1)
-        )
+        .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
         .onAppear {
             viewModel.connect(using: modelContext)
         }

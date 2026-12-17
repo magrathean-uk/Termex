@@ -4,7 +4,7 @@ final class TermexUITests: XCTestCase {
     private let runtimeConfigPath = "/tmp/termex-ui-test-config.plist"
     private let fixtureKeyName = "test_id_ed25519"
     private let seededTransfersArgument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
-    private let fixtureKeyText = """
+    static let fixtureKeyText = """
     -----BEGIN OPENSSH PRIVATE KEY-----
     b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
     QyNTUxOQAAACD4FkGeg+txkd9tkY15eybq1CyZ0Y3tNn1tjeuHJbfIkAAAAKBxuGwHcbhs
@@ -43,14 +43,15 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[keyName].waitForExistence(timeout: 5))
+        XCTAssertTrue(importedItem(named: keyName, in: app).waitForExistence(timeout: 5))
 
         app.buttons["onboarding.connection.continue"].tap()
 
         XCTAssertTrue(app.staticTexts["Finish"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["onboarding.createServer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.switches["onboarding.tmux.enabled"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["UITest Server"].exists)
+        // The review row reads "Name, UITest Server" (label and value of one row).
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "UITest Server")).firstMatch.exists)
     }
 
     @MainActor
@@ -105,7 +106,7 @@ final class TermexUITests: XCTestCase {
         let importButton = onboardingDestinationImportKeyButton(in: app)
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
-        XCTAssertTrue(app.staticTexts[configuredKeyName()].waitForExistence(timeout: 5))
+        XCTAssertTrue(importedItem(named: configuredKeyName(), in: app).waitForExistence(timeout: 5))
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -115,6 +116,7 @@ final class TermexUITests: XCTestCase {
 
         let testButton = app.buttons["Test Connection"].firstMatch
         XCTAssertTrue(scrollToElement(testButton, in: app))
+        scrollAboveOnboardingFooter(testButton, footer: createButton, in: app)
         XCTAssertTrue(tapWhenHittable(testButton, in: app))
 
         let failure = app.staticTexts.containing(
@@ -170,21 +172,36 @@ final class TermexUITests: XCTestCase {
         app.typeText("secret")
         dismissEditServerKeyboard(in: app)
         app.buttons["editServer.save"].tap()
-        dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 5)
+        // iOS 27 offers "Save Password?" in a sheet several seconds after the
+        // server is saved; it blocks touches and typing until it is declined.
+        dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 15)
 
         let savedRow = app.descendants(matching: .any).matching(identifier: "root.server.Saved Local Server").firstMatch
         XCTAssertTrue(savedRow.waitForExistence(timeout: 5))
 
         let editButton = app.buttons["root.server.Saved Local Server.edit"].firstMatch
         XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+        dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 0.5)
+        XCTAssertTrue(scrollToElement(editButton, in: app))
         editButton.tap()
 
         let nameField = app.textFields["editServer.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
-        nameField.clearAndTypeText("Edited Local Server")
+        for _ in 0..<3 where nameField.value as? String != "Edited Local Server" {
+            dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 0.5)
+            nameField.clearAndTypeText("Edited Local Server")
+        }
+        XCTAssertEqual(nameField.value as? String, "Edited Local Server")
         dismissEditServerKeyboard(in: app)
         let startupField = app.textFields["editServer.startupCommand"]
-        XCTAssertTrue(scrollToElement(startupField, in: app))
+        // Scroll the edit sheet's form, not the server list behind it.
+        let editForm = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
+        XCTAssertTrue(editForm.waitForExistence(timeout: 5))
+        for _ in 0..<12 where !startupField.isHittable {
+            dismissSystemPasswordSavePromptIfNeeded(in: app, timeout: 0.2)
+            editForm.swipeUp()
+        }
+        XCTAssertTrue(startupField.isHittable)
         startupField.clearAndTypeText("pwd")
         dismissEditServerKeyboard(in: app)
         app.buttons["editServer.save"].tap()
@@ -657,7 +674,7 @@ final class TermexUITests: XCTestCase {
         let diagnosticsButton = app.buttons["settings.diagnostics"]
         XCTAssertTrue(scrollToElement(diagnosticsButton, in: app))
         diagnosticsButton.tap()
-        XCTAssertTrue(app.staticTexts["diagnostics.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Share App Diagnostics"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Delete Local Diagnostics"].waitForExistence(timeout: 5))
     }
@@ -1037,8 +1054,9 @@ final class TermexUITests: XCTestCase {
         functionRowPreset.tap()
 
         app.navigationBars["Extra Keys"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["settings.back"].waitForExistence(timeout: 5))
-        app.buttons["settings.back"].tap()
+        let settingsBackButton = app.navigationBars["Settings"].buttons.element(boundBy: 0)
+        XCTAssertTrue(settingsBackButton.waitForExistence(timeout: 5))
+        settingsBackButton.tap()
 
         let demoTerminalButton = app.buttons["root.openDemoTerminal"]
         XCTAssertTrue(scrollToElement(demoTerminalButton, in: app))
@@ -1152,7 +1170,7 @@ final class TermexUITests: XCTestCase {
         }
         app.launchArguments = arguments
         app.launchEnvironment["TERMEX_UI_TEST_KEY_NAME"] = keyName ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_NAME") ?? fixtureKeyName
-        app.launchEnvironment["TERMEX_UI_TEST_KEY_TEXT"] = keyText ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_TEXT") ?? fixtureKeyText
+        app.launchEnvironment["TERMEX_UI_TEST_KEY_TEXT"] = keyText ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_TEXT") ?? Self.fixtureKeyText
         if let certificateName = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_CERT_NAME") {
             app.launchEnvironment["TERMEX_UI_TEST_CERT_NAME"] = certificateName
         }
@@ -1208,7 +1226,7 @@ final class TermexUITests: XCTestCase {
             }
         }
 
-        XCTAssertTrue(app.staticTexts["demoTerminal.title"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Demo Terminal"].waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -1258,7 +1276,7 @@ final class TermexUITests: XCTestCase {
         let settingsButton = app.buttons["root.settings"]
         XCTAssertTrue(scrollToElement(settingsButton, in: app))
         settingsButton.tap()
-        XCTAssertTrue(app.staticTexts["settings.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -1330,6 +1348,27 @@ final class TermexUITests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// Form rows scroll under the pinned onboarding footer and still report
+    /// themselves hittable there; move the row fully above the footer first.
+    @MainActor
+    private func scrollAboveOnboardingFooter(_ element: XCUIElement, footer: XCUIElement, in app: XCUIApplication) {
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<6 where element.frame.maxY > footer.frame.minY - 8 {
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+    }
+
+    /// An imported key or certificate row. Onboarding lists them as toggle rows, whose
+    /// label starts with the item's name; other screens show it as plain text.
+    @MainActor
+    private func importedItem(named name: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + ","))
+            .firstMatch
     }
 
     @MainActor

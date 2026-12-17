@@ -11,18 +11,10 @@ struct TerminalSurfaceView: View {
     @State private var modifierState = TerminalInputModifierState()
     @State private var pinchBaseFontSize: Double?
     @State private var pendingExternalURL: URL?
-    @State private var showingForwards = false
     @State private var awakeToken = UUID()
     var showExtraKeys: Bool = true
     var onReconnect: (() -> Void)?
     var onReconnectWithoutTmux: (() -> Void)?
-    var onClose: (() -> Void)?
-    var onShowForwards: (() -> Void)?
-    var onShowSearch: (() -> Void)?
-    var onShowActions: (() -> Void)?
-    var onUpload: (() -> Void)?
-    var onDownload: (() -> Void)?
-    var transfersAvailable: Bool
     private var theme: TerminalColorScheme {
         settings.terminalColorScheme
     }
@@ -38,34 +30,16 @@ struct TerminalSurfaceView: View {
         viewModel: TerminalSessionViewModel,
         showExtraKeys: Bool = true,
         onReconnect: (() -> Void)? = nil,
-        onReconnectWithoutTmux: (() -> Void)? = nil,
-        onClose: (() -> Void)? = nil,
-        onShowForwards: (() -> Void)? = nil,
-        onShowSearch: (() -> Void)? = nil,
-        onShowActions: (() -> Void)? = nil,
-        onUpload: (() -> Void)? = nil,
-        onDownload: (() -> Void)? = nil,
-        transfersAvailable: Bool = true
+        onReconnectWithoutTmux: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
         self.onReconnect = onReconnect
         self.onReconnectWithoutTmux = onReconnectWithoutTmux
-        self.onClose = onClose
-        self.onShowForwards = onShowForwards
-        self.onShowSearch = onShowSearch
-        self.onShowActions = onShowActions
-        self.onUpload = onUpload
-        self.onDownload = onDownload
-        self.transfersAvailable = transfersAvailable
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if onClose != nil {
-                terminalOverlayChrome
-            }
-
             ZStack(alignment: .bottom) {
                 TerminalEmulatorView(
                     controller: viewModel.terminalController,
@@ -115,68 +89,52 @@ struct TerminalSurfaceView: View {
                             if viewModel.viewState.showsProgress {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(Color(uiColor: theme.chromeForegroundColor))
                             }
                             if let badge = viewModel.viewState.sessionBadge {
                                 StatusBadge(text: badge.label, color: badge.color)
                             }
                             Text(status)
                                 .font(TermexDesign.Typography.helper)
-                                .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                .foregroundStyle(.primary)
                                 .accessibilityIdentifier("terminal.connectionStatus")
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .termexGlassSurface(
-                                    cornerRadius: TermexDesign.Radius.control,
-                                    tint: Color(uiColor: theme.chromeOverlayColor)
-                                )
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .glassEffect(.regular, in: .capsule)
                         Spacer()
                     }
                     .padding()
+                    .environment(\.colorScheme, theme.preferredChromeColorScheme)
                     .allowsHitTesting(false)
                 }
 
                 if viewModel.showReconnectPrompt || viewModel.pendingTmuxFailure != nil {
                     VStack {
                         Spacer()
-                        VStack(spacing: 10) {
-                            Button {
-                                viewModel.showReconnectPrompt = false
-                                onReconnect?()
-                            } label: {
-                                Label("Reconnect", systemImage: "arrow.clockwise")
-                                    .font(TermexDesign.Typography.action)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                                    .frame(maxWidth: .infinity)
-                                    .termexGlassCapsule(
-                                        tint: Color(uiColor: theme.chromeOverlayColor),
-                                        interactive: true
-                                    )
-                            }
-                            .accessibilityLabel("Reconnect to server")
-                            .accessibilityHint("Double tap to reconnect the SSH session")
-
-                            if viewModel.canRetryWithoutTmux {
+                        GlassEffectContainer(spacing: 10) {
+                            VStack(spacing: 10) {
                                 Button {
-                                    onReconnectWithoutTmux?()
+                                    viewModel.showReconnectPrompt = false
+                                    onReconnect?()
                                 } label: {
-                                    Label("Connect Without tmux", systemImage: "terminal")
-                                        .font(TermexDesign.Typography.action)
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 10)
-                                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                                        .frame(maxWidth: .infinity)
-                                        .termexGlassCapsule(
-                                            tint: Color(uiColor: theme.chromeElevatedColor),
-                                            interactive: true
-                                        )
+                                    Label("Reconnect", systemImage: "arrow.clockwise")
                                 }
-                                .accessibilityIdentifier("terminal.reconnectWithoutTmux")
+                                .termexPrimaryAction()
+                                .accessibilityLabel("Reconnect to server")
+                                .accessibilityHint("Double tap to reconnect the SSH session")
+
+                                if viewModel.canRetryWithoutTmux {
+                                    Button {
+                                        onReconnectWithoutTmux?()
+                                    } label: {
+                                        Label("Connect Without tmux", systemImage: "terminal")
+                                    }
+                                    .termexSecondaryAction()
+                                    .accessibilityIdentifier("terminal.reconnectWithoutTmux")
+                                }
                             }
                         }
+                        .environment(\.colorScheme, theme.preferredChromeColorScheme)
                         .frame(maxWidth: 280)
                         .padding(.bottom, 40)
                     }
@@ -222,9 +180,6 @@ struct TerminalSurfaceView: View {
         } message: {
             Text(pendingExternalURL?.absoluteString ?? "")
         }
-        .sheet(isPresented: $showingForwards) {
-            ForwardsView(viewModel: viewModel)
-        }
         .onAppear {
             updateScreenAwakeState()
         }
@@ -234,79 +189,6 @@ struct TerminalSurfaceView: View {
         .onChange(of: settings.keepScreenAwakeDuringSession) { _, _ in
             updateScreenAwakeState()
         }
-    }
-
-    private var terminalOverlayChrome: some View {
-        TermexGlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-                TerminalChromeIconButton(systemName: "xmark", foreground: .red) {
-                    onClose?()
-                }
-                .accessibilityLabel(viewModel.isConnected ? "Disconnect" : "Close")
-                .accessibilityIdentifier("terminal.disconnect")
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(viewModel.title)
-                        .font(TermexDesign.Typography.chromeTitle)
-                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .clipped()
-                    if viewModel.isDemoSession {
-                        Text("Simulated session")
-                            .font(TermexDesign.Typography.chromeMeta)
-                            .foregroundStyle(Color(uiColor: theme.chromeSecondaryColor))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .clipped()
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                TerminalChromeIconButton(
-                    systemName: "arrow.triangle.branch",
-                    foreground: Color(uiColor: theme.chromeForegroundColor)
-                ) {
-                        if let onShowForwards {
-                            onShowForwards()
-                        } else {
-                            showingForwards = true
-                        }
-                }
-                .accessibilityLabel("Port Forwards")
-                .accessibilityIdentifier("terminal.portForwards")
-
-                TerminalChromeIconButton(
-                    systemName: "magnifyingglass",
-                    foreground: Color(uiColor: theme.chromeForegroundColor)
-                ) {
-                    onShowSearch?()
-                }
-                .accessibilityLabel("Search")
-                .accessibilityIdentifier("terminal.search")
-
-                TerminalChromeIconButton(
-                    systemName: "slider.horizontal.3",
-                    foreground: Color(uiColor: theme.chromeForegroundColor)
-                ) {
-                    onShowActions?()
-                }
-                .accessibilityLabel("Actions")
-                .accessibilityIdentifier("terminal.more")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .safeAreaPadding(.top, 4)
-        .background(Color(uiColor: theme.chromeBackgroundColor).opacity(theme.group == .dark ? 0.9 : 0.84))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(uiColor: theme.chromeBorderColor))
-                .frame(height: 1)
-        }
-        .zIndex(10)
     }
 
     private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
@@ -474,24 +356,6 @@ struct TerminalAlertsModifier: ViewModifier {
     }
 }
 
-private struct TerminalChromeIconButton: View {
-    let systemName: String
-    let foreground: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: TermexDesign.Icon.chrome, weight: .semibold))
-                .foregroundStyle(foreground)
-                .frame(width: 30, height: 34)
-        }
-        .buttonStyle(.plain)
-        .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
-        .contentShape(Rectangle())
-    }
-}
-
 struct TerminalStatusBar: View {
     var viewModel: TerminalSessionViewModel
     private var theme: TerminalColorScheme {
@@ -509,8 +373,7 @@ struct TerminalStatusBar: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
-            .background(Color(uiColor: theme.chromeOverlayColor))
-            .clipShape(Capsule())
+            .background(.thinMaterial, in: .capsule)
 
             Spacer()
 
@@ -523,13 +386,13 @@ struct TerminalStatusBar: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
-                .background(Color.accentColor.opacity(theme == .whiteOnBlack ? 0.34 : 0.18))
-                .clipShape(Capsule())
+                .background(.thinMaterial, in: .capsule)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor).opacity(theme == .whiteOnBlack ? 0.82 : 0.7))
+        .foregroundStyle(.secondary)
+        .environment(\.colorScheme, theme.preferredChromeColorScheme)
     }
 
     private var healthColor: Color {
@@ -544,5 +407,73 @@ struct TerminalStatusBar: View {
 extension View {
     func terminalAlerts(_ viewModel: TerminalSessionViewModel, onReconnect: (() -> Void)? = nil) -> some View {
         modifier(TerminalAlertsModifier(viewModel: viewModel, onReconnect: onReconnect))
+    }
+}
+
+/// Session actions in the system navigation bar. The bar supplies the glass,
+/// grouping and sizing; the leading item ends the session.
+struct TerminalSessionToolbar: ToolbarContent {
+    let isConnected: Bool
+    let onClose: () -> Void
+    let onForwards: () -> Void
+    let onSearch: () -> Void
+    let onActions: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button(isConnected ? "Disconnect" : "Close", systemImage: "xmark", action: onClose)
+                .tint(.red)
+                .accessibilityIdentifier("terminal.disconnect")
+        }
+
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button("Port Forwards", systemImage: "arrow.triangle.branch", action: onForwards)
+                .accessibilityIdentifier("terminal.portForwards")
+            Button("Search", systemImage: "magnifyingglass", action: onSearch)
+                .accessibilityIdentifier("terminal.search")
+            Button("Actions", systemImage: "slider.horizontal.3", action: onActions)
+                .accessibilityIdentifier("terminal.more")
+        }
+    }
+}
+
+extension View {
+    /// System navigation bar over a terminal: inline title, optional subtitle,
+    /// bar items in the terminal theme's light or dark appearance and the
+    /// terminal background running under the bar.
+    func terminalNavigationChrome(
+        title: String,
+        subtitle: String? = nil,
+        theme: TerminalColorScheme,
+        hidesBackButton: Bool = true
+    ) -> some View {
+        modifier(TerminalNavigationChromeModifier(
+            title: title,
+            subtitle: subtitle,
+            theme: theme,
+            hidesBackButton: hidesBackButton
+        ))
+    }
+}
+
+private struct TerminalNavigationChromeModifier: ViewModifier {
+    let title: String
+    let subtitle: String?
+    let theme: TerminalColorScheme
+    let hidesBackButton: Bool
+
+    func body(content: Content) -> some View {
+        Group {
+            if let subtitle {
+                content.navigationSubtitle(subtitle)
+            } else {
+                content
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(hidesBackButton)
+        .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
+        .background(Color(uiColor: theme.backgroundColor).ignoresSafeArea())
     }
 }
