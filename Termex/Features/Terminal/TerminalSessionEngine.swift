@@ -5,7 +5,7 @@ import Crypto
 import Observation
 import SSHCore
 import SwiftData
-import MagratheanTelemetry
+import MagratheanStats
 import SwiftUI
 import TerminalKit
 import UIKit
@@ -877,7 +877,7 @@ final class TerminalSessionEngine {
     private func handleConnectionFailure(_ error: Error) {
         if !isDemoModeEnabledProvider() {
             if telemetryConnectedAt == nil { TermexTelemetry.connection(ok: false) }
-            Telemetry.count(.error, "connection_failed")
+            UsageTelemetry.count(.error, "connection_failed")
         }
         noteTelemetryEnded()
         let diagnostic = SSHDiagnostic.from(error)

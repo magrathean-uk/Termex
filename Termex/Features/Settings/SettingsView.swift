@@ -1,6 +1,6 @@
 import Foundation
 import SwiftData
-import MagratheanTelemetry
+import MagratheanStats
 import SwiftUI
 import TerminalKit
 import UIKit
@@ -767,7 +767,7 @@ struct SettingsView: View {
             }
         }
 
-        TelemetrySettingsSection(appName: "Termex")
+        SharingSettingsSection(appName: "Termex")
 
         Section("Legal & Support") {
             if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {

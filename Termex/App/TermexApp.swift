@@ -18,6 +18,7 @@ struct TermexApp: App {
             container = modelContainer
             initError = nil
             RSAKeySupport.registerAlgorithms()
+            CrashDiagnosticsStore.shared.start()
             let demoModeEnabled = AppModeManager.isDemoModeEnabled()
             Task { [modelContainer, demoModeEnabled] in
                 await SSHClient.shared.setHostKeyValidator(

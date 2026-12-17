@@ -229,11 +229,6 @@ xcodebuild \
   -allowProvisioningUpdates \
   archive
 
-if [[ "${SKIP_DSYM_UPLOAD:-0}" != 1 ]]; then
-  echo "==> Uploading dSYMs to the crash backend"
-  "$repo_root/scripts/upload-dsyms.sh" termex "$archive_path"
-fi
-
 echo "==> Normalizing embedded Mosh metadata before export signing"
 embedded_mosh_plist="$archive_path/Products/Applications/Termex.app/Frameworks/mosh.framework/Info.plist"
 if [[ -f "$embedded_mosh_plist" ]]; then
