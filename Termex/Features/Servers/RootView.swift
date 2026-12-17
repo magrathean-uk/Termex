@@ -372,7 +372,7 @@ struct RootView: View {
                     }
                 }
                 .navigationTitle("Termex")
-                .navigationBarTitleDisplayMode(.large)
+                .toolbarTitleDisplayMode(.inlineLarge)
                 .listStyle(.insetGrouped)
                 .searchable(text: $serverSearch, prompt: "Search servers")
                 .textInputAutocapitalization(.never)
