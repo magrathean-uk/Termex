@@ -348,6 +348,17 @@ final class MarketingScreenshotTests: XCTestCase {
     /// Scrolls `container` with slow, held drags until `element` starts at `target`.
     private func align(_ element: XCUIElement, toMinY target: CGFloat, scrolling container: XCUIElement) {
         for _ in 0..<4 {
+            // A nudge can carry the element just past the clipped top edge; drag back down to find it again.
+            guard element.waitForExistence(timeout: 1) else {
+                let back = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                back.press(
+                    forDuration: 0.1,
+                    thenDragTo: back.withOffset(CGVector(dx: 0, dy: 60)),
+                    withVelocity: .slow,
+                    thenHoldForDuration: 0.4
+                )
+                continue
+            }
             let delta = element.frame.minY - target
             if abs(delta) <= 3 { return }
             // The scroll view only starts tracking after a few points of movement.
