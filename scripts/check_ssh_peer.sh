@@ -157,14 +157,16 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
                     text=True, timeout=30).strip())
                 fixture = container / 'tmp/termex-saved-route-peer.json'
                 fixture.parent.mkdir(parents=True, exist_ok=True)
-                fixture.write_text(json.dumps({
+                fixture.unlink(missing_ok=True)
+                fixture_fd = os.open(fixture, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fixture_fd, 'w') as fixture_file:
+                  fixture_file.write(json.dumps({
                     'username': user, 'jumpPort': ports['jump'], 'targetPort': ports['target'],
                     # KnownHostsStore persists SHA-256 in padded Base64.
                     'jumpFingerprint': fingerprints['jump'] + '=',
                     'targetFingerprint': fingerprints['target'] + '=',
                     'clientKey': (root / 'client').read_text()
-                }))
-                os.chmod(fixture, 0o600)
+                  }))
                 try:
                     run_tests(['xcodebuild', *common,
                                '-only-testing:TermexTests/SavedSSHOpenSSHPeerTests',

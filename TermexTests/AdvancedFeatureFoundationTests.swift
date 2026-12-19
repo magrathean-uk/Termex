@@ -43,6 +43,20 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(plan.command.contains("tmux -u new-session -A -s termex_aaaaaaaabbbb"))
     }
 
+    func testMoshBootstrapPlanQuotesEveryEnvironmentValue() {
+        let plan = MoshBootstrapPlan.make(
+            serverID: UUID(),
+            usePersistentTmux: false,
+            environment: ["A": "x;touch /tmp/p", "B": "$(id)", "C": "it's", "D": "plain", "E": ""]
+        )
+
+        XCTAssertTrue(plan.command.contains("-l 'A=x;touch /tmp/p'"))
+        XCTAssertTrue(plan.command.contains("-l 'B=$(id)'"))
+        XCTAssertTrue(plan.command.contains("-l 'C=it'\"'\"'s'"))
+        XCTAssertTrue(plan.command.contains("-l 'D=plain'"))
+        XCTAssertTrue(plan.command.contains("-l 'E='"))
+    }
+
     func testMoshBootstrapParserExtractsConnectInfo() throws {
         let info = try MoshBootstrapParser.parse(
             stdout: Data("banner\nMOSH CONNECT 60001 abcDEF+/=\n".utf8),
