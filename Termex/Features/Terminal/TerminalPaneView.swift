@@ -64,7 +64,8 @@ struct TerminalPaneView: View {
     private var statusColor: Color {
         if viewModel.errorMessage != nil { return .red }
         if viewModel.statusText != nil { return .orange }
-        return .green
+        // Neutral until the connection is confirmed; a restored layout alone is not a live shell.
+        return viewModel.isConnected ? .green : .secondary
     }
 
     private var isPending: Bool {

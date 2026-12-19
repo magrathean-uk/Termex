@@ -167,12 +167,7 @@ struct RootView: View {
 
                         if !workplaces.isEmpty {
                             ForEach(workplaces) { workplace in
-                                NavigationLink {
-                                    TerminalWorkspaceView(
-                                        initialServers: getServers(for: workplace),
-                                        workplaceBacked: true
-                                    )
-                                } label: {
+                                NavigationLink(value: Route.workplace(workplace.id)) {
                                     TermexRowLabel(workplace.name, subtitle: "\(workplace.serverIDs.count) servers")
                                 }
                                 .swipeActions(edge: .leading) {
@@ -437,10 +432,19 @@ struct RootView: View {
                         }
                     case let .workplace(workplaceID):
                         if let workplace = resolvedWorkplace(for: workplaceID) {
+                            let saved = RootRoutePersistence.load()
+                            let savedForThis = saved.kind == .workplace && saved.id == workplace.id
+                            let members = WorkplaceMembers.merged(
+                                savedRouteIDs: savedForThis ? saved.serverIDs : [],
+                                workplaceIDs: workplace.serverIDs
+                            )
                             TerminalWorkspaceView(
-                                initialServers: getServers(for: workplace),
                                 workplaceBacked: true,
-                                workplaceID: workplace.id
+                                workplaceID: workplace.id,
+                                initialMemberIDs: members,
+                                initialFocusedPaneID: savedForThis
+                                    ? WorkplaceMembers.retainedFocus(saved.focusedPaneID, members: members)
+                                    : nil
                             )
                         } else {
                             ContentUnavailableView(
@@ -983,11 +987,6 @@ struct RootView: View {
         }
     }
 
-    private func getServers(for workplace: Workplace) -> [ServerProfile] {
-        let ids = Set(workplace.serverIDs)
-        return servers.filter { ids.contains($0.id) }
-    }
-
     private func closeNavigationPath() {
         RootRoutePersistence.clear()
         path = NavigationPath()
@@ -1032,7 +1031,7 @@ struct RootView: View {
             path.append(Route.server(serverID))
         case .workplace:
             guard let workplaceID = persistedRoute.id,
-                  workplaces.contains(where: { $0.id == workplaceID })
+                  resolvedWorkplace(for: workplaceID) != nil
             else {
                 RootRoutePersistence.clear()
                 restoreResumableSessionsIfNeeded(target: resumeTarget)

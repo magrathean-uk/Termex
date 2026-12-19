@@ -11,6 +11,8 @@ struct PersistedRootRoute: Codable, Hashable {
     var kind: RootRouteKind
     var id: UUID?
     var serverIDs: [UUID]
+    /// Focused pane of a named workplace. Layout state only, never a claim about a live shell.
+    var focusedPaneID: UUID?
     var updatedAt: Date
 
     static let none = PersistedRootRoute(kind: .none, id: nil, serverIDs: [], updatedAt: .distantPast)
@@ -19,18 +21,20 @@ struct PersistedRootRoute: Codable, Hashable {
         PersistedRootRoute(kind: .server, id: id, serverIDs: [id], updatedAt: Date())
     }
 
-    static func workplace(_ id: UUID) -> Self {
-        PersistedRootRoute(kind: .workplace, id: id, serverIDs: [], updatedAt: Date())
+    /// A named workplace: its id, the ordered visible members and the focused pane.
+    static func workplace(_ id: UUID, serverIDs: [UUID] = [], focusedPaneID: UUID? = nil) -> Self {
+        PersistedRootRoute(kind: .workplace, id: id, serverIDs: serverIDs, focusedPaneID: focusedPaneID, updatedAt: Date())
     }
 
     static func workspace(_ serverIDs: [UUID]) -> Self {
         PersistedRootRoute(kind: .workspace, id: nil, serverIDs: serverIDs, updatedAt: Date())
     }
 
-    init(kind: RootRouteKind, id: UUID?, serverIDs: [UUID], updatedAt: Date = Date()) {
+    init(kind: RootRouteKind, id: UUID?, serverIDs: [UUID], focusedPaneID: UUID? = nil, updatedAt: Date = Date()) {
         self.kind = kind
         self.id = id
         self.serverIDs = serverIDs
+        self.focusedPaneID = focusedPaneID
         self.updatedAt = updatedAt
     }
 
@@ -39,6 +43,7 @@ struct PersistedRootRoute: Codable, Hashable {
         kind = try container.decode(RootRouteKind.self, forKey: .kind)
         id = try container.decodeIfPresent(UUID.self, forKey: .id)
         serverIDs = (try container.decodeIfPresent([UUID].self, forKey: .serverIDs)) ?? []
+        focusedPaneID = try container.decodeIfPresent(UUID.self, forKey: .focusedPaneID)
         updatedAt = (try container.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? .distantPast
     }
 
@@ -46,6 +51,7 @@ struct PersistedRootRoute: Codable, Hashable {
         case kind
         case id
         case serverIDs
+        case focusedPaneID
         case updatedAt
     }
 }
