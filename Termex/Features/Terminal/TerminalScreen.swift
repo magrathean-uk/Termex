@@ -126,6 +126,15 @@ struct TerminalScreen: View {
         case .installKey: showingKeyDeployment = true
         case .shareDiagnostics: prepareDiagnosticsExport()
         case .exportTranscript: prepareTranscriptExport()
+        case .resetZoom:
+            viewModel.terminalController.fontSizeOverride = nil
+        case .useAsDefaultSize:
+            // Saves this terminal's zoom as the default for every terminal.
+            let controller = viewModel.terminalController
+            if let size = controller.fontSizeOverride {
+                AppSettings.shared.terminalFontSize = size
+                controller.fontSizeOverride = nil
+            }
         }
     }
 
@@ -351,7 +360,7 @@ struct TerminalScreen: View {
             }
         }
         .sheet(isPresented: $showingActions, onDismiss: runPendingActionsRoute) {
-            TerminalActionsSheet { route in
+            TerminalActionsSheet(hasZoom: viewModel.terminalController.fontSizeOverride != nil) { route in
                 // Present the follow-up only after this sheet has gone.
                 pendingActionsRoute = route
                 showingActions = false
@@ -656,10 +665,13 @@ enum TerminalActionsRoute: Hashable {
     case installKey
     case shareDiagnostics
     case exportTranscript
+    case resetZoom
+    case useAsDefaultSize
 }
 
 private struct TerminalActionsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    let hasZoom: Bool
     let onSelect: (TerminalActionsRoute) -> Void
 
     var body: some View {
@@ -673,6 +685,12 @@ private struct TerminalActionsSheet: View {
                 Section("Remote Changes") {
                     actionButton("Port Forwards", systemName: "arrow.triangle.branch", route: .forwards)
                     actionButton("Install Public Key", systemName: "key", route: .installKey)
+                }
+                Section("Text Size") {
+                    actionButton("Reset Zoom", systemName: "arrow.counterclockwise", route: .resetZoom)
+                        .disabled(!hasZoom)
+                    actionButton("Use as Default Size", systemName: "textformat.size", route: .useAsDefaultSize)
+                        .disabled(!hasZoom)
                 }
                 Section("Support") {
                     actionButton("Connection Report", systemName: "waveform.path.ecg", route: .connectionReport)

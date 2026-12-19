@@ -26,18 +26,6 @@ struct DemoTerminalView: View {
                 onResize: { _, _ in }
             )
             .background(Color(settings.terminalColorScheme.backgroundColor))
-            .highPriorityGesture(
-                TapGesture(count: 2)
-                    .exclusively(before: TapGesture())
-                    .onEnded { value in
-                        switch value {
-                        case .first:
-                            settings.terminalFontSize = 14
-                        case .second:
-                            focusTerminalKeyboard()
-                        }
-                    }
-            )
             .contentShape(Rectangle())
             .accessibilityIdentifier("demoTerminal.screen")
             .accessibilityValue(terminalController.isKeyboardFocused ? "focused" : "unfocused")
@@ -117,19 +105,5 @@ struct DemoTerminalView: View {
         guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState),
               !bytes.isEmpty else { return }
         send(bytes)
-    }
-
-    private func focusTerminalKeyboard() {
-        if terminalController.isFirstResponder {
-            terminalController.resignFirstResponder()
-        } else {
-            terminalController.becomeFirstResponder()
-        }
-    }
-}
-
-#Preview {
-    NavigationStack {
-        DemoTerminalView()
     }
 }

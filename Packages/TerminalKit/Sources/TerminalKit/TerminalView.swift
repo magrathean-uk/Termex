@@ -185,6 +185,16 @@ public final class TerminalController {
     @ObservationIgnored
     private var osc7Parser = OSC7Parser()
     public private(set) var isKeyboardFocused = false
+    /// Zoom for this terminal only. Nil means the saved default size applies.
+    public var fontSizeOverride: Double?
+    @ObservationIgnored
+    private var resizeGate = TerminalResizeGate()
+    @ObservationIgnored
+    private var isZooming = false
+    @ObservationIgnored
+    private var resizeFlushWorkItem: DispatchWorkItem?
+    @ObservationIgnored
+    private var resizeDelivery: ((Int, Int) -> Void)?
     @ObservationIgnored
     private let surfaceLifecycle = TerminalSurfaceLifecycle()
     public var surfaceState: TerminalSurfaceState { surfaceLifecycle.state }
@@ -255,6 +265,48 @@ public final class TerminalController {
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         renderMetrics = renderMetrics.recordingFeed(byteCount: slice.count, duration: elapsed)
         refreshSurfaceMetrics()
+    }
+
+    /// The size to draw with: this terminal's zoom, else the saved default.
+    public func effectiveFontSize(default defaultSize: Double) -> Double {
+        fontSizeOverride ?? defaultSize
+    }
+
+    /// Marks the start or end of a pinch. Ending delivers the final grid at once.
+    public func setZooming(_ zooming: Bool) {
+        isZooming = zooming
+        if !zooming { flushPendingResize() }
+    }
+
+    /// Forget the grid the remote last received (after a reconnect).
+    public func resetReportedGrid() {
+        resizeFlushWorkItem?.cancel()
+        resizeGate.reset()
+    }
+
+    fileprivate func reportGridChange(columns: Int, rows: Int, deliver: @escaping (Int, Int) -> Void) {
+        resizeDelivery = deliver
+        let now = ProcessInfo.processInfo.systemUptime
+        if let grid = resizeGate.submit(.init(columns: columns, rows: rows), now: now, throttled: isZooming) {
+            resizeFlushWorkItem?.cancel()
+            deliver(grid.columns, grid.rows)
+        } else if let delay = resizeGate.delayUntilFlush(now: now) {
+            resizeFlushWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.flushPendingResize() }
+            }
+            resizeFlushWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    private func flushPendingResize() {
+        resizeFlushWorkItem?.cancel()
+        resizeFlushWorkItem = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        if let grid = resizeGate.flush(now: now) {
+            resizeDelivery?(grid.columns, grid.rows)
+        }
     }
 
     public func updateFont(name: String, size: CGFloat) {
@@ -875,7 +927,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         }
 
         public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-            onResize(newCols, newRows)
+            controller.reportGridChange(columns: newCols, rows: newRows, deliver: onResize)
         }
 
         public func setTerminalTitle(source: TerminalView, title: String) {}
