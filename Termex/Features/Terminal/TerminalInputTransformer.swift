@@ -22,6 +22,9 @@ struct TerminalInputModifierState: Equatable {
     private var pendingLine = PendingLine()
     private var encodedEnterSubmitted = false
 
+    /// True while Force Line Mode is holding typed or pasted text locally until Return.
+    var isHoldingLine: Bool { !pendingLine.isEmpty }
+
     mutating func activate(_ modifier: Modifier, lock: Bool = false) {
         switch modifier {
         case .ctrl:

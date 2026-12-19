@@ -183,6 +183,10 @@ struct TerminalSurfaceView: View {
             ExtraKeysView(
                 ctrlMode: modifierState.ctrlMode,
                 altMode: modifierState.altMode,
+                lineMode: ExtraKeyLineModeStatus(
+                    isEnabled: runtimeSettings.forceLineMode,
+                    isHolding: modifierState.isHoldingLine
+                ),
                 onHideKeyboard: { viewModel.terminalController.resignFirstResponder() }
             ) { key, lock in
                 handleExtraKey(key, lock: lock)
