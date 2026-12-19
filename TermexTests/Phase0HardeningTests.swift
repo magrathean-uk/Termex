@@ -52,24 +52,85 @@ final class Phase0HardeningTests: XCTestCase {
         XCTAssertEqual(servers.first?.id, serverID)
     }
 
+    private func makeShortcutStore() -> TermexShortcutRequestStore {
+        TermexShortcutRequestStore(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+    }
+
     func testPendingSnippetExpiresAfterWindow() {
-        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
-        let store = TermexShortcutRequestStore(defaults: defaults)
+        let store = makeShortcutStore()
         let serverID = UUID()
         let snippetID = UUID()
+        let now = Date()
 
-        store.request(.runSnippet(serverID: serverID, snippetID: snippetID))
-        _ = store.consumePendingServerID() // persists the snippet handoff
+        store.request(.runSnippet(serverID: serverID, snippetID: snippetID), now: now)
+        guard case .request(let fresh) = store.consumePending(now: now.addingTimeInterval(5)) else {
+            return XCTFail("fresh request should be delivered")
+        }
+        store.activate(fresh)
+        guard case .pending = store.activeStatus(for: serverID, now: now.addingTimeInterval(5)) else {
+            return XCTFail("active request should be pending")
+        }
+        let late = now.addingTimeInterval(TermexShortcutRequestStore.requestExpiry + 1)
+        guard case .expired = store.activeStatus(for: serverID, now: late) else {
+            return XCTFail("stale active request should report expiry")
+        }
+        XCTAssertNil(store.claim(requestID: fresh.id, serverID: serverID, now: late))
+    }
 
-        // Fresh consume within the window returns the snippet...
-        store.request(.runSnippet(serverID: serverID, snippetID: snippetID))
-        _ = store.consumePendingServerID()
-        XCTAssertEqual(store.consumePendingSnippetID(for: serverID), snippetID)
+    func testPendingServerOpenRequestExpires() {
+        let store = makeShortcutStore()
+        let now = Date()
+        store.requestOpen(serverID: UUID(), now: now)
+        guard case .expired = store.consumePending(now: now.addingTimeInterval(TermexShortcutRequestStore.requestExpiry + 1)) else {
+            return XCTFail("server-open request must expire")
+        }
+        XCTAssertEqual(store.consumePending(), .none, "an expired request is still consumed once")
+    }
 
-        // ...but a stale entry (manually backdated) is discarded.
-        let key = "shortcut.pendingSnippet.\(serverID.uuidString)"
-        defaults.set("\(snippetID.uuidString)|\(Date().timeIntervalSince1970 - 600)", forKey: key)
-        XCTAssertNil(store.consumePendingSnippetID(for: serverID))
+    func testRequestIsConsumedAndClaimedOnce() {
+        let store = makeShortcutStore()
+        let serverID = UUID()
+        store.request(.runSnippet(serverID: serverID, snippetID: UUID()))
+        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
+        XCTAssertEqual(store.consumePending(), .none)
+        store.activate(envelope)
+        XCTAssertNotNil(store.claim(requestID: envelope.id, serverID: serverID))
+        XCTAssertNil(store.claim(requestID: envelope.id, serverID: serverID))
+    }
+
+    func testSupersededRequestCannotBeClaimed() {
+        let store = makeShortcutStore()
+        let serverA = UUID()
+        store.request(.runSnippet(serverID: serverA, snippetID: UUID()))
+        guard case .request(let first) = store.consumePending() else { return XCTFail("expected request") }
+        store.activate(first)
+
+        // A newer request supersedes the active one, even before it is consumed.
+        store.request(.openServer(serverID: UUID()))
+        XCTAssertNil(store.claim(requestID: first.id, serverID: serverA))
+        XCTAssertEqual(store.activeStatus(for: serverA), .unavailable)
+    }
+
+    func testSnippetRequestIsNotClaimableByAnotherServersTerminal() {
+        let store = makeShortcutStore()
+        let target = UUID()
+        store.request(.runSnippet(serverID: target, snippetID: UUID()))
+        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
+        store.activate(envelope)
+        XCTAssertEqual(store.activeStatus(for: UUID()), .unavailable)
+        XCTAssertNil(store.claim(requestID: envelope.id, serverID: UUID()))
+        XCTAssertNotNil(store.claim(requestID: envelope.id, serverID: target))
+    }
+
+    func testDiscardActiveOnlyMatchesItsOwnRequestID() {
+        let store = makeShortcutStore()
+        let serverID = UUID()
+        store.request(.runSnippet(serverID: serverID, snippetID: UUID()))
+        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
+        store.activate(envelope)
+        XCTAssertFalse(store.discardActive(requestID: UUID()))
+        XCTAssertTrue(store.discardActive(requestID: envelope.id))
+        XCTAssertEqual(store.activeStatus(for: serverID), .unavailable)
     }
 
     func testTmuxMarkerPrefilterMatchesResolve() {
