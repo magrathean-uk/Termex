@@ -148,7 +148,7 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
 
     public var surfaceSummary: String {
         guard let columns = visibleColumns, let rows = visibleRows else { return "Unavailable" }
-        let grid = "\(columns)x\(rows)"
+        let grid = "\(columns) × \(rows)"
         switch surfaceObservation {
         case .unavailable: return "Unavailable"
         case .current: return grid
@@ -158,7 +158,7 @@ public struct TerminalRenderMetricsSnapshot: Equatable, Sendable {
 
     public var pixelSummary: String {
         guard let width = pixelWidth, let height = pixelHeight else { return "Unavailable" }
-        let size = "\(width)x\(height) px"
+        let size = "\(width) × \(height) px"
         return surfaceObservation == .historical ? "\(size) (last known)" : size
     }
 
