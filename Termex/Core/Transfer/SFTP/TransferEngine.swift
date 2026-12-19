@@ -126,6 +126,8 @@ private struct TransferExecutionResult: Sendable {
     let verification: IntegrityVerifier.Outcome
 }
 
+/// Display emission is time-based only (about four updates a second); the
+/// byte-based checkpoint rule is independent and unchanged.
 final class TransferProgressEmissionGate: @unchecked Sendable {
     struct Decision: Equatable, Sendable {
         let emit: Bool
@@ -133,7 +135,6 @@ final class TransferProgressEmissionGate: @unchecked Sendable {
     }
 
     private let minimumInterval: TimeInterval
-    private let minimumBytes: UInt64
     private let checkpointInterval: TimeInterval
     private let checkpointBytes: UInt64
     private let lock = NSLock()
@@ -144,13 +145,11 @@ final class TransferProgressEmissionGate: @unchecked Sendable {
 
     init(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        minimumInterval: TimeInterval = 0.12,
-        minimumBytes: UInt64 = 256 * 1024,
+        minimumInterval: TimeInterval = 0.25,
         checkpointInterval: TimeInterval = 2,
         checkpointBytes: UInt64 = 1 * 1024 * 1024
     ) {
         self.minimumInterval = minimumInterval
-        self.minimumBytes = minimumBytes
         self.checkpointInterval = checkpointInterval
         self.checkpointBytes = checkpointBytes
         lastEmitTime = now
@@ -169,12 +168,10 @@ final class TransferProgressEmissionGate: @unchecked Sendable {
 
         let firstProgress = transferred > 0 && lastEmitBytes == 0
         let reachedEnd = total > 0 && transferred >= total
-        let bytesSinceEmit = transferred >= lastEmitBytes ? transferred - lastEmitBytes : UInt64.max
         let bytesSinceCheckpoint = transferred >= lastCheckpointBytes ? transferred - lastCheckpointBytes : UInt64.max
 
         let shouldEmit = firstProgress
             || reachedEnd
-            || bytesSinceEmit >= minimumBytes
             || now - lastEmitTime >= minimumInterval
         let shouldCheckpoint = firstProgress
             || reachedEnd
@@ -891,12 +888,15 @@ final class TransferEngine {
                     ?? self.recent.first(where: { $0.id == recordID }) else {
                     return
                 }
-                record.bytesTransferred = Int64(transferred)
+                // Checkpoint state is always kept exact, independent of display.
                 record.resumeOffset = Int64(transferred)
-                record.bytesTotal = Int64(total)
                 record.isResumable = transferred > 0 && transferred < total
-                record.bytesPerSecond = bps
-                record.etaSeconds = rate.eta(bytesTransferred: transferred, bytesTotal: total)
+                if decision.emit || record.bytesTotal != Int64(total) {
+                    record.bytesTransferred = Int64(transferred)
+                    record.bytesTotal = Int64(total)
+                    record.bytesPerSecond = bps
+                    record.etaSeconds = rate.eta(bytesTransferred: transferred, bytesTotal: total)
+                }
                 if decision.checkpoint {
                     self.save()
                 }

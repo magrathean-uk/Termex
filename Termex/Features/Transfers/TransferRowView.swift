@@ -28,20 +28,23 @@ struct TransferRowView: View {
 
             if record.state == .running || record.state == .retrying {
                 ProgressView(value: Double(record.bytesTransferred), total: max(1, Double(record.bytesTotal)))
-                    .animation(TermexDesign.Motion.standard, value: record.bytesTransferred)
+                    .animation(nil, value: record.bytesTransferred)
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(byteSummary)
                             .font(TermexDesign.Typography.chromeMeta)
                             .foregroundStyle(.secondary)
-                            .contentTransition(.numericText())
+                            .monospacedDigit()
+                            .contentTransition(.identity)
                         if !rateSummary.isEmpty {
                             Text(rateSummary)
                                 .font(TermexDesign.Typography.chromeMeta)
+                                .monospacedDigit()
+                                .lineLimit(1)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     Button("Cancel", action: onCancel)
                         .buttonStyle(.borderless)
                 }
