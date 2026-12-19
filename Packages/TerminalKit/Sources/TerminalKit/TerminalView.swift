@@ -348,12 +348,20 @@ public final class TerminalController {
         return (cols, rows)
     }
 
-    /// Returns the pixel dimensions of the terminal view.
+    /// Returns the physical pixel dimensions of the terminal view: its frame in points times the
+    /// surface's current display scale. Nil while the surface has no size or no known scale.
     public var pixelSize: (width: Int, height: Int)? {
         guard let tv = terminalView else { return nil }
-        let frame = tv.frame
-        guard frame.width > 0, frame.height > 0 else { return nil }
-        return (Int(frame.width), Int(frame.height))
+        return Self.physicalPixelSize(of: tv)
+    }
+
+    private static func physicalPixelSize(of view: TerminalView) -> (width: Int, height: Int)? {
+        let scale = view.window?.screen.scale ?? view.traitCollection.displayScale
+        let frame = view.frame
+        guard let width = TerminalSurfaceGeometry.physicalPixels(points: Double(frame.width), scale: Double(scale)),
+              let height = TerminalSurfaceGeometry.physicalPixels(points: Double(frame.height), scale: Double(scale))
+        else { return nil }
+        return (width, height)
     }
 
     /// Tells SwiftTerm's OSC 133 prompt tracking that a line was submitted now. For an Enter key whose
@@ -638,6 +646,7 @@ public final class TerminalController {
             MainActor.assumeIsolated {
                 guard let self, let current = self.terminalView else { return }
                 self.applyRuntimeState(of: current)
+                self.refreshSurfaceMetrics(for: current)
             }
         }
         #endif
@@ -732,27 +741,21 @@ public final class TerminalController {
 
     private func refreshSurfaceMetrics(for view: TerminalView? = nil) {
         guard let view = view ?? terminalView else {
-            renderMetrics = renderMetrics.updatingSurface(
-                columns: nil,
-                rows: nil,
-                pixelWidth: nil,
-                pixelHeight: nil,
-                visibleRange: lastVisibleRange,
-                transcriptBytes: transcript.byteCount
-            )
+            renderMetrics = renderMetrics.markingSurfaceGone()
             return
         }
 
         let terminal = view.getTerminal()
-        let frame = view.frame
+        let pixels = Self.physicalPixelSize(of: view)
         #if canImport(MetalKit)
         let metalStats = view.lastMetalRenderStats
+        let presentedFrames = view.metalRendererStatus.presentedFrameCount
         #endif
         renderMetrics = renderMetrics.updatingSurface(
             columns: terminal.cols > 0 ? terminal.cols : nil,
             rows: terminal.rows > 0 ? terminal.rows : nil,
-            pixelWidth: frame.width > 0 ? Int(frame.width) : nil,
-            pixelHeight: frame.height > 0 ? Int(frame.height) : nil,
+            pixelWidth: pixels?.width,
+            pixelHeight: pixels?.height,
             visibleRange: lastVisibleRange,
             transcriptBytes: transcript.byteCount,
             rowsRebuilt: {
@@ -791,6 +794,18 @@ public final class TerminalController {
                 #endif
             }()
         )
+        #if canImport(MetalKit)
+        if presentedFrames > 0 {
+            #if targetEnvironment(simulator)
+            // The simulator only reports scheduling, never confirmed presentation.
+            renderMetrics = renderMetrics.recordingFrameDelivery(.simulatorScheduled(count: presentedFrames))
+            #else
+            renderMetrics = renderMetrics.recordingFrameDelivery(.presented(count: presentedFrames))
+            #endif
+        } else {
+            renderMetrics = renderMetrics.recordingFrameDelivery(.unavailable)
+        }
+        #endif
     }
 
     private func appendToTranscript(_ bytes: ArraySlice<UInt8>) {

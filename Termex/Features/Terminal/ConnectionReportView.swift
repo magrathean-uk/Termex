@@ -40,11 +40,11 @@ struct ConnectionReportView: View {
                         .accessibilityIdentifier("connectionReport.retryMetal")
                     }
                     row("Grid", Self.gridSummary(viewModel.terminalController.terminalSize))
-                    row("Surface", Self.gridSummary(
-                        metrics.visibleColumns.flatMap { columns in metrics.visibleRows.map { (columns: columns, rows: $0) } }
-                    ))
+                    row("Surface", metrics.surfaceSummary)
+                    row("Surface Pixels", metrics.pixelSummary)
                     row("Transcript", ByteCountFormatter.string(fromByteCount: Int64(metrics.transcriptBytes), countStyle: .file))
-                    row("Render Health", metrics.healthSummary)
+                    row("Terminal Processing", metrics.processingSummary)
+                    row("Frame Delivery", metrics.frameDeliverySummary)
                     if let bufferingMode = metrics.activeBufferingMode {
                         row("Metal Buffering", bufferingMode)
                     }
