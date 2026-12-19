@@ -4,19 +4,28 @@ import SwiftUI
 @main
 struct TermexApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    private let container: ModelContainer?
-    private let initError: String?
+    @State private var startup: StartupState
     private let syncMode: SyncMode
+
+    private enum StartupState {
+        case ready(ModelContainer)
+        case failed(String)
+    }
 
     init() {
         UITestBootstrap.prepareProcess()
         TermexTelemetry.start()
-        syncMode = SyncMode.current
+        let mode = SyncMode.current
+        syncMode = mode
+        _startup = State(initialValue: Self.openStore(syncMode: mode))
+    }
+
+    /// Opens the store and starts the services that depend on it. Safe to call
+    /// again from Retry: a failure is never cached, and nothing is deleted.
+    private static func openStore(syncMode: SyncMode) -> StartupState {
         do {
             let modelContainer = try TermexModelContainerFactory.sharedContainer()
             UITestBootstrap.resetPersistentStateIfNeeded(using: modelContainer)
-            container = modelContainer
-            initError = nil
             RSAKeySupport.registerAlgorithms()
             CrashDiagnosticsStore.shared.start()
             let demoModeEnabled = AppModeManager.isDemoModeEnabled()
@@ -26,48 +35,134 @@ struct TermexApp: App {
                 )
                 await SSHTransportAdapter.live.setNetworkPolicy(!demoModeEnabled)
             }
+            return .ready(modelContainer)
         } catch {
-            container = nil
-            initError = "Failed to initialize database (\(syncMode.displayName)): \(error.localizedDescription)"
+            return .failed(
+                StartupRecoveryContent.detail(
+                    syncModeName: syncMode.displayName,
+                    errorDescription: error.localizedDescription
+                )
+            )
         }
     }
 
     var body: some Scene {
         WindowGroup {
-            if let container {
+            switch startup {
+            case .ready(let container):
                 ContentGate()
                     .environment(AppModeManager.shared)
                     .modelContainer(container)
                     .onOpenURL { url in
                         IncomingURLRouter.shared.handle(url)
                     }
-            } else {
-                FatalErrorView(message: initError ?? "Unknown initialization error")
+            case .failed(let message):
+                FatalErrorView(message: message) {
+                    startup = Self.openStore(syncMode: syncMode)
+                }
             }
         }
-    }}
+    }
+}
 
-/// Displayed when app fails to initialize
+/// Displayed when the app fails to open its data. Leads with what is
+/// preserved, then offers a non-destructive retry and support guidance.
 private struct FatalErrorView: View {
     let message: String
+    let onRetry: () -> Void
+
+    @Bindable private var appLock = AppLockCoordinator.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var exportURL: URL?
+    @State private var exportError: String?
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.largeTitle.weight(.semibold))
-                .foregroundStyle(.red)
-            Text("Termex Failed to Start")
-                .font(TermexDesign.Typography.display)
-                .fontWeight(.bold)
-            Text(message)
-                .font(TermexDesign.Typography.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
-            Text("Try reinstalling the app or contact support.")
-                .font(TermexDesign.Typography.caption)
-                .foregroundStyle(.secondary)
+        List {
+            Section {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.largeTitle.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text(StartupRecoveryContent.title)
+                        .font(TermexDesign.Typography.display)
+                        .fontWeight(.bold)
+                        .multilineTextAlignment(.center)
+                    Text(StartupRecoveryContent.preservationNote)
+                        .font(TermexDesign.Typography.body)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
+
+            Section {
+                Button(StartupRecoveryContent.retryTitle, systemImage: "arrow.clockwise", action: onRetry)
+            }
+
+            Section {
+                Button(StartupRecoveryContent.supportTitle, systemImage: "square.and.arrow.up") {
+                    shareDiagnostics()
+                }
+                if let exportError {
+                    Text(exportError)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                Text("Support")
+            } footer: {
+                Text(StartupRecoveryContent.supportGuidance)
+            }
+
+            Section {
+                Text(message)
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            } header: {
+                Text("Error reported by the system")
+            } footer: {
+                Text(StartupRecoveryContent.lastResortNote)
+            }
         }
-        .padding()
+        .background {
+            // Keep any App Lock shield in place while recovering.
+            AppLockWindowShield(
+                isPresented: appLock.isEnabled && (appLock.isLocked || scenePhase != .active),
+                blocksInput: appLock.isLocked && scenePhase == .active
+            )
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { exportURL != nil },
+                set: { if !$0 { cleanupExport() } }
+            )
+        ) {
+            if let exportURL {
+                ActivityView(activityItems: [exportURL])
+            }
+        }
+    }
+
+    private func shareDiagnostics() {
+        exportError = nil
+        do {
+            exportURL = try DiagnosticsArchiveBuilder.buildArchive(
+                for: DiagnosticsArchiveRequest(
+                    scopeName: "Startup failure",
+                    serverID: nil,
+                    connectionReport: nil,
+                    transcript: nil
+                )
+            )
+        } catch {
+            exportError = "Couldn't prepare diagnostics: \(error.localizedDescription)"
+        }
+    }
+
+    private func cleanupExport() {
+        if let exportURL {
+            try? FileManager.default.removeItem(at: exportURL)
+        }
+        exportURL = nil
     }
 }

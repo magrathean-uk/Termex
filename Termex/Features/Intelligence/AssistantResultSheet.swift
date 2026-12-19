@@ -31,6 +31,10 @@ struct AssistantResultSheet: View {
                         .padding(.top, 40)
 
                     case .result(let text):
+                        Label("Generated on this device. It is an explanation, not the recorded connection result.", systemImage: "sparkles")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Text(text)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)

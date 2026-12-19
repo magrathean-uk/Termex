@@ -1,3 +1,4 @@
+import Foundation
 import SwiftData
 
 /// Versioned baseline for the Termex stores. CloudKit only supports additive
@@ -28,7 +29,19 @@ enum TermexModelContainerFactory {
     /// would open an empty parallel default.store, and a rebuilt synced
     /// configuration would spin up a second CloudKit-syncing container.
     static func sharedContainer() throws -> ModelContainer {
-        try sharedResult.get()
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        if let cached = sharedCache { return cached }
+        // Only a success is cached, so Retry on the startup failure screen
+        // genuinely reopens the store instead of replaying the first error.
+        if !monitorStarted {
+            // Observe before the store opens so the first CloudKit import is seen (#40).
+            CloudKitImportMonitor.start()
+            monitorStarted = true
+        }
+        let container = try makeContainer(syncMode: launchSyncMode)
+        sharedCache = container
+        return container
     }
 
     /// The sync mode this process opened the shared store with; a settings toggle
@@ -53,9 +66,7 @@ enum TermexModelContainerFactory {
         )
     }
 
-    private static let sharedResult: Result<ModelContainer, Error> = Result {
-        // Observe before the store opens so the first CloudKit import is seen (#40).
-        CloudKitImportMonitor.start()
-        return try makeContainer(syncMode: launchSyncMode)
-    }
+    private static let sharedLock = NSLock()
+    nonisolated(unsafe) private static var sharedCache: ModelContainer?
+    nonisolated(unsafe) private static var monitorStarted = false
 }
