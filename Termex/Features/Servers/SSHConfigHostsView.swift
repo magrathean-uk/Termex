@@ -8,9 +8,21 @@ final class SSHConfigHostsViewModel {
     var hosts: [ResolvedHostConfig] = []
     var errorMessage: String?
     var locationDescription: String?
+    var isLoading = false
+    /// True once a refresh has finished (with hosts, none or a failure). Until then the list is
+    /// loading, never "empty".
+    var hasLoaded = false
+    var loadFailure: String?
+    var hasConfig = false
+    /// Bumped by every refresh and by clear(); a late completion from an older one is dropped.
+    private var generation = 0
 
     func refresh() {
         errorMessage = nil
+        loadFailure = nil
+        isLoading = true
+        generation += 1
+        let current = generation
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
@@ -19,16 +31,24 @@ final class SSHConfigHostsViewModel {
                     return (resolved, location)
                 }.value
 
+                guard current == generation else { return }
                 hosts = result.0
                 locationDescription = result.1
+                hasConfig = true
             } catch ConfigStoreError.missingBookmark {
+                guard current == generation else { return }
                 hosts = []
+                hasConfig = false
                 // No config selected yet — expected initial state, not an error
             } catch {
+                guard current == generation else { return }
                 hosts = []
-                errorMessage = UserFacingMessage.config(error)
+                hasConfig = true
+                loadFailure = UserFacingMessage.config(error)
                 locationDescription = ConfigStore.locationDescription()
             }
+            isLoading = false
+            hasLoaded = true
         }
     }
 
@@ -42,9 +62,29 @@ final class SSHConfigHostsViewModel {
     }
 
     func clear() {
+        generation += 1
         ConfigStore.clearBookmark()
         hosts = []
         locationDescription = nil
+        hasConfig = false
+        loadFailure = nil
+        isLoading = false
+        hasLoaded = true
+    }
+
+    var listState: ImportListState {
+        if isLoading || !hasLoaded { return .loading }
+        if let loadFailure {
+            return .unavailable(title: "Config Unavailable", message: loadFailure, recovery: .retry)
+        }
+        if !hasConfig {
+            return .unavailable(
+                title: "No ssh_config Selected",
+                message: "Choose an ssh_config file or folder to list its hosts.",
+                recovery: .chooseFile
+            )
+        }
+        return hosts.isEmpty ? .empty(message: "No hosts found.") : .loaded
     }
 }
 
@@ -83,21 +123,19 @@ struct SSHConfigHostsView: View {
             }
 
             Section("Hosts") {
-                if viewModel.hosts.isEmpty {
-                    Text("No hosts found.")
-                        .foregroundStyle(.secondary)
-                } else {
+                if viewModel.listState == .loaded {
                     ForEach(viewModel.hosts) { host in
                         NavigationLink {
                             SSHConfigHostDetailView(host: host)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(host.hostAlias)
-                                    .font(TermexDesign.Typography.rowTitle)
-                                Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
-                                    .font(TermexDesign.Typography.body)
-                                    .foregroundStyle(.secondary)
-                            }
+                            hostRow(host)
+                        }
+                    }
+                } else {
+                    ImportListStatusRow(state: viewModel.listState, loadingTitle: "Reading ssh_config") { recovery in
+                        switch recovery {
+                        case .chooseFile: showingImporter = true
+                        default: viewModel.refresh()
                         }
                     }
                 }
@@ -141,6 +179,24 @@ struct SSHConfigHostsView: View {
             if let exportURL {
                 ActivityView(activityItems: [exportURL])
                     .ignoresSafeArea()
+            }
+        }
+    }
+
+    private func hostRow(_ host: ResolvedHostConfig) -> some View {
+        let port = host.port ?? 22
+        let saved = SavedServerMatcher.savedServer(
+            host: host.hostName, port: port, user: host.user, in: servers
+        )
+        return VStack(alignment: .leading, spacing: 4) {
+            // Source label (the Host alias) and resolved destination stay distinct.
+            Text(host.hostAlias)
+                .font(TermexDesign.Typography.rowTitle)
+            Text("ssh_config · \(SavedServerMatcher.destination(user: host.user ?? "?", host: host.hostName, port: port))")
+                .font(TermexDesign.Typography.body)
+                .foregroundStyle(.secondary)
+            if let saved {
+                SavedBadge(savedName: saved.displayName)
             }
         }
     }

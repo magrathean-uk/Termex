@@ -93,7 +93,7 @@ struct TailnetDevice: Decodable, Equatable, Identifiable, Sendable {
     }
 
     var stableID: String {
-        nodeID?.nilIfBlank ?? id.nilIfBlank ?? preferredSSHHost ?? UUID().uuidString
+        nodeID?.nilIfBlank ?? id.nilIfBlank ?? preferredSSHHost ?? "unidentified-device"
     }
 
     var displayName: String {
@@ -269,6 +269,8 @@ struct TailnetServerImportCandidate: Equatable, Identifiable, Sendable {
     var username: String
     var detail: String
     var isDuplicate: Bool
+    /// Display name of the saved profile this device matches, when it is already saved.
+    var savedName: String?
 }
 
 enum TailnetServerImportPlanner {
@@ -297,7 +299,8 @@ enum TailnetServerImportPlanner {
             return nil
         }
 
-        let duplicate = existingServers.contains {
+        // Tailnet keeps its existing rule: host and user without case, port 22.
+        let saved = existingServers.first {
             $0.hostname.caseInsensitiveCompare(host) == .orderedSame
                 && $0.port == 22
                 && $0.username.caseInsensitiveCompare(normalizedUser) == .orderedSame
@@ -314,7 +317,8 @@ enum TailnetServerImportPlanner {
             port: 22,
             username: normalizedUser,
             detail: detailParts.joined(separator: " · "),
-            isDuplicate: duplicate
+            isDuplicate: saved != nil,
+            savedName: saved?.displayName
         )
     }
 }

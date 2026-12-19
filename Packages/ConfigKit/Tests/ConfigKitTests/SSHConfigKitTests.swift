@@ -345,6 +345,61 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(explicit.identityFilesForKeyMatching.map { URL(fileURLWithPath: $0).lastPathComponent }, ["prod_key"])
     }
 
+    // #47: a quoted "#" is data, not a comment start.
+    func testQuotedHashInIncludePathIsNotAComment() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configURL = directory.appendingPathComponent("config")
+        try "Include \"has # hash.conf\" # trailing comment\n".write(to: configURL, atomically: true, encoding: .utf8)
+        try "Host quoted\n  HostName q.example\n".write(
+            to: directory.appendingPathComponent("has # hash.conf"), atomically: true, encoding: .utf8)
+        let resolver = try SSHConfigLoader().load(from: configURL)
+        XCTAssertEqual(resolver.resolve(host: "quoted")?.hostName, "q.example")
+    }
+
+    func testQuotedHashInMatchLineDoesNotHideMatchBlock() throws {
+        let resolver = try loadConfig("Host a\n  HostName a.example\nMatch host \"a#b\"\n  ForwardAgent yes\n")
+        XCTAssertEqual(resolver.resolve(host: "a")?.forwardAgent, false)
+    }
+
+    func testIncludeDepthOverEightThrows() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func chain(_ levels: Int) throws -> URL {
+            for index in 0...levels {
+                let body = index == levels ? "Host leaf\n  HostName leaf.example\n" : "Include c\(index + 1).conf\n"
+                try body.write(to: directory.appendingPathComponent("c\(index).conf"), atomically: true, encoding: .utf8)
+            }
+            return directory.appendingPathComponent("c0.conf")
+        }
+        // 8 nested includes below the root is allowed.
+        XCTAssertEqual(try SSHConfigLoader().load(from: chain(8)).resolve(host: "leaf")?.hostName, "leaf.example")
+        XCTAssertThrowsError(try SSHConfigLoader().load(from: chain(9))) { error in
+            XCTAssertEqual(error.localizedDescription, "SSH config Include depth exceeds 8.")
+        }
+    }
+
+    func testIncludeFileCountOver256Throws() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for index in 0..<257 {
+            try "Host h\(index)\n  User u\n".write(to: directory.appendingPathComponent("f\(index).inc"), atomically: true, encoding: .utf8)
+        }
+        let configURL = directory.appendingPathComponent("config")
+        try "Include *.inc\n".write(to: configURL, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try SSHConfigLoader().load(from: configURL)) { error in
+            XCTAssertEqual(error.localizedDescription, "SSH config Include count exceeds 256 files.")
+        }
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("f0.inc"))
+        XCTAssertNoThrow(try SSHConfigLoader().load(from: configURL))
+    }
+
     private func loadConfig(_ text: String) throws -> SSHConfigResolver {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try text.write(to: url, atomically: true, encoding: .utf8)

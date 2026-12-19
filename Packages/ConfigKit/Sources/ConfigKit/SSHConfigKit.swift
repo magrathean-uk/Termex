@@ -208,10 +208,13 @@ public struct SSHConfigLoader {
     public func expandedContents(from url: URL) throws -> String {
         let contents = try String(contentsOf: url, encoding: .utf8)
         let canonicalURL = canonicalFileURL(url)
+        var budget = IncludeBudget()
         return try expandIncludes(
             in: contents,
             baseURL: canonicalURL.deletingLastPathComponent(),
-            activeIncludes: [canonicalURL]
+            activeIncludes: [canonicalURL],
+            depth: 0,
+            budget: &budget
         )
     }
 }
@@ -381,7 +384,13 @@ private func expandTilde(_ value: String) -> String {
     (value as NSString).expandingTildeInPath
 }
 
-private let maximumIncludeDepth = 64
+/// Include fan-out limits (#47): nesting depth and the total number of files read per load.
+let maximumIncludeDepth = 8
+let maximumIncludeFiles = 256
+
+private struct IncludeBudget {
+    var filesRead = 0
+}
 
 private func canonicalFileURL(_ url: URL) -> URL {
     url.standardizedFileURL.resolvingSymlinksInPath()
@@ -390,14 +399,15 @@ private func canonicalFileURL(_ url: URL) -> URL {
 private func expandIncludes(
     in contents: String,
     baseURL: URL,
-    activeIncludes: Set<URL>
+    activeIncludes: Set<URL>,
+    depth: Int,
+    budget: inout IncludeBudget
 ) throws -> String {
     var expandedLines: [String] = []
 
     for rawLine in contents.split(separator: "\n", omittingEmptySubsequences: false) {
         let line = String(rawLine)
-        let stripped = stripComments(from: line).trimmingCharacters(in: .whitespacesAndNewlines)
-        let tokens = stripped.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        let tokens = configTokens(in: line)
         if tokens.first?.lowercased() == "include" {
             let includePaths = Array(tokens.dropFirst())
             let resolved = try resolveIncludes(includePaths, baseURL: baseURL)
@@ -405,16 +415,22 @@ private func expandIncludes(
                 guard !activeIncludes.contains(includeURL) else {
                     throw SSHConfigError.invalidConfig("SSH config Include cycle: \(includeURL.path)")
                 }
-                guard activeIncludes.count < maximumIncludeDepth else {
+                guard depth < maximumIncludeDepth else {
                     throw SSHConfigError.invalidConfig("SSH config Include depth exceeds \(maximumIncludeDepth).")
                 }
+                guard budget.filesRead < maximumIncludeFiles else {
+                    throw SSHConfigError.invalidConfig("SSH config Include count exceeds \(maximumIncludeFiles) files.")
+                }
+                budget.filesRead += 1
                 let content = try String(contentsOf: includeURL, encoding: .utf8)
                 var nestedActiveIncludes = activeIncludes
                 nestedActiveIncludes.insert(includeURL)
                 let nested = try expandIncludes(
                     in: content,
                     baseURL: includeURL.deletingLastPathComponent(),
-                    activeIncludes: nestedActiveIncludes
+                    activeIncludes: nestedActiveIncludes,
+                    depth: depth + 1,
+                    budget: &budget
                 )
                 expandedLines.append(nested)
             }
@@ -426,9 +442,46 @@ private func expandIncludes(
     return expandedLines.joined(separator: "\n")
 }
 
+/// Splits a config line into arguments on spaces and tabs. Double quotes group a token (and are
+/// removed); an unquoted `#` starts a comment, a quoted one is data (#47).
+private func configTokens(in line: String) -> [String] {
+    var tokens: [String] = []
+    var current = ""
+    var hasToken = false
+    var inQuotes = false
+    for character in line {
+        if inQuotes {
+            if character == "\"" { inQuotes = false } else { current.append(character) }
+        } else if character == "\"" {
+            inQuotes = true
+            hasToken = true
+        } else if character == "#" {
+            break
+        } else if character == " " || character == "\t" || character == "\r" {
+            if hasToken { tokens.append(current) }
+            current = ""
+            hasToken = false
+        } else {
+            current.append(character)
+            hasToken = true
+        }
+    }
+    if hasToken { tokens.append(current) }
+    return tokens
+}
+
+/// Removes a trailing comment, leaving a `#` inside double quotes alone.
 private func stripComments(from line: String) -> String {
-    guard let hashIndex = line.firstIndex(of: "#") else { return line }
-    return String(line[..<hashIndex])
+    var inQuotes = false
+    for index in line.indices {
+        let character = line[index]
+        if character == "\"" {
+            inQuotes.toggle()
+        } else if character == "#" && !inQuotes {
+            return String(line[..<index])
+        }
+    }
+    return line
 }
 
 private func resolveIncludes(_ paths: [String], baseURL: URL) throws -> [URL] {
