@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Observation
 import SwiftUI
 import UIKit
 
@@ -79,6 +80,8 @@ final class KnownHostsPromptCoordinator {
     static let shared = KnownHostsPromptCoordinator()
 
     var pendingRequest: KnownHostPromptRequest?
+    /// Scenes that currently host a prompt presenter (session persistent ids).
+    private(set) var registeredSceneIDs: Set<String> = []
     private var queue: [KnownHostPromptRequest] = []
     private var observers: [UUID: AsyncStream<KnownHostTrustSnapshot>.Continuation] = [:]
     private(set) var latestEvent: KnownHostTrustEvent?
@@ -125,7 +128,37 @@ final class KnownHostsPromptCoordinator {
         )
     }
 
-    func requestDecision(for trustRequest: KnownHostTrustRequest) async -> Bool {
+    /// Scene that owns a prompt: the requesting scene while it still exists,
+    /// else the foreground scene, else any remaining scene (stable order).
+    nonisolated static func owningScene(
+        requested: String?,
+        foreground: String?,
+        registered: Set<String>
+    ) -> String? {
+        if let requested, registered.contains(requested) { return requested }
+        if let foreground, registered.contains(foreground) { return foreground }
+        return registered.sorted().first
+    }
+
+    func registerScene(_ id: String) {
+        registeredSceneIDs.insert(id)
+    }
+
+    func unregisterScene(_ id: String) {
+        registeredSceneIDs.remove(id)
+    }
+
+    static func foregroundSceneID() -> String? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .session.persistentIdentifier
+    }
+
+    /// `sceneID` is the scene that raised the request; when omitted the
+    /// foreground scene at request time is taken as the requester.
+    func requestDecision(for trustRequest: KnownHostTrustRequest, sceneID: String? = nil) async -> Bool {
+        let requestingScene = sceneID ?? Self.foregroundSceneID()
         Log.sshDebug("requestDecision called for \(trustRequest.hostname):\(trustRequest.port)")
         let continuationID = UUID()
         return await withTaskCancellationHandler(operation: {
@@ -145,7 +178,7 @@ final class KnownHostsPromptCoordinator {
                     return
                 }
 
-                let request = KnownHostPromptRequest(trustRequest: trustRequest)
+                let request = KnownHostPromptRequest(trustRequest: trustRequest, sceneID: requestingScene)
                 request.addContinuation(id: continuationID, continuation)
                 self.queue.append(request)
                 self.publish(.queued(trustRequest, queuedCount: self.queue.count))
@@ -243,6 +276,7 @@ final class KnownHostsPromptCoordinator {
 final class KnownHostPromptRequest: Identifiable {
     let id = UUID()
     let trustRequest: KnownHostTrustRequest
+    let sceneID: String?
     private var continuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
     init(
@@ -257,10 +291,12 @@ final class KnownHostPromptRequest: Identifiable {
             fingerprint: fingerprint,
             keyType: keyType
         )
+        self.sceneID = nil
     }
 
-    init(trustRequest: KnownHostTrustRequest) {
+    init(trustRequest: KnownHostTrustRequest, sceneID: String? = nil) {
         self.trustRequest = trustRequest
+        self.sceneID = sceneID
     }
 
     var hostname: String {
@@ -316,128 +352,3 @@ final class KnownHostPromptRequest: Identifiable {
         }
     }
 }
-
-struct KnownHostsPromptPresenter: View {
-    @Bindable var coordinator: KnownHostsPromptCoordinator
-    @State private var keyboardHeight: CGFloat = 0
-
-    var body: some View {
-        Group {
-            if let request = coordinator.pendingRequest {
-                ZStack {
-                    Color.black
-                        .opacity(0.2)
-                        .ignoresSafeArea()
-
-                    VStack {
-                        Spacer()
-
-                        VStack(alignment: .leading, spacing: TermexDesign.Spacing.m) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("Verify Host Key")
-                                    .font(TermexDesign.Typography.sheetTitle)
-                                Text("Trust only if this fingerprint matches the server you intended to reach.")
-                                    .font(TermexDesign.Typography.helper)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                promptDetailRow(label: "Host", value: "\(request.hostname):\(request.port)")
-                                promptDetailRow(
-                                    label: "Fingerprint",
-                                    value: groupedFingerprint(request.fingerprint),
-                                    monospaced: true
-                                )
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.fill.quaternary, in: .rect(cornerRadius: 16, style: .continuous))
-
-                            GlassEffectContainer(spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Button("Cancel", role: .cancel) {
-                                        coordinator.respond(to: request, approved: false)
-                                    }
-                                    .termexSecondaryAction()
-                                    .accessibilityIdentifier("knownHostsPrompt.cancel")
-
-                                    Button("Trust") {
-                                        coordinator.respond(to: request, approved: true)
-                                    }
-                                    .termexPrimaryAction()
-                                    .accessibilityIdentifier("knownHostsPrompt.trust")
-                                }
-                            }
-                        }
-                        .padding(20)
-                        .frame(maxWidth: 420, alignment: .leading)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 32, style: .continuous))
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, keyboardAvoidanceBottomPadding)
-                    }
-                }
-                .allowsHitTesting(true)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("knownHostsPrompt")
-            }
-        }
-        .animation(.snappy(duration: 0.2), value: coordinator.pendingRequest?.id)
-        .allowsHitTesting(coordinator.pendingRequest != nil)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
-            withAnimation(.easeOut(duration: 0.2)) {
-                keyboardHeight = Self.keyboardHeight(from: notification)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.2)) {
-                keyboardHeight = 0
-            }
-        }
-    }
-
-    private var keyboardAvoidanceBottomPadding: CGFloat {
-        max(16, keyboardHeight + 12)
-    }
-
-    private static func keyboardHeight(from notification: Notification) -> CGFloat {
-        guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
-            return 0
-        }
-        let screenHeight = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.screen.bounds.height }
-            .first ?? frame.maxY
-        return max(0, screenHeight - frame.minY)
-    }
-
-    private func groupedFingerprint(_ fingerprint: String) -> String {
-        guard fingerprint.hasPrefix("SHA256:") else {
-            return fingerprint
-        }
-        let prefix = "SHA256:"
-        let body = String(fingerprint.dropFirst(prefix.count))
-        var groups: [String] = []
-        var index = body.startIndex
-        while index < body.endIndex {
-            let end = body.index(index, offsetBy: 4, limitedBy: body.endIndex) ?? body.endIndex
-            groups.append(String(body[index..<end]))
-            index = end
-        }
-        return prefix + groups.joined(separator: " ")
-    }
-
-    @ViewBuilder
-    private func promptDetailRow(label: String, value: String, monospaced: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(TermexDesign.Typography.badge)
-                .foregroundStyle(.secondary)
-
-            Text(value)
-                .font(monospaced ? TermexDesign.Typography.body.monospaced() : TermexDesign.Typography.body)
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-        }
-    }
-}
-
