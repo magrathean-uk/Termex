@@ -122,6 +122,11 @@ final class SessionStore {
         connectedServerIDs.contains(serverID)
     }
 
+    /// Real connection phase of the in-memory session, or nil when the server has no session.
+    func connectionPhase(serverID: UUID) -> ConnectionPhase? {
+        viewModels[serverID]?.connectionPhase
+    }
+
     func applicationDidEnterBackground() {
         for viewModel in viewModels.values {
             viewModel.applicationDidEnterBackground()
