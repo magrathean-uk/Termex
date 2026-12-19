@@ -11,9 +11,15 @@ protocol TerminalTransportSession: Sendable {
     func send(_ text: String) async throws
     func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int)
     func close() async
+    /// Asks the transport whether the peer still answers, without needing any
+    /// terminal output. nil: this transport has no probe of its own (local
+    /// shells cannot be interrupted; Mosh keeps its own state).
+    func checkConnectionLiveness() async -> Bool?
 }
 
 extension TerminalTransportSession {
+    func checkConnectionLiveness() async -> Bool? { nil }
+
     func send(_ text: String) async throws {
         try await send(Data(text.utf8))
     }
@@ -259,6 +265,10 @@ final class SSHTerminalTransportSession: TerminalTransportSession, @unchecked Se
 
     func close() async {
         await shell.close()
+    }
+
+    func checkConnectionLiveness() async -> Bool? {
+        await shell.checkConnectionLiveness()
     }
 }
 

@@ -830,22 +830,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(SSHConnectionTimeouts.default.shellChannelOpen, 15)
     }
 
-    func testPersistentTmuxAutoReconnectDoesNotInjectDisconnectBanner() {
-        XCTAssertNil(
-            disconnectBannerMessage(
-                appInBackground: false,
-                shouldAttemptPersistentTmuxReconnect: true
-            )
-        )
-        XCTAssertEqual(
-            disconnectBannerMessage(
-                appInBackground: false,
-                shouldAttemptPersistentTmuxReconnect: false
-            ),
-            "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
-        )
-    }
-
     func testTmuxAttachWindowSuppressesDeviceAttributeRepliesOnlyTemporarily() {
         let response = ArraySlice(Array("\u{1b}[?65;4;1;2;6;21;22;17;28c".utf8))
 

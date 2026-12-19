@@ -698,6 +698,116 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    // MARK: Returning to a suspended session (#60)
+
+    private func suspendAndReturn(_ engine: TerminalSessionEngine, _ context: ModelContext) {
+        engine.applicationDidEnterBackground()
+        engine.applicationDidBecomeActive(using: context)
+    }
+
+    func testForegroundChecksConnectionAndKeepsBufferBeforeShowingConnected() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.emit("keep-me\r\n")
+        let drawn = await eventually { engine.terminalController.transcriptText().contains("keep-me") }
+        XCTAssertTrue(drawn)
+        let gate = Gate()
+        session.livenessGate = gate
+        session.livenessAnswer = true
+
+        suspendAndReturn(engine, context)
+
+        XCTAssertEqual(engine.connectionPhase, .checkingConnection, "becoming active must not turn the session green")
+        XCTAssertEqual(engine.statusText, "Checking connection")
+        XCTAssertNotEqual(engine.sessionBadge, .connected)
+        XCTAssertTrue(engine.terminalController.transcriptText().contains("keep-me"), "the buffer must survive the check")
+
+        await gate.open()
+        let confirmed = await eventually { engine.connectionPhase == .connected }
+        XCTAssertTrue(confirmed, "a quiet but responsive shell completes the check without output")
+        XCTAssertNil(engine.statusText)
+        XCTAssertEqual(engine.sessionBadge, .connected)
+        XCTAssertEqual(driver.openCount(), 1)
+        XCTAssertTrue(engine.terminalController.transcriptText().contains("keep-me"))
+        engine.disconnect()
+    }
+
+    func testForegroundCheckFailureReconnectsInsteadOfTurningGreen() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.livenessAnswer = false
+
+        suspendAndReturn(engine, context)
+
+        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
+        XCTAssertTrue(reopened, "an unanswered check must take the reconnect path")
+        let recovered = await eventually(timeout: 5) { engine.connectionPhase == .connected && engine.isConnected }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(driver.openCount(), 2)
+        engine.disconnect()
+    }
+
+    func testOutputDuringCheckConfirmsConnection() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.livenessGate = Gate()
+        session.livenessAnswer = true
+
+        suspendAndReturn(engine, context)
+        XCTAssertEqual(engine.connectionPhase, .checkingConnection)
+        session.emit("fresh\r\n")
+
+        let confirmed = await eventually { engine.connectionPhase == .connected }
+        XCTAssertTrue(confirmed)
+        engine.disconnect()
+    }
+
+    func testNetworkRestoreWhileConnectedChecksConnection() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        let gate = Gate()
+        session.livenessGate = gate
+        session.livenessAnswer = true
+
+        engine.networkDidRestore(using: context)
+
+        XCTAssertEqual(engine.connectionPhase, .checkingConnection)
+        await gate.open()
+        let confirmed = await eventually { engine.connectionPhase == .connected }
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(session.livenessCheckCount, 1)
+        engine.disconnect()
+    }
+
+    func testLocalReconnectNoticesStayOutOfTranscriptAndAreReported() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.livenessAnswer = false
+
+        suspendAndReturn(engine, context)
+        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
+        XCTAssertTrue(reopened)
+
+        let transcript = engine.terminalController.transcriptText()
+        let export = String(decoding: engine.terminalController.exportTranscript(), as: UTF8.self)
+        for text in [transcript, export] {
+            XCTAssertFalse(text.contains("Attempting to resume"))
+            XCTAssertFalse(text.contains("Network restored"))
+            XCTAssertFalse(text.contains("Connection closed"))
+            XCTAssertFalse(text.contains("Connection paused"))
+        }
+        engine.disconnect()
+    }
+
+    func testIdleDisconnectMessageExplainsCause() {
+        XCTAssertEqual(idleDisconnectStatusMessage(after: 300), "Disconnected after 5 minutes of inactivity (Settings)")
+        XCTAssertEqual(idleDisconnectStatusMessage(after: 60), "Disconnected after 1 minute of inactivity (Settings)")
+    }
+
+    func testConnectionCheckPhaseIsNotConnected() {
+        XCTAssertEqual(ConnectionPhase.checkingConnection.statusText, "Checking connection")
+    }
+
     func testDemoSessionIsDistinctKind() async throws {
         let context = ModelContext(try makeContainer())
         let server = ServerProfile(name: "Demo", hostname: "example.com", username: "deploy")
@@ -971,6 +1081,24 @@ private final class LifecycleSession: TerminalTransportSession, @unchecked Senda
 
     func send(_ data: Data) async throws { lock.withLock { sent.append(data) } }
     func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {}
+
+    /// nil: no probe. Otherwise the answer; false also closes the stream, as a real probe closes its channel.
+    var livenessAnswer: Bool? {
+        get { lock.withLock { _livenessAnswer } }
+        set { lock.withLock { _livenessAnswer = newValue } }
+    }
+    var livenessGate: Gate?
+    private var _livenessAnswer: Bool?
+    private var livenessChecks = 0
+    var livenessCheckCount: Int { lock.withLock { livenessChecks } }
+
+    func checkConnectionLiveness() async -> Bool? {
+        lock.withLock { livenessChecks += 1 }
+        await livenessGate?.wait()
+        let answer = livenessAnswer
+        if answer == false { continuation.finish() }
+        return answer
+    }
 
     func close() async {
         await closeGate?.wait()

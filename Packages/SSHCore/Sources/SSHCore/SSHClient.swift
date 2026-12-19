@@ -1109,6 +1109,11 @@ public actor SSHClient {
         let holder = beginHolder(on: connection, key: key)
         shell.leaseHolder = holder
         shell.onClose = { await self.releaseHolder(holder) }
+        let probe = livenessProbe
+        shell.livenessCheck = { [weak connection] in
+            guard let connection, let channel = connection.channel, channel.isActive else { return false }
+            return await probe(connection, channel)
+        }
         releaseHolder(holder, whenClosed: shell.closeFuture)
     }
 
