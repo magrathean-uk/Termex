@@ -103,6 +103,11 @@ final class TransferEngineRegistry {
         TransferClassification.inProgress(engines.values.flatMap { $0.active + $0.recent })
     }
 
+    /// Failed, paused or otherwise stalled transfers (shared classification), for the dashboard summary.
+    var needsAttentionTransfers: [TransferRecord] {
+        TransferClassification.needsAttention(engines.values.flatMap { $0.active + $0.recent })
+    }
+
     var runningTransferCount: Int {
         engines.values.reduce(0) { total, engine in
             total + engine.active.reduce(0) { $1.state == .running ? $0 + 1 : $0 }

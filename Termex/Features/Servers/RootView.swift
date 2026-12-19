@@ -9,6 +9,9 @@ struct RootView: View {
         case workplace(UUID)
         case workspace([UUID])
         case settings
+        case sshConfig
+        case sharedServers
+        case keys
     }
 
     @Environment(\.modelContext) private var modelContext
@@ -44,6 +47,9 @@ struct RootView: View {
     @State private var quickConnectError: String?
     @State private var quickConnectDraft: QuickConnectDraft?
     @State private var serverDeletionError: String?
+    @State private var rowActionError: String?
+    @State private var serverPendingDeletion: ServerProfile?
+    @State private var workplacePendingDeletion: Workplace?
     @State private var serverSearch = ""
     @State private var credentialHealth = CredentialHealthStore()
     #if DEBUG
@@ -86,279 +92,20 @@ struct RootView: View {
                         }
                     }
 
-                    Section {
-                        DashboardHeroView(
-                            metrics: [
-                                .init(title: "Active", value: activeSessionCount, systemImage: "bolt.horizontal.fill", tint: .green, emphasizeWhenNonZero: true),
-                                .init(title: "Servers", value: servers.count, systemImage: "server.rack", tint: TermexDesign.Brand.accent, emphasizeWhenNonZero: false),
-                                .init(title: "Transfers", value: runningTransferCount, systemImage: "arrow.up.arrow.down", tint: TermexDesign.Brand.accent, emphasizeWhenNonZero: true),
-                                .init(title: "Issues", value: credentialIssueCount, systemImage: "exclamationmark.triangle.fill", tint: .orange, emphasizeWhenNonZero: true),
-                            ]
-                        )
+                    switch dashboardContent {
+                    case .empty:
+                        emptyStateSection
+                    case .search:
+                        searchResultSections
+                    case .library:
+                        librarySections
                     }
 
-                    Section("Connect") {
-                        Button {
-                            showingQuickConnect = true
-                        } label: {
-                            Label("Quick Connect", systemImage: "bolt.fill")
-                        }
-                        .accessibilityIdentifier("root.quickConnect")
-
-                        Button {
-                            requestAddServer()
-                        } label: {
-                            Label("Add Server", systemImage: "server.rack")
-                        }
-                        .accessibilityIdentifier("root.addServer.inline")
-
-                        NavigationLink {
-                            SSHConfigHostsView()
-                        } label: {
-                            Label("SSH Config", systemImage: "doc.text.magnifyingglass")
-                        }
-                        .accessibilityIdentifier("root.sshConfig.inline")
-
-                        NavigationLink {
-                            SharedServersView()
-                        } label: {
-                            Label("Shared Servers", systemImage: "person.2")
-                        }
-                        .accessibilityIdentifier("root.sharedServers")
-
-                        Button {
-                            showingTailnetImport = true
-                        } label: {
-                            Label("Import Tailnet", systemImage: "point.3.connected.trianglepath.dotted")
-                        }
-                        .accessibilityIdentifier("root.importTailnet")
+                    if dashboardContent != .search {
+                        toolsSection
                     }
 
-                    let activeSessions = servers.filter { sessionStore.isConnected(serverID: $0.id) }
-                    if !activeSessions.isEmpty {
-                        Section("Active Sessions") {
-                            ForEach(activeSessions) { server in
-                                NavigationLink {
-                                    TerminalScreen(server: server)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        TermexStatusDot(
-                                            color: sessionStatusColor(for: server),
-                                            isPending: sessionIsPending(for: server)
-                                        )
-                                        TermexRowLabel(
-                                            server.displayName,
-                                            subtitle: "\(server.username)@\(server.hostname):\(server.port)",
-                                            warning: credentialHealth.summary(for: server)
-                                        )
-                                    }
-                                }
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        SessionStore.shared.remove(serverID: server.id)
-                                    } label: {
-                                        Label("Disconnect", systemImage: "xmark")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Section("Sessions") {
-                        NavigationLink {
-                            TerminalWorkspaceView()
-                        } label: {
-                            Label("Multi-Terminal", systemImage: "rectangle.split.2x2")
-                        }
-
-                        if !workplaces.isEmpty {
-                            ForEach(workplaces) { workplace in
-                                NavigationLink(value: Route.workplace(workplace.id)) {
-                                    TermexRowLabel(workplace.name, subtitle: "\(workplace.serverIDs.count) servers")
-                                }
-                                .swipeActions(edge: .leading) {
-                                    Button {
-                                        workplaceToEdit = workplace
-                                    } label: {
-                                        Label("Edit", systemImage: "pencil")
-                                    }
-                                    .tint(.blue)
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button(role: .destructive) {
-                                        deleteWorkplace(workplace)
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Section("Servers") {
-                        if servers.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Add a server to start a session.")
-                                    .foregroundStyle(.secondary)
-                                HStack(spacing: 12) {
-                                    Button {
-                                        requestAddServer()
-                                    } label: {
-                                        Label("Add Server", systemImage: "server.rack")
-                                            .font(TermexDesign.Typography.action)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityIdentifier("root.empty.addServer")
-
-                                    Button {
-                                        showingQuickConnect = true
-                                    } label: {
-                                        Label("Quick Connect", systemImage: "terminal")
-                                            .font(TermexDesign.Typography.action)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityIdentifier("root.empty.quickConnect")
-                                }
-
-                                NavigationLink {
-                                    SSHConfigHostsView()
-                                } label: {
-                                    Label("Import from ~/.ssh/config", systemImage: "doc.text.magnifyingglass")
-                                        .font(TermexDesign.Typography.helper)
-                                }
-                                .accessibilityIdentifier("root.empty.importConfig")
-                            }
-                            .padding(.vertical, 4)
-                        } else if filteredServers.isEmpty {
-                            ContentUnavailableView.search(text: serverSearch)
-                        } else {
-                            ForEach(filteredServers) { server in
-                                HStack(spacing: 10) {
-                                    Button {
-                                        openServer(server)
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            TermexStatusDot(
-                                                color: sessionStatusColor(for: server),
-                                                isPending: sessionIsPending(for: server)
-                                            )
-                                            TermexRowLabel(
-                                                server.displayName,
-                                                subtitle: "\(server.username)@\(server.hostname):\(server.port)",
-                                                warning: credentialHealth.summary(for: server)
-                                            )
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            if server.isFavorite {
-                                                Image(systemName: "star.fill")
-                                                    .font(TermexDesign.Typography.chromeMeta)
-                                                    .foregroundStyle(.yellow)
-                                                    .accessibilityLabel("Pinned")
-                                            }
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityIdentifier("root.server.\(server.displayName)")
-
-                                    Button {
-                                        serverIDToEdit = server.id
-                                    } label: {
-                                        Label("Edit \(server.displayName)", systemImage: "pencil")
-                                            .labelStyle(.iconOnly)
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityIdentifier("root.server.\(server.displayName).edit")
-                                }
-                                .contextMenu {
-                                    Button {
-                                        toggleFavorite(server)
-                                    } label: {
-                                        Label(server.isFavorite ? "Unpin" : "Pin",
-                                              systemImage: server.isFavorite ? "star.slash" : "star")
-                                    }
-                                    Button {
-                                        serverIDToEdit = server.id
-                                    } label: {
-                                        Label("Edit Server", systemImage: "pencil")
-                                    }
-                                    Button {
-                                        SessionStore.shared.remove(serverID: server.id)
-                                    } label: {
-                                        Label("Disconnect Server", systemImage: "xmark")
-                                    }
-                                    Button(role: .destructive) {
-                                        deleteServer(server)
-                                    } label: {
-                                        Label("Delete Server", systemImage: "trash")
-                                    }
-                                }
-                                .swipeActions(edge: .leading) {
-                                    Button {
-                                        toggleFavorite(server)
-                                    } label: {
-                                        Label(server.isFavorite ? "Unpin" : "Pin",
-                                              systemImage: server.isFavorite ? "star.slash" : "star")
-                                    }
-                                    .tint(.yellow)
-                                    Button {
-                                        serverIDToEdit = server.id
-                                    } label: {
-                                        Label("Edit", systemImage: "pencil")
-                                    }
-                                    .tint(.blue)
-                                    Button {
-                                        SessionStore.shared.remove(serverID: server.id)
-                                    } label: {
-                                        Label("Disconnect", systemImage: "xmark")
-                                    }
-                                    .tint(.orange)
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button(role: .destructive) {
-                                        deleteServer(server)
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Section("Tools") {
-                        #if DEBUG
-                            if UITestBootstrap.isEnabled {
-                                Button("Demo Terminal") {
-                                    showingDemoTerminal = true
-                                }
-                                .accessibilityIdentifier("root.demoTerminal")
-                            }
-                        #endif
-                        NavigationLink {
-                            SnippetsView()
-                        } label: {
-                            Label("Snippets", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-                        NavigationLink {
-                            KeysView()
-                        } label: {
-                            Label("Keys", systemImage: "key")
-                        }
-                        NavigationLink {
-                            CertificatesView()
-                        } label: {
-                            Label("Certificates", systemImage: "doc.text")
-                        }
-                        NavigationLink {
-                            KnownHostsView()
-                        } label: {
-                            Label("Known Hosts", systemImage: "lock.shield")
-                        }
-                    }
-
-                    if UITestBootstrap.isEnabled {
+                    if UITestBootstrap.isEnabled, dashboardContent != .search {
                         Section("UI Testing") {
                             Button("Open Demo Terminal") {
                                 showingDemoTerminal = true
@@ -367,17 +114,19 @@ struct RootView: View {
                         }
                     }
 
-                    Section {
-                        NavigationLink(value: Route.settings) {
-                            Label("Settings", systemImage: "gearshape")
+                    if dashboardContent != .search {
+                        Section {
+                            NavigationLink(value: Route.settings) {
+                                Label("Settings", systemImage: "gearshape")
+                            }
+                            .accessibilityIdentifier("root.settings")
                         }
-                        .accessibilityIdentifier("root.settings")
                     }
                 }
                 .navigationTitle("Termex")
                 .toolbarTitleDisplayMode(.inlineLarge)
                 .listStyle(.insetGrouped)
-                .searchable(text: $serverSearch, prompt: "Search servers")
+                .searchable(text: $serverSearch, prompt: "Search servers and workplaces")
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .toolbar {
@@ -420,6 +169,8 @@ struct RootView: View {
                             } label: {
                                 Label("Add Workplace", systemImage: "folder")
                             }
+                            Divider()
+                            otherWaysToAddItems(idPrefix: "root")
                         } label: {
                             Image(systemName: "plus")
                         }
@@ -471,6 +222,12 @@ struct RootView: View {
                         }
                     case .settings:
                         SettingsView()
+                    case .sshConfig:
+                        SSHConfigHostsView()
+                    case .sharedServers:
+                        SharedServersView()
+                    case .keys:
+                        KeysView()
                     }
                 }
             }
@@ -535,6 +292,48 @@ struct RootView: View {
                 Button("OK", role: .cancel) { serverDeletionError = nil }
             } message: {
                 Text(serverDeletionError ?? "Please try again.")
+            }
+            .alert("Could Not Update", isPresented: Binding(
+                get: { rowActionError != nil },
+                set: { if !$0 { rowActionError = nil } }
+            )) {
+                Button("OK", role: .cancel) { rowActionError = nil }
+            } message: {
+                Text(rowActionError ?? "Please try again.")
+            }
+            .confirmationDialog(
+                "Delete \(serverPendingDeletion?.displayName ?? "server")?",
+                isPresented: Binding(
+                    get: { serverPendingDeletion != nil },
+                    set: { if !$0 { serverPendingDeletion = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: serverPendingDeletion
+            ) { server in
+                Button("Delete Server", role: .destructive) {
+                    serverPendingDeletion = nil
+                    deleteServer(server)
+                }
+                Button("Cancel", role: .cancel) { serverPendingDeletion = nil }
+            } message: { _ in
+                Text("The saved server and its settings will be removed from Termex. This cannot be undone.")
+            }
+            .confirmationDialog(
+                "Delete \(workplacePendingDeletion?.name ?? "workplace")?",
+                isPresented: Binding(
+                    get: { workplacePendingDeletion != nil },
+                    set: { if !$0 { workplacePendingDeletion = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: workplacePendingDeletion
+            ) { workplace in
+                Button("Delete Workplace", role: .destructive) {
+                    workplacePendingDeletion = nil
+                    deleteWorkplace(workplace)
+                }
+                Button("Cancel", role: .cancel) { workplacePendingDeletion = nil }
+            } message: { _ in
+                Text("The workplace grouping is removed. Its servers are kept.")
             }
             .alert("Quick Connect", isPresented: $showingQuickConnect) {
                 TextField("user@host:port", text: $quickConnectInput)
@@ -700,6 +499,310 @@ struct RootView: View {
         }
     }
 
+    // MARK: - Dashboard sections
+
+    private var emptyStateSection: some View {
+        Section {
+            VStack(spacing: 14) {
+                Image(systemName: "terminal")
+                    .font(.largeTitle)
+                    .foregroundStyle(TermexDesign.Brand.accent)
+                    .accessibilityHidden(true)
+                Text("Welcome to Termex")
+                    .font(.title3.weight(.semibold))
+                Text("Add a server to start your first session. Your tmux sessions keep running if the app disconnects.")
+                    .font(TermexDesign.Typography.helper)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    requestAddServer()
+                } label: {
+                    Label("Add Server", systemImage: "server.rack")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("root.empty.addServer")
+                Menu {
+                    otherWaysToAddItems(idPrefix: "root.empty")
+                } label: {
+                    Text("Other Ways to Add")
+                        .font(TermexDesign.Typography.helper)
+                }
+                .accessibilityIdentifier("root.empty.otherWays")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+        }
+    }
+
+    @ViewBuilder
+    private func otherWaysToAddItems(idPrefix: String) -> some View {
+        Button {
+            showingQuickConnect = true
+        } label: {
+            Label("Quick Connect", systemImage: "bolt.fill")
+        }
+        .accessibilityIdentifier("\(idPrefix).quickConnect")
+        Button {
+            path.append(Route.sshConfig)
+        } label: {
+            Label("Import SSH Config", systemImage: "doc.text.magnifyingglass")
+        }
+        .accessibilityIdentifier("\(idPrefix).sshConfig")
+        Button {
+            path.append(Route.sharedServers)
+        } label: {
+            Label("Shared Servers", systemImage: "person.2")
+        }
+        .accessibilityIdentifier("\(idPrefix).sharedServers")
+        Button {
+            showingTailnetImport = true
+        } label: {
+            Label("Import Tailnet", systemImage: "point.3.connected.trianglepath.dotted")
+        }
+        .accessibilityIdentifier("\(idPrefix).importTailnet")
+    }
+
+    @ViewBuilder
+    private var searchResultSections: some View {
+        let matchingServers = filteredServers
+        let matchingWorkplaces = DashboardLayout.workplaces(
+            workplaces,
+            matching: serverSearch,
+            matchingServers: matchingServers
+        )
+        if matchingServers.isEmpty && matchingWorkplaces.isEmpty {
+            Section {
+                ContentUnavailableView.search(text: serverSearch)
+            }
+        } else {
+            if !matchingWorkplaces.isEmpty {
+                Section("Workplaces") {
+                    ForEach(matchingWorkplaces) { workplace in
+                        workplaceRow(workplace)
+                    }
+                }
+            }
+            if !matchingServers.isEmpty {
+                let colliding = ServerRowFormatter.collidingNames(servers)
+                Section("Servers") {
+                    ForEach(matchingServers) { server in
+                        serverRow(server, colliding: colliding, idPrefix: "root.server")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var librarySections: some View {
+        let summaries = DashboardLayout.summaries(
+            transfersNeedingAttention: transfersNeedingAttentionCount,
+            credentialIssues: credentialIssueCount
+        )
+        let colliding = ServerRowFormatter.collidingNames(servers)
+        let ordered = filteredServers
+        let active = activeSessionServers
+        let pinned = ordered.filter(\.isFavorite)
+        let others = ordered.filter { !$0.isFavorite }
+
+        if !active.isEmpty {
+            Section("Active Sessions") {
+                ForEach(active) { server in
+                    serverRow(server, colliding: colliding, idPrefix: "root.active")
+                }
+            }
+        }
+
+        if !summaries.isEmpty {
+            Section("Needs Attention") {
+                ForEach(summaries, id: \.self) { summary in
+                    summaryRow(summary)
+                }
+            }
+        }
+
+        if !pinned.isEmpty {
+            Section("Pinned") {
+                ForEach(pinned) { server in
+                    serverRow(server, colliding: colliding, idPrefix: "root.server")
+                }
+            }
+        }
+
+        if !workplaces.isEmpty {
+            Section("Workplaces") {
+                ForEach(workplaces) { workplace in
+                    workplaceRow(workplace)
+                }
+            }
+        }
+
+        if !others.isEmpty {
+            Section(pinned.isEmpty ? "Servers" : "All Servers") {
+                ForEach(others) { server in
+                    serverRow(server, colliding: colliding, idPrefix: "root.server")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func summaryRow(_ summary: DashboardLayout.Summary) -> some View {
+        switch summary {
+        case let .transfersNeedingAttention(count):
+            Button {
+                showingTransfersSheet = true
+            } label: {
+                Label(
+                    count == 1 ? "1 transfer needs attention" : "\(count) transfers need attention",
+                    systemImage: "arrow.up.arrow.down"
+                )
+            }
+            .accessibilityIdentifier("root.summary.transfers")
+        case let .credentialIssues(count):
+            NavigationLink(value: Route.keys) {
+                Label(
+                    count == 1 ? "1 credential issue" : "\(count) credential issues",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .foregroundStyle(.orange)
+            }
+            .accessibilityIdentifier("root.summary.issues")
+        }
+    }
+
+    private var toolsSection: some View {
+        Section("Tools") {
+            #if DEBUG
+                if UITestBootstrap.isEnabled {
+                    Button("Demo Terminal") {
+                        showingDemoTerminal = true
+                    }
+                    .accessibilityIdentifier("root.demoTerminal")
+                }
+            #endif
+            NavigationLink {
+                TerminalWorkspaceView()
+            } label: {
+                Label("Multi-Terminal", systemImage: "rectangle.split.2x2")
+            }
+            NavigationLink {
+                SnippetsView()
+            } label: {
+                Label("Snippets", systemImage: "chevron.left.forwardslash.chevron.right")
+            }
+            NavigationLink {
+                KeysView()
+            } label: {
+                Label("Keys", systemImage: "key")
+            }
+            NavigationLink {
+                CertificatesView()
+            } label: {
+                Label("Certificates", systemImage: "doc.text")
+            }
+            NavigationLink {
+                KnownHostsView()
+            } label: {
+                Label("Known Hosts", systemImage: "lock.shield")
+            }
+        }
+    }
+
+    private func workplaceRow(_ workplace: Workplace) -> some View {
+        NavigationLink(value: Route.workplace(workplace.id)) {
+            TermexRowLabel(
+                workplace.name,
+                subtitle: workplace.serverIDs.count == 1 ? "1 server" : "\(workplace.serverIDs.count) servers"
+            )
+        }
+        .swipeActions(edge: .leading) {
+            Button {
+                workplaceToEdit = workplace
+            } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+            .tint(.blue)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                workplacePendingDeletion = workplace
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private func serverRow(_ server: ServerProfile, colliding: Set<String>, idPrefix: String) -> some View {
+        Button {
+            openServer(server)
+        } label: {
+            ServerRowLabel(
+                name: server.displayName,
+                subtitle: ServerRowFormatter.subtitle(for: server, collidingNames: colliding),
+                state: rowState(for: server),
+                warning: credentialHealth.summary(for: server),
+                isPinned: server.isFavorite
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("\(idPrefix).\(server.displayName)")
+        .contextMenu {
+            Button {
+                toggleFavorite(server)
+            } label: {
+                Label(server.isFavorite ? "Unpin" : "Pin",
+                      systemImage: server.isFavorite ? "star.slash" : "star")
+            }
+            Button {
+                serverIDToEdit = server.id
+            } label: {
+                Label("Edit Server", systemImage: "pencil")
+            }
+            Button {
+                SessionStore.shared.remove(serverID: server.id)
+            } label: {
+                Label("Disconnect Server", systemImage: "xmark")
+            }
+            Button(role: .destructive) {
+                serverPendingDeletion = server
+            } label: {
+                Label("Delete Server", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button {
+                toggleFavorite(server)
+            } label: {
+                Label(server.isFavorite ? "Unpin" : "Pin",
+                      systemImage: server.isFavorite ? "star.slash" : "star")
+            }
+            .tint(.yellow)
+            Button {
+                serverIDToEdit = server.id
+            } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+            .tint(.blue)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                serverPendingDeletion = server
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            Button {
+                SessionStore.shared.remove(serverID: server.id)
+            } label: {
+                Label("Disconnect", systemImage: "xmark")
+            }
+            .tint(.orange)
+        }
+    }
+
     private func openServer(_ server: ServerProfile) {
         routeServerCache[server.id] = server
         RootRoutePersistence.save(.server(server.id), scene: sceneID)
@@ -716,12 +819,47 @@ struct RootView: View {
     }
 
     private func toggleFavorite(_ server: ServerProfile) {
-        server.isFavorite.toggle()
-        try? modelContext.save()
+        let previous = server.isFavorite
+        server.isFavorite = !previous
+        do {
+            try modelContext.save()
+        } catch {
+            // Put the row back as it was so the list matches what is saved.
+            server.isFavorite = previous
+            Log.general.error("Failed to update favourite: \(error.localizedDescription, privacy: .private)")
+            rowActionError = "\(server.displayName) could not be \(previous ? "unpinned" : "pinned"): \(error.localizedDescription)"
+        }
     }
 
+    /// Connected sessions only; connecting ones are not yet live for the Live Activity.
     private var activeSessionCount: Int {
         servers.filter { sessionStore.isConnected(serverID: $0.id) }.count
+    }
+
+    /// Servers with a live session, or one that is connecting or reconnecting.
+    private var activeSessionServers: [ServerProfile] {
+        servers.filter { rowState(for: $0) != .idle }
+    }
+
+    private func rowState(for server: ServerProfile) -> ServerRowState {
+        ServerRowState.resolve(
+            isConnected: sessionStore.isConnected(serverID: server.id),
+            phase: sessionStore.connectionPhase(serverID: server.id)
+        )
+    }
+
+    private var transfersNeedingAttentionCount: Int {
+        TransferClassification.needsAttention(
+            transferRegistry.needsAttentionTransfers + TransferUITestFixtures.active
+        ).count
+    }
+
+    private var dashboardContent: DashboardLayout.Content {
+        DashboardLayout.content(
+            serverCount: servers.count,
+            workplaceCount: workplaces.count,
+            search: serverSearch
+        )
     }
 
     private var runningTransferCount: Int {
@@ -764,21 +902,6 @@ struct RootView: View {
         credentialHealth.refresh(servers: servers, keys: keys)
     }
 
-    private func dashboardMetric(_ title: String, value: String, systemImage: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: systemImage)
-                .font(TermexDesign.Typography.badge)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(TermexDesign.Typography.rowTitle.monospacedDigit())
-            Text(title)
-                .font(TermexDesign.Typography.chromeMeta)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title): \(value)")
-    }
 
     private func requestAddServer() {
         showingAddServer = true
@@ -918,6 +1041,9 @@ struct RootView: View {
             try modelContext.save()
         } catch {
             Log.general.error("Failed to delete workplace: \(error.localizedDescription, privacy: .private)")
+            // Undo the pending delete so the row comes back.
+            modelContext.rollback()
+            rowActionError = "The workplace could not be deleted: \(error.localizedDescription)"
         }
     }
 
@@ -1016,18 +1142,6 @@ struct RootView: View {
     private func closeNavigationPath() {
         RootRoutePersistence.clear(scene: sceneID)
         path = NavigationPath()
-    }
-
-    private func sessionStatusColor(for server: ServerProfile) -> Color {
-        sessionStore.isConnected(serverID: server.id) ? .green : .clear
-    }
-
-    private func sessionIsPending(for server: ServerProfile) -> Bool {
-        // Active Sessions section only renders connected servers; the Servers
-        // section uses .clear when not connected so the dot is invisible. We
-        // never pulse from this list — the per-session pulse lives on the
-        // terminal pane status dot.
-        false
     }
 
     private func restoreLastRoute() {

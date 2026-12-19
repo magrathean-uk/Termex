@@ -156,6 +156,11 @@ final class SessionStore {
         connectedServerIDs.contains(serverID)
     }
 
+    /// Real connection phase of the in-memory session, or nil when the server has no session.
+    func connectionPhase(serverID: UUID) -> ConnectionPhase? {
+        viewModels[serverID]?.connectionPhase
+    }
+
     // MARK: - Scene ownership
 
     /// Records the system session behind a scene so it can be brought forward later.

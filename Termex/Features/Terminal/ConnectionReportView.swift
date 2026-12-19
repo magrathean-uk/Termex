@@ -16,6 +16,11 @@ struct ConnectionReportView: View {
                     row("Authentication", viewModel.connectionReport.authSummary)
                     row("Proxy", viewModel.connectionReport.proxySummary)
                     row("Keep-Alive", viewModel.connectionReport.keepAliveSummary)
+                    if viewModel.isConnected, let kind = viewModel.establishedSessionKind {
+                        row("Session Kind", kind.label)
+                    }
+                    row("Active Forwards", "\(viewModel.confirmedForwardCount)")
+                    row("Device Conditions", Self.environmentSummary(viewModel.environmentalStatus))
                 }
 
                 Section("Config") {
@@ -34,9 +39,12 @@ struct ConnectionReportView: View {
                         }
                         .accessibilityIdentifier("connectionReport.retryMetal")
                     }
-                    row("Surface", "\(metrics.visibleColumns ?? 0)x\(metrics.visibleRows ?? 0)")
+                    row("Grid", Self.gridSummary(viewModel.terminalController.terminalSize))
+                    row("Surface", metrics.surfaceSummary)
+                    row("Surface Pixels", metrics.pixelSummary)
                     row("Transcript", ByteCountFormatter.string(fromByteCount: Int64(metrics.transcriptBytes), countStyle: .file))
-                    row("Render Health", metrics.healthSummary)
+                    row("Terminal Processing", metrics.processingSummary)
+                    row("Frame Delivery", metrics.frameDeliverySummary)
                     if let bufferingMode = metrics.activeBufferingMode {
                         row("Metal Buffering", bufferingMode)
                     }
@@ -78,6 +86,23 @@ struct ConnectionReportView: View {
                 }
             }
         }
+    }
+
+    /// Actual columns and rows, or "Unknown" before the terminal has reported a size.
+    static func gridSummary(_ size: (columns: Int, rows: Int)?) -> String {
+        guard let size, size.columns > 0, size.rows > 0 else { return "Unknown" }
+        return "\(size.columns)x\(size.rows)"
+    }
+
+    /// Local conditions only: this says nothing about whether the server connection is alive.
+    static func environmentSummary(_ status: TerminalSessionEngine.EnvironmentalStatus) -> String {
+        let level: String
+        switch status {
+        case .good: level = "Good"
+        case .moderate: level = "Moderate"
+        case .poor: level = "Poor"
+        }
+        return "\(level) (not a connection check)"
     }
 
     private func row(_ title: String, _ value: String) -> some View {

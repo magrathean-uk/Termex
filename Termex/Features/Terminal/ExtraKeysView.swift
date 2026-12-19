@@ -15,8 +15,46 @@ struct ExtraKeyLineModeStatus: Equatable {
     }
 }
 
+/// Files target carried by the accessory row: transfer progress plus the file actions.
+struct ExtraKeysFilesControl {
+    var transfersAvailable: Bool
+    /// Aggregate progress 0...1 while a transfer runs; nil otherwise.
+    var progress: Double?
+    var showsShellIntegrationOffer: Bool
+    var onUpload: () -> Void
+    var onDownload: () -> Void
+    var onFolder: () -> Void
+    var onQueue: () -> Void
+    var onEnableShellIntegration: () -> Void
+}
+
 /// Pure rules for the tray, shared by the terminal and the Settings preview.
 enum ExtraKeyLayout {
+    /// Key height at the default text size.
+    static let nominalKeyHeight: CGFloat = 36
+    /// Glass bar = key row plus this inset.
+    static let barInset: CGFloat = 8
+    /// Padding above and below the bar.
+    static let verticalPadding: CGFloat = 4
+    /// Whole accessory row at the default text size (52 points).
+    static let nominalAccessoryHeight: CGFloat = nominalKeyHeight + barInset + verticalPadding * 2
+
+    /// Whole terminal rows that fit once the accessory row has taken its height.
+    static func wholeRows(surfaceHeight: CGFloat, accessoryHeight: CGFloat, cellHeight: CGFloat) -> Int {
+        guard cellHeight > 0 else { return 0 }
+        let available = surfaceHeight - accessoryHeight
+        guard available > 0 else { return 0 }
+        return Int((available / cellHeight).rounded(.down))
+    }
+
+    /// Key for the per-device "collapse the accessory row" choice.
+    static let collapsedDefaultsKey = "terminal.accessoryRowCollapsed"
+
+    /// Collapsing applies only while a hardware keyboard is attached, so touch-only users keep their keys.
+    static func isAccessoryVisible(collapsed: Bool, hardwareKeyboardConnected: Bool) -> Bool {
+        !(collapsed && hardwareKeyboardConnected)
+    }
+
     /// Saved ids to keys: unknown and repeated ids are dropped, order kept. An empty list means no
     /// extra keys; the defaults apply only when nothing has been saved (`AppSettings` seeds them).
     static func resolve(ids: [String]) -> [ExtraKey] {
@@ -58,8 +96,9 @@ struct ExtraKeysView: View {
     let altMode: TerminalModifierMode
     let lineMode: ExtraKeyLineModeStatus
     let onHideKeyboard: (() -> Void)?
+    let filesControl: ExtraKeysFilesControl?
     let onKey: (ExtraKey, Bool) -> Void
-    @ScaledMetric(relativeTo: .body) private var extraKeyHeight: CGFloat = 36
+    @ScaledMetric(relativeTo: .body) private var extraKeyHeight: CGFloat = ExtraKeyLayout.nominalKeyHeight
     @State private var hasMoreToTheRight = false
     @State private var repeatTask: Task<Void, Never>?
     private var settings = AppSettings.shared
@@ -72,12 +111,14 @@ struct ExtraKeysView: View {
         altMode: TerminalModifierMode,
         lineMode: ExtraKeyLineModeStatus = ExtraKeyLineModeStatus(),
         onHideKeyboard: (() -> Void)? = nil,
+        filesControl: ExtraKeysFilesControl? = nil,
         onKey: @escaping (ExtraKey, Bool) -> Void
     ) {
         self.ctrlMode = ctrlMode
         self.altMode = altMode
         self.lineMode = lineMode
         self.onHideKeyboard = onHideKeyboard
+        self.filesControl = filesControl
         self.onKey = onKey
     }
 
@@ -99,7 +140,7 @@ struct ExtraKeysView: View {
             keyRow
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, ExtraKeyLayout.verticalPadding)
         .background(Color(uiColor: theme.backgroundColor))
         .environment(\.colorScheme, theme.preferredChromeColorScheme)
         .accessibilityElement(children: .contain)
@@ -110,9 +151,10 @@ struct ExtraKeysView: View {
 
     private var keyRow: some View {
         GeometryReader { proxy in
-            let hasHideButton = onHideKeyboard != nil
+            let slotCount = (onHideKeyboard != nil ? 1 : 0) + (filesControl != nil ? 1 : 0)
+            let hasHideButton = slotCount > 0
             let gapWidth: CGFloat = hasHideButton ? 8 : 0
-            let reservedWidth: CGFloat = hasHideButton ? hideKeyboardSlotWidth + gapWidth : 0
+            let reservedWidth: CGFloat = CGFloat(slotCount) * (hideKeyboardSlotWidth + gapWidth)
             let barWidth = max(0, proxy.size.width - reservedWidth)
             let keys = activeKeys
 
@@ -152,6 +194,11 @@ struct ExtraKeysView: View {
                         hideKeyboardSlot(onHideKeyboard)
                             .frame(width: hideKeyboardSlotWidth, height: barHeight)
                     }
+
+                    if let filesControl {
+                        filesSlot(filesControl)
+                            .frame(width: hideKeyboardSlotWidth, height: barHeight)
+                    }
                 }
                 .frame(width: proxy.size.width, height: barHeight, alignment: .leading)
             }
@@ -161,7 +208,7 @@ struct ExtraKeysView: View {
 
     /// The glass bar is one key row plus a small inset, so the whole accessory
     /// keeps its previous height.
-    private var barHeight: CGFloat { extraKeyHeight + 8 }
+    private var barHeight: CGFloat { extraKeyHeight + ExtraKeyLayout.barInset }
 
     private var hideKeyboardSlotWidth: CGFloat { barHeight }
 
@@ -271,6 +318,51 @@ struct ExtraKeysView: View {
             .accessibilityHint("Hides the keyboard")
             .accessibilityIdentifier("terminal.extraKey.hideKeyboard")
         }
+    }
+
+    /// Files target at the trailing end: a native menu whose icon carries transfer progress.
+    private func filesSlot(_ files: ExtraKeysFilesControl) -> some View {
+        Menu {
+            Button("Upload", systemImage: "arrow.up.doc", action: files.onUpload)
+                .disabled(!files.transfersAvailable)
+                .accessibilityIdentifier("terminal.transfer.upload")
+            Button("Download", systemImage: "arrow.down.doc", action: files.onDownload)
+                .disabled(!files.transfersAvailable)
+                .accessibilityIdentifier("terminal.transfer.download")
+            Button("Folder", systemImage: "folder", action: files.onFolder)
+                .disabled(!files.transfersAvailable)
+                .accessibilityIdentifier("terminal.transfer.folder")
+            Button("Queue", systemImage: "list.bullet", action: files.onQueue)
+                .accessibilityIdentifier("terminal.transfer.queue")
+            if files.showsShellIntegrationOffer {
+                Button("Enable Shell Integration", systemImage: "questionmark.circle", action: files.onEnableShellIntegration)
+                    .accessibilityIdentifier("terminal.transfer.cwdInfo")
+            }
+        } label: {
+            ZStack {
+                Image(systemName: "folder")
+                if let progress = files.progress {
+                    Gauge(value: progress, in: 0...1) { EmptyView() }
+                        .gaugeStyle(.accessoryCircularCapacity)
+                        .tint(.green)
+                        .scaleEffect(0.55)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(width: barHeight, height: barHeight)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .tint(.primary)
+        .accessibilityLabel("Files")
+        .accessibilityValue(files.progress.map { "Transfer \(Int(($0 * 100).rounded())) per cent" } ?? "")
+        .accessibilityHint(
+            files.transfersAvailable
+                ? "Upload, download, folder and transfer queue"
+                : "Transfers are available after SSH authentication"
+        )
+        .accessibilityIdentifier("terminal.files.menu")
     }
 
     /// Fades the trailing edge only while more keys lie beyond it; at the end the last key is fully opaque.

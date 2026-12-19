@@ -81,7 +81,9 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
-        openRootElement(identifier: "root.sharedServers", in: rootApp)
+        // Shared Servers lives in the toolbar Add menu since the dashboard redesign (#71).
+        tap(rootApp.buttons["root.addMenu"].firstMatch)
+        tap(rootApp.buttons["root.sharedServers"].firstMatch)
         waitForAny(
             [
                 rootApp.navigationBars["Shared Servers"],
@@ -277,7 +279,9 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "06-multi-terminal-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
-        openRootElement(identifier: "root.sharedServers", in: rootApp)
+        // Shared Servers lives in the toolbar Add menu since the dashboard redesign (#71).
+        tap(rootApp.buttons["root.addMenu"].firstMatch)
+        tap(rootApp.buttons["root.sharedServers"].firstMatch)
         waitFor(rootApp.navigationBars["Shared Servers"], timeout: 10)
         try saveScreenshot(named: "07-shared-servers", to: outputDirectory)
         dismissTopScreen(in: rootApp)

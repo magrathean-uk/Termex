@@ -878,6 +878,12 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         made.0.start(using: made.3)
         let connected = await eventually { made.0.connectionPhase == .connected }
         XCTAssertTrue(connected)
+        // The session queues its "~$ " prompt before connecting. Wait until the
+        // output loop has drawn it: output that arrives after a return to the
+        // foreground counts as fresh evidence and would cancel the queued
+        // reconnect (see the output loop in TerminalSessionEngine.connect).
+        let promptDrawn = await eventually { made.0.terminalController.transcriptText().contains("~$") }
+        XCTAssertTrue(promptDrawn, "the initial prompt must be drained before the test acts")
         return made
     }
 
