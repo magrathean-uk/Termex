@@ -5,19 +5,39 @@ import SwiftUI
 import TerminalKit
 import UIKit
 
+/// The recovery choices a terminal offers. Pane and full screen both use
+/// these, so a visible button always has the same working action.
+struct TerminalRecoveryActions {
+    let reconnect: () -> Void
+    let reconnectWithoutTmux: () -> Void
+    let startNewTmuxSession: () -> Void
+}
+
+extension TerminalSessionViewModel {
+    /// Each action runs the full reconnect, including the wait for the old connection to close.
+    func recoveryActions(using modelContext: ModelContext) -> TerminalRecoveryActions {
+        TerminalRecoveryActions(
+            reconnect: { [self] in requestReconnect(using: modelContext) },
+            reconnectWithoutTmux: { [self] in requestReconnectWithoutTmux(using: modelContext) },
+            startNewTmuxSession: { [self] in requestStartNewTmuxSession(using: modelContext) }
+        )
+    }
+}
+
 struct TerminalSurfaceView: View {
     var viewModel: TerminalSessionViewModel
+    @Environment(\.modelContext) private var modelContext
     private var settings = AppSettings.shared
     @State private var modifierState = TerminalInputModifierState()
     @State private var pinchBaseFontSize: Double?
     @State private var pendingExternalURL: URL?
     @State private var awakeToken = UUID()
     var showExtraKeys: Bool = true
-    var onReconnect: (() -> Void)?
-    var onReconnectWithoutTmux: (() -> Void)?
-    var onStartNewTmuxSession: (() -> Void)?
     private var theme: TerminalColorScheme {
         settings.terminalColorScheme
+    }
+    private var recovery: TerminalRecoveryActions {
+        viewModel.recoveryActions(using: modelContext)
     }
     private var runtimeSettings: TerminalRuntimeSettings {
         TerminalRuntimeSettingsResolver.resolve(
@@ -29,16 +49,10 @@ struct TerminalSurfaceView: View {
 
     init(
         viewModel: TerminalSessionViewModel,
-        showExtraKeys: Bool = true,
-        onReconnect: (() -> Void)? = nil,
-        onReconnectWithoutTmux: (() -> Void)? = nil,
-        onStartNewTmuxSession: (() -> Void)? = nil
+        showExtraKeys: Bool = true
     ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
-        self.onReconnect = onReconnect
-        self.onReconnectWithoutTmux = onReconnectWithoutTmux
-        self.onStartNewTmuxSession = onStartNewTmuxSession
     }
 
     var body: some View {
@@ -118,7 +132,7 @@ struct TerminalSurfaceView: View {
                             VStack(spacing: 10) {
                                 Button {
                                     viewModel.showReconnectPrompt = false
-                                    onReconnect?()
+                                    recovery.reconnect()
                                 } label: {
                                     Label("Reconnect", systemImage: "arrow.clockwise")
                                 }
@@ -128,7 +142,7 @@ struct TerminalSurfaceView: View {
 
                                 if viewModel.canStartNewTmuxSession {
                                     Button {
-                                        onStartNewTmuxSession?()
+                                        recovery.startNewTmuxSession()
                                     } label: {
                                         Label("Start New tmux Session", systemImage: "plus.rectangle.on.rectangle")
                                     }
@@ -139,7 +153,7 @@ struct TerminalSurfaceView: View {
 
                                 if viewModel.canRetryWithoutTmux {
                                     Button {
-                                        onReconnectWithoutTmux?()
+                                        recovery.reconnectWithoutTmux()
                                     } label: {
                                         Label("Connect Without tmux", systemImage: "terminal")
                                     }
@@ -289,7 +303,10 @@ struct TerminalSurfaceView: View {
 struct TerminalAlertsModifier: ViewModifier {
     @Bindable var viewModel: TerminalSessionViewModel
     @Environment(\.modelContext) private var modelContext
-    var onReconnect: (() -> Void)?
+
+    private func reconnect() {
+        viewModel.recoveryActions(using: modelContext).reconnect()
+    }
 
     func body(content: Content) -> some View {
         content
@@ -302,7 +319,7 @@ struct TerminalAlertsModifier: ViewModifier {
                 if let error = viewModel.connectionError {
                     SSHErrorView(
                         diagnostic: SSHDiagnostic.from(error),
-                        onReconnect: onReconnect,
+                        onReconnect: reconnect,
                         onAutoFix: { fix in
                             handleAutoFix(fix)
                         },
@@ -355,7 +372,7 @@ struct TerminalAlertsModifier: ViewModifier {
                     )
                     await MainActor.run {
                         viewModel.connectionError = nil
-                        onReconnect?()
+                        reconnect()
                     }
                 } catch {
                     await MainActor.run {
@@ -389,6 +406,15 @@ struct TerminalStatusBar: View {
             .padding(.vertical, 2)
             .background(.thinMaterial, in: .capsule)
 
+            if viewModel.isConnected, let kind = viewModel.establishedSessionKind {
+                Text(kind.label)
+                    .font(TermexDesign.Typography.caption)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(.thinMaterial, in: .capsule)
+                    .accessibilityIdentifier("terminal.sessionKind")
+            }
+
             Spacer()
 
             if !viewModel.activeForwards.isEmpty {
@@ -419,8 +445,8 @@ struct TerminalStatusBar: View {
 }
 
 extension View {
-    func terminalAlerts(_ viewModel: TerminalSessionViewModel, onReconnect: (() -> Void)? = nil) -> some View {
-        modifier(TerminalAlertsModifier(viewModel: viewModel, onReconnect: onReconnect))
+    func terminalAlerts(_ viewModel: TerminalSessionViewModel) -> some View {
+        modifier(TerminalAlertsModifier(viewModel: viewModel))
     }
 }
 

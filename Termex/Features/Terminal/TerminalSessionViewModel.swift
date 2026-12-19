@@ -24,6 +24,16 @@ final class TerminalSessionViewModel {
     var environmentalStatus: TerminalSessionEngine.EnvironmentalStatus { engine.environmentalStatus }
     var canResumePersistentTmux: Bool { engine.canResumePersistentTmux }
     var isDemoSession: Bool { engine.isDemoSession }
+    var establishedSessionKind: EstablishedSessionKind? { engine.establishedSessionKind }
+    var connectionIndicator: TerminalConnectionIndicator {
+        TerminalConnectionIndicator.resolve(
+            isConnected: engine.isConnected,
+            lifecycle: engine.lifecycleState,
+            sessionBadge: engine.sessionBadge,
+            hasError: engine.errorMessage != nil || engine.connectionError != nil,
+            kind: engine.establishedSessionKind
+        )
+    }
     var pendingTmuxFailure: TmuxAttachResult? { engine.pendingTmuxFailure }
     var canRetryWithoutTmux: Bool { engine.canRetryWithoutTmux }
     var canStartNewTmuxSession: Bool { engine.canStartNewTmuxSession }

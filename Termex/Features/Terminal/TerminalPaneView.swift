@@ -27,7 +27,12 @@ struct TerminalPaneView: View {
         VStack(spacing: 0) {
             // Pane header: session name, status and close.
             HStack(spacing: 6) {
-                TermexStatusDot(color: statusColor, isPending: isPending, size: 6)
+                TermexStatusDot(
+                    color: indicator.color,
+                    isPending: indicator.isPending,
+                    size: 6,
+                    accessibilityLabel: indicator.accessibilityLabel
+                )
                 Text(server.displayName)
                     .font(TermexDesign.Typography.chromeMeta)
                     .foregroundStyle(.secondary)
@@ -48,11 +53,7 @@ struct TerminalPaneView: View {
             .background(Color(uiColor: theme.chromeBackgroundColor))
             .environment(\.colorScheme, theme.preferredChromeColorScheme)
 
-            TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, onReconnect: {
-                viewModel.connect(using: modelContext)
-            }, onStartNewTmuxSession: {
-                viewModel.requestStartNewTmuxSession(using: modelContext)
-            })
+            TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
         }
         .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
         .onAppear {
@@ -61,13 +62,7 @@ struct TerminalPaneView: View {
         .terminalAlerts(viewModel)
     }
 
-    private var statusColor: Color {
-        if viewModel.errorMessage != nil { return .red }
-        if viewModel.statusText != nil { return .orange }
-        return .green
-    }
-
-    private var isPending: Bool {
-        viewModel.errorMessage == nil && viewModel.statusText != nil
+    private var indicator: TerminalConnectionIndicator {
+        viewModel.connectionIndicator
     }
 }
