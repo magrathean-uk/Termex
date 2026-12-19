@@ -2247,53 +2247,8 @@ extension TerminalView {
         }
 #endif
         
-#if os(iOS) || os(visionOS)
-        if selection.active {
-            let start, end: Position
-
-            func drawSelectionHandle (drawStart: Bool, row: Int) {
-                let lineOffset = calcLineOffset(forRow: row)
-                let lineOrigin = frame.height - lineOffset
-                
-                context.saveGState ()
-                let start = CGPoint (
-                    x: CGFloat (drawStart ? start.col : end.col) * cellDimension.width,
-                    y: lineOrigin)
-                let end = CGPoint(x: start.x, y: start.y + cellDimension.height)
-                
-                context.move(to: end)
-                context.addLine(to: start)
-                let size = 12.0
-                let location = drawStart ? end : start
-                
-                let rect = CGRect (origin:
-                                    CGPoint (x: location.x-(size/2.0),
-                                             y: location.y - (drawStart ? 0.0 : size)),
-                                   size: CGSize (width: size, height: size))
-                context.addEllipse(in: rect)
-                context.closePath()
-                context.setLineWidth(2)
-                selectionHandleColor.set ()
-                //TTColor.systemBlue.set ()
-                context.drawPath(using: .fillStroke)
-                context.restoreGState()
-            }
-            
-            // Normalize the selection start/end, regardless of where it started
-            let sstart = selection.start
-            let send = selection.end
-            if Position.compare (sstart, send) == .before {
-                start = sstart
-                end = send
-            } else {
-                start = send
-                end = sstart
-            }
-            
-            drawSelectionHandle (drawStart: true, row: start.row)
-            drawSelectionHandle (drawStart: false, row: end.row)
-        }
-#endif
+        // Termex: selection handles are painted by the shared UIKit overlay
+        // (SelectionHandleGeometry), so Compatibility and Metal show one set.
     }
     
     #if canImport(MetalKit)
