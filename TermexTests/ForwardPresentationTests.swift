@@ -58,10 +58,10 @@ final class ForwardPresentationTests: XCTestCase {
     func testPreviewOriginAllowsOnlyTunnelOriginCaseInsensitively() throws {
         let origin = try XCTUnwrap(URL(string: "http://127.0.0.1:8080/"))
         typealias C = WebTunnelPreviewModel
-        XCTAssertTrue(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://127.0.0.1:8080/a?b=1")), origin))
-        XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://127.0.0.1:9090/")), origin))
-        XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "https://127.0.0.1:8080/")), origin))
-        XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://example.com:8080/")), origin))
+        XCTAssertTrue(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://127.0.0.1:8080/a?b=1")), origin: origin))
+        XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://127.0.0.1:9090/")), origin: origin))
+        XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "https://127.0.0.1:8080/")), origin: origin))
+        XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://example.com:8080/")), origin: origin))
     }
 
     func testPreviewModelRetryReturnsToLoadingAndBumpsToken() {
