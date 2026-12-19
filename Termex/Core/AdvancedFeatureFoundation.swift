@@ -801,17 +801,23 @@ struct AdvancedCapabilityStatus: Equatable, Identifiable, Sendable {
 
     enum Availability: Equatable, Sendable {
         case ready
+        /// Works once the user supplies something (a token, a setting).
+        case needsConfiguration
+        /// Present, but limited in this build.
         case partial
+        /// Cannot work on this device or in this build.
         case blocked
 
         var label: String {
             switch self {
             case .ready:
                 return "Ready"
+            case .needsConfiguration:
+                return "Needs configuration"
             case .partial:
-                return "Partial"
+                return "Limited in this build"
             case .blocked:
-                return "Blocked"
+                return "Unavailable on this device"
             }
         }
     }
@@ -845,8 +851,8 @@ enum AdvancedCapabilityCatalog {
             AdvancedCapabilityStatus(
                 capability: .tailnetImport,
                 title: "Tailnet Import",
-                availability: .ready,
-                detail: "Tailscale API import stores tokens in secure storage."
+                availability: .needsConfiguration,
+                detail: "Needs a Tailscale API token before it can import. Tokens are stored in secure storage."
             ),
             AdvancedCapabilityStatus(
                 capability: .remoteEditor,
@@ -902,9 +908,14 @@ enum AdvancedCapabilityCatalog {
     static func summary(
         statuses: [AdvancedCapabilityStatus]
     ) -> String {
-        let ready = statuses.filter { $0.availability == .ready }.count
-        let blocked = statuses.filter { $0.availability == .blocked }.count
-        return "\(ready) ready, \(blocked) blocked"
+        func count(_ availability: AdvancedCapabilityStatus.Availability) -> Int {
+            statuses.filter { $0.availability == availability }.count
+        }
+        var parts = ["\(count(.ready)) ready"]
+        if count(.needsConfiguration) > 0 { parts.append("\(count(.needsConfiguration)) need configuration") }
+        if count(.partial) > 0 { parts.append("\(count(.partial)) limited") }
+        if count(.blocked) > 0 { parts.append("\(count(.blocked)) unavailable") }
+        return parts.joined(separator: ", ")
     }
 }
 

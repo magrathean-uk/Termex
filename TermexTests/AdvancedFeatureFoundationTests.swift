@@ -278,7 +278,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         )
         XCTAssertEqual(statuses.first(where: { $0.capability == .secureEnclaveKeys })?.availability, .ready)
         XCTAssertEqual(statuses.first(where: { $0.capability == .eternalTerminal })?.availability, .blocked)
-        XCTAssertEqual(AdvancedCapabilityCatalog.summary(statuses: statuses), "7 ready, 1 blocked")
+        XCTAssertEqual(AdvancedCapabilityCatalog.summary(statuses: statuses), "6 ready, 1 need configuration, 2 limited, 1 unavailable")
     }
 
     func testConnectionTransportSelectableReflectsNativeCoreAvailability() {

@@ -424,9 +424,9 @@ struct SSHDiagnostic {
         case .connectionsDisabled:
             return .init(
                 title: "Demo Mode Active",
-                summary: "Live SSH is disabled in Demo Mode.",
-                detail: "The app is running in Demo Mode, which disables all live network connections.",
-                suggestion: "Subscribe or sign in to enable live SSH connections.",
+                summary: "Live connections are off in Demo Mode.",
+                detail: "Demo Mode disables all live network connections.",
+                suggestion: "Leave Demo Mode in Settings to connect.",
                 rawMessage: "SSHCoreError.connectionsDisabled"
             )
         case .invalidChannel:
@@ -556,7 +556,7 @@ struct SSHErrorView: View {
                     // What happened
                     infoBlock(
                         icon: "info",
-                        heading: "What happened",
+                        heading: "Likely cause (Termex explanation)",
                         body: diagnostic.detail
                     )
                     }
@@ -564,7 +564,7 @@ struct SSHErrorView: View {
                     // What to do
                     infoBlock(
                         icon: "wrench.and.screwdriver",
-                        heading: "What to do",
+                        heading: "Suggested next step (Termex explanation)",
                         body: diagnostic.suggestion
                     )
 
@@ -590,7 +590,7 @@ struct SSHErrorView: View {
 
                     // Raw / technical detail
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("Technical detail", systemImage: "terminal")
+                        Label("Recorded error (as reported by the connection)", systemImage: "terminal")
                             .font(TermexDesign.Typography.badge)
                             .foregroundStyle(.secondary)
                         Text(diagnostic.rawMessage)
@@ -635,7 +635,7 @@ struct SSHErrorView: View {
         .presentationDragIndicator(.visible)
         .presentationContentInteraction(.scrolls)
         .sheet(isPresented: $showingExplanation) {
-            AssistantResultSheet(title: "Error Explained") {
+            AssistantResultSheet(title: "Generated Explanation") {
                 try await OnDeviceAssistant.explainError(
                     summary: diagnostic.summary,
                     detail: diagnostic.detail,
@@ -761,9 +761,9 @@ struct SSHErrorView: View {
         """
         Error: \(diagnostic.title)
         Summary: \(diagnostic.summary)
-        Detail: \(diagnostic.detail)
-        Suggestion: \(diagnostic.suggestion)
-        Technical: \(diagnostic.rawMessage)
+        Termex explanation (generated, not recorded): \(diagnostic.detail)
+        Termex suggestion (generated, not recorded): \(diagnostic.suggestion)
+        Recorded error: \(diagnostic.rawMessage)
         """
     }
 }

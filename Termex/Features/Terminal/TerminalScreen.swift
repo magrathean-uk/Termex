@@ -296,7 +296,7 @@ struct TerminalScreen: View {
             }
         }
         .sheet(isPresented: $showingShellIntegrationOffer) {
-            ShellIntegrationOfferSheet { rcPath, snippet in
+            ShellIntegrationOfferSheet(destination: remoteDestinationLabel) { rcPath, snippet in
                 try await installShellIntegration(rcPath: rcPath, snippet: snippet)
             } onUninstall: { rcPath in
                 try await uninstallShellIntegration(rcPath: rcPath)
@@ -304,7 +304,7 @@ struct TerminalScreen: View {
         }
         .sheet(isPresented: $showingKeyDeployment) {
             if let installer = authorizedKeysInstaller() {
-                KeyDeploymentSheet(installer: installer)
+                KeyDeploymentSheet(installer: installer, destination: remoteDestinationLabel)
             } else {
                 NavigationStack {
                     ContentUnavailableView(
@@ -420,6 +420,15 @@ struct TerminalScreen: View {
             defaultLocalDir: downloadsDirectory,
             serverName: viewModel.server.name
         )
+    }
+
+    /// `user@host` of the live connection that remote changes would affect.
+    private var remoteDestinationLabel: String {
+        if let host = viewModel.transferConnectionContext?.host {
+            return RemoteDestinationLabel.text(username: host.username, hostname: host.hostname, port: host.port)
+        }
+        let server = viewModel.server
+        return RemoteDestinationLabel.text(username: server.username, hostname: server.hostname, port: server.port)
     }
 
     private func authorizedKeysInstaller() -> AuthorizedKeysInstaller? {
@@ -632,14 +641,32 @@ private struct TerminalActionsSheet: View {
                     actionButton("Snippets", systemName: "text.badge.plus", route: .snippets)
                     actionButton("Remote Files", systemName: "folder", route: .files)
                 }
-                Section("Remote Changes") {
+                Section {
                     actionButton("Port Forwards", systemName: "arrow.triangle.branch", route: .forwards)
                     actionButton("Install Public Key", systemName: "key", route: .installKey)
+                } header: {
+                    Text("Changes on the Server")
+                } footer: {
+                    Text("These act on the connected server and ask you to confirm the account first.")
                 }
-                Section("Support") {
+                Section {
                     actionButton("Connection Report", systemName: "waveform.path.ecg", route: .connectionReport)
-                    actionButton("Share Diagnostics", systemName: "square.and.arrow.up", route: .shareDiagnostics)
-                    actionButton("Export Transcript", systemName: "doc.text", route: .exportTranscript)
+                    labelledShareButton(
+                        "Export Transcript",
+                        detail: "Shares the terminal text from this session as a plain text file. It is not redacted.",
+                        systemName: "doc.text",
+                        route: .exportTranscript
+                    )
+                    labelledShareButton(
+                        "Share Diagnostics",
+                        detail: "Shares a redacted bundle of logs, session events and this connection's report for support. Includes the transcript, redacted.",
+                        systemName: "square.and.arrow.up",
+                        route: .shareDiagnostics
+                    )
+                } header: {
+                    Text("Support and Sharing")
+                } footer: {
+                    Text("Sharing opens the system share sheet next, where you choose the destination. Server archives are shared from Settings > Server Transfer.")
                 }
             }
             .tint(.primary)
@@ -651,6 +678,22 @@ private struct TerminalActionsSheet: View {
                         dismiss()
                     }
                 }
+            }
+        }
+    }
+
+    private func labelledShareButton(
+        _ title: String,
+        detail: String,
+        systemName: String,
+        route: TerminalActionsRoute
+    ) -> some View {
+        Button { onSelect(route) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(title, systemImage: systemName)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -895,13 +938,24 @@ private struct KeyDeploymentSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     let installer: AuthorizedKeysInstaller
+    let destination: String
     @State private var selectedKeychainID: String?
     @State private var message: String?
+    @State private var messageIsFailure = false
     @State private var isInstalling = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Text(destination)
+                        .textSelection(.enabled)
+                } header: {
+                    Text("Destination")
+                } footer: {
+                    Text("Adds the selected public key to authorized_keys for this account on the server. Your private key stays on this device.")
+                }
+
                 Section("Key") {
                     if keys.isEmpty {
                         ContentUnavailableView(
@@ -922,7 +976,7 @@ private struct KeyDeploymentSheet: View {
                 if let message {
                     Section {
                         Text(message)
-                            .foregroundStyle(message.hasPrefix("Failed") ? .red : .secondary)
+                            .foregroundStyle(messageIsFailure ? .red : .secondary)
                     }
                 }
             }
@@ -941,7 +995,7 @@ private struct KeyDeploymentSheet: View {
                         if isInstalling {
                             ProgressView()
                         } else {
-                            Text("Install")
+                            Text("Install on Server")
                         }
                     }
                     .disabled(isInstalling || selectedPublicKeyLine == nil)
@@ -972,12 +1026,15 @@ private struct KeyDeploymentSheet: View {
         guard let publicKey = selectedPublicKeyLine else { return }
         isInstalling = true
         message = nil
+        messageIsFailure = false
         defer { isInstalling = false }
 
         do {
-            message = try await installer.install(publicKey: publicKey)
+            let output = try await installer.install(publicKey: publicKey)
+            message = "Key installed for \(destination). \(output)"
         } catch {
-            message = "Failed: \(error.localizedDescription)"
+            messageIsFailure = true
+            message = "Couldn't install the key for \(destination). \(error.localizedDescription)"
         }
     }
 }

@@ -28,7 +28,7 @@ struct ServerTransferView: View {
                     exportArchive()
                 }
 
-                Text("Exports servers, keys, certificates, known hosts, and workplaces into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide.")
+                Text("Exports servers, keys, certificates, known hosts, and workplaces into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide. The system share sheet opens next, where you choose where the archive goes.")
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
 

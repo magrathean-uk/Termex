@@ -544,6 +544,15 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
     var swatches: [UIColor] { palette.swatches }
 }
 
+/// Wording for when a setting takes effect and what each reset touches.
+enum SettingsEffectNotes {
+    static let connections = "Keep-alive, timeout and default key apply to new connections; open sessions keep their current values. The passphrase cache applies the next time a passphrase is cached."
+    static let session = "Keep Screen Awake applies immediately. Idle Session Timeout applies to sessions started or reconnected after the change."
+    static let sync = "Changing iCloud sync takes effect the next time Termex launches."
+    static let resetKeeps = "Your servers, keys, known hosts and snippets are not affected."
+    static let wipeScope = "all servers, keys, certificates, known hosts, snippets, workspaces and saved credentials"
+}
+
 struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Environment(\.modelContext) private var modelContext
@@ -553,6 +562,7 @@ struct SettingsView: View {
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
+    @State private var showingResetConfirmation = false
     @State private var wipeErrorMessage: String?
     @State private var wipeResultMessage: String?
 
@@ -569,52 +579,52 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Terminal") {
-                terminalPreviewCard
+        Section {
+            terminalPreviewCard
 
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("Font Size")
-                        Spacer()
-                        Text("\(Int(fontSize)) pt")
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Slider(
-                        value: $fontSize,
-                        in: AppSettings.minFontSize...AppSettings.maxFontSize,
-                        step: 1
-                    ) {
-                        Text("Font Size")
-                    } minimumValueLabel: {
-                        Text("\(Int(AppSettings.minFontSize))")
-                            .font(TermexDesign.Typography.caption)
-                    } maximumValueLabel: {
-                        Text("\(Int(AppSettings.maxFontSize))")
-                            .font(TermexDesign.Typography.caption)
-                    }
-                    .onChange(of: fontSize) { _, newValue in
-                        settings.terminalFontSize = newValue
-                    }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Font Size")
+                    Spacer()
+                    Text("\(Int(fontSize)) pt")
+                        .foregroundStyle(.secondary)
                 }
 
-                Picker("Font", selection: $settings.terminalFontName) {
-                    ForEach(AppSettings.availableFonts, id: \.self) { font in
-                        Text(AppSettings.fontDisplayName(for: font))
-                            .font(AppSettings.previewFont(named: font, size: 14))
-                            .tag(font)
-                    }
+                Slider(
+                    value: $fontSize,
+                    in: AppSettings.minFontSize...AppSettings.maxFontSize,
+                    step: 1
+                ) {
+                    Text("Font Size")
+                } minimumValueLabel: {
+                    Text("\(Int(AppSettings.minFontSize))")
+                        .font(TermexDesign.Typography.caption)
+                } maximumValueLabel: {
+                    Text("\(Int(AppSettings.maxFontSize))")
+                        .font(TermexDesign.Typography.caption)
                 }
+                .onChange(of: fontSize) { _, newValue in
+                    settings.terminalFontSize = newValue
+                }
+            }
 
-                NavigationLink {
-                    ColorSchemePickerView()
-                } label: {
-                    SettingsFeatureRow(
-                        title: "Color Scheme",
-                        subtitle: settings.terminalColorScheme.displayName
-                    )
+            Picker("Font", selection: $settings.terminalFontName) {
+                ForEach(AppSettings.availableFonts, id: \.self) { font in
+                    Text(AppSettings.fontDisplayName(for: font))
+                        .font(AppSettings.previewFont(named: font, size: 14))
+                        .tag(font)
                 }
-                .accessibilityIdentifier("settings.colorScheme")
+            }
+
+            NavigationLink {
+                ColorSchemePickerView()
+            } label: {
+                SettingsFeatureRow(
+                    title: "Color Scheme",
+                    subtitle: settings.terminalColorScheme.displayName
+                )
+            }
+            .accessibilityIdentifier("settings.colorScheme")
 
             NavigationLink {
                 TerminalRendererPickerView()
@@ -626,9 +636,11 @@ struct SettingsView: View {
             }
             .accessibilityIdentifier("settings.renderer")
             .accessibilityValue(settings.terminalRenderingBackend.displayName)
+        } header: {
+            Text("Appearance")
+        }
 
-            Toggle("Keep Screen Awake During Session", isOn: $settings.keepScreenAwakeDuringSession)
-
+        Section {
             NavigationLink {
                 ExtraKeysSettingsView()
             } label: {
@@ -650,9 +662,11 @@ struct SettingsView: View {
                     Text(mode.displayName).tag(mode)
                 }
             }
+        } header: {
+            Text("Input")
         }
 
-        Section("Connection") {
+        Section {
             Toggle("Keep-Alive", isOn: $settings.keepAliveEnabled)
 
             if settings.keepAliveEnabled {
@@ -684,15 +698,29 @@ struct SettingsView: View {
                 }
             }
             .accessibilityIdentifier("settings.defaultKey")
+        } header: {
+            Text("Connections")
+        } footer: {
+            Text(SettingsEffectNotes.connections)
+        }
+
+        Section {
+            Toggle("Keep Screen Awake During Session", isOn: $settings.keepScreenAwakeDuringSession)
 
             Picker("Idle Session Timeout", selection: $settings.idleTimeout) {
                 ForEach(IdleTimeout.allCases) { timeout in
                     Text(timeout.displayName).tag(timeout)
                 }
             }
+        } header: {
+            Text("Session Behaviour")
+        } footer: {
+            Text(SettingsEffectNotes.session)
         }
 
-        Section("Security") {
+        Section {
+            Toggle("Sync with iCloud", isOn: syncToICloudBinding)
+
             NavigationLink {
                 AppLockSettingsView()
             } label: {
@@ -702,23 +730,19 @@ struct SettingsView: View {
                 )
             }
             .accessibilityIdentifier("settings.appLock")
-        }
-
-        Section {
-            Toggle("Sync with iCloud", isOn: syncToICloudBinding)
 
             NavigationLink {
                 ServerTransferView()
             } label: {
                 SettingsFeatureRow(
                     title: "Server Transfer",
-                    subtitle: "Export or import your setup"
+                    subtitle: "Export or import an encrypted archive"
                 )
             }
         } header: {
             Text("Data")
         } footer: {
-            Text("Changing iCloud sync takes effect the next time Termex launches.")
+            Text(SettingsEffectNotes.sync)
         }
 
         if appModeManager.isDemoMode {
@@ -734,7 +758,7 @@ struct SettingsView: View {
             }
         }
 
-        Section("Diagnostics") {
+        Section {
             NavigationLink {
                 AdvancedCapabilitiesView()
             } label: {
@@ -768,9 +792,7 @@ struct SettingsView: View {
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
             }
-        }
 
-        Section("Legal & Support") {
             if let contactURL = URL(string: "mailto:contact+termex@magrathean.uk") {
                 Link("Contact Developer", destination: contactURL)
             }
@@ -780,9 +802,7 @@ struct SettingsView: View {
             if let privacyURL = URL(string: "https://magrathean.uk/solutions/termex/privacy/") {
                 Link("Privacy Policy", destination: privacyURL)
             }
-        }
 
-        Section("About") {
             HStack {
                 Text("Version")
                 Spacer()
@@ -791,22 +811,39 @@ struct SettingsView: View {
                 )
                 .foregroundStyle(.secondary)
             }
+        } header: {
+            Text("Support")
         }
 
-            Section {
-                Button("Reset to Defaults") {
-                    settings.resetToDefaults()
-                    fontSize = settings.terminalFontSize
-                }
-                .foregroundStyle(.red)
-
-                Button("Wipe All App Data", role: .destructive) {
-                    showingWipeConfirmation = true
-                }
+        Section {
+            Button("Reset Settings to Defaults") {
+                showingResetConfirmation = true
             }
+            .foregroundStyle(.red)
+
+            Button("Wipe All App Data", role: .destructive) {
+                showingWipeConfirmation = true
+            }
+        } header: {
+            Text("Reset")
+        } footer: {
+            Text("Reset Settings changes only the preferences above. \(SettingsEffectNotes.resetKeeps) Wipe All App Data deletes \(SettingsEffectNotes.wipeScope).")
+        }
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .alert(
+            "Reset Settings to Defaults?",
+            isPresented: $showingResetConfirmation
+        ) {
+            Button("Reset Settings", role: .destructive) {
+                settings.resetToDefaults()
+                fontSize = settings.terminalFontSize
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This resets every preference on this screen, the defaults for new servers, and iCloud sync (which applies at the next launch). \(SettingsEffectNotes.resetKeeps)")
+        }
         .alert(
             "Wipe All App Data?",
             isPresented: $showingWipeConfirmation
@@ -816,7 +853,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will delete all servers, keys, certificates, known hosts, snippets, workspaces, and secure credentials. This cannot be undone.")
+            Text("This deletes \(SettingsEffectNotes.wipeScope) from this device. This cannot be undone.")
         }
         .alert(
             "Reset Failed",
@@ -951,6 +988,8 @@ private struct AdvancedCapabilitiesView: View {
         switch availability {
         case .ready:
             return "checkmark"
+        case .needsConfiguration:
+            return "gearshape"
         case .partial:
             return "exclamationmark.triangle.fill"
         case .blocked:
@@ -962,6 +1001,8 @@ private struct AdvancedCapabilitiesView: View {
         switch availability {
         case .ready:
             return .green
+        case .needsConfiguration:
+            return .blue
         case .partial:
             return .orange
         case .blocked:
