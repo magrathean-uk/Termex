@@ -17,10 +17,18 @@ final class TransferRateEstimatorTests: XCTestCase {
 
     func testEtaComputed() {
         var est = TransferRateEstimator(alpha: 1)
-        est.update(bytes: 0, at: 0)
-        est.update(bytes: 1_000_000, at: 1)   // 1 MB/s
-        let eta = est.eta(bytesTransferred: 1_000_000, bytesTotal: 6_000_000)
+        for second in 0...3 {
+            est.update(bytes: UInt64(second) * 1_000_000, at: TimeInterval(second))   // 1 MB/s
+        }
+        let eta = est.eta(bytesTransferred: 3_000_000, bytesTotal: 8_000_000)
         XCTAssertEqual(eta ?? -1, 5, accuracy: 0.01)   // 5 MB left at 1 MB/s
+    }
+
+    func testEtaWaitsForEnoughSamples() {
+        var est = TransferRateEstimator(alpha: 1)
+        est.update(bytes: 0, at: 0)
+        est.update(bytes: 1_000_000, at: 1)
+        XCTAssertNil(est.eta(bytesTransferred: 1_000_000, bytesTotal: 6_000_000))
     }
 
     func testEtaNilWhenComplete() {
