@@ -774,12 +774,8 @@ final class TermexUITests: XCTestCase {
         app.buttons["transfers.done"].tap()
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
 
-        let progress = app.descendants(matching: .any)
-            .matching(identifier: "terminal.transfer.progress")
-            .firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 8))
-        XCTAssertTrue(progress.label.contains("Transfer progress"))
-        openTransferProgress(progress, in: app)
+        XCTAssertTrue(waitForFilesProgress(in: app, timeout: 8))
+        openTransferQueue(in: app)
 
         XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
@@ -795,13 +791,9 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
 
-        let progress = app.descendants(matching: .any)
-            .matching(identifier: "terminal.transfer.progress")
-            .firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 8))
-        XCTAssertTrue(progress.label.contains("Transfer progress"))
+        XCTAssertTrue(waitForFilesProgress(in: app, timeout: 8))
 
-        openTransferProgress(progress, in: app)
+        openTransferQueue(in: app)
 
         XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
@@ -821,6 +813,7 @@ final class TermexUITests: XCTestCase {
         demoServerRow.tap()
 
         // Demo mode runs against the on-device demo server, so transfers work.
+        openFilesMenu(in: app)
         let upload = app.buttons["terminal.transfer.upload"]
         let download = app.buttons["terminal.transfer.download"]
         XCTAssertTrue(upload.waitForExistence(timeout: 5))
@@ -847,6 +840,7 @@ final class TermexUITests: XCTestCase {
         app.typeText("echo from demo > hello.txt\n")
 
         // Files (SFTP) shows the seeded files and the one the shell just wrote.
+        openFilesMenu(in: app)
         let files = app.buttons["terminal.transfer.download"]
         XCTAssertTrue(files.waitForExistence(timeout: 5))
         XCTAssertTrue(files.isEnabled)
@@ -869,9 +863,8 @@ final class TermexUITests: XCTestCase {
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
-        let progress = app.descendants(matching: .any).matching(identifier: "terminal.transfer.progress").firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 5))
-        openTransferProgress(progress, in: app)
+        XCTAssertTrue(waitForFilesProgress(in: app, timeout: 5))
+        openTransferQueue(in: app)
         XCTAssertTrue(app.staticTexts["site-backup-2026-09-30.tar.gz"].waitForExistence(timeout: 10))
         attachScreenshot(of: app, named: "demo-transfers")
         XCTAssertTrue(app.staticTexts["verified"].waitForExistence(timeout: 15))
@@ -929,9 +922,8 @@ final class TermexUITests: XCTestCase {
         app.buttons["transfers.overwrite.rename"].tap()
         XCTAssertTrue(waitForVisibility(of: promptTitle, visible: false))
         app.buttons["Done"].firstMatch.tap()
-        let progress = app.descendants(matching: .any).matching(identifier: "terminal.transfer.progress").firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 5))
-        openTransferProgress(progress, in: app)
+        XCTAssertTrue(waitForFilesProgress(in: app, timeout: 5))
+        openTransferQueue(in: app)
         XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["cancelled"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitForCount(of: verified, toEqual: 2, timeout: 20))
@@ -948,8 +940,10 @@ final class TermexUITests: XCTestCase {
 
     @MainActor
     private func openDemoBackups(in app: XCUIApplication) {
+        openFilesMenu(in: app)
         let files = app.buttons["terminal.transfer.download"]
         XCTAssertTrue(files.waitForExistence(timeout: 5))
+        XCTAssertTrue(files.isEnabled)
         files.tap()
         let backups = app.staticTexts["backups"]
         XCTAssertTrue(backups.waitForExistence(timeout: 10))
@@ -1249,13 +1243,30 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    private func openTransferProgress(_ progress: XCUIElement, in app: XCUIApplication) {
+    private func openFilesMenu(in app: XCUIApplication) {
+        let menu = app.buttons["terminal.files.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+    }
+
+    /// The progress ring is drawn inside the Files control; it reports itself through the control's value.
+    @MainActor
+    private func waitForFilesProgress(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let menu = app.buttons["terminal.files.menu"]
+        guard menu.waitForExistence(timeout: timeout) else { return false }
+        let active = NSPredicate(format: "value CONTAINS 'Transfer'")
+        let expectation = XCTNSPredicateExpectation(predicate: active, object: menu)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    @MainActor
+    private func openTransferQueue(in app: XCUIApplication) {
         let transfersDone = app.buttons["transfers.done"]
         for _ in 0..<3 where !transfersDone.exists {
-            if progress.isHittable {
-                progress.tap()
-            } else {
-                progress.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            openFilesMenu(in: app)
+            let queue = app.buttons["terminal.transfer.queue"]
+            if queue.waitForExistence(timeout: 3) {
+                queue.tap()
             }
             if transfersDone.waitForExistence(timeout: 3) {
                 break
