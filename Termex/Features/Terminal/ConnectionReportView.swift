@@ -25,7 +25,15 @@ struct ConnectionReportView: View {
 
                 Section("Terminal") {
                     let metrics = viewModel.terminalController.renderMetrics
-                    row("Renderer", "\(metrics.activeBackend.displayName) / \(metrics.requestedBackend.displayName)")
+                    let rendererStatus = viewModel.terminalController.rendererStatus
+                    row("Renderer", rendererStatus.summary)
+                    row("Preferred Renderer", rendererStatus.requested.displayName)
+                    if rendererStatus.canRetryMetal {
+                        Button("Retry Metal") {
+                            viewModel.terminalController.retryMetalRenderer()
+                        }
+                        .accessibilityIdentifier("connectionReport.retryMetal")
+                    }
                     row("Surface", "\(metrics.visibleColumns ?? 0)x\(metrics.visibleRows ?? 0)")
                     row("Transcript", ByteCountFormatter.string(fromByteCount: Int64(metrics.transcriptBytes), countStyle: .file))
                     row("Render Health", metrics.healthSummary)

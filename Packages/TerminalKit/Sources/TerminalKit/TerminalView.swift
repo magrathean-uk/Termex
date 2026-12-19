@@ -181,6 +181,12 @@ public final class TerminalController {
     @ObservationIgnored
     private var pendingRendererActivationAttempts = 0
     @ObservationIgnored
+    private var rendererTracker = TerminalRendererTracker()
+    @ObservationIgnored
+    private var rendererStatusObserver: NSObjectProtocol?
+    /// The actual renderer state of this surface; the requested preference lives in Settings.
+    public private(set) var rendererStatus = TerminalRendererStatus(requested: .swiftTerm, phase: .active, active: .swiftTerm)
+    @ObservationIgnored
     private var isLiveSearchActive = false
     @ObservationIgnored
     private var osc7Parser = OSC7Parser()
@@ -424,6 +430,7 @@ public final class TerminalController {
             view = PasteSafeTerminalView(frame: .zero)
             terminalView = view
             surfaceLifecycle.attach(view)
+            observeRendererStatus(of: view)
             isReusingExistingView = false
         }
 
@@ -455,6 +462,10 @@ public final class TerminalController {
         searchRefreshWorkItem?.cancel()
         pendingRendererActivationWorkItem?.cancel()
         pendingRendererActivationAttempts = 0
+        stopObservingRendererStatus()
+        // A new surface is a new opportunity for Metal.
+        rendererTracker = TerminalRendererTracker()
+        rendererStatus = rendererTracker.status
         resetSearch()
         // Release the outgoing view's display link (it retains the view) before dropping it.
         terminalView?.finalizeRendering()
@@ -529,34 +540,87 @@ public final class TerminalController {
         view: TerminalView,
         requestedBackend: TerminalRenderingBackend
     ) {
-        switch requestedBackend {
-        case .swiftTerm:
+        // Idempotent: the tracker only asks for work when the preference changed or activation has
+        // not been tried yet, so an unrelated SwiftUI update cannot start another activation cycle.
+        switch rendererTracker.request(requestedBackend) {
+        case .none:
+            break
+        case .deactivateMetal:
             disableMetalIfNeeded(on: view)
-            renderMetrics = renderMetrics.updatingBackend(
-                requested: .swiftTerm,
-                active: activeRenderingBackend(for: view)
-            )
-        case .metalExperimental:
+        case .activateMetal:
             enableMetalIfPossible(on: view)
         }
+        publishRendererStatus()
     }
 
-    private func activeRenderingBackend(for view: TerminalView) -> TerminalRenderingBackend {
+    /// Deliberate retry after an automatic fallback. The reported state changes only once Metal draws.
+    public func retryMetalRenderer() {
+        guard let view = terminalView else { return }
+        guard rendererTracker.retry() == .activateMetal else { return }
+        enableMetalIfPossible(on: view)
+        publishRendererStatus()
+    }
+
+    private func publishRendererStatus() {
+        let status = rendererTracker.status
+        if rendererStatus != status {
+            rendererStatus = status
+        }
+        renderMetrics = renderMetrics.updatingBackend(
+            requested: status.requested,
+            active: status.active ?? .swiftTerm,
+            errorDescription: status.phase == .fallback ? status.reason : nil
+        )
+    }
+
+    private func observeRendererStatus(of view: TerminalView) {
         #if canImport(MetalKit)
-        return view.isUsingMetalRenderer ? .metalExperimental : .swiftTerm
-        #else
-        return .swiftTerm
+        if let rendererStatusObserver {
+            NotificationCenter.default.removeObserver(rendererStatusObserver)
+        }
+        rendererStatusObserver = NotificationCenter.default.addObserver(
+            forName: .terminalViewMetalRendererStatusDidChange,
+            object: view,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let current = self.terminalView else { return }
+                self.applyRuntimeState(of: current)
+            }
+        }
         #endif
     }
+
+    private func stopObservingRendererStatus() {
+        if let rendererStatusObserver {
+            NotificationCenter.default.removeObserver(rendererStatusObserver)
+        }
+        rendererStatusObserver = nil
+    }
+
+    #if canImport(MetalKit)
+    private func applyRuntimeState(of view: TerminalView) {
+        let runtime: TerminalRendererTracker.RuntimeState
+        switch view.metalRendererStatus.state {
+        case .disabled: runtime = .disabled
+        case .waitingForFirstFrame: runtime = .waitingForFirstFrame
+        case .healthy: runtime = .healthy
+        case .recovering: runtime = .recovering
+        case .fellBackToCoreGraphics: runtime = .fellBack
+        }
+        if rendererTracker.observe(runtime) {
+            if rendererTracker.status.phase == .fallback {
+                rendererLogger.warning("Metal terminal renderer fell back: \(self.rendererTracker.status.reason ?? "unknown", privacy: .public)")
+            }
+            publishRendererStatus()
+        }
+    }
+    #endif
 
     private func enableMetalIfPossible(on view: TerminalView) {
         #if canImport(MetalKit)
         view.metalBufferingMode = .adaptive
         guard view.window != nil else {
-            renderMetrics = renderMetrics.updatingBackend(
-                requested: .metalExperimental,
-                active: activeRenderingBackend(for: view)
-            )
             scheduleMetalActivation(for: view)
             return
         }
@@ -564,29 +628,21 @@ public final class TerminalController {
         pendingRendererActivationWorkItem?.cancel()
         pendingRendererActivationWorkItem = nil
         pendingRendererActivationAttempts = 0
+        rendererTracker.metalSetUpStarted()
         do {
             try view.setUseMetal(true)
-            renderMetrics = renderMetrics.updatingBackend(
-                requested: .metalExperimental,
-                active: .metalExperimental
-            )
+            // Confirmed (healthy) only once SwiftTerm reports a presented frame.
+            applyRuntimeState(of: view)
         } catch {
             if view.isUsingMetalRenderer {
                 try? view.setUseMetal(false)
             }
             rendererLogger.warning("Metal terminal renderer unavailable: \(String(describing: error), privacy: .public)")
-            renderMetrics = renderMetrics.updatingBackend(
-                requested: .metalExperimental,
-                active: .swiftTerm,
-                errorDescription: String(describing: error)
-            )
+            rendererTracker.metalSetUpFailed(reason: "Metal could not start: \(String(describing: error))")
         }
         #else
-        renderMetrics = renderMetrics.updatingBackend(
-            requested: .metalExperimental,
-            active: .swiftTerm,
-            errorDescription: "MetalKit unavailable"
-        )
+        rendererTracker.metalSetUpStarted()
+        rendererTracker.metalSetUpFailed(reason: "Metal is not available on this device")
         #endif
     }
 
@@ -612,7 +668,10 @@ public final class TerminalController {
             guard let self else { return }
             self.pendingRendererActivationWorkItem = nil
             guard let view, self.terminalView === view else { return }
-            self.enableMetalIfPossible(on: view)
+            if self.rendererTracker.awaitsActivation {
+                self.enableMetalIfPossible(on: view)
+            }
+            self.publishRendererStatus()
             self.refreshSurfaceMetrics(for: view)
         }
         pendingRendererActivationWorkItem = workItem

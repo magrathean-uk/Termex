@@ -1005,7 +1005,7 @@ private struct TerminalRendererPickerView: View {
                     .accessibilityValue(settings.terminalRenderingBackend == backend ? "Selected" : "Not Selected")
                 }
             } footer: {
-                Text("Metal is the default. If GPU setup fails, Termex falls back to Compatibility automatically.")
+                Text("This is your preferred renderer. Metal is the default. If it fails, Termex switches that terminal to Compatibility automatically; the connection report shows the active renderer and lets you retry Metal.")
             }
         }
         .navigationTitle("Terminal Renderer")
