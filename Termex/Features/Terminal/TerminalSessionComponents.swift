@@ -62,7 +62,7 @@ struct TerminalSurfaceView: View {
                 TerminalEmulatorView(
                     controller: viewModel.terminalController,
                     fontName: settings.terminalFontName,
-                    fontSize: CGFloat(settings.terminalFontSize),
+                    fontSize: CGFloat(viewModel.terminalController.effectiveFontSize(default: settings.terminalFontSize)),
                     foregroundColor: settings.terminalColorScheme.foregroundColor,
                     backgroundColor: settings.terminalColorScheme.backgroundColor,
                     rendererBackend: settings.terminalRenderingBackend,
@@ -78,26 +78,16 @@ struct TerminalSurfaceView: View {
                     onResize: viewModel.resize
                 )
                 .background(Color(settings.terminalColorScheme.backgroundColor))
-                .gesture(
+                // Taps, selection, links and mouse reporting belong to the terminal
+                // view itself; only the pinch is handled here, and it is local.
+                .simultaneousGesture(
                     MagnifyGesture()
                         .onChanged { value in
                             handleMagnification(value.magnification)
                         }
                         .onEnded { _ in
                             pinchBaseFontSize = nil
-                        }
-                )
-                .highPriorityGesture(
-                    TapGesture(count: 2)
-                        .exclusively(before: TapGesture())
-                        .onEnded { value in
-                            switch value {
-                            case .first:
-                                settings.terminalFontSize = 14
-                                pinchBaseFontSize = nil
-                            case .second:
-                                focusTerminalKeyboard()
-                            }
+                            viewModel.terminalController.setZooming(false)
                         }
                 )
 
@@ -257,22 +247,16 @@ struct TerminalSurfaceView: View {
         return true
     }
 
-    private func focusTerminalKeyboard() {
-        if viewModel.terminalController.isFirstResponder {
-            viewModel.terminalController.resignFirstResponder()
-        } else {
-            viewModel.terminalController.becomeFirstResponder()
-        }
-    }
-
     private func handleMagnification(_ scale: CGFloat) {
+        let controller = viewModel.terminalController
+        let current = controller.effectiveFontSize(default: settings.terminalFontSize)
         if pinchBaseFontSize == nil {
-            pinchBaseFontSize = settings.terminalFontSize
+            pinchBaseFontSize = current
+            controller.setZooming(true)
         }
-        let base = pinchBaseFontSize ?? settings.terminalFontSize
-        let proposed = min(max(base * Double(scale), 6), 32)
-        guard abs(proposed - settings.terminalFontSize) >= 0.5 else { return }
-        settings.terminalFontSize = proposed
+        let base = pinchBaseFontSize ?? current
+        guard let proposed = TerminalZoom.proposedSize(base: base, scale: Double(scale), current: current) else { return }
+        controller.fontSizeOverride = proposed
     }
 
     private func updateScreenAwakeState() {
