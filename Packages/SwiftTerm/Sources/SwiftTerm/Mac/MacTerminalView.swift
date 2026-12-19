@@ -2706,7 +2706,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
                 let startRow = buffer.yDisp
                 let endRow = min(buffer.lines.count - 1, buffer.yDisp + buffer.rows - 1)
                 if startRow <= endRow {
-                    metalDirtyRange = startRow...endRow
+                    termexMergeMetalDirtyRange(startRow...endRow)
                 } else {
                     metalDirtyRange = nil
                 }

@@ -85,7 +85,7 @@ struct MoshBootstrapPlan: Equatable, Sendable {
         ]
         for (key, value) in environment.filter({ StartupCommandPlan.isValidEnvironmentName($0.key) }).sorted(by: { $0.key < $1.key }) {
             parts.append("-l")
-            parts.append("\(key)=\(value)")
+            parts.append(shellSingleQuote("\(key)=\(value)"))
         }
 
         if usePersistentTmux {
@@ -99,7 +99,7 @@ struct MoshBootstrapPlan: Equatable, Sendable {
         }
 
         return MoshBootstrapPlan(
-            command: parts.map(shellSingleQuoteIfNeeded).joined(separator: " "),
+            command: parts.joined(separator: " "),
             expectsUTF8: true,
             usesPersistentTmux: usePersistentTmux,
             udpPortRange: udpPortRange,
@@ -112,11 +112,8 @@ struct MoshBootstrapPlan: Equatable, Sendable {
         return "termex_\(compact.prefix(12))"
     }
 
-    private static func shellSingleQuoteIfNeeded(_ value: String) -> String {
-        guard value.contains(where: { $0.isWhitespace || $0 == "'" }) else {
-            return value
-        }
-        return "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    private static func shellSingleQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 }
 

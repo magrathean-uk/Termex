@@ -2296,6 +2296,50 @@ extension TerminalView {
 #endif
     }
     
+    #if canImport(MetalKit)
+    /// Termex: union a new dirty range into any not-yet-drawn one so coalesced
+    /// updates never drop earlier dirty rows.
+    func termexMergeMetalDirtyRange(_ range: ClosedRange<Int>?) {
+        guard let range else { return }
+        if let existing = metalDirtyRange {
+            metalDirtyRange = min(existing.lowerBound, range.lowerBound)...max(existing.upperBound, range.upperBound)
+        } else {
+            metalDirtyRange = range
+        }
+    }
+
+    #endif
+
+    #if os(iOS) || os(visionOS)
+    /// Termex: the absolute buffer rows that changed, widened to bidi paragraph
+    /// dependencies. Returns nil (caller invalidates everything) whenever the
+    /// mapping is uncertain: scrolled back, selection active, double-height rows,
+    /// out-of-range input.
+    func termexDirtyAbsoluteRange(rowStart: Int, rowEnd: Int) -> ClosedRange<Int>? {
+        let buffer = terminal.displayBuffer
+        guard !buffer.lines.isEmpty,
+              rowStart >= 0, rowEnd >= rowStart, rowEnd < terminal.rows,
+              buffer.yDisp == buffer.yBase,
+              !selection.active else {
+            return nil
+        }
+        let maxRow = buffer.lines.count - 1
+        let absStart = max(0, min(buffer.yDisp + rowStart, maxRow))
+        let absEnd = max(absStart, min(buffer.yDisp + rowEnd, maxRow))
+        let range = TerminalBidi.renderingDependencyRange(
+            rows: absStart...absEnd,
+            buffer: buffer,
+            maximumRows: terminal.options.maximumBidiParagraphRows)
+        // Double-height/width rows draw across neighbours: stay conservative.
+        let lo = max(0, range.lowerBound - 1)
+        let hi = min(maxRow, range.upperBound + 1)
+        for row in lo...hi where buffer.lines[row].renderMode != .single {
+            return nil
+        }
+        return range
+    }
+    #endif
+
     /// Update visible area
     func updateDisplay (notifyAccessibility: Bool)
     {
@@ -2397,7 +2441,7 @@ extension TerminalView {
             if buffer.lines.count == 0 {
                 metalDirtyRange = nil
             } else if let absoluteDependencyRange {
-                metalDirtyRange = absoluteDependencyRange
+                termexMergeMetalDirtyRange(absoluteDependencyRange)
             } else {
                 let maxRow = buffer.lines.count - 1
                 let visibleStart = buffer.yDisp
@@ -2408,14 +2452,14 @@ extension TerminalView {
                     let clampedStart = max(0, min(absStart, maxRow))
                     let clampedEnd = max(0, min(absEnd, maxRow))
                     if clampedStart <= clampedEnd {
-                        metalDirtyRange = clampedStart...clampedEnd
+                        termexMergeMetalDirtyRange(clampedStart...clampedEnd)
                     } else if visibleStart <= visibleEnd {
-                        metalDirtyRange = visibleStart...visibleEnd
+                        termexMergeMetalDirtyRange(visibleStart...visibleEnd)
                     } else {
                         metalDirtyRange = nil
                     }
                 } else if visibleStart <= visibleEnd {
-                    metalDirtyRange = visibleStart...visibleEnd
+                    termexMergeMetalDirtyRange(visibleStart...visibleEnd)
                 } else {
                     metalDirtyRange = nil
                 }
@@ -2429,19 +2473,25 @@ extension TerminalView {
         setNeedsDisplay(region)
 #endif
         #else
-        // TODO iOS: need to update the code above, but will do that when I get some real
-        // life data being fed into it.
+        // Termex: preserve the actual changed rows instead of invalidating the whole
+        // viewport, so small edits can use per-row buffering. Anything uncertain
+        // falls back to the full visible range / full bounds.
+        let iosDirty = termexDirtyAbsoluteRange(rowStart: rowStart, rowEnd: rowEnd)
         #if canImport(MetalKit)
         if metalView != nil {
-            metalDirtyRange = metalVisibleRange()
+            if let iosDirty {
+                termexMergeMetalDirtyRange(iosDirty)
+            } else {
+                termexMergeMetalDirtyRange(metalVisibleRange())
+            }
             let buffer = terminal.displayBuffer
             lastRenderedCursor = (x: buffer.x, y: buffer.yBase + buffer.y, hidden: terminal.cursorHidden)
             requestMetalDisplay()
         } else {
-            setNeedsDisplay(bounds)
+            setNeedsDisplay(bounds) // Termex: Compatibility keeps full-bounds invalidation; narrowing is unverified on device.
         }
         #else
-        setNeedsDisplay(bounds)
+        setNeedsDisplay(bounds) // Termex: Compatibility keeps full-bounds invalidation; narrowing is unverified on device.
         #endif
         #endif
 

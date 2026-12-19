@@ -63,7 +63,7 @@ fi
 
 if [[ -n "${TERMEX_TEST_PASSWORD:-}" ]]; then
   PASSWORD_TEXT="$TERMEX_TEST_PASSWORD"
-  printf '%s' "$PASSWORD_TEXT" > "$PASSWORD_FILE"
+  (umask 077; printf '%s' "$PASSWORD_TEXT" > "$PASSWORD_FILE")
   chmod 600 "$PASSWORD_FILE"
 elif [[ -f "$PASSWORD_FILE" ]]; then
   PASSWORD_TEXT="$(cat "$PASSWORD_FILE")"
@@ -76,7 +76,7 @@ alphabet = string.ascii_letters + string.digits
 print("".join(secrets.choice(alphabet) for _ in range(24)))
 PY
 )"
-  printf '%s' "$PASSWORD_TEXT" > "$PASSWORD_FILE"
+  (umask 077; printf '%s' "$PASSWORD_TEXT" > "$PASSWORD_FILE")
   chmod 600 "$PASSWORD_FILE"
 fi
 
@@ -240,7 +240,9 @@ if jump_host:
         "TERMEX_UI_TEST_JUMP_TARGET_PORT": env["TERMEX_PLIST_TARGET_PORT"],
     })
 
-with open(path, "wb") as f:
+# Create the file as 0600 from the start; the plist holds credentials.
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "wb") as f:
     plistlib.dump(data, f)
 PY
 

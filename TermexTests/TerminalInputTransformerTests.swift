@@ -197,6 +197,50 @@ final class TerminalInputTransformerTests: XCTestCase {
         }
     }
 
+    func testLineModeArrowAndEditingKeysPassThroughImmediatelyOnAnEmptyLine() {
+        let sequences: [[UInt8]] = [
+            [0x1B, 0x5B, 0x41],             // Up
+            [0x1B, 0x4F, 0x42],             // Down (application cursor)
+            [0x1B, 0x5B, 0x35, 0x7E],       // PageUp
+            [0x1B, 0x5B, 0x31, 0x35, 0x7E], // F5
+            [0x9B, 0x41],                   // C1 Up
+        ]
+        for sequence in sequences {
+            var state = TerminalInputModifierState()
+            XCTAssertEqual(typed(sequence, &state), sequence, "\(sequence) was not sent at once")
+            XCTAssertFalse(state.isHoldingLine)
+            XCTAssertFalse(state.droppedKeyWhileHoldingLine)
+        }
+    }
+
+    func testLineModeToolbarArrowIsSentOnEmptyLineAndDroppedWithHintWhenTextPending() {
+        var state = TerminalInputModifierState()
+        XCTAssertEqual(toolbar(.up, &state), Array(ExtraKey.up.escapeSequence))
+
+        _ = typed("ls", &state)
+        XCTAssertTrue(toolbar(.up, &state).isEmpty)
+        XCTAssertTrue(state.droppedKeyWhileHoldingLine)
+        let status = ExtraKeyLineModeStatus(
+            isEnabled: true, isHolding: state.isHoldingLine, droppedKeyHint: state.droppedKeyWhileHoldingLine
+        )
+        XCTAssertEqual(status.message, "Arrow keys are ignored while line mode holds text")
+
+        // The hint goes with the next input, and with the line once it is sent.
+        _ = typed("x", &state)
+        XCTAssertFalse(state.droppedKeyWhileHoldingLine)
+        _ = toolbar(.left, &state)
+        XCTAssertEqual(typed([0x0D], &state), Array("lsx\r".utf8))
+        XCTAssertFalse(state.droppedKeyWhileHoldingLine)
+    }
+
+    func testLineModeKeyAfterTextInTheSameChunkIsDroppedButKeyBeforeItIsSent() {
+        var state = TerminalInputModifierState()
+        let up: [UInt8] = [0x1B, 0x5B, 0x41]
+        XCTAssertEqual(typed(up + Array("a".utf8) + up, &state), up)
+        XCTAssertTrue(state.droppedKeyWhileHoldingLine)
+        XCTAssertEqual(typed([0x0D], &state), Array("a\r".utf8))
+    }
+
     func testLineModeBareEscapeStillPassesThroughAndClearsLine() {
         var state = TerminalInputModifierState()
         let settings = TerminalRuntimeSettings(forceLineMode: true)
