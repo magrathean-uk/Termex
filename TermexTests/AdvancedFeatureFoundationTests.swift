@@ -445,6 +445,10 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(draft.displayName, "nginx.conf")
         XCTAssertFalse(draft.hasConflict(currentHash: "abc"))
         XCTAssertTrue(draft.hasConflict(currentHash: "def"))
+        XCTAssertTrue(draft.hasConflict(currentHash: nil))
+        var unknown = draft
+        unknown.originalHash = nil
+        XCTAssertTrue(unknown.hasConflict(currentHash: "abc"))
     }
 
     @MainActor
@@ -1145,7 +1149,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         await viewModel.save()
 
         XCTAssertNil(backend.savedContents)
-        XCTAssertTrue(viewModel.errorMessage?.contains("changed") == true)
+        XCTAssertEqual(viewModel.state, .conflict(.changedRemotely))
+        XCTAssertEqual(viewModel.text, "new")
     }
 
     @MainActor
@@ -1172,6 +1177,199 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(viewModel.errorMessage?.contains(backup) == true, viewModel.errorMessage ?? "nil")
     }
 
+    // MARK: Remote editor state machine (#58)
+
+    @MainActor
+    private func makeEditor(_ backend: RecordingRemoteEditorBackend, path: String = "/etc/app.conf") -> RemoteFileEditorViewModel {
+        RemoteFileEditorViewModel(
+            draft: RemoteEditDraft(
+                serverID: UUID(uuidString: "55555555-5555-5555-5555-555555555555")!,
+                remotePath: path,
+                originalHash: nil,
+                contents: Data()
+            ),
+            backend: backend
+        )
+    }
+
+    @MainActor
+    func testRemoteFileEditorFailedLoadBlocksSave() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        backend.loadError = NSError(domain: "T", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])
+        let viewModel = makeEditor(backend)
+
+        await viewModel.load()
+        XCTAssertEqual(viewModel.state, .failed("boom"))
+        XCTAssertFalse(viewModel.isEditable)
+
+        viewModel.text = "typed"
+        let saved = await viewModel.save()
+        XCTAssertFalse(saved)
+        XCTAssertNil(backend.savedContents)
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+    }
+
+    @MainActor
+    func testRemoteFileEditorNonUTF8IsUnsupportedAndBlocksSave() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data([0xff, 0xfe, 0x00, 0xc3]))
+        let viewModel = makeEditor(backend)
+
+        await viewModel.load()
+        XCTAssertEqual(viewModel.state, .unsupported)
+        viewModel.text = "x"
+        let saved = await viewModel.save()
+        XCTAssertFalse(saved)
+        XCTAssertNil(backend.savedContents)
+    }
+
+    @MainActor
+    func testRemoteFileEditorEmptyFileLoadsAndSaves() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data())
+        let viewModel = makeEditor(backend)
+
+        await viewModel.load()
+        XCTAssertEqual(viewModel.state, .loaded)
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+        viewModel.text = "hello"
+        XCTAssertTrue(viewModel.canSave)
+        let saved = await viewModel.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(backend.savedContents, Data("hello".utf8))
+    }
+
+    @MainActor
+    func testRemoteFileEditorUnknownHashBlocksWrite() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        backend.loadHashOptional = nil
+        let viewModel = makeEditor(backend)
+
+        await viewModel.load()
+        guard case .failed = viewModel.state else { return XCTFail("\(viewModel.state)") }
+        let saved = await viewModel.save()
+        XCTAssertFalse(saved)
+        XCTAssertNil(backend.savedContents)
+    }
+
+    @MainActor
+    func testRemoteFileEditorMissingRemoteFileIsConflict() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        let viewModel = makeEditor(backend)
+        await viewModel.load()
+        backend.loadError = SFTPError.noSuchFile(path: "/etc/app.conf")
+        viewModel.text = "mine"
+        await viewModel.save()
+        XCTAssertEqual(viewModel.state, .conflict(.missingRemotely))
+        XCTAssertEqual(viewModel.text, "mine")
+        XCTAssertNil(backend.savedContents)
+    }
+
+    @MainActor
+    func testRemoteFileEditorKeepACopyWritesNewPathNeverOriginal() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        backend.existingPaths = ["/etc/app (Termex copy).conf"]
+        let viewModel = makeEditor(backend)
+        await viewModel.load()
+        backend.loadHash = "changed"
+        viewModel.text = "mine"
+        await viewModel.save()
+        XCTAssertEqual(viewModel.state, .conflict(.changedRemotely))
+
+        let path = await viewModel.keepACopy()
+        XCTAssertEqual(path, "/etc/app (Termex copy 2).conf")
+        XCTAssertEqual(backend.allSavedPaths, ["/etc/app (Termex copy 2).conf"])
+        XCTAssertEqual(viewModel.text, "mine")
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+    }
+
+    func testRemoteFileEditorCopyPathNaming() {
+        XCTAssertEqual(RemoteFileEditorViewModel.copyPath(for: "/a/b.txt", index: 1), "/a/b (Termex copy).txt")
+        XCTAssertEqual(RemoteFileEditorViewModel.copyPath(for: "/.bashrc", index: 1), "/.bashrc (Termex copy)")
+        XCTAssertEqual(RemoteFileEditorViewModel.copyPath(for: "/a/Makefile", index: 3), "/a/Makefile (Termex copy 3)")
+    }
+
+    @MainActor
+    func testRemoteFileEditorOverwriteAnywayOnlyFromConflict() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        let viewModel = makeEditor(backend)
+        await viewModel.load()
+        viewModel.text = "mine"
+        let early = await viewModel.overwriteAnyway()
+        XCTAssertFalse(early)
+        XCTAssertNil(backend.savedContents)
+
+        backend.loadHash = "changed"
+        await viewModel.save()
+        let overwritten = await viewModel.overwriteAnyway()
+        XCTAssertTrue(overwritten)
+        XCTAssertEqual(backend.savedContents, Data("mine".utf8))
+        XCTAssertEqual(viewModel.state, .loaded)
+    }
+
+    @MainActor
+    func testRemoteFileEditorSaveFailureKeepsDraftAndBaseline() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        let viewModel = makeEditor(backend)
+        await viewModel.load()
+        backend.saveError = NSError(domain: "T", code: 2)
+        viewModel.text = "new"
+        let saved = await viewModel.save()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(viewModel.state, .loaded)
+        XCTAssertEqual(viewModel.text, "new")
+        XCTAssertEqual(viewModel.draft.contents, Data("old".utf8))
+        XCTAssertEqual(viewModel.draft.originalHash, "old-hash")
+        XCTAssertTrue(viewModel.hasUnsavedChanges)
+    }
+
+    @MainActor
+    func testRemoteFileEditorSuccessfulSaveUpdatesBaseline() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
+        let viewModel = makeEditor(backend)
+        await viewModel.load()
+        viewModel.text = "one"
+        await viewModel.save()
+        XCTAssertEqual(viewModel.draft.originalHash, "new-hash")
+        XCTAssertEqual(viewModel.draft.contents, Data("one".utf8))
+
+        // Remote still reports the old hash, so a second save must now conflict.
+        viewModel.text = "two"
+        await viewModel.save()
+        XCTAssertEqual(viewModel.state, .conflict(.changedRemotely))
+        XCTAssertEqual(backend.allSavedPaths.count, 1)
+    }
+
+    @MainActor
+    func testRemoteFileEditorStaleLoadCompletionIsIgnored() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("first".utf8))
+        backend.gateNextLoad = true
+        let viewModel = makeEditor(backend)
+
+        let stale = Task { await viewModel.load() }
+        while !backend.firstLoadStarted { await Task.yield() }
+        backend.contents = Data("second".utf8)
+        await viewModel.load()
+        XCTAssertEqual(viewModel.text, "second")
+
+        backend.releaseGate()
+        await stale.value
+        XCTAssertEqual(viewModel.text, "second")
+        XCTAssertEqual(viewModel.state, .loaded)
+    }
+
+    @MainActor
+    func testRemoteFileEditorInvalidatedLoadDoesNotApply() async {
+        let backend = RecordingRemoteEditorBackend(contents: Data("first".utf8))
+        backend.gateNextLoad = true
+        let viewModel = makeEditor(backend)
+        let task = Task { await viewModel.load() }
+        while !backend.firstLoadStarted { await Task.yield() }
+        viewModel.invalidate()
+        backend.releaseGate()
+        await task.value
+        XCTAssertEqual(viewModel.text, "")
+        XCTAssertEqual(viewModel.state, .loading)
+    }
+
     func testFakeSecurityKeySignerProducesDeterministicMaterial() async throws {
         let provider = FakeOpenSSHSecurityKeySignProvider()
         let request = OpenSSHSecurityKeySignRequest(
@@ -1194,26 +1392,59 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     }
 }
 
-private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend {
+private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend, @unchecked Sendable {
     var contents: Data
     var loadHash = "old-hash"
+    var loadHashOptional: String? {
+        get { loadHash.isEmpty ? nil : loadHash }
+        set { loadHash = newValue ?? "" }
+    }
+    var loadError: Error?
     var savedPath: String?
     var savedContents: Data?
+    var allSavedPaths: [String] = []
     var saveError: Error?
+    var existingPaths: Set<String> = []
+    var gateNextLoad = false
+    private(set) var firstLoadStarted = false
+    private var gate: CheckedContinuation<Void, Never>?
+    private var released = false
 
     init(contents: Data) {
         self.contents = contents
     }
 
+    func releaseGate() {
+        released = true
+        gate?.resume()
+        gate = nil
+    }
+
     func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile {
-        RemoteEditDraft.LoadedFile(contents: contents, hash: loadHash)
+        if gateNextLoad {
+            gateNextLoad = false
+            let snapshot = contents
+            firstLoadStarted = true
+            if !released {
+                await withCheckedContinuation { gate = $0 }
+            }
+            return RemoteEditDraft.LoadedFile(contents: snapshot, hash: loadHashOptional)
+        }
+        if let loadError { throw loadError }
+        return RemoteEditDraft.LoadedFile(contents: contents, hash: loadHashOptional)
     }
 
     func saveFile(path: String, contents: Data) async throws -> String {
         if let saveError { throw saveError }
         savedPath = path
         savedContents = contents
+        allSavedPaths.append(path)
         return "new-hash"
+    }
+
+    func saveNewFile(path: String, contents: Data) async throws -> String {
+        if existingPaths.contains(path) { throw RemoteFileAlreadyExistsError(path: path) }
+        return try await saveFile(path: path, contents: contents)
     }
 }
 
@@ -1449,6 +1680,8 @@ private final class FailingRemoteFileBrowserBackend: RemoteFileBrowserBackend, @
         throw NSError(domain: "TermexTests.SFTP", code: 1)
     }
 
+    func saveNewFile(path: String, contents: Data) async throws -> String { "" }
+
     func close() async {}
 }
 
@@ -1468,6 +1701,7 @@ private final class StaticRemoteFileBrowserBackend: RemoteFileBrowserBackend, @u
     func chmod(path: String, permissions: UInt32) async throws {}
     func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile { .init(contents: Data(), hash: "") }
     func saveFile(path: String, contents: Data) async throws -> String { "" }
+    func saveNewFile(path: String, contents: Data) async throws -> String { "" }
     func close() async {}
 }
 
@@ -1525,6 +1759,7 @@ private actor RecordingRemoteFileBrowserBackend: RemoteFileBrowserBackend {
     }
     func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile { .init(contents: Data(), hash: "") }
     func saveFile(path: String, contents: Data) async throws -> String { "" }
+    func saveNewFile(path: String, contents: Data) async throws -> String { "" }
     func close() async {}
 
     func removedFilePathsSnapshot() -> [String] {
