@@ -1102,8 +1102,11 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         store.request(.runSnippet(serverID: serverID, snippetID: snippetID))
 
-        XCTAssertEqual(store.consumePendingRequest(), .runSnippet(serverID: serverID, snippetID: snippetID))
-        XCTAssertNil(store.consumePendingRequest())
+        guard case .request(let envelope) = store.consumePending() else {
+            return XCTFail("expected a pending request")
+        }
+        XCTAssertEqual(envelope.request, .runSnippet(serverID: serverID, snippetID: snippetID))
+        XCTAssertEqual(store.consumePending(), .none)
     }
 
     @MainActor

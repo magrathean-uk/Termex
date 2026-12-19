@@ -176,10 +176,9 @@ struct TerminalScreen: View {
             Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
             RootRoutePersistence.save(.server(viewModel.server.id))
             viewModel.connect(using: modelContext)
-            sendPendingShortcutSnippetIfPossible()
         }
-        .onChange(of: viewModel.isConnected) { _, _ in
-            sendPendingShortcutSnippetIfPossible()
+        .task {
+            await deliverPendingShortcutSnippet()
         }
         .terminalAlerts(viewModel, onReconnect: {
             viewModel.requestReconnect(using: modelContext)
@@ -470,19 +469,55 @@ struct TerminalScreen: View {
         )
     }
 
-    private func sendPendingShortcutSnippetIfPossible() {
-        guard viewModel.isConnected,
-              let snippetID = TermexShortcutRequestStore.consumePendingSnippetID(for: viewModel.server.id)
-        else {
-            return
+    /// Delivers the active shortcut snippet request, if it targets this
+    /// terminal's server. Waits for the connection, claims the request id once
+    /// and never reports remote success: only that the text was sent.
+    private func deliverPendingShortcutSnippet() async {
+        let store = TermexShortcutRequestStore()
+        let serverID = viewModel.server.id
+        guard case .pending(let envelope) = store.activeStatus(for: serverID),
+              let snippetID = envelope.request.snippetID
+        else { return }
+        let feedback = ShortcutFeedbackCenter.shared
+        let serverName = viewModel.server.displayName
+
+        while !viewModel.isConnected {
+            if Task.isCancelled { return }
+            // Superseded, expired or abandoned: whoever dropped it reports.
+            guard case .pending = store.activeStatus(for: serverID, requestID: envelope.id) else { return }
+            feedback.show(.progress, "Waiting for \(serverName) to connect…", requestID: envelope.id)
+            try? await Task.sleep(nanoseconds: 300_000_000)
         }
+        if Task.isCancelled { return }
+
+        // The one-time claim: fails if superseded, expired or already taken.
+        guard store.claim(requestID: envelope.id, serverID: serverID) != nil else { return }
+
         let descriptor = FetchDescriptor<Snippet>(
             predicate: #Predicate { $0.id == snippetID }
         )
         guard let snippet = try? modelContext.fetch(descriptor).first else {
+            feedback.show(.failure, "The snippet for this shortcut no longer exists. Nothing was sent to \(serverName).", requestID: envelope.id)
             return
         }
-        runSnippet(snippet)
+        let snippetName = snippet.displayName
+        feedback.show(.progress, "Sending \(snippetName) to \(serverName)…", requestID: envelope.id)
+        if SnippetPlaceholders.hasPlaceholders(snippet.command) {
+            runSnippet(snippet)
+            feedback.show(.success, "\(snippetName) needs values before it can be sent to \(serverName).", requestID: envelope.id)
+        } else {
+            runSnippet(snippet)
+            feedback.show(.success, "Sent \(snippetName) to \(serverName). Check the terminal for the result.", requestID: envelope.id)
+        }
+    }
+
+    /// Closing the terminal abandons a shortcut request still waiting for it.
+    private func abandonPendingShortcut() {
+        let store = TermexShortcutRequestStore()
+        if case .pending(let envelope) = store.activeStatus(for: viewModel.server.id),
+           store.discardActive(requestID: envelope.id) {
+            ShortcutFeedbackCenter.shared.show(.failure, "The shortcut was cancelled before it was sent to \(viewModel.server.displayName).", requestID: envelope.id)
+        }
     }
 
     private func enqueueUpload(_ urls: [URL]) {
@@ -542,6 +577,7 @@ struct TerminalScreen: View {
     private func disconnectAndClose() {
         guard !isClosing else { return }
         isClosing = true
+        abandonPendingShortcut()
         let serverID = viewModel.server.id
         let dismissAction = dismiss
         let removeSession = {

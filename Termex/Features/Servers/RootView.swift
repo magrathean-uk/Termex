@@ -29,6 +29,8 @@ struct RootView: View {
     @State private var didRestoreLastRoute = false
     @State private var pendingAutoOpenServerID: UUID?
     @State private var pendingAutoOpenTask: Task<Void, Never>?
+    @State private var pendingShortcut: ShortcutRequestEnvelope?
+    @State private var shortcutExpiryTask: Task<Void, Never>?
     @State private var routeServerCache: [UUID: ServerProfile] = [:]
     @State private var showingDemoTerminal = false
     @State private var showingTransfersSheet = false
@@ -465,6 +467,11 @@ struct RootView: View {
             }
             .allowsHitTesting(!sensitiveContentIsBlocked)
             .accessibilityHidden(sensitiveContentIsBlocked)
+            .overlay(alignment: .top) {
+                if !sensitiveContentIsBlocked {
+                    ShortcutFeedbackBanner()
+                }
+            }
             .sheet(isPresented: $showingAddServer) {
                 EditServerView(server: nil)
             }
@@ -590,6 +597,12 @@ struct RootView: View {
             guard !shouldDelayInitialRouteRestore else { return }
             restoreLastRoute()
             didRestoreLastRoute = true
+        }
+        .onChange(of: sensitiveContentIsBlocked) { _, blocked in
+            if !blocked {
+                consumeShortcutRequestIfNeeded()
+                schedulePendingAutoOpen()
+            }
         }
         .onChange(of: servers.map(\.id)) { _, _ in
             if !didRestoreLastRoute, !servers.isEmpty, pendingAutoOpenServerID == nil {
@@ -791,10 +804,46 @@ struct RootView: View {
 
     private func consumeShortcutRequestIfNeeded() {
         guard !sensitiveContentIsBlocked else { return }
-        guard let serverID = TermexShortcutRequestStore.consumePendingServerID() else { return }
-        pendingAutoOpenServerID = serverID
-        didRestoreLastRoute = true
-        schedulePendingAutoOpen()
+        let feedback = ShortcutFeedbackCenter.shared
+        switch TermexShortcutRequestStore().consumePending() {
+        case .none:
+            return
+        case .expired(let envelope):
+            feedback.show(.failure, "A shortcut request expired before Termex could act on it. Nothing was sent.", requestID: envelope.id)
+        case .request(let envelope):
+            // A newer request supersedes any wait still in progress.
+            pendingAutoOpenTask?.cancel()
+            pendingAutoOpenTask = nil
+            pendingShortcut = envelope
+            pendingAutoOpenServerID = envelope.request.serverID
+            didRestoreLastRoute = true
+            feedback.show(.progress, "Waiting for the server to load…", requestID: envelope.id)
+            watchShortcutExpiry(envelope)
+            schedulePendingAutoOpen()
+        }
+    }
+
+    /// Single owner of expiry feedback: if the request is still undelivered
+    /// when it expires, drop it and say so.
+    private func watchShortcutExpiry(_ envelope: ShortcutRequestEnvelope) {
+        shortcutExpiryTask?.cancel()
+        shortcutExpiryTask = Task { @MainActor in
+            let remaining = max(0, envelope.createdAt.addingTimeInterval(TermexShortcutRequestStore.requestExpiry).timeIntervalSinceNow)
+            try? await Task.sleep(nanoseconds: UInt64((remaining + 0.5) * 1_000_000_000))
+            if Task.isCancelled { return }
+            let feedback = ShortcutFeedbackCenter.shared
+            let store = TermexShortcutRequestStore()
+            let stillWaiting = pendingShortcut?.id == envelope.id
+            if stillWaiting {
+                pendingShortcut = nil
+                pendingAutoOpenServerID = nil
+                pendingAutoOpenTask?.cancel()
+                pendingAutoOpenTask = nil
+            }
+            if stillWaiting || store.discardActive(requestID: envelope.id) {
+                feedback.show(.failure, "The shortcut request expired before it finished. Nothing was sent.", requestID: envelope.id)
+            }
+        }
     }
 
     private var sensitiveContentIsBlocked: Bool {
@@ -872,16 +921,29 @@ struct RootView: View {
     }
 
     private func schedulePendingAutoOpen() {
-        guard !sensitiveContentIsBlocked else { return }
         guard let serverID = pendingAutoOpenServerID else { return }
+        let envelope = pendingShortcut
+        if sensitiveContentIsBlocked {
+            if let envelope {
+                ShortcutFeedbackCenter.shared.show(.progress, "Waiting for Termex to unlock…", requestID: envelope.id)
+            }
+            return
+        }
         pendingAutoOpenTask?.cancel()
         pendingAutoOpenTask = Task { @MainActor in
+            let feedback = ShortcutFeedbackCenter.shared
             for attempt in 0 ..< 20 {
                 if Task.isCancelled { return }
                 if sensitiveContentIsBlocked {
                     pendingAutoOpenTask = nil
+                    if let envelope {
+                        feedback.show(.progress, "Waiting for Termex to unlock…", requestID: envelope.id)
+                    }
                     return
                 }
+                // Superseded or expired while waiting: stop quietly, the newer
+                // request or the expiry watcher reports.
+                if let envelope, pendingShortcut?.id != envelope.id { return }
 
                 let resolved = servers.first(where: { $0.id == serverID }) ?? resolvedServer(for: serverID)
                 if let resolved {
@@ -889,6 +951,17 @@ struct RootView: View {
                     routeServerCache[serverID] = resolved
                     pendingAutoOpenServerID = nil
                     pendingAutoOpenTask = nil
+                    if let envelope {
+                        pendingShortcut = nil
+                        if envelope.request.snippetID != nil {
+                            // Hand over before navigating so the target terminal finds it.
+                            TermexShortcutRequestStore().activate(envelope)
+                            feedback.show(.progress, "Opening \(resolved.displayName)…", requestID: envelope.id)
+                        } else {
+                            shortcutExpiryTask?.cancel()
+                            feedback.show(.success, "Opened \(resolved.displayName).", requestID: envelope.id)
+                        }
+                    }
                     RootRoutePersistence.save(.server(serverID))
                     path = NavigationPath()
                     path.append(Route.server(serverID))
@@ -901,6 +974,12 @@ struct RootView: View {
 
             Log.sessionDebug("root timed out waiting to auto-open server id=\(serverID.uuidString)")
             pendingAutoOpenTask = nil
+            if let envelope, pendingShortcut?.id == envelope.id {
+                pendingShortcut = nil
+                pendingAutoOpenServerID = nil
+                shortcutExpiryTask?.cancel()
+                feedback.show(.failure, "The server for this shortcut could not be found. It may have been deleted. Nothing was sent.", requestID: envelope.id)
+            }
         }
     }
 

@@ -50,13 +50,19 @@ struct TermexSnippetEntity: AppEntity {
 
     let id: UUID
     let name: String
-    let command: String
+    /// The command is deliberately not part of the entity's system-facing
+    /// summary. It is kept off the entity altogether.
+    let destinationName: String?
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(
-            title: "\(name)",
-            subtitle: "\(command)"
-        )
+        TermexSnippetEntity.representation(name: name, destinationName: destinationName)
+    }
+
+    static func representation(name: String, destinationName: String?) -> DisplayRepresentation {
+        if let destinationName, !destinationName.isEmpty {
+            return DisplayRepresentation(title: "\(name)", subtitle: "\(destinationName)")
+        }
+        return DisplayRepresentation(title: "\(name)")
     }
 }
 
@@ -81,7 +87,7 @@ struct TermexSnippetQuery: EntityQuery {
             TermexSnippetEntity(
                 id: $0.id,
                 name: $0.displayName,
-                command: $0.command
+                destinationName: nil
             )
         }
     }
@@ -111,6 +117,10 @@ struct RunTermexSnippetIntent: AppIntent {
 
     @Parameter(title: "Snippet")
     var snippet: TermexSnippetEntity
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Run \(\.$snippet) on \(\.$server)")
+    }
 
     func perform() async throws -> some IntentResult {
         TermexShortcutRequestStore.request(

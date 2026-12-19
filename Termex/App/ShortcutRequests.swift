@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 enum PendingShortcutRequest: Codable, Equatable, Sendable {
     case openServer(serverID: UUID)
@@ -10,13 +11,53 @@ enum PendingShortcutRequest: Codable, Equatable, Sendable {
             return serverID
         }
     }
+
+    var snippetID: UUID? {
+        if case .runSnippet(_, let snippetID) = self { return snippetID }
+        return nil
+    }
+}
+
+/// A shortcut request bound to a unique id and a creation time. The id is what
+/// makes delivery one-time and lets feedback follow the intended request.
+struct ShortcutRequestEnvelope: Codable, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let request: PendingShortcutRequest
+    let createdAt: Date
+
+    init(id: UUID = UUID(), request: PendingShortcutRequest, createdAt: Date = Date()) {
+        self.id = id
+        self.request = request
+        self.createdAt = createdAt
+    }
+
+    func isExpired(at now: Date) -> Bool {
+        // A creation time in the future (clock change) is ambiguous: treat as expired.
+        let age = now.timeIntervalSince(createdAt)
+        return age > TermexShortcutRequestStore.requestExpiry || age < -TermexShortcutRequestStore.requestExpiry
+    }
+}
+
+enum ShortcutConsumeResult: Equatable, Sendable {
+    case none
+    case request(ShortcutRequestEnvelope)
+    case expired(ShortcutRequestEnvelope)
+}
+
+enum ShortcutActiveStatus: Equatable, Sendable {
+    /// Still waiting for its terminal to be ready.
+    case pending(ShortcutRequestEnvelope)
+    case expired(ShortcutRequestEnvelope)
+    /// No active snippet request for this id, server or terminal: nothing to run.
+    case unavailable
 }
 
 struct TermexShortcutRequestStore {
-    private static let pendingServerIDKey = "shortcut.pendingServerID"
-    private static let pendingRequestKey = "shortcut.pendingRequest"
-    private static let pendingSnippetPrefix = "shortcut.pendingSnippet."
-    private static let pendingSnippetExpiry: TimeInterval = 60
+    /// One expiry for both server-open and snippet requests.
+    static let requestExpiry: TimeInterval = 120
+
+    private static let pendingRequestKey = "shortcut.pendingRequestEnvelope"
+    private static let activeRequestKey = "shortcut.activeSnippetEnvelope"
 
     private let defaults: UserDefaults
 
@@ -24,63 +65,71 @@ struct TermexShortcutRequestStore {
         self.defaults = defaults
     }
 
-    func request(_ request: PendingShortcutRequest) {
-        if let data = try? JSONEncoder().encode(request) {
+    /// Queues a request. A newer request supersedes any older pending or active one.
+    @discardableResult
+    func request(_ request: PendingShortcutRequest, now: Date = Date()) -> ShortcutRequestEnvelope {
+        let envelope = ShortcutRequestEnvelope(request: request, createdAt: now)
+        if let data = try? JSONEncoder().encode(envelope) {
             defaults.set(data, forKey: Self.pendingRequestKey)
         }
-        defaults.set(request.serverID.uuidString, forKey: Self.pendingServerIDKey)
+        defaults.removeObject(forKey: Self.activeRequestKey)
+        return envelope
     }
 
-    func consumePendingRequest() -> PendingShortcutRequest? {
-        guard let data = defaults.data(forKey: Self.pendingRequestKey),
-              let request = try? JSONDecoder().decode(PendingShortcutRequest.self, from: data)
-        else {
-            return nil
-        }
+    @discardableResult
+    func requestOpen(serverID: UUID, now: Date = Date()) -> ShortcutRequestEnvelope {
+        request(.openServer(serverID: serverID), now: now)
+    }
+
+    /// Removes the pending request exactly once. An undecodable record is
+    /// removed too, so it cannot linger.
+    func consumePending(now: Date = Date()) -> ShortcutConsumeResult {
+        guard let data = defaults.data(forKey: Self.pendingRequestKey) else { return .none }
         defaults.removeObject(forKey: Self.pendingRequestKey)
-        defaults.removeObject(forKey: Self.pendingServerIDKey)
-        return request
-    }
-
-    func requestOpen(serverID: UUID) {
-        request(.openServer(serverID: serverID))
-    }
-
-    func consumePendingServerID() -> UUID? {
-        guard let request = consumePendingRequest() else {
-            guard let rawValue = defaults.string(forKey: Self.pendingServerIDKey),
-                  let id = UUID(uuidString: rawValue)
-            else {
-                return nil
-            }
-            defaults.removeObject(forKey: Self.pendingServerIDKey)
-            return id
+        guard let envelope = try? JSONDecoder().decode(ShortcutRequestEnvelope.self, from: data) else {
+            return .none
         }
-
-        if case .runSnippet(_, let snippetID) = request {
-            defaults.set(
-                "\(snippetID.uuidString)|\(Date().timeIntervalSince1970)",
-                forKey: Self.pendingSnippetPrefix + request.serverID.uuidString
-            )
-        }
-        return request.serverID
+        return envelope.isExpired(at: now) ? .expired(envelope) : .request(envelope)
     }
 
-    func consumePendingSnippetID(for serverID: UUID) -> UUID? {
-        let key = Self.pendingSnippetPrefix + serverID.uuidString
-        guard let rawValue = defaults.string(forKey: key) else { return nil }
-        defaults.removeObject(forKey: key)
-        // Without an expiry, a snippet queued by a failed shortcut launch would
-        // fire on the next manual connect — possibly days later.
-        let parts = rawValue.split(separator: "|", maxSplits: 1)
-        guard let id = UUID(uuidString: String(parts[0])) else { return nil }
-        guard parts.count == 2,
-              let storedAt = TimeInterval(parts[1]),
-              Date().timeIntervalSince1970 - storedAt <= Self.pendingSnippetExpiry
-        else {
+    /// Hands a snippet request over to the terminal of its target server.
+    func activate(_ envelope: ShortcutRequestEnvelope) {
+        guard envelope.request.snippetID != nil,
+              let data = try? JSONEncoder().encode(envelope)
+        else { return }
+        defaults.set(data, forKey: Self.activeRequestKey)
+    }
+
+    func activeEnvelope() -> ShortcutRequestEnvelope? {
+        guard let data = defaults.data(forKey: Self.activeRequestKey) else { return nil }
+        return try? JSONDecoder().decode(ShortcutRequestEnvelope.self, from: data)
+    }
+
+    /// Reports the active request only to the terminal of its own server.
+    func activeStatus(for serverID: UUID, requestID: UUID? = nil, now: Date = Date()) -> ShortcutActiveStatus {
+        guard let envelope = activeEnvelope(),
+              envelope.request.serverID == serverID,
+              requestID == nil || envelope.id == requestID
+        else { return .unavailable }
+        return envelope.isExpired(at: now) ? .expired(envelope) : .pending(envelope)
+    }
+
+    /// One-time claim: succeeds only for the active request with this id, and
+    /// only if it is unexpired and targets this server.
+    func claim(requestID: UUID, serverID: UUID, now: Date = Date()) -> ShortcutRequestEnvelope? {
+        guard case .pending(let envelope) = activeStatus(for: serverID, requestID: requestID, now: now) else {
             return nil
         }
-        return id
+        defaults.removeObject(forKey: Self.activeRequestKey)
+        return envelope
+    }
+
+    /// Drops the active request if it still has this id. Returns whether it did.
+    @discardableResult
+    func discardActive(requestID: UUID) -> Bool {
+        guard let envelope = activeEnvelope(), envelope.id == requestID else { return false }
+        defaults.removeObject(forKey: Self.activeRequestKey)
+        return true
     }
 
     static func requestOpen(serverID: UUID) {
@@ -90,12 +139,34 @@ struct TermexShortcutRequestStore {
     static func request(_ request: PendingShortcutRequest) {
         TermexShortcutRequestStore().request(request)
     }
+}
 
-    static func consumePendingServerID() -> UUID? {
-        TermexShortcutRequestStore().consumePendingServerID()
+/// What the user sees about the current shortcut request.
+@MainActor
+@Observable
+final class ShortcutFeedbackCenter {
+    static let shared = ShortcutFeedbackCenter()
+
+    enum Kind: Equatable, Sendable { case progress, success, failure }
+
+    struct Message: Equatable, Identifiable, Sendable {
+        let id = UUID()
+        let requestID: UUID?
+        let kind: Kind
+        let text: String
     }
 
-    static func consumePendingSnippetID(for serverID: UUID) -> UUID? {
-        TermexShortcutRequestStore().consumePendingSnippetID(for: serverID)
+    private(set) var current: Message?
+
+    func show(_ kind: Kind, _ text: String, requestID: UUID?) {
+        current = Message(requestID: requestID, kind: kind, text: text)
+    }
+
+    /// Clears the message, but only the one it belongs to when an id is given.
+    func dismiss(requestID: UUID? = nil, messageID: UUID? = nil) {
+        guard let current else { return }
+        if let requestID, current.requestID != requestID { return }
+        if let messageID, current.id != messageID { return }
+        self.current = nil
     }
 }
