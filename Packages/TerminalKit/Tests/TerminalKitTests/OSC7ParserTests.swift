@@ -76,4 +76,22 @@ final class OSC7ParserTests: XCTestCase {
         parser.feed(Data("\u{1B}]7;file://h/%E0%A4%A\u{07}".utf8))
         XCTAssertNil(parser.latestCWD)
     }
+
+    func testOversizedPayloadIsDiscardedAndParserRecovers() {
+        var parser = OSC7Parser()
+        parser.feed(Data("\u{1B}]7;file://h/".utf8) + Data(repeating: 0x61, count: 5000) + Data([0x07]))
+        XCTAssertNil(parser.latestCWD)
+        parser.feed(Data("\u{1B}]7;file://h/ok\u{07}".utf8))
+        XCTAssertEqual(parser.latestCWD, "/ok")
+    }
+
+    func testLargePayloadParsesInLinearTime() {
+        var parser = OSC7Parser()
+        let path = String(repeating: "a", count: 4000)
+        let bytes = Data("\u{1B}]7;file://h/\(path)\u{07}".utf8)
+        let start = Date()
+        for _ in 0..<500 { parser.feed(bytes) }
+        XCTAssertEqual(parser.reportCount, 500)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
 }

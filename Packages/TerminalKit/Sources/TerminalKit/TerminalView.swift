@@ -73,22 +73,12 @@ final class PasteSafeTerminalView: TerminalView {
     }
 }
 
-public struct TranscriptSearchMatch: Identifiable, Hashable {
-    public let lineIndex: Int
-    public let preview: String
-
-    public var id: Int { lineIndex }
-
-    public init(lineIndex: Int, preview: String) {
-        self.lineIndex = lineIndex
-        self.preview = preview
-    }
-}
-
 private struct TranscriptBuffer {
     private var chunks: [Data] = []
     private var startIndex = 0
     private(set) var byteCount = 0
+    /// Bytes trimmed off the front so far; keeps offsets stable as old output is dropped.
+    private(set) var droppedBytes = 0
     private let maxBytes: Int
     private let trimSlackBytes: Int
 
@@ -112,7 +102,16 @@ private struct TranscriptBuffer {
         trimIfNeeded()
     }
 
+    /// Absolute offset just past the newest byte.
+    var endOffset: Int { droppedBytes + byteCount }
+
+    /// A cheap copy-on-write copy of the retained chunks for background work.
+    func snapshot() -> TranscriptSnapshot {
+        TranscriptSnapshot(chunks: Array(storedChunks), startOffset: droppedBytes)
+    }
+
     mutating func removeAll(keepingCapacity: Bool) {
+        droppedBytes += byteCount
         chunks.removeAll(keepingCapacity: keepingCapacity)
         startIndex = 0
         byteCount = 0
@@ -131,6 +130,7 @@ private struct TranscriptBuffer {
         let retainedCount = maxBytes - trimSlackBytes
         while byteCount > retainedCount, startIndex < chunks.count {
             byteCount -= chunks[startIndex].count
+            droppedBytes += chunks[startIndex].count
             startIndex += 1
         }
         if startIndex > 128, startIndex * 2 > chunks.count {
@@ -175,7 +175,20 @@ public final class TerminalController {
     @ObservationIgnored
     private var lastAppliedConfiguration: TerminalViewConfiguration?
     @ObservationIgnored
-    private var searchRefreshWorkItem: DispatchWorkItem?
+    private var searchTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var searchRefreshTask: Task<Void, Never>?
+    /// Incremented for every new query or reset; results from an older token are never published.
+    @ObservationIgnored
+    private var searchToken = 0
+    @ObservationIgnored
+    private var isIndexing = false
+    /// Transcript end offset covered by the published results.
+    @ObservationIgnored
+    private var indexedThroughOffset = 0
+    /// Longest a live-output refresh waits, regardless of how much output keeps arriving.
+    @ObservationIgnored
+    private let searchRefreshInterval: TimeInterval = 0.5
     @ObservationIgnored
     private var pendingRendererActivationWorkItem: DispatchWorkItem?
     @ObservationIgnored
@@ -186,8 +199,6 @@ public final class TerminalController {
     private var rendererStatusObserver: NSObjectProtocol?
     /// The actual renderer state of this surface; the requested preference lives in Settings.
     public private(set) var rendererStatus = TerminalRendererStatus(requested: .swiftTerm, phase: .active, active: .swiftTerm)
-    @ObservationIgnored
-    private var isLiveSearchActive = false
     @ObservationIgnored
     private var osc7Parser = OSC7Parser()
     public private(set) var isKeyboardFocused = false
@@ -227,7 +238,24 @@ public final class TerminalController {
     public private(set) var lastVisibleRange: ClosedRange<Int> = 0...0
     public private(set) var currentSearchQuery: String = ""
     public private(set) var currentSearchResults: [TranscriptSearchMatch] = []
-    public private(set) var currentSearchIndex: Int = 0
+    public private(set) var searchState: TranscriptSearchState = .idle
+    /// Identity (`TranscriptSearchMatch.id`) of the selected match; nil until one is chosen.
+    public private(set) var selectedSearchMatchID: Int?
+    /// Set when a refresh found that the selected match has been trimmed out of the retained history.
+    public private(set) var selectedSearchMatchWasTrimmed = false
+    public private(set) var searchReveal: TranscriptRevealState = .none
+
+    /// Position of the selected match in `currentSearchResults` (0 when nothing is selected).
+    public var currentSearchIndex: Int {
+        guard let id = selectedSearchMatchID,
+              let index = currentSearchResults.firstIndex(where: { $0.id == id }) else { return 0 }
+        return index
+    }
+
+    public var hasSelectedSearchMatch: Bool {
+        guard let id = selectedSearchMatchID else { return false }
+        return currentSearchResults.contains { $0.id == id }
+    }
 
     public init() {}
 
@@ -328,68 +356,152 @@ public final class TerminalController {
         flattenedTranscriptData()
     }
 
-    public func search(for query: String) -> [TranscriptSearchMatch] {
+    /// Starts a search of the retained transcript. Results arrive asynchronously: until they do
+    /// `searchState` is `.searching` and no results of an earlier query are shown. A newer call
+    /// cancels this one, and an older query's results are never published for a newer one.
+    public func search(for query: String, debounce: TimeInterval = 0.2) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        isLiveSearchActive = !trimmed.isEmpty
-        currentSearchQuery = trimmed
-        searchRefreshWorkItem?.cancel()
-
         guard !trimmed.isEmpty else {
-            currentSearchResults = []
-            currentSearchIndex = 0
-            return []
+            resetSearch()
+            return
         }
-
-        return updateSearchResults(for: trimmed)
+        cancelSearchWork()
+        searchToken += 1
+        currentSearchQuery = trimmed
+        currentSearchResults = []
+        selectedSearchMatchID = nil
+        selectedSearchMatchWasTrimmed = false
+        searchReveal = .none
+        searchState = .searching
+        startIndexing(query: trimmed, token: searchToken, delay: debounce)
     }
 
-    private func updateSearchResults(for query: String) -> [TranscriptSearchMatch] {
-        let lines = transcriptText().components(separatedBy: .newlines)
-        let needle = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        let results = lines.enumerated().compactMap { index, line -> TranscriptSearchMatch? in
-            let haystack = line.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            guard haystack.contains(needle) else { return nil }
-            return TranscriptSearchMatch(lineIndex: index, preview: line)
-        }
+    private func cancelSearchWork() {
+        searchTask?.cancel()
+        searchTask = nil
+        searchRefreshTask?.cancel()
+        searchRefreshTask = nil
+        isIndexing = false
+    }
 
-        currentSearchResults = results
-        currentSearchIndex = results.isEmpty ? 0 : min(currentSearchIndex, results.count - 1)
-        return results
+    private func startIndexing(query: String, token: Int, delay: TimeInterval) {
+        searchTask?.cancel()
+        isIndexing = true
+        searchTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
+            guard !Task.isCancelled, let self, token == self.searchToken else { return }
+            // Bounded (at most the history limit) and copy-on-write; splitting, folding and matching
+            // happen on a background task.
+            let snapshot = self.transcript.snapshot()
+            let worker = Task.detached(priority: .userInitiated) {
+                try TranscriptSearchIndexer.search(snapshot: snapshot, query: query)
+            }
+            let outcome = await withTaskCancellationHandler {
+                await worker.result
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, token == self.searchToken, case .success(let results) = outcome else { return }
+            self.publishSearchResults(results, indexedThrough: snapshot.endOffset)
+        }
+    }
+
+    private func publishSearchResults(_ results: [TranscriptSearchMatch], indexedThrough offset: Int) {
+        isIndexing = false
+        indexedThroughOffset = offset
+        if results != currentSearchResults {
+            currentSearchResults = results
+        }
+        // Selection follows the match, not its position: new output must not move it.
+        if let id = selectedSearchMatchID, !results.contains(where: { $0.id == id }) {
+            selectedSearchMatchID = nil
+            selectedSearchMatchWasTrimmed = true
+        }
+        searchState = results.isEmpty ? .noMatches : .results
+        scheduleSearchRefreshIfNeeded()
     }
 
     @discardableResult
     public func selectNextSearchResult() -> TranscriptSearchMatch? {
         guard !currentSearchResults.isEmpty else { return nil }
-        currentSearchIndex = (currentSearchIndex + 1) % currentSearchResults.count
-        return currentSearchResults[currentSearchIndex]
+        let next = hasSelectedSearchMatch ? (currentSearchIndex + 1) % currentSearchResults.count : 0
+        return selectSearchResult(at: next)
     }
 
     @discardableResult
     public func selectPreviousSearchResult() -> TranscriptSearchMatch? {
         guard !currentSearchResults.isEmpty else { return nil }
-        currentSearchIndex = (currentSearchIndex - 1 + currentSearchResults.count) % currentSearchResults.count
-        return currentSearchResults[currentSearchIndex]
+        let count = currentSearchResults.count
+        let previous = hasSelectedSearchMatch ? (currentSearchIndex - 1 + count) % count : count - 1
+        return selectSearchResult(at: previous)
     }
 
     @discardableResult
     public func selectCurrentSearchResult() -> TranscriptSearchMatch? {
-        guard !currentSearchResults.isEmpty else { return nil }
-        return currentSearchResults[currentSearchIndex]
+        guard hasSelectedSearchMatch else { return nil }
+        return selectSearchResult(at: currentSearchIndex)
     }
 
+    /// Selects a result and reveals it: scrolls the terminal to the matching row when the text is still
+    /// in the terminal's buffer, otherwise records that only the retained excerpt is available.
     @discardableResult
     public func selectSearchResult(at index: Int) -> TranscriptSearchMatch? {
         guard currentSearchResults.indices.contains(index) else { return nil }
-        currentSearchIndex = index
-        return currentSearchResults[index]
+        let match = currentSearchResults[index]
+        selectedSearchMatchID = match.id
+        selectedSearchMatchWasTrimmed = false
+        revealSearchMatch(match, at: index)
+        return match
+    }
+
+    private func revealSearchMatch(_ match: TranscriptSearchMatch, at index: Int) {
+        guard let view = terminalView else {
+            searchReveal = .earlierHistory(match)
+            return
+        }
+        let terminal = view.getTerminal()
+        guard !terminal.isCurrentBufferAlternate else {
+            searchReveal = .earlierHistory(match)
+            return
+        }
+        let text = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+        let rows = text.components(separatedBy: "\n")
+        let laterIdentical = currentSearchResults[(index + 1)...].filter { $0.preview == match.preview }.count
+        guard let row = TranscriptRevealResolver.row(
+            in: rows,
+            query: currentSearchQuery,
+            preview: match.preview,
+            laterIdenticalMatches: laterIdentical
+        ) else {
+            searchReveal = .earlierHistory(match)
+            return
+        }
+        view.scrollTo(row: max(0, row - max(1, terminal.rows / 2)))
+        view.selection?.setSelection(
+            start: Position(col: 0, row: row),
+            end: Position(col: max(0, terminal.cols - 1), row: row)
+        )
+        searchReveal = .liveBuffer(row: row)
+    }
+
+    /// Scrolls the terminal back to the newest output and clears the search highlight.
+    public func returnToLiveOutput() {
+        terminalView?.selection?.selectNone()
+        terminalView?.scrollTo(row: Int.max)
+        searchReveal = .none
     }
 
     public func resetSearch() {
-        searchRefreshWorkItem?.cancel()
-        isLiveSearchActive = false
+        cancelSearchWork()
+        searchToken += 1
+        searchState = .idle
         currentSearchQuery = ""
         currentSearchResults = []
-        currentSearchIndex = 0
+        selectedSearchMatchID = nil
+        selectedSearchMatchWasTrimmed = false
+        searchReveal = .none
     }
 
     public func suspendLiveSearch() {
@@ -459,7 +571,6 @@ public final class TerminalController {
 
     public func reset() {
         transcript.removeAll(keepingCapacity: true)
-        searchRefreshWorkItem?.cancel()
         pendingRendererActivationWorkItem?.cancel()
         pendingRendererActivationAttempts = 0
         stopObservingRendererStatus()
@@ -745,21 +856,24 @@ public final class TerminalController {
         guard !bytes.isEmpty else { return }
         let chunk = Data(bytes)
         transcript.append(chunk)
-        if isLiveSearchActive, !currentSearchQuery.isEmpty {
-            scheduleSearchRefresh()
-        }
+        scheduleSearchRefreshIfNeeded()
     }
 
-    private func scheduleSearchRefresh() {
+    /// Refreshes results for live output on a fixed cadence. The timer is not restarted by further
+    /// output, so continuous output cannot postpone a refresh beyond one interval.
+    private func scheduleSearchRefreshIfNeeded() {
+        guard searchState != .idle, !currentSearchQuery.isEmpty,
+              searchRefreshTask == nil, !isIndexing,
+              indexedThroughOffset != transcript.endOffset else { return }
+        let token = searchToken
         let query = currentSearchQuery
-        searchRefreshWorkItem?.cancel()
-
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.currentSearchQuery == query, !query.isEmpty else { return }
-            _ = self.updateSearchResults(for: query)
+        let interval = searchRefreshInterval
+        searchRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(interval))
+            guard !Task.isCancelled, let self, token == self.searchToken else { return }
+            self.searchRefreshTask = nil
+            self.startIndexing(query: query, token: token, delay: 0)
         }
-        searchRefreshWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: workItem)
     }
 
     private func flattenedTranscriptData() -> Data {
