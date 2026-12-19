@@ -5,8 +5,6 @@ struct TerminalSearchView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var controller: TerminalController
     @State private var query = ""
-    @State private var hasSearched = false
-    @State private var searchTask: Task<Void, Never>?
     @FocusState private var isQueryFocused: Bool
     private var theme: TerminalColorScheme { AppSettings.shared.terminalColorScheme }
 
@@ -36,17 +34,13 @@ struct TerminalSearchView: View {
                     Spacer()
 
                     if hasQuery {
-                        if controller.currentSearchResults.isEmpty && hasSearched {
-                            Text("No matches")
-                                .foregroundStyle(.secondary)
-                        } else if !controller.currentSearchResults.isEmpty {
-                            Text("Match \(controller.currentSearchIndex + 1) of \(controller.currentSearchResults.count)")
-                                .foregroundStyle(.secondary)
-                        }
+                        statusLabel
                     }
                 }
                 .padding(.horizontal)
                 .padding(.top, 8)
+
+                revealBanner
 
                 if !hasQuery {
                     Spacer()
@@ -55,6 +49,12 @@ struct TerminalSearchView: View {
                         systemImage: "magnifyingglass",
                         description: Text("Find text in the local transcript captured on this device.")
                     )
+                    Spacer()
+                } else if controller.searchState == .searching || controller.searchState == .idle {
+                    // Idle with a query is the instant before the controller sees the edit: never "No Matches".
+                    Spacer()
+                    ProgressView("Searching transcript…")
+                        .tint(.secondary)
                     Spacer()
                 } else if controller.currentSearchResults.isEmpty {
                     Spacer()
@@ -65,28 +65,19 @@ struct TerminalSearchView: View {
                     )
                     Spacer()
                 } else {
-                    List(controller.currentSearchResults.indices, id: \.self) { index in
-                        let match = controller.currentSearchResults[index]
+                    List(Array(controller.currentSearchResults.enumerated()), id: \.element.id) { index, match in
                         Button {
                             _ = controller.selectSearchResult(at: index)
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Line \(match.lineIndex + 1)")
-                                        .font(TermexDesign.Typography.badge)
-                                        .foregroundStyle(.secondary)
                                     Text(match.preview.isEmpty ? " " : match.preview)
                                         .font(TermexDesign.Typography.body.monospaced())
                                         .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
                                         .multilineTextAlignment(.leading)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                if controller.lastVisibleRange.contains(match.lineIndex) {
-                                    Image(systemName: "eye")
-                                        .foregroundStyle(.secondary)
-                                        .accessibilityLabel("Visible")
-                                }
-                                if index == controller.currentSearchIndex {
+                                if controller.hasSelectedSearchMatch, index == controller.currentSearchIndex {
                                     Image(systemName: "checkmark")
                                         .fontWeight(.semibold)
                                         .foregroundStyle(.tint)
@@ -110,7 +101,7 @@ struct TerminalSearchView: View {
         .searchFocused($isQueryFocused)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .navigationTitle("Find")
+        .navigationTitle("Search transcript")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(theme.preferredChromeColorScheme, for: .navigationBar)
         .preferredColorScheme(theme.preferredChromeColorScheme)
@@ -125,17 +116,18 @@ struct TerminalSearchView: View {
             let existingQuery = controller.currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             query = existingQuery
             if !existingQuery.isEmpty {
-                runSearch(existingQuery)
+                controller.search(for: existingQuery, debounce: 0)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 isQueryFocused = existingQuery.isEmpty
             }
         }
         .onChange(of: query) { _, newValue in
-            scheduleSearch(for: newValue)
+            // The controller debounces, cancels superseded work and never publishes an older
+            // query's results for this one.
+            controller.search(for: newValue)
         }
         .onDisappear {
-            searchTask?.cancel()
             controller.suspendLiveSearch()
         }
     }
@@ -144,31 +136,59 @@ struct TerminalSearchView: View {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func runSearch(_ rawValue: String) {
-        let trimmedValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedValue.isEmpty {
-            controller.resetSearch()
-            hasSearched = false
-            return
+    @ViewBuilder
+    private var statusLabel: some View {
+        switch controller.searchState {
+        case .idle:
+            EmptyView()
+        case .searching:
+            Text("Searching…")
+                .foregroundStyle(.secondary)
+        case .noMatches:
+            Text("No matches")
+                .foregroundStyle(.secondary)
+        case .results:
+            if controller.hasSelectedSearchMatch {
+                Text("Match \(controller.currentSearchIndex + 1) of \(controller.currentSearchResults.count)")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("\(controller.currentSearchResults.count) matches")
+                    .foregroundStyle(.secondary)
+            }
         }
-
-        hasSearched = true
-        _ = controller.search(for: trimmedValue)
     }
 
-    private func scheduleSearch(for rawValue: String) {
-        searchTask?.cancel()
-
-        let trimmedValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedValue.isEmpty else {
-            runSearch(rawValue)
-            return
-        }
-
-        searchTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            guard !Task.isCancelled, trimmedValue == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-            runSearch(trimmedValue)
+    @ViewBuilder
+    private var revealBanner: some View {
+        let reveal = controller.searchReveal
+        if reveal != .none || controller.selectedSearchMatchWasTrimmed {
+            VStack(alignment: .leading, spacing: 8) {
+                switch reveal {
+                case .none:
+                    EmptyView()
+                case .liveBuffer:
+                    Label("Shown in the terminal", systemImage: "text.cursor")
+                        .foregroundStyle(.secondary)
+                case .earlierHistory(let match):
+                    Label("From earlier history – no longer on the terminal screen", systemImage: "clock.arrow.circlepath")
+                        .foregroundStyle(.secondary)
+                    Text(match.preview)
+                        .font(TermexDesign.Typography.body.monospaced())
+                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                        .textSelection(.enabled)
+                }
+                if controller.selectedSearchMatchWasTrimmed {
+                    Text("The selected match has left the retained history.")
+                        .foregroundStyle(.secondary)
+                }
+                Button("Return to live output") {
+                    controller.returnToLiveOutput()
+                    dismiss()
+                }
+                .buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
         }
     }
 }
