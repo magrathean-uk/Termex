@@ -66,6 +66,9 @@ final class RemoteFileBrowserViewModel {
     private let defaultLocalDir: URL
     private let serverID: UUID
     private let offlineCache: OfflineRemoteFileCache
+    private let serverName: String?
+    /// The same warning and continuation the terminal upload route uses.
+    let uploadCoordinator: UploadPickerCoordinator
 
     private(set) var currentPath: String
     private(set) var entries: [SFTPClient.DirectoryEntry] = []
@@ -82,8 +85,12 @@ final class RemoteFileBrowserViewModel {
         transferEngine: TransferEngine? = nil,
         defaultLocalDir: URL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory,
-        offlineCache: OfflineRemoteFileCache = .live
+        offlineCache: OfflineRemoteFileCache = .live,
+        serverName: String? = nil,
+        uploadCoordinator: UploadPickerCoordinator = UploadPickerCoordinator()
     ) {
+        self.serverName = serverName
+        self.uploadCoordinator = uploadCoordinator
         self.serverID = serverID
         self.currentPath = initialPath
         self.backend = backend
@@ -201,10 +208,35 @@ final class RemoteFileBrowserViewModel {
 
     func enqueueUpload(_ urls: [URL]) {
         guard let transferEngine = requireTransferEngine(action: "Upload") else { return }
-        transferEngine.enqueueUpload(localFiles: urls, to: currentPath)
-        transferNotice = urls.count == 1
-            ? "Uploading \(urls[0].lastPathComponent). Track it in Transfers."
-            : "Uploading \(urls.count) files. Track them in Transfers."
+        // The folder on screen now is captured with the batch; later navigation cannot redirect it.
+        let result = uploadCoordinator.submit(
+            urls: urls,
+            engine: transferEngine,
+            serverName: serverName,
+            destination: .folder(currentPath)
+        )
+        switch result {
+        case .enqueued(let plan):
+            noteUploadQueued(plan)
+        case .awaitingConfirmation:
+            break
+        case .rejected:
+            if !urls.isEmpty {
+                errorMessage = "Finish the upload that is waiting for confirmation first."
+            }
+        }
+    }
+
+    func confirmPendingUpload(dontShowAgain: Bool, folder: String?) {
+        if let plan = uploadCoordinator.confirm(dontShowAgain: dontShowAgain, folder: folder) {
+            noteUploadQueued(plan)
+        }
+    }
+
+    private func noteUploadQueued(_ plan: UploadPlan) {
+        transferNotice = plan.count == 1
+            ? "Uploading \(plan.items[0].url.lastPathComponent). Track it in Transfers."
+            : "Uploading \(plan.count) files. Track them in Transfers."
     }
 
     func enqueueDownload(_ entry: SFTPClient.DirectoryEntry) {
@@ -623,6 +655,18 @@ struct RemoteFileBrowserSheet: View {
                 }
             }
             .navigationTitle("Files")
+            .sheet(item: Binding(
+                get: { viewModel.uploadCoordinator.prompt },
+                set: { if $0 == nil { viewModel.uploadCoordinator.cancel() } }
+            )) { prompt in
+                PreTransferWarningSheet(
+                    prompt: prompt,
+                    onConfirm: { dontShowAgain, folder in
+                        viewModel.confirmPendingUpload(dontShowAgain: dontShowAgain, folder: folder)
+                    },
+                    onCancel: { viewModel.uploadCoordinator.cancel() }
+                )
+            }
             .onChange(of: viewModel.currentPath) { _, _ in
                 selectedEntryPaths.removeAll()
             }

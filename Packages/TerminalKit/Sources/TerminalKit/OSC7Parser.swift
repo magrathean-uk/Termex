@@ -3,6 +3,8 @@ import Foundation
 /// Streams terminal bytes and records the most recent OSC 7 cwd payload.
 public struct OSC7Parser {
     public private(set) var latestCWD: String?
+    /// Number of valid OSC 7 reports seen, including repeats of the same path.
+    public private(set) var reportCount = 0
 
     private enum State {
         case scanning
@@ -74,5 +76,6 @@ public struct OSC7Parser {
         let rawPath = String(path)
         guard let decodedPath = rawPath.removingPercentEncoding else { return }
         latestCWD = decodedPath
+        reportCount += 1
     }
 }
