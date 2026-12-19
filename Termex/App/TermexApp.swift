@@ -62,6 +62,9 @@ struct TermexApp: App {
                 }
             }
         }
+        .commands {
+            TerminalCommandMenu()
+        }
     }
 }
 
