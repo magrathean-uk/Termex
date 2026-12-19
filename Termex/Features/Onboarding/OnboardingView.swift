@@ -1866,7 +1866,10 @@ private enum OnboardingSSHProbe {
             guard !trimmedPassword.isEmpty else { throw AuthResolutionError.missingPassword }
             return .password(password)
         case .key:
-            guard !materials.isEmpty else { throw AuthResolutionError.missingKeys }
+            guard !materials.isEmpty else {
+                if !keyResult.readFailures.isEmpty { throw AuthResolutionError.keyUnreadable(keyResult.readFailures) }
+                throw AuthResolutionError.missingKeys
+            }
             return .keys(materials)
         case .auto:
             if !materials.isEmpty, !trimmedPassword.isEmpty {
@@ -1875,7 +1878,10 @@ private enum OnboardingSSHProbe {
             if !materials.isEmpty {
                 return .keys(materials)
             }
-            guard !trimmedPassword.isEmpty else { throw AuthResolutionError.missingPassword }
+            guard !trimmedPassword.isEmpty else {
+                if !keyResult.readFailures.isEmpty { throw AuthResolutionError.keyUnreadable(keyResult.readFailures) }
+                throw AuthResolutionError.missingPassword
+            }
             return .password(password)
         }
     }

@@ -408,6 +408,9 @@ struct EditServerView: View {
                     Toggle("Close on Disconnect", isOn: $closeOnDisconnect)
                     Toggle("SSHFP Check", isOn: $sshfpCheck)
                     Toggle("Agent Forwarding", isOn: $agentForwarding)
+                    Text("When on, the server can ask this device to sign with your keys. Forwarded-agent requests are signed without asking you each time, so only enable it for servers you trust.")
+                        .font(TermexDesign.Typography.caption)
+                        .foregroundStyle(.secondary)
 
                     TextField("Keepalive seconds (global default)", text: $keepAliveIntervalOverride)
                         .keyboardType(.numberPad)

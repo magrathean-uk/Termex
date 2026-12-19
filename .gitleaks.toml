@@ -13,4 +13,6 @@ paths = [
   '''fuzz/dicts/openssh-key\.dict''',
   '''fuzz/seedgen\.py''',
   '''fuzz/Sources/openssh-key/Harness\.swift''',
+  # Throwaway encrypted test key (passphrase "fixture-pass"); needed because the app cannot encrypt keys itself.
+  '''TermexTests/ThrowawayKeyFixtures\.swift''',
 ]

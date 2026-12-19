@@ -554,6 +554,10 @@ public actor SSHClient {
         let validator = hostKeyValidator
         let hybridOnly = hybridKeyExchangeOnly
         let authBox = AuthPromiseBox()
+        // Parse and decrypt keys before touching the network, off the event
+        // loop. A key that cannot be used fails here instead of degrading to
+        // `none` authentication.
+        let resolvedAuth = try await resolveAuthentication(for: host, auth: auth)
 
         let clampedTransportTimeout = max(1, timeouts.transportConnect)
         let timeoutAmount = TimeAmount.nanoseconds(Int64(clampedTransportTimeout * 1_000_000_000))
@@ -563,7 +567,7 @@ public actor SSHClient {
             .connectTimeout(timeoutAmount)
             .channelInitializer { channel in
                 let channelID = ObjectIdentifier(channel)
-                let authDelegate = makeAuthDelegate(for: host, auth: auth) {
+                let authDelegate = makeAuthDelegate(for: host, resolved: resolvedAuth) {
                     authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
@@ -648,10 +652,17 @@ public actor SSHClient {
         let authBox = AuthPromiseBox()
         let validator = hostKeyValidator
         let hybridOnly = hybridKeyExchangeOnly
+        let resolvedAuth = try await resolveAuthentication(for: host, auth: auth)
+        let hopSlot = ChildChannelSlot()
 
         let channel: Channel
         do {
-            channel = try await parentConnection.openDirectTCPIPChannel(
+            channel = try await withTimeout(
+                seconds: max(1, timeouts.transportConnect),
+                onAbandon: { hopSlot.abandon() },
+                discardLate: { late in try? await late.close(mode: .all).get() }
+            ) {
+                try await parentConnection.openDirectTCPIPChannel(
                 targetHost: targetHost,
                 targetPort: targetPort,
                 originatorAddress: parentConnection.channel?.localAddress
@@ -659,9 +670,13 @@ public actor SSHClient {
                 guard case .directTCPIP = channelType else {
                     return childChannel.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
                 }
+                // A hop channel opened after the timeout or cancel is closed at once.
+                guard hopSlot.adopt(childChannel) else {
+                    return childChannel.eventLoop.makeFailedFuture(CancellationError())
+                }
 
                 let channelID = ObjectIdentifier(childChannel)
-                let authDelegate = makeAuthDelegate(for: host, auth: auth) {
+                let authDelegate = makeAuthDelegate(for: host, resolved: resolvedAuth) {
                     authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
@@ -696,6 +711,7 @@ public actor SSHClient {
                     return childChannel.eventLoop.makeFailedFuture(error)
                 }
             }.get()
+            }
         } catch {
             authBox.failAllIfNeeded(error)
             throw error
@@ -1897,6 +1913,7 @@ public enum SSHCoreError: LocalizedError {
     case unsupportedFeature
     case hostKeyValidationUnavailable
     case connectionsDisabled
+    case invalidKey(String)
 
     public var errorDescription: String? {
         switch self {
@@ -1914,6 +1931,8 @@ public enum SSHCoreError: LocalizedError {
             return "Host key validator unavailable. Retry after app initialization."
         case .connectionsDisabled:
             return "Live SSH is disabled in Demo Mode."
+        case .invalidKey(let reason):
+            return "The configured SSH key could not be used, so Termex did not try to sign in: \(reason)"
         }
     }
 }
@@ -2119,78 +2138,187 @@ private final class NoAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unc
     }
 }
 
-private func makeAuthDelegate(
-    for host: SSHHost,
-    auth: SSHAuthentication,
-    onExhausted: @escaping @Sendable () -> Void
-) -> NIOSSHClientUserAuthenticationDelegate {
-    log.info("SSH: makeAuthDelegate for \(host.username)@\(host.hostname) authType=\(authLogLabel(auth), privacy: .public)")
-    func keyOffers(for materials: [SSHKeyMaterial]) -> [NIOSSHUserAuthenticationOffer] {
-        materials.flatMap { material -> [NIOSSHUserAuthenticationOffer] in
-            let privateKeys: [NIOSSHPrivateKey]
-            if let override = material.privateKey {
-                privateKeys = [override]
-            } else if let keyData = material.keyData {
-                privateKeys = (try? OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: material.passphrase)) ?? []
-            } else {
-                privateKeys = []
-            }
+/// Credentials with every key already parsed and decrypted, so building the
+/// delegate on the event loop does no CPU-bound work and cannot fail.
+struct ResolvedAuthentication: @unchecked Sendable {
+    enum Kind {
+        case password(NIOSSHUserAuthenticationOffer)
+        case keys([NIOSSHUserAuthenticationOffer])
+        case keysThenPassword([NIOSSHUserAuthenticationOffer], NIOSSHUserAuthenticationOffer)
+        case none(username: String)
+    }
 
-            guard !privateKeys.isEmpty else {
-                return []
-            }
+    let kind: Kind
+    /// Reasons for keys that were dropped because they could not be used.
+    var skippedKeys: [String] = []
+}
 
-            if let certifiedKey = material.certifiedKey {
-                return privateKeys.map {
-                    NIOSSHUserAuthenticationOffer(
-                        username: host.username,
-                        serviceName: "ssh-connection",
-                        offer: .privateKey(.init(privateKey: $0, certifiedKey: certifiedKey))
-                    )
-                }
-            }
-
-            return privateKeys.map {
-                NIOSSHUserAuthenticationOffer(
-                    username: host.username,
-                    serviceName: "ssh-connection",
-                    offer: .privateKey(.init(privateKey: $0))
-                )
-            }
-        }
+/// Parses and decrypts the configured keys on a background thread, off the
+/// NIO event loop (bcrypt can take seconds). Keys that cannot be parsed or
+/// decrypted are dropped and recorded in `skippedKeys`. If none is usable,
+/// `.keys` throws `SSHCoreError.invalidKey` and never falls back to `none`;
+/// `.keysThenPassword` falls back to its configured password. An empty
+/// `.keys([])` list is an explicit request for `none`.
+func resolveAuthentication(for host: SSHHost, auth: SSHAuthentication) async throws -> ResolvedAuthentication {
+    log.info("SSH: resolving auth for \(host.username)@\(host.hostname) authType=\(authLogLabel(auth), privacy: .public)")
+    func passwordOffer(_ password: String) -> NIOSSHUserAuthenticationOffer {
+        NIOSSHUserAuthenticationOffer(
+            username: host.username,
+            serviceName: "ssh-connection",
+            offer: .password(.init(password: password))
+        )
     }
 
     switch auth {
     case .password(let password):
-        let offer = NIOSSHUserAuthenticationOffer(
-            username: host.username,
-            serviceName: "ssh-connection",
-            offer: .password(.init(password: password))
-        )
-        return PasswordAuthDelegate(offer: offer, onExhausted: onExhausted)
+        return ResolvedAuthentication(kind: .password(passwordOffer(password)))
+    case .none:
+        return ResolvedAuthentication(kind: .none(username: host.username))
     case .keys(let materials):
-        let offers = keyOffers(for: materials)
-        if offers.isEmpty {
-            return NoAuthDelegate(username: host.username, onExhausted: onExhausted)
+        if materials.isEmpty {
+            return ResolvedAuthentication(kind: .none(username: host.username))
         }
-        return KeyAuthDelegate(offers: offers, onExhausted: onExhausted)
+        let result = try await runOffEventLoop { try keyOffers(for: materials, username: host.username) }
+        logSkippedKeys(result.skipped, host: host)
+        guard !result.offers.isEmpty else {
+            throw SSHCoreError.invalidKey(result.skipped.joined(separator: " "))
+        }
+        return ResolvedAuthentication(kind: .keys(result.offers), skippedKeys: result.skipped)
     case .keysThenPassword(let materials, let password):
-        let offers = keyOffers(for: materials)
-        let passwordOffer = NIOSSHUserAuthenticationOffer(
-            username: host.username,
-            serviceName: "ssh-connection",
-            offer: .password(.init(password: password))
-        )
-        if offers.isEmpty {
-            return PasswordAuthDelegate(offer: passwordOffer, onExhausted: onExhausted)
+        if materials.isEmpty {
+            return ResolvedAuthentication(kind: .password(passwordOffer(password)))
         }
+        let result = try await runOffEventLoop { try keyOffers(for: materials, username: host.username) }
+        logSkippedKeys(result.skipped, host: host)
+        guard !result.offers.isEmpty else {
+            // The password is user configuration, so it is a legitimate fallback.
+            return ResolvedAuthentication(kind: .password(passwordOffer(password)), skippedKeys: result.skipped)
+        }
+        return ResolvedAuthentication(
+            kind: .keysThenPassword(result.offers, passwordOffer(password)),
+            skippedKeys: result.skipped
+        )
+    }
+}
+
+private func logSkippedKeys(_ skipped: [String], host: SSHHost) {
+    for reason in skipped {
+        log.error("SSH: skipped unusable key for \(host.username)@\(host.hostname): \(reason, privacy: .public)")
+    }
+}
+
+private struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+}
+
+private final class OffLoopRun<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var finished = false
+
+    func install(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func finish(_ result: Result<T, Error>) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        let first = !finished
+        finished = true
+        lock.unlock()
+        if first { pending?.resume(with: result) }
+    }
+}
+
+/// Runs blocking work on a utility-priority detached task. The caller's
+/// cancel returns at once with `CancellationError`; the work itself cannot be
+/// interrupted mid-call, and its late result is dropped.
+private func runOffEventLoop<T>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try Task.checkCancellation()
+    let run = OffLoopRun<UncheckedSendable<T>>()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UncheckedSendable<T>, Error>) in
+            run.install(continuation)
+            Task.detached(priority: .utility) {
+                do {
+                    run.finish(.success(UncheckedSendable(value: try work())))
+                } catch {
+                    run.finish(.failure(error))
+                }
+            }
+        }.value
+    } onCancel: {
+        run.finish(.failure(CancellationError()))
+    }
+}
+
+private func keyOffers(
+    for materials: [SSHKeyMaterial],
+    username: String
+) throws -> (offers: [NIOSSHUserAuthenticationOffer], skipped: [String]) {
+    var offers: [NIOSSHUserAuthenticationOffer] = []
+    var skipped: [String] = []
+    for (index, material) in materials.enumerated() {
+        try Task.checkCancellation()
+        let label = "Key \(index + 1)"
+        let privateKeys: [NIOSSHPrivateKey]
+        if let override = material.privateKey {
+            privateKeys = [override]
+        } else if let keyData = material.keyData {
+            do {
+                privateKeys = try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: material.passphrase)
+            } catch {
+                skipped.append("\(label) could not be read: \(error.localizedDescription)")
+                continue
+            }
+        } else {
+            skipped.append("\(label) could not be read: no key data was supplied.")
+            continue
+        }
+        guard !privateKeys.isEmpty else {
+            skipped.append("\(label) could not be read: it produced no usable signing keys.")
+            continue
+        }
+
+        for privateKey in privateKeys {
+            let method: NIOSSHUserAuthenticationOffer.Offer
+            if let certifiedKey = material.certifiedKey {
+                method = .privateKey(.init(privateKey: privateKey, certifiedKey: certifiedKey))
+            } else {
+                method = .privateKey(.init(privateKey: privateKey))
+            }
+            offers.append(NIOSSHUserAuthenticationOffer(username: username, serviceName: "ssh-connection", offer: method))
+        }
+    }
+    return (offers, skipped)
+}
+
+private func makeAuthDelegate(
+    for host: SSHHost,
+    resolved: ResolvedAuthentication,
+    onExhausted: @escaping @Sendable () -> Void
+) -> NIOSSHClientUserAuthenticationDelegate {
+    switch resolved.kind {
+    case .password(let offer):
+        return PasswordAuthDelegate(offer: offer, onExhausted: onExhausted)
+    case .keys(let offers):
+        return KeyAuthDelegate(offers: offers, onExhausted: onExhausted)
+    case .keysThenPassword(let offers, let passwordOffer):
         return KeysThenPasswordAuthDelegate(
             keyOffers: offers,
             passwordOffer: passwordOffer,
             onExhausted: onExhausted
         )
-    case .none:
-        return NoAuthDelegate(username: host.username, onExhausted: onExhausted)
+    case .none(let username):
+        return NoAuthDelegate(username: username, onExhausted: onExhausted)
     }
 }
 

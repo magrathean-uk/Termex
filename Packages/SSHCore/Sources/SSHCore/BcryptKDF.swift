@@ -4,6 +4,7 @@ import CBcrypt
 
 enum BcryptKDFError: Error {
     case deriveFailed
+    case tooManyRounds
 }
 
 enum BcryptKDF {
@@ -12,7 +13,18 @@ enum BcryptKDF {
         return true
     }()
 
+    /// OpenSSH's default is 16 rounds; 1024 leaves generous headroom while
+    /// stopping a crafted key from pinning a CPU for minutes.
+    static let maximumRounds: UInt32 = 1024
+
+    /// Synchronous and CPU-bound: call it off the NIO event loop. The C
+    /// routine cannot be interrupted between rounds, so the cap above is what
+    /// bounds the work; cancellation is honoured before it starts.
     static func deriveKey(password: Data, salt: Data, rounds: UInt32, length: Int) throws -> Data {
+        guard rounds <= maximumRounds else {
+            throw BcryptKDFError.tooManyRounds
+        }
+        try Task.checkCancellation()
         _ = initializeHash
         var derived = Data(count: length)
         let result = derived.withUnsafeMutableBytes { derivedBuffer in
