@@ -100,11 +100,11 @@ struct TerminalTransferChrome: View {
     }
 
     private var runningTransfers: [TransferRecord] {
-        let active = engine.active.filter { $0.state == .running }
-        if !active.isEmpty {
-            return active
+        let live = TransferClassification.inProgress(engine.active + engine.recent)
+        if !live.isEmpty {
+            return live
         }
-        return TransferUITestFixtures.active.filter { $0.state == .running }
+        return TransferClassification.inProgress(TransferUITestFixtures.active)
     }
 
 }

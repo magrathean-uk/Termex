@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// Toolbar label for running transfers. The toolbar supplies the glass; the
+/// Toolbar label for in-progress (queued, running or retrying) transfers. The toolbar supplies the glass; the
 /// label shows overall progress for one transfer or the count for several.
 struct TransferToolbarBadge: View {
     var registry: TransferEngineRegistry
 
     var body: some View {
-        let active = (registry.activeAcrossAllServers + TransferUITestFixtures.active).filter { $0.state == .running }
+        let active = TransferClassification.inProgress(
+            registry.activeAcrossAllServers + registry.recentAcrossAllServers + TransferUITestFixtures.active
+        )
         if active.isEmpty {
             EmptyView()
         } else {

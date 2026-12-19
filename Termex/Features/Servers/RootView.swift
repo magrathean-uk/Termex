@@ -391,7 +391,7 @@ struct RootView: View {
                             .accessibilityIdentifier("root.sortServers")
                         }
                     }
-                    if !(transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active).filter({ $0.state == .running }).isEmpty {
+                    if runningTransferCount > 0 {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button {
                                 showingTransfersSheet = true
@@ -695,9 +695,10 @@ struct RootView: View {
     }
 
     private var runningTransferCount: Int {
-        (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
-            .filter { $0.state == .running }
-            .count
+        TransferClassification.inProgress(
+            transferRegistry.activeAcrossAllServers + transferRegistry.recentAcrossAllServers
+                + TransferUITestFixtures.active
+        ).count
     }
 
     private var liveActivityServerName: String? {

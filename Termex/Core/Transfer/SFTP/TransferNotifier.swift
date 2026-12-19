@@ -1,6 +1,7 @@
 import UserNotifications
 
-/// Local-only notifications for transfer lifecycle events. Nothing leaves the
+/// Local-only notification for transfers resuming in the background. It is the
+/// only notice the engine raises: there are no completion or failure notices. Nothing leaves the
 /// device — consistent with the no-external-telemetry invariant. Provisional
 /// authorization keeps delivery quiet and avoids a permission dialog.
 enum TransferNotifier {
@@ -11,24 +12,6 @@ enum TransferNotifier {
             body: count == 1
                 ? "1 paused transfer is resuming."
                 : "\(count) paused transfers are resuming."
-        )
-    }
-
-    static func notifyTransfersPaused(count: Int) {
-        post(
-            identifier: "transfer.paused",
-            title: "Transfers paused",
-            body: count == 1
-                ? "1 transfer was paused in the background. Reopen Termex to resume."
-                : "\(count) transfers were paused in the background. Reopen Termex to resume."
-        )
-    }
-
-    static func notifyTransferFinished(fileName: String, succeeded: Bool) {
-        post(
-            identifier: "transfer.finished.\(fileName)",
-            title: succeeded ? "Transfer complete" : "Transfer failed",
-            body: fileName
         )
     }
 
