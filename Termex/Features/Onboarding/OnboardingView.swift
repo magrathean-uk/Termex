@@ -103,7 +103,6 @@ struct OnboardingView: View {
     let onDemoMode: (() -> Void)?
 
     @Environment(\.modelContext) private var modelContext
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModeManager.self) private var appModeManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
@@ -151,11 +150,10 @@ struct OnboardingView: View {
     @State private var activeDocumentImport: OnboardingDocumentImportRequest?
     @State private var showingConfigImport = false
     @State private var errorMessage: String?
-    @State private var isKeyboardVisible = false
     @State private var showSSHConfig = false
     @State private var showJumpHost = UITestBootstrap.autoOpenJumpHostSetup
     @State private var showPortForwarding = false
-    @State private var sshProbeStatus: OnboardingSSHProbeStatus = .idle
+    @State private var probeTracker = OnboardingProbeTracker()
     @State private var sshProbeTask: Task<Void, Never>?
     @FocusState private var focusedField: Field?
 
@@ -168,18 +166,41 @@ struct OnboardingView: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let metrics = OnboardingLayoutMetrics(size: proxy.size)
-
+        NavigationStack {
             animatedContent
-                .frame(maxWidth: metrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
+                .frame(maxWidth: OnboardingLayoutMetrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
                     footer
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    // Navigation stays in the bar so it is reachable with the keyboard up.
+                    if step != .welcome {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Back") {
+                                retreat()
+                            }
+                            .accessibilityIdentifier("onboarding.back")
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Set up later") {
+                            onComplete(nil)
+                        }
+                        .accessibilityIdentifier("onboarding.addLater")
+                    }
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") {
+                            focusedField = nil
+                        }
+                        .accessibilityIdentifier("onboarding.keyboardDone")
+                    }
+                }
         }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .sheet(item: $activeDocumentImport) { request in
             switch request {
             case let .key(target):
@@ -218,23 +239,13 @@ struct OnboardingView: View {
                 errorMessage = UserFacingMessage.config(error)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(.snappy(duration: 0.18)) {
-                isKeyboardVisible = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.snappy(duration: 0.18)) {
-                isKeyboardVisible = false
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") {
-                    focusedField = nil
-                }
-                .accessibilityIdentifier("onboarding.keyboardDone")
+        .onChange(of: currentProbeFingerprint) { _, fingerprint in
+            // Any edit to the tested details drops the shown result and orphans a run in flight.
+            let before = probeTracker.generation
+            probeTracker.draftChanged(to: fingerprint)
+            if probeTracker.generation != before {
+                sshProbeTask?.cancel()
+                sshProbeTask = nil
             }
         }
         .onChange(of: jumpHostMode) { _, newValue in
@@ -395,7 +406,7 @@ struct OnboardingView: View {
     private var finishStep: some View {
         onboardingStepForm(
             title: OnboardingStep.finish.title,
-            subtitle: "Check the setup, optionally test it, then create the server."
+            subtitle: "Check the setup, optionally test it, then save the server and connect."
         ) {
             reviewSummarySection
             terminalSection
@@ -488,7 +499,7 @@ struct OnboardingView: View {
                 focus: .host,
                 submitLabel: .next
             ) {
-                focusedField = .username
+                focusedField = .port
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -498,9 +509,17 @@ struct OnboardingView: View {
                 "Port",
                 prompt: "22",
                 text: $port,
-                id: "onboarding.connection.port"
-            )
+                id: "onboarding.connection.port",
+                focus: .port,
+                submitLabel: .next
+            ) {
+                focusedField = .username
+            }
             .keyboardType(.numberPad)
+            .onChange(of: port) { _, newValue in
+                let digits = ServerPortInput.digitsOnly(newValue)
+                if digits != newValue { port = digits }
+            }
 
             textRow(
                 "Username",
@@ -762,6 +781,10 @@ struct OnboardingView: View {
             focusedField = .jumpUsername
         }
         .keyboardType(.numberPad)
+        .onChange(of: jumpPort) { _, newValue in
+            let digits = ServerPortInput.digitsOnly(newValue)
+            if digits != newValue { jumpPort = digits }
+        }
 
         textRow(
             "Username",
@@ -911,6 +934,14 @@ struct OnboardingView: View {
         }
     }
 
+    private var currentProbeFingerprint: OnboardingProbeFingerprint? {
+        serverDraftBuilder.makeDraft().map(OnboardingProbeFingerprint.init)
+    }
+
+    private var sshProbeStatus: OnboardingSSHProbeStatus {
+        probeTracker.visibleStatus(for: currentProbeFingerprint)
+    }
+
     private var testConnectionSection: some View {
         Section {
             switch sshProbeStatus {
@@ -940,7 +971,7 @@ struct OnboardingView: View {
             Text("Test")
         } footer: {
             if case .idle = sshProbeStatus {
-                Text("Optional. You can create the server without testing.")
+                Text("Optional. You can save and connect without testing.")
             }
         }
     }
@@ -991,37 +1022,13 @@ struct OnboardingView: View {
             .termexPrimaryAction()
             .accessibilityIdentifier(primaryButtonAccessibilityIdentifier)
 
-            if !isKeyboardVisible {
-                let layout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                    : AnyLayout(HStackLayout(spacing: 12))
-                layout {
-                    if step == .welcome {
-                        if let onDemoMode {
-                            Button(isDemoModeEnabled ? "Demo Enabled" : "Try Demo") {
-                                onDemoMode()
-                            }
-                            .buttonStyle(.glass)
-                            .tint(isDemoModeEnabled ? .green : nil)
-                            .accessibilityIdentifier("onboarding.demoMode")
-                        }
-                    } else {
-                        Button("Back") {
-                            retreat()
-                        }
-                        .buttonStyle(.glass)
-                    }
-
-                    Button("Add Later") {
-                        onComplete(nil)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("onboarding.addLater")
-
-                    if !dynamicTypeSize.isAccessibilitySize {
-                        Spacer(minLength: 0)
-                    }
+            if step == .welcome, let onDemoMode {
+                Button(isDemoModeEnabled ? "Demo Enabled" : "Try Demo") {
+                    onDemoMode()
                 }
+                .buttonStyle(.glass)
+                .tint(isDemoModeEnabled ? .green : nil)
+                .accessibilityIdentifier("onboarding.demoMode")
             }
         }
     }
@@ -1068,16 +1075,8 @@ struct OnboardingView: View {
     }
 
     private func validateConnection() -> Bool {
-        let trimmedHost = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !trimmedHost.isEmpty, !trimmedUser.isEmpty else {
-            errorMessage = "Host and username are required."
-            return false
-        }
-        guard let portValue = Int(trimmedPort), (1 ... 65535).contains(portValue) else {
-            errorMessage = "Port must be a number between 1 and 65535."
+        if let message = ServerEssentialsValidation.message(hostname: hostname, username: username, port: port) {
+            errorMessage = message
             return false
         }
         return true
@@ -1134,7 +1133,7 @@ struct OnboardingView: View {
             errorMessage = "Jump host and username are required."
             return false
         }
-        guard let portValue = Int(portString), (1 ... 65535).contains(portValue) else {
+        guard ServerPortInput.parse(portString) != nil else {
             errorMessage = "Jump-host port must be from 1 to 65535."
             return false
         }
@@ -1151,7 +1150,6 @@ struct OnboardingView: View {
             return false
         }
 
-        _ = portValue
         return true
     }
 
@@ -1194,21 +1192,32 @@ struct OnboardingView: View {
         guard validateConnection(), validateAuthentication(), validateJumpHost() else { return }
         guard let draft = buildServerDraft() else { return }
 
+        sshProbeTask?.cancel()
+        let token = probeTracker.begin(for: OnboardingProbeFingerprint(draft))
+
         if OnboardingSSHProbe.usesFastUITestProbeFailure {
-            sshProbeStatus = .failure("Connection test failed. UI test simulated failure.")
+            probeTracker.complete(
+                generation: token,
+                status: .failure("Connection test failed. UI test simulated failure.")
+            )
             return
         }
 
-        sshProbeTask?.cancel()
-        sshProbeStatus = .testing
         sshProbeTask = Task { @MainActor in
             do {
                 try await OnboardingSSHProbe.run(draft: draft, modelContext: modelContext)
-                sshProbeStatus = .success("Connected to \(draft.username)@\(draft.hostname):\(draft.port).")
+                // Ignored when the draft changed or a newer test started while this one ran.
+                probeTracker.complete(
+                    generation: token,
+                    status: .success("Connected to \(draft.username)@\(draft.hostname):\(draft.port).")
+                )
             } catch is CancellationError {
-                sshProbeStatus = .idle
+                probeTracker.complete(generation: token, status: .idle)
             } catch {
-                sshProbeStatus = .failure("Connection test failed. \(UserFacingMessage.ssh(error))")
+                probeTracker.complete(
+                    generation: token,
+                    status: .failure("Connection test failed. \(UserFacingMessage.ssh(error))")
+                )
             }
         }
     }
@@ -1529,7 +1538,7 @@ struct OnboardingView: View {
         case .server:
             return "Continue"
         case .finish:
-            return "Create Server & Continue"
+            return "Save & Connect"
         }
     }
 
@@ -1614,6 +1623,7 @@ private enum JumpHostMode: String, CaseIterable, Identifiable {
 private enum Field: Hashable {
     case name
     case host
+    case port
     case username
     case jumpName
     case jumpHost
@@ -1621,12 +1631,9 @@ private enum Field: Hashable {
     case jumpUsername
 }
 
-private struct OnboardingLayoutMetrics {
-    let maxContentWidth: CGFloat
-
-    init(size: CGSize) {
-        maxContentWidth = size.width >= 700 ? 860 : .infinity
-    }
+enum OnboardingLayoutMetrics {
+    /// The form and the pinned footer share one readable column.
+    static let maxContentWidth: CGFloat = TermexDesign.contentMaxWidth
 }
 
 private struct OnboardingStepHeader: View {
