@@ -1070,7 +1070,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         let line = buffer.lines[row]
         let renderMode = line.renderMode
         let lineOffset = cellHeight * CGFloat(row - yDisp + 1)
-        let lineOrigin = CGPoint(x: 0, y: terminalView.bounds.height - lineOffset)
+        let lineOrigin = CGPoint(x: 0, y: TerminalView.snappedRowOrigin(y: terminalView.bounds.height - lineOffset, scale: scale)) // Termex
         let rowBase = lineOrigin.y + cellHeight
         let lineInfo = terminalView.buildAttributedString(row: row, line: line, cols: buffer.cols)
         let shapedSegments = buildShapedSegments(lineInfo.segments, terminalView: terminalView)
@@ -1112,10 +1112,15 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             let antiAliasBlocks = terminalView.antiAliasCustomBlockGlyphs
 
             for item in lineInfo.boxDrawings {
-                let itemWidthPx = baseCellWidthPx * item.columnWidth
+                // Termex: shared snapped edges so neighbouring cells meet without seams.
+                let hSpan = TerminalView.snappedSpanPx(origin: lineOriginPx.x, index: item.column,
+                                                       count: item.columnWidth, cellPx: cellWidthPx)
+                let vSpan = TerminalView.snappedSpanPx(origin: lineOriginPx.y, index: 0, cellPx: cellHeightPx)
+                let itemWidthPx = Int(hSpan.max - hSpan.min)
+                let itemHeightPx = Int(vSpan.max - vSpan.min)
                 guard let entry = customGlyphEntry(codePoint: item.codePoint,
                                                    cellWidthPx: itemWidthPx,
-                                                   cellHeightPx: baseCellHeightPx,
+                                                   cellHeightPx: itemHeightPx,
                                                    scale: scale,
                                                    baseThicknessPx: baseThicknessPx,
                                                    antiAlias: false) else {
@@ -1126,13 +1131,10 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 let v0 = Float(entry.region.y) / atlasSize
                 let u1 = Float(entry.region.x + entry.region.width) / atlasSize
                 let v1 = Float(entry.region.y + entry.region.height) / atlasSize
-                let alignedOriginX = round(lineOriginPx.x)
-                let alignedOriginY = round(lineOriginPx.y)
-                let x0 = alignedOriginX + CGFloat(item.column * baseCellWidthPx)
-                let y0 = alignedOriginY
-                let x1 = x0 + CGFloat(itemWidthPx)
-                let placementHeightPx = antiAliasBlocks ? cellHeightPx : CGFloat(baseCellHeightPx)
-                let y1 = y0 + placementHeightPx
+                let x0 = hSpan.min
+                let y0 = vSpan.min
+                let x1 = hSpan.max
+                let y1 = vSpan.max
                 let (tx0, ty0, tx1, ty1) = transformRect(x0: x0, y0: y0, x1: x1, y1: y1)
                 if let clipped = self.clipRect(tx0, ty0, tx1, ty1, u0, v0, u1, v1, clipRect) {
                     let color = colorToSIMD(item.foregroundColor)
@@ -1149,15 +1151,15 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             }
 
             for element in lineInfo.blockElements {
-                let itemWidthPx: Int
-                if antiAliasBlocks {
-                    itemWidthPx = max(1, Int(round(cellWidthPx * CGFloat(element.columnWidth))))
-                } else {
-                    itemWidthPx = baseCellWidthPx * element.columnWidth
-                }
+                // Termex: shared snapped edges (see box drawings above).
+                let hSpan = TerminalView.snappedSpanPx(origin: lineOriginPx.x, index: element.column,
+                                                       count: element.columnWidth, cellPx: cellWidthPx)
+                let vSpan = TerminalView.snappedSpanPx(origin: lineOriginPx.y, index: 0, cellPx: cellHeightPx)
+                let itemWidthPx = Int(hSpan.max - hSpan.min)
+                let itemHeightPx = Int(vSpan.max - vSpan.min)
                 guard let entry = customGlyphEntry(codePoint: element.codePoint,
                                                    cellWidthPx: itemWidthPx,
-                                                   cellHeightPx: baseCellHeightPx,
+                                                   cellHeightPx: itemHeightPx,
                                                    scale: scale,
                                                    baseThicknessPx: 0,
                                                    antiAlias: antiAliasBlocks) else {
@@ -1168,22 +1170,10 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 let v0 = Float(entry.region.y) / atlasSize
                 let u1 = Float(entry.region.x + entry.region.width) / atlasSize
                 let v1 = Float(entry.region.y + entry.region.height) / atlasSize
-                let originX: CGFloat
-                let originY: CGFloat
-                if antiAliasBlocks {
-                    originX = lineOriginPx.x + CGFloat(element.column) * cellWidthPx
-                    originY = lineOriginPx.y
-                } else {
-                    let alignedOriginX = round(lineOriginPx.x)
-                    let alignedOriginY = round(lineOriginPx.y)
-                    originX = alignedOriginX + CGFloat(element.column * baseCellWidthPx)
-                    originY = alignedOriginY
-                }
-                let x0 = originX
-                let y0 = originY
-                let placementWidthPx = antiAliasBlocks ? (cellWidthPx * CGFloat(element.columnWidth)) : CGFloat(itemWidthPx)
-                let x1 = x0 + placementWidthPx
-                let y1 = y0 + CGFloat(baseCellHeightPx)
+                let x0 = hSpan.min
+                let y0 = vSpan.min
+                let x1 = hSpan.max
+                let y1 = vSpan.max
                 let (tx0, ty0, tx1, ty1) = transformRect(x0: x0, y0: y0, x1: x1, y1: y1)
                 if let clipped = self.clipRect(tx0, ty0, tx1, ty1, u0, v0, u1, v1, clipRect) {
                     let color = colorToSIMD(element.foregroundColor)
@@ -2513,7 +2503,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             return ([], [], [])
         }
         let lineOffset = cellHeight * CGFloat(cursorRow - yDisp + 1)
-        let lineOrigin = CGPoint(x: 0, y: terminalView.bounds.height - lineOffset)
+        let lineOrigin = CGPoint(x: 0, y: TerminalView.snappedRowOrigin(y: terminalView.bounds.height - lineOffset, scale: scale)) // Termex
         let lineOriginPx = CGPoint(x: lineOrigin.x * scale, y: lineOrigin.y * scale)
         let cellWidthPx = cellWidth * scale
         let cellHeightPx = cellHeight * scale

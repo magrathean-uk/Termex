@@ -300,6 +300,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 #endif
 
     var cellDimension: CellDimension!
+    // Termex: display scale the cell metrics were last snapped to.
+    var appliedDisplayScale: CGFloat = 1
     var caretView: CaretView!
     var _fontSmoothing: Bool = true
     var _lineSpacing: CGFloat = 1.0
