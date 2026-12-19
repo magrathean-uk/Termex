@@ -5,6 +5,7 @@ struct SharedServersView: View {
     @Environment(\.modelContext) private var modelContext
     @State private var discovery = SharedServerDiscovery()
     @State private var seedToSave: ServerDraftSeed?
+    @Query(sort: \ServerProfile.name) private var savedServers: [ServerProfile]
 
     var body: some View {
         List {
@@ -39,31 +40,42 @@ struct SharedServersView: View {
         }
     }
 
-    @ViewBuilder
-    private var stateContent: some View {
+    private var listState: ImportListState {
         switch discovery.state {
         case .idle, .searching:
-            loadingState
+            return .loading
         case .empty:
-            emptyState
+            return .empty(message: "No shared servers found. Bonjour only shows SSH services announced on your current local network.")
         case let .offline(message):
-            messageState(
+            return .unavailable(
                 title: "Discovery Offline",
-                systemImage: "wifi.slash",
-                message: message.isEmpty ? "The network browser is offline or waiting for permission." : message
+                message: message.isEmpty ? "The network browser is offline or waiting for Local Network permission." : message,
+                recovery: .openSettings
             )
         case let .failed(message):
-            messageState(
+            return .unavailable(
                 title: "Discovery Failed",
-                systemImage: "exclamationmark.triangle",
-                message: message.isEmpty ? "Bonjour discovery could not start." : message
+                message: message.isEmpty ? "Bonjour discovery could not start." : message,
+                recovery: .retry
             )
         case .ready:
-            if discovery.services.isEmpty {
-                emptyState
-            } else {
-                ForEach(discovery.services) { service in
-                    serviceRow(service)
+            return discovery.services.isEmpty
+                ? .empty(message: "No shared servers found. Bonjour only shows SSH services announced on your current local network.")
+                : .loaded
+        }
+    }
+
+    @ViewBuilder
+    private var stateContent: some View {
+        if listState == .loaded {
+            ForEach(discovery.services) { service in
+                serviceRow(service)
+            }
+        } else {
+            ImportListStatusRow(state: listState, loadingTitle: "Searching for shared servers") { recovery in
+                switch recovery {
+                case .openSettings: ImportListStatusRow.openSettings()
+                default: discovery.refresh()
                 }
             }
         }
@@ -110,48 +122,32 @@ struct SharedServersView: View {
         }
     }
 
-    private var loadingState: some View {
-        HStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.small)
-            TermexRowLabel(
-                "Searching for shared servers",
-                subtitle: "Bonjour discovery is scanning the local network now."
-            )
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var emptyState: some View {
-        messageState(
-            title: "No Shared Servers Yet",
-            systemImage: "dot.radiowaves.left.and.right",
-            message: "Bonjour discovery only shows SSH services announced on your current local network."
-        )
-    }
-
-    private func messageState(title: String, systemImage: String, message: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 24)
-            TermexRowLabel(title, subtitle: message)
-        }
-        .padding(.vertical, 4)
+    private func savedServer(for service: DiscoveredSSHService) -> ServerProfile? {
+        guard let host = service.hostName, let port = service.port else { return nil }
+        // Bonjour does not announce a user, so any saved user at this host and port matches.
+        return SavedServerMatcher.savedServer(host: host, port: port, user: nil, in: savedServers)
     }
 
     private func serviceRow(_ service: DiscoveredSSHService) -> some View {
-        HStack(spacing: 12) {
+        let saved = savedServer(for: service)
+        return HStack(spacing: 12) {
             Image(systemName: "server.rack")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(TermexDesign.Brand.accent)
                 .frame(width: 24)
 
-            TermexRowLabel(service.serviceName, subtitle: service.endpointDescription)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                // Source label (Bonjour service name) and resolved destination stay distinct.
+                TermexRowLabel(service.serviceName, subtitle: "Bonjour · \(service.endpointDescription)")
+                if let saved {
+                    SavedBadge(savedName: saved.displayName)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            if service.canSave {
+            if saved != nil {
+                EmptyView()
+            } else if service.canSave {
                 Button("Save") {
                     seedToSave = service.serverSeed
                 }

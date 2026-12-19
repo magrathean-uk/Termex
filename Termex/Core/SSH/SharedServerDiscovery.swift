@@ -43,12 +43,22 @@ final class SharedServerDiscovery {
 
     private var browser: NWBrowser?
     private var browserIsReady = false
+    /// True once the browser has delivered a result set. Until then an empty list means "still
+    /// searching", never "found nothing".
+    private var hasDeliveredResults = false
     private var servicesByID: [String: DiscoveredSSHService] = [:]
     private var resolvers: [String: SharedServerResolver] = [:]
+
+    /// The state once the browser is ready: empty only after a result set has really arrived.
+    static func readyState(hasServices: Bool, hasDeliveredResults: Bool) -> State {
+        if hasServices { return .ready }
+        return hasDeliveredResults ? .empty : .searching
+    }
 
     func start() {
         guard browser == nil else { return }
         browserIsReady = false
+        hasDeliveredResults = false
 
         if ProcessInfo.processInfo.arguments.contains(Self.fakeSharedServersArgument) {
             seedFakeServices()
@@ -81,6 +91,7 @@ final class SharedServerDiscovery {
         browser?.cancel()
         browser = nil
         browserIsReady = false
+        hasDeliveredResults = false
         state = .idle
 
         for resolver in resolvers.values {
@@ -119,13 +130,17 @@ final class SharedServerDiscovery {
             self.state = .offline(error.localizedDescription)
         case .ready:
             browserIsReady = true
-            self.state = servicesByID.isEmpty ? .empty : .ready
+            self.state = Self.readyState(
+                hasServices: !servicesByID.isEmpty,
+                hasDeliveredResults: hasDeliveredResults
+            )
         default:
             break
         }
     }
 
     private func handleResults(_ results: Set<NWBrowser.Result>) {
+        hasDeliveredResults = true
         var seenIDs = Set<String>()
 
         for result in results {

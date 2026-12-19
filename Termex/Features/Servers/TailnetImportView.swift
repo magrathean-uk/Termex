@@ -14,6 +14,9 @@ struct TailnetImportView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var errorMessage: String?
     @State private var summaryMessage: String?
+    @State private var loadError: String?
+    @State private var hasFetched = false
+    @State private var outcome: ImportOutcome?
     @State private var isLoading = false
     @State private var isImporting = false
 
@@ -43,12 +46,25 @@ struct TailnetImportView: View {
                     .disabled(isLoading || apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
-                if !devices.isEmpty {
+                if listState != .loaded || hasFetched || isLoading {
                     Section("Devices") {
-                        ForEach(devices, id: \.stableID) { device in
-                            deviceRow(for: device)
+                        if listState == .loaded {
+                            ForEach(devices, id: \.stableID) { device in
+                                deviceRow(for: device)
+                            }
+                        } else {
+                            ImportListStatusRow(
+                                state: listState,
+                                loadingTitle: "Fetching devices"
+                            ) { _ in
+                                Task { await loadDevices() }
+                            }
                         }
                     }
+                }
+
+                if let outcome {
+                    ImportOutcomeSummary(outcome: outcome)
                 }
 
                 if let summaryMessage {
@@ -71,13 +87,35 @@ struct TailnetImportView: View {
                     Button("Import") {
                         importSelected()
                     }
-                    .disabled(isImporting || selectedIDs.isEmpty)
+                    .disabled(isImporting || importableSelectionCount == 0)
                 }
             }
             .onAppear {
                 loadStoredAccount()
             }
         }
+    }
+
+    private var listState: ImportListState {
+        if isLoading { return .loading }
+        if let loadError {
+            return .unavailable(
+                title: "Devices Unavailable",
+                message: loadError,
+                recovery: .retry
+            )
+        }
+        if hasFetched && devices.isEmpty {
+            return .empty(message: "No devices found.")
+        }
+        return .loaded
+    }
+
+    private var importableSelectionCount: Int {
+        devices.filter { device in
+            guard let candidate = candidate(for: device) else { return false }
+            return !candidate.isDuplicate && selectedIDs.contains(candidate.id)
+        }.count
     }
 
     @ViewBuilder
@@ -96,6 +134,9 @@ struct TailnetImportView: View {
                         .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                    if let candidate, candidate.isDuplicate {
+                        SavedBadge(savedName: candidate.savedName)
+                    }
                 }
             }
         }
@@ -105,7 +146,11 @@ struct TailnetImportView: View {
     private func loadDevices() async {
         isLoading = true
         errorMessage = nil
+        loadError = nil
         summaryMessage = nil
+        outcome = nil
+        devices = []
+        selectedIDs = []
         defer { isLoading = false }
 
         do {
@@ -117,18 +162,27 @@ struct TailnetImportView: View {
             let fetched = try await TailnetAPIClient().devices(
                 for: TailnetImportRequest(tailnet: tailnet, apiToken: apiToken)
             )
-            devices = fetched
+            // Keep the first of any repeated device id; duplicates would collide in the list.
+            var seenIDs = Set<String>()
+            let unique = fetched.filter { seenIDs.insert($0.stableID).inserted }
+            devices = unique
+            hasFetched = true
             let candidates = TailnetServerImportPlanner.candidates(
-                from: fetched,
+                from: unique,
                 username: username,
                 existingServers: existingServers
             )
             selectedIDs = Set(candidates.filter { !$0.isDuplicate }.map(\.id))
-            summaryMessage = "\(fetched.count) devices fetched, \(selectedIDs.count) ready."
+            var message = "\(unique.count) devices fetched, \(selectedIDs.count) ready."
+            if unique.count < fetched.count {
+                message += " \(fetched.count - unique.count) repeated entries ignored."
+            }
+            summaryMessage = message
         } catch {
             devices = []
             selectedIDs = []
-            errorMessage = error.localizedDescription
+            hasFetched = false
+            loadError = error.localizedDescription
         }
     }
 
@@ -149,29 +203,36 @@ struct TailnetImportView: View {
 
         do {
             let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
-            let candidates = TailnetServerImportPlanner.candidates(
-                from: devices,
+            let plan = TailnetImportPlan.plan(
+                selectedIDs: selectedIDs,
+                devices: devices,
                 username: username,
                 existingServers: servers
             )
-            let selected = candidates.filter { selectedIDs.contains($0.id) && !$0.isDuplicate }
-            // Import the selected servers as one batch.
-            let imported = try ServerProfileWriter.insertImported(
-                selected.map {
-                    ServerProfile(
-                        name: $0.name,
-                        hostname: $0.hostname,
-                        port: $0.port,
-                        username: $0.username,
-                        authModeRaw: AuthMode.auto.rawValue
-                    )
-                },
-                context: modelContext
-            )
-            summaryMessage = "\(imported) servers imported."
-            selectedIDs = []
-        } catch let error as ServerProfileWriterError {
-            errorMessage = error.localizedDescription
+            var result = ImportOutcome(skipped: plan.skipped)
+            do {
+                // One batch: it commits whole or not at all, so a failure is reported for every entry.
+                result.imported = try ServerProfileWriter.insertImported(
+                    plan.toImport.map {
+                        ServerProfile(
+                            name: $0.name,
+                            hostname: $0.hostname,
+                            port: $0.port,
+                            username: $0.username,
+                            authModeRaw: AuthMode.auto.rawValue
+                        )
+                    },
+                    context: modelContext
+                )
+            } catch {
+                result.failed = plan.toImport.map {
+                    ImportOutcome.Entry(id: $0.id, label: $0.name, reason: error.localizedDescription)
+                }
+            }
+            outcome = result
+            summaryMessage = nil
+            // Skipped and failed entries stay selected; imported ones are done.
+            selectedIDs = result.retainedSelectionIDs
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -209,14 +270,17 @@ struct TailnetImportView: View {
         candidate: TailnetServerImportCandidate?
     ) -> String {
         guard let candidate else {
-            return "Unavailable for SSH"
+            return username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Enter an SSH user to import this device"
+                : "Unavailable for SSH"
         }
         if candidate.isDuplicate {
-            return "\(candidate.username)@\(candidate.hostname) already exists"
+            return SavedServerMatcher.destination(user: candidate.username, host: candidate.hostname, port: candidate.port)
         }
+        let destination = SavedServerMatcher.destination(user: candidate.username, host: candidate.hostname, port: candidate.port)
         if candidate.detail.isEmpty {
-            return "\(candidate.username)@\(candidate.hostname)"
+            return "Tailnet · \(destination)"
         }
-        return "\(candidate.username)@\(candidate.hostname) · \(candidate.detail)"
+        return "Tailnet · \(destination) · \(candidate.detail)"
     }
 }
