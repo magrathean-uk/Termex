@@ -432,10 +432,25 @@ extension TerminalView {
         let cellWidth = "W".size(withAttributes: fontAttributes).width
         #endif
         // Snap to pixel grid to avoid sub-pixel seams between adjacent cells
+        // Termex: scale comes from the current window's display, see backingScaleFactor().
         let scale = backingScaleFactor()
+        appliedDisplayScale = scale
+        return TerminalView.snapCellDimension(cellWidth: cellWidth, cellHeight: cellHeight, scale: scale)
+    }
+
+    // Termex: pure snapping helper shared by both renderers' metrics and tests.
+    static func snapCellDimension(cellWidth: CGFloat, cellHeight: CGFloat, scale: CGFloat) -> CellDimension
+    {
+        let scale = max(scale, 1)
         let snappedWidth = (cellWidth * scale).rounded() / scale
         let snappedHeight = ceil(cellHeight * scale) / scale
         return CellDimension(width: max(1, snappedWidth), height: max(min(snappedHeight, 8192), 1))
+    }
+
+    // Termex: true when the display scale differs from the one the cell metrics were snapped to.
+    func displayScaleChanged() -> Bool
+    {
+        return backingScaleFactor() != appliedDisplayScale
     }
 
     /// Computes how to center `glyph` within its `columnWidth`-cell slot (and

@@ -250,6 +250,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
 #endif
     var cellDimension: CellDimension
+    // Termex: display scale the cell metrics were last snapped to.
+    var appliedDisplayScale: CGFloat = 1
     var caretView: CaretView?
     var _lineSpacing: CGFloat = 1.0
     var terminal: Terminal!
@@ -396,6 +398,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
     open override func didMoveToWindow() {
         super.didMoveToWindow()
+        refreshForDisplayScaleChange()
         updateTextBlinkLifecycle()
 #if canImport(MetalKit)
         if isMetalRendererEligibleForRetry {
@@ -1760,7 +1763,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
     
     func getImageScale () -> CGFloat {
-        self.window?.contentScaleFactor ?? 1
+        // Termex: same source as backingScaleFactor() so images and cells agree.
+        backingScaleFactor()
     }
     
     func getEffectiveWidth (size: CGSize) -> CGFloat
@@ -1999,11 +2003,31 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
     func backingScaleFactor () -> CGFloat
     {
+        // Termex: derive the scale from the window's own display, not the main
+        // screen, so an iPad window on another display or scene stays aligned.
         #if os(visionOS)
         1.0
         #else
-        UIScreen.main.scale
+        if let scale = window?.windowScene?.screen.scale, scale > 0 { return scale }
+        if let scale = window?.traitCollection.displayScale, scale > 0 { return scale }
+        let own = traitCollection.displayScale
+        if own > 0 { return own }
+        return UIScreen.main.scale
         #endif
+    }
+
+    // Termex: re-snap cell metrics and drop dependent caches when the display scale changes.
+    func refreshForDisplayScaleChange ()
+    {
+        guard didFinishSetup, displayScaleChanged() else { return }
+        resetFont()
+    }
+
+    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.displayScale != traitCollection.displayScale {
+            refreshForDisplayScaleChange()
+        }
     }
     
     override public func draw (_ dirtyRect: CGRect) {
