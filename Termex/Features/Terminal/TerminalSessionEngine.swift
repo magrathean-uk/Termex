@@ -377,6 +377,14 @@ final class TerminalSessionEngine {
             return
         }
 
+        // A sample left behind by Demo Mode must never become a live target
+        // (including via a restored route) until its host has been edited.
+        if server.connectionTransport != .local, DemoSamples.blocksLiveConnection(server) {
+            errorMessage = DemoSamples.liveConnectionBlockedMessage
+            lifecycleState = .failed
+            return
+        }
+
         if server.connectionTransport == .local {
             startLocalSession()
             return

@@ -74,6 +74,8 @@ final class RemoteFileBrowserViewModel {
     var pendingDeletion: RemoteBrowserPendingDeletion?
     /// Confirms queued uploads and downloads; progress lives in Transfers.
     private(set) var transferNotice: String?
+    /// Files in the demo sandbox are simulated; the browser says so.
+    var isDemo: Bool { backend is DemoRemoteFileBrowserBackend }
 
     init(
         serverID: UUID,
@@ -557,6 +559,14 @@ struct RemoteFileBrowserSheet: View {
     var body: some View {
         NavigationStack {
             List(selection: $selectedEntryPaths) {
+                if viewModel.isDemo {
+                    Section {
+                        Label("Demo Mode: simulated files, nothing is sent over the network.", systemImage: "sparkles")
+                            .font(TermexDesign.Typography.helper)
+                            .accessibilityIdentifier("remoteFiles.demoNotice")
+                    }
+                }
+
                 Section {
                     Button {
                         Task { await viewModel.goUp() }
