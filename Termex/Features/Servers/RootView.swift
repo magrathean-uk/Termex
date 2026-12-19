@@ -41,6 +41,7 @@ struct RootView: View {
     @State private var quickConnectDraft: QuickConnectDraft?
     @State private var serverDeletionError: String?
     @State private var serverSearch = ""
+    @State private var credentialHealth = CredentialHealthStore()
     #if DEBUG
     @State private var showingSettingsForTest = false
     #endif
@@ -144,7 +145,7 @@ struct RootView: View {
                                         TermexRowLabel(
                                             server.displayName,
                                             subtitle: "\(server.username)@\(server.hostname):\(server.port)",
-                                            warning: credentialIssueSummary(for: server)
+                                            warning: credentialHealth.summary(for: server)
                                         )
                                     }
                                 }
@@ -239,7 +240,7 @@ struct RootView: View {
                                             TermexRowLabel(
                                                 server.displayName,
                                                 subtitle: "\(server.username)@\(server.hostname):\(server.port)",
-                                                warning: credentialIssueSummary(for: server)
+                                                warning: credentialHealth.summary(for: server)
                                             )
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             if server.isFavorite {
@@ -391,7 +392,7 @@ struct RootView: View {
                             .accessibilityIdentifier("root.sortServers")
                         }
                     }
-                    if !(transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active).filter({ $0.state == .running }).isEmpty {
+                    if runningTransferCount > 0 {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button {
                                 showingTransfersSheet = true
@@ -608,6 +609,14 @@ struct RootView: View {
                 schedulePendingAutoOpen()
             }
         }
+        .onAppear { refreshCredentialHealth() }
+        .onChange(of: CredentialHealthInputs(servers: servers, keys: keys)) { _, _ in
+            refreshCredentialHealth()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: LocalSecureStore.didChangeNotification)) { _ in
+            credentialHealth.invalidate()
+            refreshCredentialHealth()
+        }
         .onChange(of: servers.map(\.id)) { _, _ in
             if !didRestoreLastRoute, !servers.isEmpty, pendingAutoOpenServerID == nil {
                 restoreLastRoute()
@@ -695,9 +704,8 @@ struct RootView: View {
     }
 
     private var runningTransferCount: Int {
-        (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
-            .filter { $0.state == .running }
-            .count
+        transferRegistry.runningTransferCount
+            + TransferUITestFixtures.active.reduce(0) { $1.state == .running ? $0 + 1 : $0 }
     }
 
     private var liveActivityServerName: String? {
@@ -709,8 +717,8 @@ struct RootView: View {
     }
 
     private func scheduleLiveActivityUpdate() {
-        let running = (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
-            .first { $0.state == .running }
+        let running = transferRegistry.firstRunningTransfer
+            ?? TransferUITestFixtures.active.first { $0.state == .running }
         let snapshot = TermexActivitySnapshot(
             activeSessions: activeSessionCount,
             runningTransfers: runningTransferCount,
@@ -735,7 +743,11 @@ struct RootView: View {
     }
 
     private var credentialIssueCount: Int {
-        servers.filter { credentialIssueSummary(for: $0) != nil }.count
+        credentialHealth.issueCount
+    }
+
+    private func refreshCredentialHealth() {
+        credentialHealth.refresh(servers: servers, keys: keys)
     }
 
     private func dashboardMetric(_ title: String, value: String, systemImage: String) -> some View {
@@ -990,10 +1002,6 @@ struct RootView: View {
     private func closeNavigationPath() {
         RootRoutePersistence.clear()
         path = NavigationPath()
-    }
-
-    private func credentialIssueSummary(for server: ServerProfile) -> String? {
-        CredentialHealth.check(server: server, keys: keys)?.summary
     }
 
     private func sessionStatusColor(for server: ServerProfile) -> Color {

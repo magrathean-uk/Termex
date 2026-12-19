@@ -91,6 +91,36 @@ final class TransferEngineRegistry {
         engines.values.flatMap(\.active).sorted { $0.createdAt < $1.createdAt }
     }
 
+    /// Running transfers, unsorted. Cheap: no merge and no sort, for counts and
+    /// progress totals that don't care about order.
+    var runningTransfers: [TransferRecord] {
+        engines.values.flatMap { $0.active.filter { $0.state == .running } }
+    }
+
+    var runningTransferCount: Int {
+        engines.values.reduce(0) { total, engine in
+            total + engine.active.reduce(0) { $1.state == .running ? $0 + 1 : $0 }
+        }
+    }
+
+    /// The oldest running transfer, matching the head of the sorted list.
+    var firstRunningTransfer: TransferRecord? {
+        var best: TransferRecord?
+        for engine in engines.values {
+            for record in engine.active where record.state == .running {
+                if let current = best, current.createdAt <= record.createdAt { continue }
+                best = record
+            }
+        }
+        return best
+    }
+
+    var hasUnfinishedTransfers: Bool {
+        engines.values.contains { engine in
+            engine.active.contains { $0.state == .queued || $0.state == .running || $0.state == .retrying }
+        }
+    }
+
     var recentAcrossAllServers: [TransferRecord] {
         engines.values.flatMap(\.recent)
             .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
@@ -116,7 +146,7 @@ final class TransferEngineRegistry {
             self?.pauseAllActiveForBackgroundExpiration()
         }
         livenessGuard.hasActiveTransfers = { [weak self] in
-            self?.activeAcrossAllServers.contains { $0.state == .queued || $0.state == .running || $0.state == .retrying } ?? false
+            self?.hasUnfinishedTransfers ?? false
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import SSHCore
+import Observation
 import SwiftData
 
 struct SecretInventory: Equatable {
@@ -57,8 +58,16 @@ struct SecretInventory: Equatable {
         Self(entries: servers.flatMap { ownedEntries(for: $0) } + keys.flatMap { ownedEntries(for: $0) })
     }
 
+    /// Key records by keychain ID. Duplicate IDs keep the first record (#27).
+    static func keyLookup(for keys: [KeyRecord]) -> [String: KeyRecord] {
+        Dictionary(keys.map { ($0.keychainID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     static func forServer(_ server: ServerProfile, keys: [KeyRecord]) -> Self {
-        let keyLookup = Dictionary(keys.map { ($0.keychainID, $0) }, uniquingKeysWith: { first, _ in first })
+        forServer(server, keyLookup: keyLookup(for: keys))
+    }
+
+    static func forServer(_ server: ServerProfile, keyLookup: [String: KeyRecord]) -> Self {
         var entries = ownedEntries(for: server)
 
         for keyID in server.preferredKeyIDs {
@@ -96,9 +105,16 @@ struct SecretInventory: Equatable {
         kind: SecretKind? = nil,
         secureStore: SecureStoreAdapter = .live
     ) -> [Entry] {
+        missingEntries(kind: kind, presence: secureStore.presenceStatus)
+    }
+
+    func missingEntries(
+        kind: SecretKind? = nil,
+        presence: (String) -> LocalSecureStore.SecretPresenceStatus
+    ) -> [Entry] {
         entries.filter { entry in
             (kind == nil || entry.kind == kind)
-                && secureStore.presenceStatus(entry.secretID) == .missing
+                && presence(entry.secretID) == .missing
         }
     }
 
@@ -167,15 +183,130 @@ struct CredentialHealthIssue: Equatable, Identifiable {
     }
 }
 
+/// Issues for a set of servers, keyed by object identity so servers that
+/// share an ID (#27) each keep their own row.
+struct CredentialHealthSnapshot {
+    var issues: [ObjectIdentifier: CredentialHealthIssue] = [:]
+    /// Distinct secret IDs looked up while building this snapshot.
+    var presenceLookupCount = 0
+
+    var issueCount: Int { issues.count }
+
+    func issue(for server: ServerProfile) -> CredentialHealthIssue? {
+        issues[ObjectIdentifier(server)]
+    }
+}
+
+/// What a credential-health snapshot depends on, from stored fields only, so
+/// comparing it needs no decoding and no secure-store access.
+struct CredentialHealthInputs: Hashable {
+    private struct ServerInput: Hashable {
+        var id: UUID
+        var passwordKeychainID: String?
+        var preferredKeyIDsData: Data?
+    }
+
+    private struct KeyInput: Hashable {
+        var id: UUID
+        var keychainID: String
+        var passphraseKeychainID: String?
+    }
+
+    private var servers: [ServerInput]
+    private var keys: [KeyInput]
+
+    init(servers: [ServerProfile], keys: [KeyRecord]) {
+        self.servers = servers.map {
+            ServerInput(id: $0.id, passwordKeychainID: $0.passwordKeychainID, preferredKeyIDsData: $0.preferredKeyIDsData)
+        }
+        self.keys = keys.map {
+            KeyInput(id: $0.id, keychainID: $0.keychainID, passphraseKeychainID: $0.passphraseKeychainID)
+        }
+    }
+}
+
+/// Holds the dashboard's credential-health snapshot. Rebuilds only when the
+/// inputs or the secure store change, never on a render or a progress tick.
+@MainActor
+@Observable
+final class CredentialHealthStore {
+    private(set) var snapshot = CredentialHealthSnapshot()
+    private(set) var rebuildCount = 0
+    @ObservationIgnored private var builtInputs: CredentialHealthInputs?
+    @ObservationIgnored private var isStale = true
+    @ObservationIgnored private let secureStore: SecureStoreAdapter
+
+    init(secureStore: SecureStoreAdapter = .live) {
+        self.secureStore = secureStore
+    }
+
+    var issueCount: Int { snapshot.issueCount }
+
+    func summary(for server: ServerProfile) -> String? {
+        snapshot.issue(for: server)?.summary
+    }
+
+    /// Marks the snapshot out of date; the next `refresh` rebuilds it.
+    func invalidate() {
+        isStale = true
+    }
+
+    func refresh(servers: [ServerProfile], keys: [KeyRecord]) {
+        let inputs = CredentialHealthInputs(servers: servers, keys: keys)
+        guard isStale || inputs != builtInputs else { return }
+        snapshot = CredentialHealth.snapshot(servers: servers, keys: keys, secureStore: secureStore)
+        builtInputs = inputs
+        isStale = false
+        rebuildCount += 1
+    }
+}
+
 enum CredentialHealth {
     static func check(
         server: ServerProfile,
         keys: [KeyRecord],
         secureStore: SecureStoreAdapter = .live
     ) -> CredentialHealthIssue? {
-        let inventory = SecretInventory.forServer(server, keys: keys)
+        check(
+            server: server,
+            keyLookup: SecretInventory.keyLookup(for: keys),
+            presence: secureStore.presenceStatus
+        )
+    }
 
-        if !inventory.missingEntries(kind: .serverPassword, secureStore: secureStore).isEmpty {
+    /// Health for every server from one key lookup and at most one presence
+    /// lookup per secret ID.
+    static func snapshot(
+        servers: [ServerProfile],
+        keys: [KeyRecord],
+        secureStore: SecureStoreAdapter = .live
+    ) -> CredentialHealthSnapshot {
+        let keyLookup = SecretInventory.keyLookup(for: keys)
+        var presenceCache: [String: LocalSecureStore.SecretPresenceStatus] = [:]
+        let presence: (String) -> LocalSecureStore.SecretPresenceStatus = { id in
+            if let cached = presenceCache[id] { return cached }
+            let status = secureStore.presenceStatus(id)
+            presenceCache[id] = status
+            return status
+        }
+        var issues: [ObjectIdentifier: CredentialHealthIssue] = [:]
+        for server in servers {
+            if let issue = check(server: server, keyLookup: keyLookup, presence: presence) {
+                issues[ObjectIdentifier(server)] = issue
+            }
+        }
+        return CredentialHealthSnapshot(issues: issues, presenceLookupCount: presenceCache.count)
+    }
+
+    private static func check(
+        server: ServerProfile,
+        keyLookup: [String: KeyRecord],
+        presence: (String) -> LocalSecureStore.SecretPresenceStatus
+    ) -> CredentialHealthIssue? {
+        let inventory = SecretInventory.forServer(server, keyLookup: keyLookup)
+        let secureStore = presence
+
+        if !inventory.missingEntries(kind: .serverPassword, presence: secureStore).isEmpty {
             return CredentialHealthIssue(
                 kind: .serverPassword,
                 recordID: server.id,
@@ -185,7 +316,7 @@ enum CredentialHealth {
 
         let missingPreferredKeyCount = inventory.missingEntries(
             kind: .privateKey,
-            secureStore: secureStore
+            presence: secureStore
         ).count
         if missingPreferredKeyCount > 0 {
             return CredentialHealthIssue(
@@ -199,7 +330,7 @@ enum CredentialHealth {
 
         let missingPassphraseCount = inventory.missingEntries(
             kind: .keyPassphrase,
-            secureStore: secureStore
+            presence: secureStore
         ).count
         if missingPassphraseCount > 0 {
             return CredentialHealthIssue(

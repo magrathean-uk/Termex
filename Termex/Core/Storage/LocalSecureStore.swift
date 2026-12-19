@@ -46,12 +46,28 @@ enum LocalSecureStore {
         )
     }
 
+    /// Posted after every save, delete or wipe, success or not, so cached
+    /// credential-health snapshots know to rebuild.
+    static let didChangeNotification = Notification.Name("uk.magrathean.termex.secureStoreDidChange")
+
+    private static func postDidChange() {
+        // Observers update UI state, so deliver on the main thread.
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: didChangeNotification, object: nil)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: didChangeNotification, object: nil)
+            }
+        }
+    }
+
     /// Save data to secure storage.
     ///
     /// Updates the existing item in place and only adds when none exists, so a failed
     /// save never removes the previous secret. A concurrent save that adds the item
     /// between our update and add surfaces as a duplicate, which we resolve by updating.
     static func save(id: String, data: Data, keychain: KeychainOperations = .live) throws {
+        defer { postDidChange() }
         let query = keychainQuery(for: id)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
@@ -150,6 +166,7 @@ enum LocalSecureStore {
 
     /// Delete data from secure storage
     static func delete(id: String) {
+        defer { postDidChange() }
         let query = keychainQuery(for: id)
         let status = SecItemDelete(query as CFDictionary)
         if status != errSecSuccess && status != errSecItemNotFound {
@@ -161,6 +178,7 @@ enum LocalSecureStore {
 
     /// Delete all secure items stored by this app's secure store.
     static func deleteAll() {
+        defer { postDidChange() }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

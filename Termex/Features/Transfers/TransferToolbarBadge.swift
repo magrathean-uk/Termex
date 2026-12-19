@@ -6,7 +6,7 @@ struct TransferToolbarBadge: View {
     var registry: TransferEngineRegistry
 
     var body: some View {
-        let active = (registry.activeAcrossAllServers + TransferUITestFixtures.active).filter { $0.state == .running }
+        let active = registry.runningTransfers + TransferUITestFixtures.active.filter { $0.state == .running }
         if active.isEmpty {
             EmptyView()
         } else {
