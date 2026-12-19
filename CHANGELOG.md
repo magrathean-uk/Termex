@@ -3,7 +3,7 @@
 Termex uses calendar versions from 2026.12.0. App Store "What's New" copy is approved separately and kept with the
 release metadata, not here.
 
-## 2027.1.1 (build 33), unreleased
+## 2027.1.1 (build 33), in App Review
 
 - Restoring a terminal never replaces a tmux session that still has a live pane in any window. If the saved
   session has ended, Termex says so and offers to start a new one instead of starting one silently, and only a
@@ -46,7 +46,7 @@ release metadata, not here.
 - Native chrome, technical labels, counts and artwork are consistent across compact and wide layouts (#85).
 - Workspace panes size to the window and the pane that receives input is highlighted (#65).
 
-## 2027.1.0 (build 32), in App Review
+## 2027.1.0 (build 32), released 19 December 2026
 
 - Anonymous usage counts (opens per day, setup size in buckets, auth mix, connection success, session length
   buckets, SFTP, tmux, port forwards and snippets used) go to Magrathean's own statistics server (Umami), with no
