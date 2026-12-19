@@ -21,6 +21,11 @@ struct TerminalInputModifierState: Equatable {
     private(set) var altMode: TerminalModifierMode = .inactive
     private var pendingLine = PendingLine()
     private var encodedEnterSubmitted = false
+    private var droppedKeyWhileHolding = false
+
+    /// True when the latest line-mode input dropped an arrow, editing or function key because text is
+    /// pending. Cleared by the next input, and never set while the line is empty (keys then pass through).
+    var droppedKeyWhileHoldingLine: Bool { droppedKeyWhileHolding && isHoldingLine }
 
     /// True while Force Line Mode is holding typed or pasted text locally until Return.
     var isHoldingLine: Bool { !pendingLine.isEmpty }
@@ -73,7 +78,9 @@ struct TerminalInputModifierState: Equatable {
     /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
     ///   leading ESC from the armed toolbar Alt key, in 7-bit or 8-bit (C1) form. A byte 0x80-0x9F that
     ///   continues a UTF-8 character in the same chunk is text, never C1. Cursor, editing and function keys are dropped and
-    ///   the pending line is kept: a local line has no remote cursor to move. Every other complete
+    ///   the pending line is kept while text is pending: a local line has no remote cursor to move (the
+    ///   session shows a hint, `droppedKeyWhileHoldingLine`). On an empty line they are sent at once, so
+    ///   arrow keys and history still reach the remote. Every other complete
     ///   sequence (terminal replies such as CPR, DA, DSR, OSC and DCS answers) is sent unchanged at once
     ///   and the pending line is kept. `ESC [ 200 ~` ... `ESC [ 201 ~` in the bytes (a paste delivered
     ///   as input by a view without a paste handler) is treated like `appendLineModePaste`.
@@ -82,11 +89,19 @@ struct TerminalInputModifierState: Equatable {
         var output: [UInt8] = []
         var i = bytes.startIndex
         let end = bytes.endIndex
+        droppedKeyWhileHolding = false
         while i < end {
             let byte = bytes[i]
             if LineModeEscape.isIntroducer(byte), let unit = LineModeEscape.parse(bytes, at: i) {
                 switch unit.kind {
-                case .key, .pasteEnd:
+                case .key:
+                    if pendingLine.isEmpty {
+                        output.append(contentsOf: bytes[i..<unit.end])
+                    } else {
+                        droppedKeyWhileHolding = true
+                    }
+                    i = unit.end
+                case .pasteEnd:
                     i = unit.end
                 case .enter:
                     output.append(contentsOf: pendingLine.take())

@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import TerminalKit
 @testable import Termex
 
 @MainActor
@@ -19,6 +20,27 @@ final class TerminalThemeTests: XCTestCase {
     func testEveryThemeProvidesThreePreviewSwatches() {
         for scheme in TerminalColorScheme.allCases {
             XCTAssertEqual(scheme.swatches.count, 3, "\(scheme.rawValue)")
+        }
+    }
+
+    func testEveryThemeHasADistinguishablePalette() {
+        for scheme in TerminalColorScheme.allCases {
+            let palette = scheme.terminalPalette
+            XCTAssertEqual(palette.ansi.count, 16, scheme.rawValue)
+            let issues = palette.issues(foreground: scheme.foregroundRGB, background: scheme.backgroundRGB)
+            XCTAssertTrue(issues.isEmpty, "\(scheme.rawValue): \(issues.map(\.description))")
+        }
+    }
+
+    func testPaletteTablesAreDistinctBetweenLightAndDarkThemes() {
+        XCTAssertNotEqual(TerminalColorScheme.whiteOnBlack.terminalPalette.ansi,
+                          TerminalColorScheme.blackOnWhite.terminalPalette.ansi)
+    }
+
+    func testPreviewTextStatesAreAllDistinct() {
+        for scheme in TerminalColorScheme.allCases {
+            let states = TerminalPreviewSample.stateColours(for: scheme)
+            XCTAssertEqual(Set(states.map { "\($0.foreground)\($0.background)" }).count, states.count, scheme.rawValue)
         }
     }
 
