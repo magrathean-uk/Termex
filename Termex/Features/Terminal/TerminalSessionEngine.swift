@@ -318,6 +318,9 @@ final class TerminalSessionEngine {
         stallWatchdogTask?.cancel()
         pendingTmuxAttachTask?.cancel()
         trustPromptMonitorTask?.cancel()
+        // Final release of the display link and renderer if the session is dropped without a store removal.
+        let controller = terminalController
+        Task { @MainActor in controller.dispose() }
     }
 
     var title: String {

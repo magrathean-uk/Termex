@@ -750,6 +750,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     
     @objc
     func step(displaylink: CADisplayLink) {
+        // Termex: count ticks that arrive while the surface is suspended (expected to stay zero).
+        if termexRenderingSuspended { termexTicksWhileSuspended += 1 }
         updateDisplay()
     }
 
@@ -764,8 +766,51 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
     
     public func updateUiClosed() {
-        self.link.invalidate()
+        // Termex: idempotent final teardown. Releases the display link (which retains this view),
+        // text blink timer, and the Metal renderer with its cursor blink timer.
+        termexRenderingSuspended = true
+        self.link?.invalidate()
         stopTextBlinking()
+        caretView?.layer.removeAllAnimations()
+#if canImport(MetalKit)
+        if let renderer = metalRenderer {
+            retireMetalRenderer(renderer)
+        }
+        metalView?.delegate = nil
+        metalView?.removeFromSuperview()
+        metalView = nil
+        metalRenderer = nil
+#endif
+    }
+
+    /// Termex: true while the surface is hidden or backgrounded and recurring work is paused.
+    public private(set) var termexRenderingSuspended = false
+    /// Termex: display-link ticks seen while suspended. Should always be zero.
+    public private(set) var termexTicksWhileSuspended = 0
+
+    /// Termex: pauses (or resumes) recurring presentation work without touching the emulator.
+    /// Pausing stops the display link, text blink timer, Metal cursor blink timer and caret animation.
+    /// Resuming restarts exactly one cursor cycle and requests one redraw.
+    public func termexSetRenderingSuspended(_ suspended: Bool) {
+        guard suspended != termexRenderingSuspended else { return }
+        termexRenderingSuspended = suspended
+        if suspended {
+            link?.isPaused = true
+            stopTextBlinking()
+            caretView?.layer.removeAllAnimations()
+            caretView?.layer.opacity = 1
+#if canImport(MetalKit)
+            metalRenderer?.suspendCursorBlink()
+#endif
+        } else {
+#if canImport(MetalKit)
+            metalRenderer?.resumeCursorBlink()
+            requestMetalDisplay()
+#endif
+            caretView?.updateCursorStyle()
+            updateTextBlinkLifecycle()
+            queuePendingDisplay()
+        }
     }
     
     @objc open override func paste (_ sender: Any?) {

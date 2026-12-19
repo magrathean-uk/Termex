@@ -2,6 +2,7 @@ import Foundation
 import SSHCore
 import SwiftData
 import SwiftUI
+import TerminalKit
 import os
 
 /// Manages long-lived terminal sessions so they survive navigation stack pushes/pops.
@@ -93,6 +94,7 @@ final class SessionStore {
     /// Disconnects and removes the session for the given server.
     func remove(serverID: UUID) {
         viewModels[serverID]?.disconnect()
+        viewModels[serverID]?.terminalController.dispose()
         viewModels.removeValue(forKey: serverID)
         connectedServerIDs.remove(serverID)
         serverOrder.removeAll { $0 == serverID }
@@ -105,6 +107,7 @@ final class SessionStore {
     func removeAll() {
         for viewModel in viewModels.values {
             viewModel.disconnect()
+            viewModel.terminalController.dispose()
         }
         viewModels.removeAll()
         connectedServerIDs.removeAll()

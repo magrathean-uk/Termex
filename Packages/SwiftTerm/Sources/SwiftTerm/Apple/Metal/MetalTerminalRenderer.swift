@@ -215,6 +215,8 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
     private var atlasInvalidatedDuringBuild = false
     private var cursorBlinkTimer: Timer?
     private var cursorBlinkOn = true
+    // Termex: set while the surface is hidden or backgrounded so draws cannot re-arm the timer.
+    private var cursorBlinkSuspended = false
     private lazy var frameCoordinator = MetalFrameCoordinator(
         isRetryEligible: { [weak self] in
             self?.terminalView?.isMetalRendererEligibleForRetry ?? false
@@ -341,6 +343,16 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
 
     var isIdle: Bool {
         frameCoordinator.isIdle
+    }
+
+    // Termex: pause/resume cursor blinking; resume restarts one cycle on the next draw.
+    func suspendCursorBlink() {
+        cursorBlinkSuspended = true
+        updateCursorBlinkTimer(shouldBlink: false)
+    }
+
+    func resumeCursorBlink() {
+        cursorBlinkSuspended = false
     }
 
     func invalidateForReplacement() {
@@ -3028,6 +3040,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
     }
 
     private func updateCursorBlinkTimer(shouldBlink: Bool) {
+        let shouldBlink = shouldBlink && !cursorBlinkSuspended // Termex: no timer while suspended
         if shouldBlink {
             if cursorBlinkTimer == nil {
                 cursorBlinkOn = true
