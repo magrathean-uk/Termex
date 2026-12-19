@@ -185,7 +185,8 @@ struct TerminalSurfaceView: View {
                 altMode: modifierState.altMode,
                 lineMode: ExtraKeyLineModeStatus(
                     isEnabled: runtimeSettings.forceLineMode,
-                    isHolding: modifierState.isHoldingLine
+                    isHolding: modifierState.isHoldingLine,
+                    droppedKeyHint: modifierState.droppedKeyWhileHoldingLine
                 ),
                 onHideKeyboard: { viewModel.terminalController.resignFirstResponder() },
                 filesControl: filesControl

@@ -278,9 +278,9 @@ values = {
 for k, v in values.items():
     print(f"export {k}={shlex.quote(v)}")
 
-with open("/tmp/termex-ui-test-config.plist", "wb") as f:
+fd = os.open("/tmp/termex-ui-test-config.plist", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "wb") as f:
     plistlib.dump(values, f)
-os.chmod("/tmp/termex-ui-test-config.plist", 0o600)
 PY
   )"
 

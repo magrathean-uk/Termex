@@ -10,6 +10,8 @@ final class AppLockCoordinator {
     }
 
     private let defaults: UserDefaults
+    /// Test seam: replaces the LocalAuthentication prompt. `nil` uses LAContext.
+    private let authenticationOverride: (@MainActor () async throws -> Bool)?
 
     var isEnabled: Bool {
         didSet {
@@ -30,8 +32,12 @@ final class AppLockCoordinator {
 
     private var shouldUnlockOnNextActive = false
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        authenticationOverride: (@MainActor () async throws -> Bool)? = nil
+    ) {
         self.defaults = defaults
+        self.authenticationOverride = authenticationOverride
         isEnabled = defaults.bool(forKey: Keys.isEnabled)
         if isEnabled {
             isLocked = true
@@ -98,7 +104,7 @@ final class AppLockCoordinator {
         refreshAvailability()
         let context = LAContext()
         var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+        guard authenticationOverride != nil || context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             if let error {
                 lastErrorMessage = userFacingError(for: error)
             } else {
@@ -111,10 +117,15 @@ final class AppLockCoordinator {
         defer { isAuthenticating = false }
 
         do {
-            let success = try await context.evaluatePolicy(
-                .deviceOwnerAuthentication,
-                localizedReason: "Unlock Termex"
-            )
+            let success: Bool
+            if let authenticationOverride {
+                success = try await authenticationOverride()
+            } else {
+                success = try await context.evaluatePolicy(
+                    .deviceOwnerAuthentication,
+                    localizedReason: "Unlock Termex"
+                )
+            }
             if success {
                 isLocked = false
                 shouldUnlockOnNextActive = false

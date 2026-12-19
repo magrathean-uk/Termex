@@ -6,9 +6,14 @@ struct ExtraKeyLineModeStatus: Equatable {
     var isEnabled = false
     /// True while text is held locally until Return.
     var isHolding = false
+    /// True when the latest arrow, editing or function key was ignored because text is held.
+    var droppedKeyHint = false
 
     var message: String? {
         guard isEnabled else { return nil }
+        if isHolding && droppedKeyHint {
+            return "Arrow keys are ignored while line mode holds text"
+        }
         return isHolding
             ? "Line mode: holding input, sent on Return"
             : "Line mode: input sent on Return"

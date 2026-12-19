@@ -97,9 +97,11 @@ metadata_root="$repo_root/marketing/app-store/v${marketing_version}/metadata"
   exit 1
 }
 
+validated_locale_count=0
 for locale_dir in "$metadata_root"/*(/N); do
   locale="${locale_dir:t}"
   [[ ",$metadata_locales," == *",$locale,"* ]] || continue
+  validated_locale_count=$((validated_locale_count + 1))
   for required_file in description.txt keywords.txt promotional_text.txt subtitle.txt whats_new.txt; do
     [[ -f "$locale_dir/$required_file" ]] || {
       echo "missing metadata file: $locale_dir/$required_file" >&2
@@ -111,6 +113,11 @@ for locale_dir in "$metadata_root"/*(/N); do
     exit 1
   }
 done
+
+if (( validated_locale_count == 0 )); then
+  echo "no metadata locales matched '$metadata_locales' under $metadata_root" >&2
+  exit 1
+fi
 
 if [[ $validate_only -eq 1 ]]; then
   echo "validated local App Store metadata for ${marketing_version}"
