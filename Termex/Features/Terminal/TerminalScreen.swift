@@ -177,6 +177,15 @@ struct TerminalSessionScreen: View {
         case .installKey: showingKeyDeployment = true
         case .shareDiagnostics: prepareDiagnosticsExport()
         case .exportTranscript: prepareTranscriptExport()
+        case .clearScreen, .clearScrollback, .resetTerminal:
+            // The view stays attached; focus goes back to it once the sheet has gone.
+            let controller = viewModel.terminalController
+            switch route {
+            case .clearScreen: controller.clearScreen()
+            case .clearScrollback: controller.clearScrollback()
+            default: controller.resetTerminal()
+            }
+            controller.becomeFirstResponder()
         case .resetZoom:
             viewModel.terminalController.fontSizeOverride = nil
         case .useAsDefaultSize:
@@ -412,32 +421,70 @@ struct TerminalSessionScreen: View {
                     .ignoresSafeArea()
             }
         }
-        .keyboardShortcut(.escape, modifiers: [])
         .onKeyPress(.escape) {
-            viewModel.send([0x1B][0...])
-            return .handled
-        }
-        .background {
-            Group {
-                Button("") {
-                    if !viewModel.isConnected {
-                        viewModel.connect(using: modelContext)
-                    }
-                }
-                .keyboardShortcut("r", modifiers: .command)
-
-                Button("") {
-                    disconnectAndClose()
-                }
-                .keyboardShortcut("w", modifiers: .command)
-
-                Button("") {
-                    viewModel.terminalController.reset()
-                }
-                .keyboardShortcut("k", modifiers: .command)
+            // A modal takes Escape. Otherwise the terminal's own key handling sends the single ESC;
+            // sending one here too would deliver it twice.
+            switch TerminalEscapeRoute.route(modalActive: modalActive) {
+            case .dismissModal:
+                dismissTopModal()
+                return .handled
+            case .passToTerminal:
+                return .ignored
             }
-            .opacity(0)
         }
+        .focusedSceneValue(\.terminalCommands, commandActions)
+    }
+
+    /// Any sheet, cover, importer or prompt this screen has up.
+    private var modalActive: Bool {
+        showingForwards || showingSnippets || snippetToFill != nil || showingConnectionReport
+            || showingSearch || showingActions || showingPalette || paletteDestination != nil
+            || showingTransfersSheet || showingUploadImporter || showingRemoteFiles
+            || showingKeyDeployment || showingShellIntegrationOffer || exportURL != nil
+            || webPreviewRequest != nil || uploadCoordinator.prompt != nil
+    }
+
+    /// Dismisses the topmost modal only.
+    private func dismissTopModal() {
+        if webPreviewRequest != nil { webPreviewRequest = nil }
+        else if paletteDestination != nil { paletteDestination = nil }
+        else if uploadCoordinator.prompt != nil { uploadCoordinator.cancel() }
+        else if snippetToFill != nil { snippetToFill = nil }
+        else if showingKeyDeployment { showingKeyDeployment = false }
+        else if showingShellIntegrationOffer { showingShellIntegrationOffer = false }
+        else if showingRemoteFiles { showingRemoteFiles = false }
+        else if showingTransfersSheet { showingTransfersSheet = false }
+        else if showingSearch { showingSearch = false }
+        else if showingForwards { showingForwards = false }
+        else if showingSnippets { showingSnippets = false }
+        else if showingConnectionReport { showingConnectionReport = false }
+        else if showingPalette { showingPalette = false }
+        else if showingActions { showingActions = false }
+        else if exportURL != nil { cleanupExportURL() }
+        else if showingUploadImporter { showingUploadImporter = false }
+    }
+
+    /// What the Terminal menu and hardware shortcuts can do in this window. While a modal is up the
+    /// terminal underneath is not the target, so nothing is offered.
+    private var commandActions: TerminalCommandActions {
+        guard !modalActive, !isClosing else {
+            return TerminalCommandActions(closeTitle: "Leave Terminal", handlers: [:])
+        }
+        let controller = viewModel.terminalController
+        var handlers: [TerminalCommand: () -> Void] = [
+            .closeTerminal: { backToLibrary() },
+            .search: { showingSearch = true },
+            .forwards: { showingForwards = true },
+            .exportDiagnostics: { prepareDiagnosticsExport() },
+            .clearScreen: { controller.clearScreen() },
+            .clearScrollback: { controller.clearScrollback() },
+            .resetTerminal: { controller.resetTerminal() }
+        ]
+        if !viewModel.isConnected {
+            // The shared recovery action, as the reconnect buttons use.
+            handlers[.reconnect] = { viewModel.recoveryActions(using: modelContext).reconnect() }
+        }
+        return TerminalCommandActions(closeTitle: "Leave Terminal", handlers: handlers)
     }
 
     private var currentRemoteCWD: String? {
@@ -683,6 +730,9 @@ enum TerminalActionsRoute: Hashable {
     case installKey
     case shareDiagnostics
     case exportTranscript
+    case clearScreen
+    case clearScrollback
+    case resetTerminal
     case resetZoom
     case useAsDefaultSize
 }
@@ -716,6 +766,15 @@ private struct TerminalActionsSheet: View {
                     Text("Changes on the Server")
                 } footer: {
                     Text("These act on the connected server and ask you to confirm the account first.")
+                }
+                Section {
+                    actionButton("Clear Screen", systemName: "rectangle.dashed", route: .clearScreen)
+                    actionButton("Clear Scrollback", systemName: "text.line.first.and.arrowtriangle.forward", route: .clearScrollback)
+                    actionButton("Reset Terminal", systemName: "arrow.counterclockwise.circle", route: .resetTerminal)
+                } header: {
+                    Text("Terminal Display")
+                } footer: {
+                    Text("Clear Screen keeps history. Clear Scrollback keeps the screen. Reset Terminal clears both and restores terminal modes. The session stays connected.")
                 }
                 Section("Text Size") {
                     actionButton("Reset Zoom", systemName: "arrow.counterclockwise", route: .resetZoom)
