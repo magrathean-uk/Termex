@@ -578,7 +578,7 @@ public final class TerminalController {
         fontSize: CGFloat,
         foregroundColor: UIColor,
         backgroundColor: UIColor,
-        palette: TerminalColorPalette?,
+        palette: TerminalColorPalette? = nil,
         rendererBackend: TerminalRenderingBackend,
         allowMouseReporting: Bool,
         optionAsMetaKey: Bool,
