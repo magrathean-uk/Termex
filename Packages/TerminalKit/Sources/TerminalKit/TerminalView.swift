@@ -624,6 +624,41 @@ public final class TerminalController {
         return view
     }
 
+    /// True while a UIKit view is attached. Clearing and resetting never change this.
+    var hasAttachedView: Bool { terminalView != nil }
+
+    /// Clears the visible screen and homes the cursor. History and the attached view are kept.
+    /// The sequence is local: nothing is sent to the remote host. It is recorded in the transcript so
+    /// a rebuilt view replays to the same screen.
+    public func clearScreen() {
+        feedLocalControl(Array("\u{1B}[2J\u{1B}[H".utf8))
+    }
+
+    /// Drops history (scrollback and the retained transcript) and keeps the visible screen and view.
+    public func clearScrollback() {
+        resetSearch()
+        transcript.removeAll(keepingCapacity: true)
+        // Not recorded: the transcript is now empty and must not start with an erase.
+        feedToEmulatorOnly(Array("\u{1B}[3J".utf8))
+    }
+
+    /// Soft-resets the emulator (modes, colours, screen and history) without touching the view.
+    public func resetTerminal() {
+        // The reset erases history in the emulator, so the retained transcript starts afresh too.
+        resetSearch()
+        transcript.removeAll(keepingCapacity: true)
+        feedLocalControl(Array("\u{1B}c".utf8))
+    }
+
+    private func feedLocalControl(_ bytes: [UInt8]) {
+        forwardToEmulator(bytes: bytes[bytes.startIndex...])
+    }
+
+    private func feedToEmulatorOnly(_ bytes: [UInt8]) {
+        terminalView?.feed(byteArray: bytes[bytes.startIndex...])
+        refreshSurfaceMetrics()
+    }
+
     public func reset() {
         transcript.removeAll(keepingCapacity: true)
         pendingRendererActivationWorkItem?.cancel()

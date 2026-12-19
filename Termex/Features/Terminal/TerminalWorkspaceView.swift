@@ -120,6 +120,7 @@ struct TerminalWorkspaceView: View {
                 .accessibilityIdentifier("workspace.addSessionToolbar")
             }
         }
+        .focusedSceneValue(\.terminalCommands, commandActions)
         .sheet(isPresented: $showingPicker) {
             WorkspaceServerPicker(
                 servers: servers,
@@ -306,6 +307,33 @@ struct TerminalWorkspaceView: View {
             try? await Task.sleep(nanoseconds: 500_000_000)
             SessionStore.shared.viewModel(for: server)?.terminalController.becomeFirstResponder()
         }
+    }
+
+    /// Commands for the pane that has keyboard focus when one is chosen. With no single focused pane,
+    /// or a sheet up, nothing is offered rather than guessing a target. Search, forwards and
+    /// diagnostics belong to the full-screen terminal.
+    private var commandActions: TerminalCommandActions {
+        let title = "Close Pane"
+        guard !showingPicker, !showingAddServer, !showingSnippets, snippetToConfirm == nil else {
+            return TerminalCommandActions(closeTitle: title, handlers: [:])
+        }
+        func focusedPane() -> (ServerProfile, TerminalSessionViewModel)? {
+            guard let id = focusedPaneID(),
+                  let server = activeServers.first(where: { $0.id == id }),
+                  let model = SessionStore.shared.viewModel(for: server) else { return nil }
+            return (server, model)
+        }
+        return TerminalCommandActions(closeTitle: title, handlers: [
+            .closeTerminal: { if let (server, _) = focusedPane() { remove(server) } },
+            .reconnect: {
+                if let (_, model) = focusedPane(), !model.isConnected {
+                    model.recoveryActions(using: modelContext).reconnect()
+                }
+            },
+            .clearScreen: { focusedPane()?.1.terminalController.clearScreen() },
+            .clearScrollback: { focusedPane()?.1.terminalController.clearScrollback() },
+            .resetTerminal: { focusedPane()?.1.terminalController.resetTerminal() }
+        ])
     }
 
     /// The pane whose terminal has keyboard focus, if exactly one does.

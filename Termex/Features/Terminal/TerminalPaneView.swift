@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import TerminalKit
 
 struct TerminalPaneView: View {
     @Environment(\.modelContext) private var modelContext
@@ -35,6 +36,24 @@ struct TerminalPaneView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let controller = viewModel?.terminalController {
+                    Menu {
+                        Button("Clear Screen", systemImage: "rectangle.dashed") { controller.clearScreen() }
+                        Button("Clear Scrollback", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                            controller.clearScrollback()
+                        }
+                        Button("Reset Terminal", systemImage: "arrow.counterclockwise.circle") {
+                            controller.resetTerminal()
+                        }
+                    } label: {
+                        Label("Terminal Display", systemImage: "ellipsis")
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.secondary)
+                            .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("terminal.pane.display")
+                }
                 Button(action: onClose) {
                     Label("Disconnect \(server.displayName)", systemImage: "xmark")
                         .labelStyle(.iconOnly)
