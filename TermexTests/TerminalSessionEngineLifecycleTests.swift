@@ -1,6 +1,7 @@
 import NIOCore
 import SSHCore
 import SwiftData
+import TerminalKit
 import SwiftUI
 import XCTest
 @testable import Termex
