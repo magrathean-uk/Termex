@@ -10,6 +10,7 @@ struct KnownHostsView: View {
     @State private var showingImporter = false
     @State private var exportURL: URL?
     @State private var message: String?
+    @State private var deleteFailure: String?
 
     var body: some View {
         List {
@@ -26,10 +27,11 @@ struct KnownHostsView: View {
                 )
             } else {
                 ForEach(knownHosts) { host in
-                    TermexRowLabel(
-                        "\(host.hostname):\(host.port)",
-                        subtitle: "\(host.keyType) • \(host.keyFingerprint)",
-                        meta: "Added \(host.createdAt.formatted(date: .abbreviated, time: .omitted))"
+                    KeyIdentityRow(
+                        name: "\(host.hostname):\(host.port)",
+                        keyType: host.keyType,
+                        fingerprint: host.keyFingerprint,
+                        statusLines: ["Added \(host.createdAt.formatted(date: .abbreviated, time: .omitted))"]
                     )
                     .padding(.vertical, 2)
                 }
@@ -65,6 +67,17 @@ struct KnownHostsView: View {
                 message = error.localizedDescription
             }
         }
+        .alert(
+            "Couldn't Delete Host",
+            isPresented: Binding(
+                get: { deleteFailure != nil },
+                set: { if !$0 { deleteFailure = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteFailure ?? "The known host could not be removed.")
+        }
         .sheet(
             isPresented: Binding(
                 get: { exportURL != nil },
@@ -86,8 +99,10 @@ struct KnownHostsView: View {
         do {
             try modelContext.save()
         } catch {
+            // Roll back so the rows that failed to delete reappear.
+            modelContext.rollback()
             Log.general.error("Failed to save known hosts: \(error.localizedDescription, privacy: .private)")
-            message = error.localizedDescription
+            deleteFailure = error.localizedDescription
         }
     }
 

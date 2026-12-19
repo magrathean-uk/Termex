@@ -10,6 +10,7 @@ public enum OpenSSHKeyParserError: LocalizedError {
     case invalidKeyType
     case invalidKeyData
     case encryptedKeyUnsupported
+    case unsupportedKDFRounds
 
     public var errorDescription: String? {
         switch self {
@@ -23,6 +24,8 @@ public enum OpenSSHKeyParserError: LocalizedError {
             return "OpenSSH key data is invalid."
         case .encryptedKeyUnsupported:
             return "Passphrase required for encrypted OpenSSH keys."
+        case .unsupportedKDFRounds:
+            return "This OpenSSH key asks for an unreasonable number of key-derivation rounds and was rejected."
         }
     }
 }
@@ -388,7 +391,9 @@ public struct OpenSSHPrivateKeyParser {
             throw OpenSSHKeyParserError.invalidFormat
         }
 
-        guard let numberOfKeys = buffer.readInteger(as: UInt32.self), numberOfKeys > 0 else {
+        // OpenSSH itself only writes and reads one key per file. Reject anything
+        // else before it can size an allocation or drive a loop.
+        guard let numberOfKeys = buffer.readInteger(as: UInt32.self), numberOfKeys == 1 else {
             throw OpenSSHKeyParserError.invalidFormat
         }
 
@@ -419,6 +424,9 @@ public struct OpenSSHPrivateKeyParser {
         guard let salt = buffer.readSSHString(),
               let rounds = buffer.readInteger(as: UInt32.self) else {
             throw OpenSSHKeyParserError.invalidFormat
+        }
+        guard rounds >= 1, rounds <= BcryptKDF.maximumRounds else {
+            throw OpenSSHKeyParserError.unsupportedKDFRounds
         }
         return BcryptOptions(salt: salt, rounds: rounds)
     }
@@ -478,12 +486,17 @@ public struct OpenSSHPrivateKeyParser {
 
             let options = try parseBcryptOptions(from: header.kdfOptions)
             let passwordData = Data(passphrase.utf8)
-            let keyMaterial = try BcryptKDF.deriveKey(
-                password: passwordData,
-                salt: options.salt,
-                rounds: options.rounds,
-                length: cipher.keyLength + cipher.ivLength
-            )
+            let keyMaterial: Data
+            do {
+                keyMaterial = try BcryptKDF.deriveKey(
+                    password: passwordData,
+                    salt: options.salt,
+                    rounds: options.rounds,
+                    length: cipher.keyLength + cipher.ivLength
+                )
+            } catch BcryptKDFError.tooManyRounds {
+                throw OpenSSHKeyParserError.unsupportedKDFRounds
+            }
             let key = keyMaterial.prefix(cipher.keyLength)
             let iv = keyMaterial.suffix(cipher.ivLength)
             let nonce = try AES._CTR.Nonce(nonceBytes: iv)

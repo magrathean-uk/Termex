@@ -1,0 +1,123 @@
+import SwiftData
+import XCTest
+@testable import Termex
+
+@MainActor
+final class DemoSamplesTests: XCTestCase {
+    private final class Store: @unchecked Sendable {
+        var strings: [String: String] = [:]
+        var adapter: DefaultsAdapter {
+            var adapter = DefaultsAdapter.live
+            adapter.string = { [self] key in strings[key] }
+            adapter.setString = { [self] value, key in strings[key] = value }
+            adapter.remove = { [self] key in strings.removeValue(forKey: key) }
+            return adapter
+        }
+    }
+
+    private func makeContext() throws -> ModelContext {
+        let schema = Schema([
+            ServerProfile.self, KeyRecord.self, CertificateRecord.self,
+            KnownHostRecord.self, Workplace.self, Snippet.self,
+        ])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
+        return ModelContext(container)
+    }
+
+    private func servers(_ context: ModelContext) throws -> [ServerProfile] {
+        try context.fetch(FetchDescriptor<ServerProfile>())
+    }
+
+    func testSeedingIsIdempotent() throws {
+        let context = try makeContext()
+        try DemoSamples.seed(in: context)
+        try DemoSamples.seed(in: context)
+        XCTAssertEqual(try servers(context).count, 2)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).count, DemoSamples.snippetSeeds.count)
+    }
+
+    func testPurgeKeepsUserItemsAndRemovesUntouchedSamples() throws {
+        let context = try makeContext()
+        let mine = ServerProfile(name: "Mine", hostname: "box.example.com", username: "me")
+        context.insert(mine)
+        context.insert(Snippet(name: "Mine", command: "ls"))
+        context.insert(Workplace(name: "Mine"))
+        try DemoSamples.seed(in: context)
+
+        let store = Store()
+        let result = try DemoSamples.purgeUnmodified(in: context, defaults: store.adapter)
+
+        XCTAssertEqual(result.removedServers, 2)
+        XCTAssertEqual(try servers(context).map(\.id), [mine.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Mine"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).map(\.name), ["Mine"])
+    }
+
+    func testEditedSampleSurvivesButStaysBlockedUntilHostChanges() throws {
+        let context = try makeContext()
+        try DemoSamples.seed(in: context)
+        let demo = try XCTUnwrap(servers(context).first { $0.id == DemoSamples.demoServerID })
+        demo.name = "My renamed sample"
+        let staging = try XCTUnwrap(servers(context).first { $0.id == DemoSamples.stagingServerID })
+
+        try DemoSamples.purgeUnmodified(in: context, defaults: Store().adapter)
+
+        let remaining = try servers(context)
+        XCTAssertTrue(remaining.contains { $0.id == DemoSamples.demoServerID })
+        XCTAssertFalse(remaining.contains { $0.id == staging.id })
+        XCTAssertTrue(DemoSamples.blocksLiveConnection(demo))
+        demo.hostname = "real.example.com"
+        XCTAssertFalse(DemoSamples.blocksLiveConnection(demo))
+    }
+
+    func testJumpHostOfKeptSampleIsKept() throws {
+        let context = try makeContext()
+        try DemoSamples.seed(in: context)
+        let staging = try XCTUnwrap(servers(context).first { $0.id == DemoSamples.stagingServerID })
+        staging.name = "Edited"
+
+        try DemoSamples.purgeUnmodified(in: context, defaults: Store().adapter)
+
+        XCTAssertEqual(Set(try servers(context).map(\.id)), DemoSamples.sampleServerIDs)
+    }
+
+    func testRestoredRoutesToRemovedSamplesAreDropped() throws {
+        let context = try makeContext()
+        let mine = ServerProfile(name: "Mine", hostname: "box.example.com", username: "me")
+        context.insert(mine)
+        try DemoSamples.seed(in: context)
+        let store = Store()
+        let adapter = store.adapter
+        RootRoutePersistence.save(.workspace([DemoSamples.demoServerID, mine.id]), defaults: adapter)
+        store.strings["recentWorkspaceServerIDs"] = "\(DemoSamples.demoServerID.uuidString),\(mine.id.uuidString)"
+
+        try DemoSamples.purgeUnmodified(in: context, defaults: adapter)
+
+        XCTAssertEqual(RootRoutePersistence.load(defaults: adapter).serverIDs, [mine.id])
+        XCTAssertEqual(store.strings["recentWorkspaceServerIDs"], mine.id.uuidString)
+
+        RootRoutePersistence.save(.server(DemoSamples.stagingServerID), defaults: adapter)
+        try DemoSamples.seed(in: context)
+        try DemoSamples.purgeUnmodified(in: context, defaults: adapter)
+        XCTAssertEqual(RootRoutePersistence.load(defaults: adapter).kind, .none)
+    }
+
+    func testLegacyRandomIDSamplesAreAdoptedNotDuplicated() throws {
+        let context = try makeContext()
+        context.insert(ServerProfile(name: "Demo Server", hostname: "Demo.Termex.App", username: "demo"))
+        try DemoSamples.seed(in: context)
+        let demoHosts = try servers(context).filter { $0.hostname.lowercased() == "demo.termex.app" }
+        XCTAssertEqual(demoHosts.count, 1)
+    }
+
+    func testSampleHostnameMatchIsCaseInsensitiveAndIncludesSubdomains() {
+        XCTAssertTrue(DemoSamples.isSampleHostname("DEMO.termex.app"))
+        XCTAssertTrue(DemoSamples.isSampleHostname("staging.demo.termex.app "))
+        XCTAssertFalse(DemoSamples.isSampleHostname("notdemo.termex.app"))
+        XCTAssertFalse(DemoSamples.isSampleHostname("example.com"))
+    }
+}

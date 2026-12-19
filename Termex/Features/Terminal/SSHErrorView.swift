@@ -14,6 +14,15 @@ struct SSHDiagnostic {
     var isAuthFailure: Bool = false
     /// Actionable auto-fix the user can trigger from the error sheet
     var autoFix: AutoFix? = nil
+    /// Expected and received identities for a changed host key.
+    var keyChange: KeyChange? = nil
+
+    struct KeyChange: Equatable {
+        let hostname: String
+        let port: Int
+        let expected: String
+        let received: String
+    }
 
     enum AutoFix: Equatable {
         /// Remove stale known-host entry and reconnect
@@ -273,7 +282,8 @@ struct SSHDiagnostic {
                 """,
                 suggestion: "If you rebuilt or reinstalled the server, tap \"Update & Reconnect\" to accept the new key.",
                 rawMessage: e.errorDescription ?? String(describing: e),
-                autoFix: .updateHostKey(hostname: hostname, port: port)
+                autoFix: .updateHostKey(hostname: hostname, port: port),
+                keyChange: KeyChange(hostname: hostname, port: port, expected: expected, received: received)
             )
         case .trustDenied(let hostname, let port):
             return .init(
@@ -325,6 +335,15 @@ struct SSHDiagnostic {
                 rawMessage: e.errorDescription ?? String(describing: e),
                 isAuthFailure: true
             )
+        case .keyUnreadable(let failures):
+            return .init(
+                title: "Key Could Not Be Read",
+                summary: failures.count == 1 ? "A configured key could not be used." : "None of the configured keys could be used.",
+                detail: failures.map(\.message).joined(separator: " "),
+                suggestion: "Re-import the key, correct its passphrase, or choose a different key for this server. Termex did not try to sign in without a key.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: true
+            )
         case .missingProxyJumpCredentials(let host):
             return .init(
                 title: "Proxy Jump Not Ready",
@@ -359,6 +378,15 @@ struct SSHDiagnostic {
 
     private static func fromSSHCore(_ e: SSHCoreError) -> SSHDiagnostic {
         switch e {
+        case .invalidKey(let reason):
+            return .init(
+                title: "Key Could Not Be Used",
+                summary: "None of the configured keys could be read.",
+                detail: reason,
+                suggestion: "Check the key in Keys, re-import it if needed, or enter its passphrase again.",
+                rawMessage: "SSHCoreError.invalidKey",
+                isAuthFailure: true
+            )
         case .timeout:
             return .init(
                 title: "Operation Timed Out",
@@ -522,12 +550,16 @@ struct SSHErrorView: View {
 
                     Divider()
 
+                    if let change = diagnostic.keyChange {
+                        keyChangeBlock(change)
+                    } else {
                     // What happened
                     infoBlock(
                         icon: "info",
                         heading: "What happened",
                         body: diagnostic.detail
                     )
+                    }
 
                     // What to do
                     infoBlock(
@@ -673,6 +705,43 @@ struct SSHErrorView: View {
         case _ where diagnostic.title.contains("Demo"): return .yellow
         case _ where diagnostic.title.contains("Closed"), _ where diagnostic.title.contains("Lost"): return .orange
         default: return .red
+        }
+    }
+
+    @ViewBuilder
+    private func keyChangeBlock(_ change: SSHDiagnostic.KeyChange) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Destination").font(TermexDesign.Typography.badge).foregroundStyle(.secondary)
+                Text("\(change.hostname):\(change.port)")
+                    .font(TermexDesign.Typography.body)
+                    .textSelection(.enabled)
+            }
+            fingerprintBlock(title: "Expected (trusted)", value: change.expected)
+            fingerprintBlock(title: "Received (offered now)", value: change.received)
+            Text("This could be a legitimate server rebuild, or someone intercepting the connection. Compare both fingerprints with the server's own before approving.")
+                .font(TermexDesign.Typography.body)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Update Key & Reconnect replaces the stored key for \(change.hostname):\(change.port) with the received one, then reconnects and continues the connection. Cancel leaves the stored key unchanged.")
+                .font(TermexDesign.Typography.body)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func fingerprintBlock(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(TermexDesign.Typography.badge).foregroundStyle(.secondary)
+            Text(value)
+                .font(TermexDesign.Typography.body.monospaced())
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Copy", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = value
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
     }
 

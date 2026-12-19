@@ -56,7 +56,9 @@ struct ContentGate: View {
             OverwritePromptPresenter(registry: .shared)
         }
         .animation(TermexDesign.Motion.emphasis, value: hasCompletedOnboarding)
-        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
+        .background {
+            KnownHostsPromptPresenter(coordinator: .shared)
+        }
         .alert(item: $startupMaintenanceAlert) { alert in
             Alert(
                 title: Text(alert.title),
@@ -132,58 +134,8 @@ struct ContentGate: View {
 
     private func seedDemoData() {
         DemoServer.prepareSandbox()
-        let demoHostname = DemoServer.hostname
-        let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate { $0.hostname == demoHostname }
-        )
-        if let existing = try? modelContext.fetch(descriptor), !existing.isEmpty {
-            return
-        }
-
-        let demoServer = ServerProfile(
-            name: "Demo Server",
-            hostname: DemoServer.hostname,
-            port: 22,
-            username: DemoServer.username,
-            isFavorite: true
-        )
-        demoServer.portForwards = [
-            PortForwardConfig(
-                type: .local,
-                bindAddress: "127.0.0.1",
-                bindPort: 8080,
-                targetAddress: "localhost",
-                targetPort: 3000
-            )
-        ]
-        modelContext.insert(demoServer)
-
-        let stagingServer = ServerProfile(
-            name: "Staging (via Demo Server)",
-            hostname: "staging.demo.termex.app",
-            port: 22,
-            username: DemoServer.username,
-            jumpHostID: demoServer.id,
-            usePersistentTmux: true
-        )
-        modelContext.insert(stagingServer)
-
-        let demoWorkplace = Workplace(name: "Demo Workspace")
-        demoWorkplace.serverIDs = [demoServer.id, stagingServer.id]
-        modelContext.insert(demoWorkplace)
-
-        let snippets = [
-            ("System info", "uname -a && uptime"),
-            ("Disk usage", "df -h"),
-            ("Tail app log", "tail -n 20 logs/app.log"),
-            ("Deploy", "./scripts/deploy.sh {{target}}"),
-        ]
-        for (index, snippet) in snippets.enumerated() {
-            modelContext.insert(Snippet(name: snippet.0, command: snippet.1, sortOrder: index))
-        }
-
         do {
-            try modelContext.save()
+            try DemoSamples.seed(in: modelContext)
         } catch {
             Log.general.error("Failed to save demo data: \(error.localizedDescription, privacy: .private)")
         }

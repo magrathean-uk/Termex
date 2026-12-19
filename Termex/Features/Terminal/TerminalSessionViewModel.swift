@@ -21,6 +21,7 @@ final class TerminalSessionViewModel {
     var server: ServerProfile { engine.server }
     var terminalController: TerminalController { engine.terminalController }
     var title: String { engine.title }
+    var uploadDestination: UploadDestination { engine.uploadDestination }
     var environmentalStatus: TerminalSessionEngine.EnvironmentalStatus { engine.environmentalStatus }
     var canResumePersistentTmux: Bool { engine.canResumePersistentTmux }
     var isDemoSession: Bool { engine.isDemoSession }

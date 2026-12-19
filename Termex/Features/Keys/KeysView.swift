@@ -170,47 +170,29 @@ struct KeysView: View {
                 }
             } else {
                 ForEach(keys) { key in
-                    VStack(alignment: .leading, spacing: 4) {
-                        TermexRowLabel(
-                            key.displayName,
-                            subtitle: key.keyType,
-                            meta: key.fingerprint.map { "SHA256:\($0)" }
-                        )
-                        let state = encryptionState(for: key)
-                        let isUnlocked =
-                            state == .unlocked || unlockCache.isMarkedUnlocked(key.keychainID)
-                        let isEncrypted = state == .encrypted
-                        let localSecretIssue = localSecretIssue(for: key)
-                        if isUnlocked || isEncrypted || !key.certificateIDs.isEmpty || localSecretIssue != nil {
-                            HStack(spacing: 6) {
-                                if let localSecretIssue {
-                                    StatusBadge(text: localSecretIssue.badgeText, color: .orange)
-                                }
-                                if isEncrypted {
-                                    StatusBadge(text: "Encrypted", color: .orange)
-                                }
-                                if isUnlocked {
-                                    StatusBadge(text: "Unlocked", color: .green)
-                                }
-                                if !key.certificateIDs.isEmpty {
-                                    StatusBadge(text: "Cert-attached", color: .blue)
-                                }
-                                if key.passphraseKeychainID != nil {
-                                    StatusBadge(text: "PP saved", color: .purple)
-                                }
-                            }
+                    let state = encryptionState(for: key)
+                    let issue = localSecretIssue(for: key)
+                    let passphraseMissing = issue == .missingPassphrase || issue == .missingKeyAndPassphrase
+                    let encrypted: Bool? = {
+                        switch state {
+                        case .encrypted: return true
+                        case .unlocked: return false
+                        case .unknown: return nil
                         }
-                        if !key.certificateIDs.isEmpty {
-                            Text("Certificates: \(key.certificateIDs.count)")
-                                .font(TermexDesign.Typography.chromeMeta)
-                                .foregroundStyle(.secondary)
-                        }
-                        if let localSecretIssue {
-                            Text(localSecretIssue.detail)
-                                .font(TermexDesign.Typography.chromeMeta)
-                                .foregroundStyle(.orange)
-                        }
-                    }
+                    }()
+                    KeyIdentityRow(
+                        name: key.displayName,
+                        keyType: key.keyType,
+                        fingerprint: key.fingerprint,
+                        statusLines: [
+                            KeyIdentityPresentation.passphraseStatus(
+                                encrypted: encrypted,
+                                passphraseSaved: key.passphraseKeychainID != nil,
+                                savedPassphraseMissing: passphraseMissing
+                            )
+                        ] + [KeyIdentityPresentation.certificateSummary(count: key.certificateIDs.count)].compactMap { $0 },
+                        warningLines: issue.map { [$0.detail] } ?? []
+                    )
                 }
                 .onDelete(perform: delete)
             }

@@ -7,7 +7,6 @@ enum RootRouteRestoreCoordinator {
         guard let target else { return false }
         if route.kind == .none { return true }
         guard target.lastUpdatedAt > route.updatedAt else { return false }
-        if route.kind == .workplace { return true }
         return !routeMatchesResumeTarget(route, target: target)
     }
 
@@ -19,7 +18,11 @@ enum RootRouteRestoreCoordinator {
             return (route.id ?? route.serverIDs.first) == expectedID
         case .workspace:
             return route.serverIDs == target.serverIDs
-        case .workplace, .none:
+        case .workplace:
+            // A resumed session that belongs to the saved workplace must not displace it.
+            guard !route.serverIDs.isEmpty, !target.serverIDs.isEmpty else { return false }
+            return Set(target.serverIDs).isSubset(of: Set(route.serverIDs))
+        case .none:
             return false
         }
     }

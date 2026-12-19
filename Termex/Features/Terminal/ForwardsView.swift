@@ -17,6 +17,14 @@ struct ForwardsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if viewModel.isDemoSession {
+                    Section {
+                        Label("Demo Mode: forwards are simulated and nothing leaves this device.", systemImage: "sparkles")
+                            .font(TermexDesign.Typography.helper)
+                            .accessibilityIdentifier("forwards.demoNotice")
+                    }
+                }
+
                 Section("Forwards") {
                     if viewModel.activeForwards.isEmpty {
                         Text("No forwards.")

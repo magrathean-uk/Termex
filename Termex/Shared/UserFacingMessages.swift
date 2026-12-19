@@ -39,6 +39,8 @@ enum UserFacingMessage {
                 return "The key data is incomplete or corrupted."
             case .encryptedKeyUnsupported:
                 return "This key is encrypted. Enter its passphrase now, or import it and unlock it when you connect."
+            case .unsupportedKDFRounds:
+                return "This key asks for an unreasonable amount of key-derivation work, so Termex rejected it."
             }
         }
 

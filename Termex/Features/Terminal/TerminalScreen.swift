@@ -23,7 +23,7 @@ struct TerminalScreen: View {
     @State private var showingKeyDeployment = false
     @State private var showingShellIntegrationOffer = false
     @State private var downloadPath = ""
-    @State private var uploadWarningPrompt: UploadPickerCoordinator.WarningPrompt?
+    @State private var uploadCoordinator = UploadPickerCoordinator()
     @State private var exportURL: URL?
     @State private var webPreviewRequest: WebPreviewRequest?
     @State private var pendingWebPreviewURL: URL?
@@ -270,23 +270,14 @@ struct TerminalScreen: View {
                 }
             }
         }
-        .sheet(item: $uploadWarningPrompt) { prompt in
+        .sheet(item: $uploadCoordinator.prompt) { prompt in
             PreTransferWarningSheet(
-                fileName: prompt.fileName,
-                bytesTotal: prompt.bytesTotal,
-                serverID: prompt.serverID,
-                onProceed: { dontShowAgain in
-                    if dontShowAgain {
-                        UserDefaults.standard.set(true, forKey: "TermexHideLargeTransferWarning")
-                    }
-                    uploadWarningPrompt = nil
-                    guard let engine = requireTransferEngine(action: "Upload") else {
-                        return
-                    }
-                    engine.enqueueUpload(localFiles: prompt.urls, to: resolvedRemoteCWD)
+                prompt: prompt,
+                onConfirm: { dontShowAgain, folder in
+                    uploadCoordinator.confirm(dontShowAgain: dontShowAgain, folder: folder)
                 },
                 onCancel: {
-                    uploadWarningPrompt = nil
+                    uploadCoordinator.cancel()
                 }
             )
         }
@@ -440,7 +431,8 @@ struct TerminalScreen: View {
                 ? DemoRemoteFileBrowserBackend()
                 : LiveRemoteFileBrowserBackend(context: context),
             transferEngine: transferEngine(for: context),
-            defaultLocalDir: downloadsDirectory
+            defaultLocalDir: downloadsDirectory,
+            serverName: viewModel.server.name
         )
     }
 
@@ -516,10 +508,15 @@ struct TerminalScreen: View {
         guard let engine = requireTransferEngine(action: "Upload") else {
             return
         }
-        let coordinator = UploadPickerCoordinator(engine: engine, resolveCWD: { resolvedRemoteCWD })
-        coordinator.enqueue(urls)
-        if let prompt = coordinator.warningPrompt {
-            uploadWarningPrompt = prompt
+        // Server, destination and selection are captured here and never resolved again.
+        let result = uploadCoordinator.submit(
+            urls: urls,
+            engine: engine,
+            serverName: viewModel.server.name,
+            destination: viewModel.uploadDestination
+        )
+        if result == .rejected, !urls.isEmpty {
+            viewModel.errorMessage = "Finish the upload that is waiting for confirmation first."
         }
     }
 

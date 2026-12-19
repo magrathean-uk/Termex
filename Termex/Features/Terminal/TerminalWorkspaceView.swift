@@ -2,14 +2,19 @@ import SwiftData
 import SwiftUI
 import TerminalKit
 import UIKit
+import os
 
 struct TerminalWorkspaceView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModeManager.self) private var appModeManager
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
-    @State private var activeServers: [ServerProfile]
+    /// Ordered pane ids. A workplace keeps ids whose profile is missing so the layout survives.
+    @State private var paneIDs: [UUID]
+    @State private var lastFocusedPaneID: UUID?
+    @State private var pendingFocusPaneID: UUID?
     @State private var showingPicker = false
     @State private var showingAddServer = false
     @State private var showingSnippets = false
@@ -33,15 +38,32 @@ struct TerminalWorkspaceView: View {
     init(
         initialServers: [ServerProfile] = [],
         workplaceBacked: Bool = false,
-        workplaceID: UUID? = nil
+        workplaceID: UUID? = nil,
+        initialMemberIDs: [UUID]? = nil,
+        initialFocusedPaneID: UUID? = nil
     ) {
-        _activeServers = State(initialValue: initialServers)
+        _paneIDs = State(initialValue: initialMemberIDs ?? initialServers.map(\.id))
+        _lastFocusedPaneID = State(initialValue: initialFocusedPaneID)
+        _pendingFocusPaneID = State(initialValue: initialFocusedPaneID)
         isWorkplaceBacked = workplaceBacked
         self.workplaceID = workplaceID
     }
 
     private var maxPanes: Int {
         UIDevice.current.userInterfaceIdiom == .pad ? 4 : 2
+    }
+
+    /// Panes whose profile is available, in pane order.
+    private var activeServers: [ServerProfile] {
+        paneIDs.compactMap { resolveServer($0) }
+    }
+
+    /// The query can lag the store at launch, so a miss is confirmed with a fetch
+    /// before a member is called unavailable.
+    private func resolveServer(_ id: UUID) -> ServerProfile? {
+        if let server = servers.first(where: { $0.id == id }) { return server }
+        let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == id })
+        return try? modelContext.fetch(descriptor).first
     }
 
     private var workspaceTitle: String {
@@ -54,12 +76,12 @@ struct TerminalWorkspaceView: View {
             GeometryReader { proxy in
                 let layout = WorkspaceLayout(
                     size: proxy.size,
-                    maxPanes: max(1, activeServers.count),
+                    maxPanes: max(1, paneIDs.count),
                     topInset: 0
                 )
 
                 ZStack {
-                    if activeServers.isEmpty {
+                    if paneIDs.isEmpty {
                         emptyWorkspaceState
                     } else {
                         grid(layout: layout)
@@ -70,16 +92,16 @@ struct TerminalWorkspaceView: View {
             }
         }
         .background {
-            Color(uiColor: activeServers.isEmpty ? .systemBackground : theme.backgroundColor)
+            Color(uiColor: paneIDs.isEmpty ? .systemBackground : theme.backgroundColor)
                 .ignoresSafeArea()
         }
         .navigationTitle(workspaceTitle)
         .navigationSubtitle(workspaceSubtitle)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(activeServers.isEmpty ? nil : theme.preferredChromeColorScheme, for: .navigationBar)
+        .toolbarColorScheme(paneIDs.isEmpty ? nil : theme.preferredChromeColorScheme, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !activeServers.isEmpty {
+                if !paneIDs.isEmpty {
                     Button("Snippets", systemImage: "text.badge.plus") {
                         snippetFocusedPaneID = focusedPaneID()
                         showingSnippets = true
@@ -88,7 +110,7 @@ struct TerminalWorkspaceView: View {
                 }
 
                 Button("Add Session", systemImage: "plus") {
-                    if activeServers.count < maxPanes {
+                    if paneIDs.count < maxPanes {
                         showingPicker = true
                     } else {
                         selectionError = "Workspace limit reached."
@@ -100,14 +122,14 @@ struct TerminalWorkspaceView: View {
         .sheet(isPresented: $showingPicker) {
             WorkspaceServerPicker(
                 servers: servers,
-                activeIDs: Set(activeServers.map { $0.id })
+                activeIDs: Set(paneIDs)
             ) { server in
-                guard !activeServers.contains(where: { $0.id == server.id }) else {
+                guard !paneIDs.contains(server.id) else {
                     selectionError = "Server already active."
                     return
                 }
-                if activeServers.count < maxPanes {
-                    activeServers.append(server)
+                if paneIDs.count < maxPanes {
+                    paneIDs.append(server.id)
                 } else {
                     selectionError = "Workspace limit reached."
                 }
@@ -149,10 +171,18 @@ struct TerminalWorkspaceView: View {
             Text(selectionError ?? "Unknown error.")
         }
         .onChange(of: servers.map { $0.id }) { _, newValue in
+            // A named workplace keeps a placeholder for a missing member so the layout
+            // survives; only the ad hoc workspace drops profiles that were deleted.
+            guard !isWorkplaceBacked else { return }
             let ids = Set(newValue)
-            activeServers.removeAll { !ids.contains($0.id) }
+            paneIDs.removeAll { !ids.contains($0) }
         }
-        .onChange(of: activeServers.map { $0.id }) { _, newIDs in
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active, !paneIDs.isEmpty || isWorkplaceBacked {
+                saveCurrentRoute(for: paneIDs)
+            }
+        }
+        .onChange(of: paneIDs) { _, newIDs in
             if !newIDs.isEmpty || isWorkplaceBacked {
                 saveCurrentRoute(for: newIDs)
             }
@@ -162,19 +192,20 @@ struct TerminalWorkspaceView: View {
         }
         .onAppear {
             // Restore recent session for the free Multi-Terminal workspace
-            if !isWorkplaceBacked && activeServers.isEmpty && !recentWorkspaceServerIDsRaw.isEmpty {
+            if !isWorkplaceBacked && paneIDs.isEmpty && !recentWorkspaceServerIDsRaw.isEmpty {
                 let ids = recentWorkspaceServerIDsRaw
                     .split(separator: ",")
                     .compactMap { UUID(uuidString: String($0)) }
                 let restored = ids.compactMap { id in servers.first { $0.id == id } }
                 if !restored.isEmpty {
-                    activeServers = restored
+                    paneIDs = restored.map(\.id)
                 }
             }
 
-            if !activeServers.isEmpty || isWorkplaceBacked {
-                saveCurrentRoute(for: activeServers.map { $0.id })
+            if !paneIDs.isEmpty || isWorkplaceBacked {
+                saveCurrentRoute(for: paneIDs)
             }
+            applyPendingFocus()
         }
     }
 
@@ -183,11 +214,15 @@ struct TerminalWorkspaceView: View {
         if shouldShowDemoBanner {
             return "Demo mode"
         }
-        return "\(activeServers.count) of \(maxPanes) sessions"
+        let missing = paneIDs.count - activeServers.count
+        if missing > 0 {
+            return "\(paneIDs.count) of \(maxPanes) sessions, \(missing) unavailable"
+        }
+        return "\(paneIDs.count) of \(maxPanes) sessions"
     }
 
     private var shouldShowDemoBanner: Bool {
-        appModeManager.isDemoMode && !activeServers.isEmpty
+        appModeManager.isDemoMode && !paneIDs.isEmpty
     }
 
     private func grid(layout: WorkspaceLayout) -> some View {
@@ -200,6 +235,13 @@ struct TerminalWorkspaceView: View {
                         remove(server)
                     }
                     .id(server.id)
+                    .frame(height: layout.cellHeight)
+                } else if let missingID = slot.missingID {
+                    UnavailablePaneView(
+                        canRemoveFromWorkplace: isWorkplaceBacked && workplaceID != nil,
+                        onRemove: { removeMissing(missingID) }
+                    )
+                    .id(missingID)
                     .frame(height: layout.cellHeight)
                 } else {
                     AddPaneTile {
@@ -214,21 +256,54 @@ struct TerminalWorkspaceView: View {
     private struct WorkspaceSlot: Identifiable {
         let id: Int
         let server: ServerProfile?
+        let missingID: UUID?
     }
 
     private func workspaceSlots(maxPanes: Int) -> [WorkspaceSlot] {
+        // Extra members beyond the pane limit stay saved; the subtitle and route keep them.
         var slots: [WorkspaceSlot] = []
-        for i in 0 ..< min(maxPanes, activeServers.count) {
-            let server = i < activeServers.count ? activeServers[i] : nil
-            slots.append(WorkspaceSlot(id: i, server: server))
+        for (i, id) in paneIDs.prefix(maxPanes).enumerated() {
+            if let server = resolveServer(id) {
+                slots.append(WorkspaceSlot(id: i, server: server, missingID: nil))
+            } else {
+                slots.append(WorkspaceSlot(id: i, server: nil, missingID: id))
+            }
         }
         return slots
     }
 
     private func remove(_ server: ServerProfile) {
+        lastFocusedPaneID = focusedPaneID() ?? lastFocusedPaneID
         SessionStore.shared.remove(serverID: server.id)
-        if let index = activeServers.firstIndex(where: { $0.id == server.id }) {
-            activeServers.remove(at: index)
+        paneIDs = WorkplaceMembers.removing(server.id, from: paneIDs)
+    }
+
+    /// Removes an unavailable member from the layout and from the saved workplace.
+    private func removeMissing(_ id: UUID) {
+        if isWorkplaceBacked, let workplaceID {
+            let descriptor = FetchDescriptor<Workplace>(predicate: #Predicate { $0.id == workplaceID })
+            if let workplace = try? modelContext.fetch(descriptor).first {
+                workplace.serverIDs = WorkplaceMembers.removing(id, from: workplace.serverIDs)
+                do {
+                    try modelContext.save()
+                } catch {
+                    Log.general.error("Failed to update workplace: \(error.localizedDescription, privacy: .private)")
+                    selectionError = "The workplace could not be updated. Try again."
+                    return
+                }
+            }
+        }
+        paneIDs = WorkplaceMembers.removing(id, from: paneIDs)
+    }
+
+    /// Re-focuses the saved pane once its terminal exists. Focus is best effort.
+    private func applyPendingFocus() {
+        guard let id = pendingFocusPaneID else { return }
+        pendingFocusPaneID = nil
+        guard let server = resolveServer(id) else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            SessionStore.shared.viewModel(for: server)?.terminalController.becomeFirstResponder()
         }
     }
 
@@ -295,7 +370,9 @@ struct TerminalWorkspaceView: View {
 
     private func saveCurrentRoute(for serverIDs: [UUID]) {
         if isWorkplaceBacked, let workplaceID {
-            RootRoutePersistence.save(.workplace(workplaceID))
+            let focus = focusedPaneID() ?? lastFocusedPaneID
+            lastFocusedPaneID = WorkplaceMembers.retainedFocus(focus, members: serverIDs)
+            RootRoutePersistence.save(.workplace(workplaceID, serverIDs: serverIDs, focusedPaneID: lastFocusedPaneID))
         } else {
             RootRoutePersistence.save(.workspace(serverIDs))
         }
@@ -369,6 +446,27 @@ private struct WorkspaceLayout {
         self.padding = padding
         self.cellHeight = cellHeight
         self.maxPanes = maxPanes
+    }
+}
+
+private struct UnavailablePaneView: View {
+    let canRemoveFromWorkplace: Bool
+    let onRemove: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Server unavailable", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text("This server is not in your library, or has not loaded yet. The rest of the workplace is kept.")
+        } actions: {
+            if canRemoveFromWorkplace {
+                Button("Remove from Workplace", role: .destructive, action: onRemove)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("workspace.removeUnavailable")
+            }
+        }
+        .background(.background.secondary)
+        .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
     }
 }
 
