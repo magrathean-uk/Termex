@@ -18,11 +18,7 @@ enum KeyIdentityPresentation {
     }
 
     static func certificateSummary(count: Int) -> String? {
-        switch count {
-        case ...0: return nil
-        case 1: return "1 certificate attached"
-        default: return "\(count) certificates attached"
-        }
+        count > 0 ? "\(TermexDesign.plural(count, "certificate")) attached" : nil
     }
 
     /// Full `SHA256:` form of a fingerprint, whether or not it carries the prefix.
@@ -51,10 +47,11 @@ struct KeyIdentityRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(name)
-                .font(TermexDesign.Typography.body)
+                .font(TermexDesign.Typography.rowTitle)
                 .lineLimit(2)
+                .truncationMode(.middle)
             Text(keyType)
-                .font(TermexDesign.Typography.caption)
+                .font(TermexDesign.Typography.metadata)
                 .foregroundStyle(.secondary)
             fingerprintView
             ForEach(statusLines, id: \.self) { line in
@@ -78,9 +75,10 @@ struct KeyIdentityRow: View {
                 showsFullFingerprint.toggle()
             } label: {
                 Text(showsFullFingerprint ? full : KeyIdentityPresentation.abbreviated(full))
-                    .font(TermexDesign.Typography.caption.monospaced())
+                    .font(TermexDesign.Typography.metadata.monospaced())
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .environment(\.layoutDirection, .leftToRight)
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -90,7 +88,7 @@ struct KeyIdentityRow: View {
             }
         } else {
             Text("Fingerprint unavailable")
-                .font(TermexDesign.Typography.caption)
+                .font(TermexDesign.Typography.metadata)
                 .foregroundStyle(.secondary)
         }
     }

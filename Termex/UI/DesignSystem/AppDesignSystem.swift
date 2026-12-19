@@ -5,12 +5,15 @@ enum TermexDesign {
         static let display: Font = .title3.weight(.semibold)
         static let body: Font = .subheadline
         static let caption: Font = .caption
-        static let rowTitle: Font = body.weight(.semibold)
-        static let rowSubtitle: Font = caption
-        static let helper: Font = caption
+        /// Host names, server names and outcomes.
+        static let rowTitle: Font = .headline
+        /// The one style for secondary metadata (paths, addresses, dates, counts).
+        static let metadata: Font = .caption
+        static let rowSubtitle: Font = metadata
+        static let helper: Font = metadata
         static let badge: Font = caption.weight(.semibold)
         static let chromeTitle: Font = caption.weight(.semibold)
-        static let chromeMeta: Font = caption
+        static let chromeMeta: Font = metadata
         static let sheetTitle: Font = body.weight(.semibold)
         static let action: Font = body.weight(.semibold)
     }
@@ -53,6 +56,11 @@ enum TermexDesign {
         static let emphasis: Animation = .spring(response: 0.42, dampingFraction: 0.86)
         /// Close / dismiss easing — directional, slightly faster than entrance.
         static let dismissal: Animation = .easeIn(duration: 0.20)
+    }
+
+    /// "1 item" / "3 items". Counts here are whole numbers with regular English plurals.
+    static func plural(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
+        "\(count) \(count == 1 ? singular : (plural ?? singular + "s"))"
     }
 
     static let contentMaxWidth: CGFloat = 560

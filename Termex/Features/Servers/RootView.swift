@@ -656,7 +656,7 @@ struct RootView: View {
                 showingTransfersSheet = true
             } label: {
                 Label(
-                    count == 1 ? "1 transfer needs attention" : "\(count) transfers need attention",
+                    "\(TermexDesign.plural(count, "transfer")) \(count == 1 ? "needs" : "need") attention",
                     systemImage: "arrow.up.arrow.down"
                 )
             }
@@ -664,7 +664,7 @@ struct RootView: View {
         case let .credentialIssues(count):
             NavigationLink(value: Route.keys) {
                 Label(
-                    count == 1 ? "1 credential issue" : "\(count) credential issues",
+                    TermexDesign.plural(count, "credential issue"),
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .foregroundStyle(.orange)
@@ -715,7 +715,7 @@ struct RootView: View {
         NavigationLink(value: Route.workplace(workplace.id)) {
             TermexRowLabel(
                 workplace.name,
-                subtitle: workplace.serverIDs.count == 1 ? "1 server" : "\(workplace.serverIDs.count) servers"
+                subtitle: TermexDesign.plural(workplace.serverIDs.count, "server")
             )
         }
         .swipeActions(edge: .leading) {

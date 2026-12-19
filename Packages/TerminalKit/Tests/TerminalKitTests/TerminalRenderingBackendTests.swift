@@ -118,10 +118,10 @@ final class TerminalRenderingBackendTests: XCTestCase {
 
         let current = empty.updatingSurface(columns: 80, rows: 24, pixelWidth: 900, pixelHeight: 600,
                                             visibleRange: nil, transcriptBytes: 0)
-        XCTAssertEqual(current.surfaceSummary, "80x24")
-        XCTAssertEqual(current.pixelSummary, "900x600 px")
+        XCTAssertEqual(current.surfaceSummary, "80 × 24")
+        XCTAssertEqual(current.pixelSummary, "900 × 600 px")
         let historical = current.markingSurfaceGone()
-        XCTAssertEqual(historical.surfaceSummary, "80x24 (last known)")
+        XCTAssertEqual(historical.surfaceSummary, "80 × 24 (last known)")
         XCTAssertEqual(historical.surfaceObservation, .historical)
     }
 }

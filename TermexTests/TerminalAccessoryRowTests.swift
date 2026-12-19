@@ -59,7 +59,7 @@ final class TerminalAccessoryRowTests: XCTestCase {
     func testReportShowsUnknownGridUntilSizeIsKnown() {
         XCTAssertEqual(ConnectionReportView.gridSummary(nil), "Unknown")
         XCTAssertEqual(ConnectionReportView.gridSummary((columns: 0, rows: 0)), "Unknown")
-        XCTAssertEqual(ConnectionReportView.gridSummary((columns: 80, rows: 24)), "80x24")
+        XCTAssertEqual(ConnectionReportView.gridSummary((columns: 80, rows: 24)), "80 × 24")
     }
 
     func testEnvironmentSummaryIsNotConnectionConfirmation() {

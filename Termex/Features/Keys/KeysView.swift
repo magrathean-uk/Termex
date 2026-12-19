@@ -320,7 +320,7 @@ struct KeyImportView: View {
                     .autocorrectionDisabled()
                 TextEditor(text: $viewModel.keyText)
                     .frame(minHeight: 140)
-                    .font(TermexDesign.Typography.caption.monospaced())
+                    .font(TermexDesign.Typography.metadata.monospaced())
                     .autocorrectionDisabled()
                     .onChange(of: viewModel.keyText) { _, _ in
                         viewModel.checkEncryption()

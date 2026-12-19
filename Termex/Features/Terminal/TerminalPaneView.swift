@@ -32,9 +32,10 @@ struct TerminalPaneView: View {
                     accessibilityLabel: indicator.accessibilityLabel
                 )
                 Text(server.displayName)
-                    .font(TermexDesign.Typography.chromeMeta)
+                    .font(TermexDesign.Typography.rowTitle)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let controller = viewModel?.terminalController {
                     Menu {
@@ -64,7 +65,7 @@ struct TerminalPaneView: View {
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("terminal.pane.close")
             }
-            .padding(.leading, 10)
+            .padding(.horizontal, 10)
             .frame(height: TermexDesign.Control.compactPillMinHeight)
             .background(Color(uiColor: theme.chromeBackgroundColor))
             .environment(\.colorScheme, theme.preferredChromeColorScheme)
