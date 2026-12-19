@@ -6,25 +6,16 @@ import UIKit
 import os
 @preconcurrency import SwiftTerm
 
-private let monospaceFallbackChain = ["Menlo", "SF Mono", "Courier New", "Courier"]
 private let fontLogger = Logger(subsystem: "com.magrathean.Termex", category: "TerminalFont")
 private let rendererLogger = Logger(subsystem: "com.magrathean.Termex", category: "TerminalRenderer")
 
 /// Resolves a font name to a guaranteed monospace UIFont, walking a fallback chain.
 private func resolveMonospaceFont(name: String, size: CGFloat) -> UIFont {
-    if let builtin = TerminalBuiltinFont(rawValue: name) {
-        return builtin.resolve(size: size)
+    let resolution = TerminalFontResolution.resolve(name: name, size: size)
+    if resolution.isFallback {
+        fontLogger.warning("Font '\(name)' unavailable, falling back to '\(resolution.resolvedName)'")
     }
-    if let font = UIFont(name: name, size: size) {
-        return font
-    }
-    for fallback in monospaceFallbackChain {
-        if let font = UIFont(name: fallback, size: size) {
-            fontLogger.warning("Font '\(name)' unavailable, falling back to '\(fallback)'")
-            return font
-        }
-    }
-    return .monospacedSystemFont(ofSize: size, weight: .regular)
+    return resolution.font
 }
 
 extension TerminalView: TerminalRenderLoop {
@@ -146,6 +137,7 @@ private struct TerminalViewConfiguration {
     let fontSize: CGFloat
     let foregroundColor: UIColor
     let backgroundColor: UIColor
+    let palette: TerminalColorPalette?
     let rendererBackend: TerminalRenderingBackend
     let allowMouseReporting: Bool
     let optionAsMetaKey: Bool
@@ -157,6 +149,7 @@ private struct TerminalViewConfiguration {
         abs(fontSize - other.fontSize) < 0.01 &&
         foregroundColor.isEqual(other.foregroundColor) &&
         backgroundColor.isEqual(other.backgroundColor) &&
+        palette == other.palette &&
         rendererBackend == other.rendererBackend &&
         allowMouseReporting == other.allowMouseReporting &&
         optionAsMetaKey == other.optionAsMetaKey &&
@@ -585,6 +578,7 @@ public final class TerminalController {
         fontSize: CGFloat,
         foregroundColor: UIColor,
         backgroundColor: UIColor,
+        palette: TerminalColorPalette?,
         rendererBackend: TerminalRenderingBackend,
         allowMouseReporting: Bool,
         optionAsMetaKey: Bool,
@@ -613,6 +607,7 @@ public final class TerminalController {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
+            palette: palette,
             rendererBackend: rendererBackend,
             allowMouseReporting: allowMouseReporting,
             optionAsMetaKey: optionAsMetaKey,
@@ -657,6 +652,7 @@ public final class TerminalController {
         fontSize: CGFloat,
         foregroundColor: UIColor,
         backgroundColor: UIColor,
+        palette: TerminalColorPalette?,
         rendererBackend: TerminalRenderingBackend,
         allowMouseReporting: Bool,
         optionAsMetaKey: Bool,
@@ -668,6 +664,7 @@ public final class TerminalController {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
+            palette: palette,
             rendererBackend: rendererBackend,
             allowMouseReporting: allowMouseReporting,
             optionAsMetaKey: optionAsMetaKey,
@@ -694,6 +691,12 @@ public final class TerminalController {
         view.allowMouseReporting = allowMouseReporting
         view.optionAsMetaKey = optionAsMetaKey
 
+        // Reapplied only when the theme changes. Colours the host set meanwhile (OSC 4, 12, true
+        // colour) stay in the engine until then; a theme change is an explicit reset of the palette.
+        if lastAppliedConfiguration?.palette != palette {
+            apply(palette: palette, to: view)
+        }
+
         let shouldUpdateFont =
             lastAppliedConfiguration?.fontName != configuration.fontName ||
             abs((lastAppliedConfiguration?.fontSize ?? -1) - configuration.fontSize) >= 0.01
@@ -705,6 +708,23 @@ public final class TerminalController {
         isKeyboardFocused = view.isFirstResponder
         configureRenderingBackend(view: view, requestedBackend: rendererBackend)
         refreshSurfaceMetrics(for: view)
+    }
+
+    private func apply(palette: TerminalColorPalette?, to view: TerminalView) {
+        guard let palette else { return }
+        func engineColor(_ rgb: TerminalRGB) -> SwiftTerm.Color {
+            SwiftTerm.Color(red8: UInt16(rgb.red), green8: UInt16(rgb.green), blue8: UInt16(rgb.blue))
+        }
+        func uiColor(_ rgb: TerminalRGB) -> UIColor {
+            UIColor(
+                red: CGFloat(rgb.red) / 255, green: CGFloat(rgb.green) / 255,
+                blue: CGFloat(rgb.blue) / 255, alpha: 1
+            )
+        }
+        view.installColors(palette.ansi.map(engineColor))
+        view.caretColor = uiColor(palette.cursor)
+        view.caretTextColor = uiColor(palette.cursorText)
+        view.selectedTextBackgroundColor = uiColor(palette.selectionBackground)
     }
 
     private func configureRenderingBackend(
@@ -970,6 +990,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     private let fontSize: CGFloat
     private let foregroundColor: UIColor
     private let backgroundColor: UIColor
+    private let palette: TerminalColorPalette?
     private let rendererBackend: TerminalRenderingBackend
     private let allowMouseReporting: Bool
     private let optionAsMetaKey: Bool
@@ -986,6 +1007,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         fontSize: CGFloat = 14,
         foregroundColor: UIColor = .green,
         backgroundColor: UIColor = .black,
+        palette: TerminalColorPalette? = nil,
         rendererBackend: TerminalRenderingBackend = TerminalRenderingBackend.resolvedDefault(),
         allowMouseReporting: Bool = true,
         optionAsMetaKey: Bool = true,
@@ -1003,6 +1025,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         self.fontSize = fontSize
         self.foregroundColor = foregroundColor
         self.backgroundColor = backgroundColor
+        self.palette = palette
         self.rendererBackend = rendererBackend
         self.allowMouseReporting = allowMouseReporting
         self.optionAsMetaKey = optionAsMetaKey
@@ -1023,6 +1046,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
+            palette: palette,
             rendererBackend: rendererBackend,
             allowMouseReporting: allowMouseReporting,
             optionAsMetaKey: optionAsMetaKey,
@@ -1047,6 +1071,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             fontSize: fontSize,
             foregroundColor: foregroundColor,
             backgroundColor: backgroundColor,
+            palette: palette,
             rendererBackend: rendererBackend,
             allowMouseReporting: allowMouseReporting,
             optionAsMetaKey: optionAsMetaKey,

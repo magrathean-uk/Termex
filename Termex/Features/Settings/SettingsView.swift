@@ -913,16 +913,12 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("AaBbCc 123 ~!@#")
-                .font(AppSettings.previewFont(named: settings.terminalFontName, size: fontSize))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                // Terminal sample in the theme's own colours; this is terminal rendering, not chrome.
-                .background(
-                    Color(uiColor: settings.terminalColorScheme.backgroundColor),
-                    in: .rect(cornerRadius: TermexDesign.Radius.field, style: .continuous)
-                )
-                .foregroundStyle(Color(uiColor: settings.terminalColorScheme.foregroundColor))
+            // Terminal sample in the theme's own colours; this is terminal rendering, not chrome.
+            TerminalPreviewSampleView(
+                scheme: settings.terminalColorScheme,
+                fontName: settings.terminalFontName,
+                fontSize: fontSize
+            )
         }
         .padding(.vertical, 4)
     }

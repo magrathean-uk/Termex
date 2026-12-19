@@ -147,6 +147,7 @@ struct TerminalSurfaceView: View {
                     fontSize: CGFloat(viewModel.terminalController.effectiveFontSize(default: settings.terminalFontSize)),
                     foregroundColor: settings.terminalColorScheme.foregroundColor,
                     backgroundColor: settings.terminalColorScheme.backgroundColor,
+                    palette: settings.terminalColorScheme.terminalPalette,
                     rendererBackend: settings.terminalRenderingBackend,
                     allowMouseReporting: runtimeSettings.mouseReporting,
                     optionAsMetaKey: runtimeSettings.optionAsMeta,

@@ -21,6 +21,7 @@ struct DemoTerminalView: View {
                 fontSize: CGFloat(settings.terminalFontSize),
                 foregroundColor: settings.terminalColorScheme.foregroundColor,
                 backgroundColor: settings.terminalColorScheme.backgroundColor,
+                palette: settings.terminalColorScheme.terminalPalette,
                 rendererBackend: settings.terminalRenderingBackend,
                 onInput: handleTerminalInput,
                 onResize: { _, _ in }
