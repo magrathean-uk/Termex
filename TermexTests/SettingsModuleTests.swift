@@ -168,6 +168,39 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertTrue(didDisableDemoMode)
     }
 
+    func testWipePolicyKeepsSecretsWhenTheSaveFails() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let secureStore = RecordingWipeSecureStore()
+        context.insert(ServerProfile(name: "Prod", hostname: "prod.example", username: "root", passwordKeychainID: "server-password"))
+        context.insert(KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "private-key", passphraseKeychainID: "key-passphrase"))
+        try context.save()
+
+        struct SaveFailure: Error {}
+        let policy = AppDataWipePolicy(
+            secureStore: secureStore.adapter,
+            deleteAllSecureItems: { secureStore.didDeleteAll = true },
+            defaults: RecordingDefaults().adapter,
+            bundleIdentifier: { nil },
+            clearConfigBookmark: {},
+            clearKeyUnlockCache: {},
+            clearSessionStore: {},
+            resetSettings: {},
+            setAppLockEnabled: { _ in },
+            setDemoModeEnabled: { _ in },
+            save: { _ in throw SaveFailure() }
+        )
+
+        do {
+            _ = try await policy.wipeAllAppData(in: context)
+            XCTFail("Expected the failed save to surface")
+        } catch is SaveFailure {}
+        XCTAssertTrue(secureStore.deletedIDs.isEmpty)
+        XCTAssertFalse(secureStore.didDeleteAll)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<ServerProfile>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 1)
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema([
             ServerProfile.self,

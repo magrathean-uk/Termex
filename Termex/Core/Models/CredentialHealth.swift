@@ -1,5 +1,6 @@
 import Foundation
 import SSHCore
+import SwiftData
 
 struct SecretInventory: Equatable {
     enum SecretKind: String, Hashable {
@@ -250,13 +251,23 @@ enum CredentialRepair {
         server.passwordKeychainID = id
     }
 
+    /// Unlinks the saved password, persists that, and only then deletes the
+    /// secret. A failed save restores the link and leaves the secret in place.
     static func clearPassword(
         for server: ServerProfile,
-        secureStore: SecureStoreAdapter = .live
-    ) {
+        in context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws {
         guard let id = server.passwordKeychainID else { return }
-        secureStore.delete(id)
         server.passwordKeychainID = nil
+        do {
+            try save(context)
+        } catch {
+            server.passwordKeychainID = id
+            throw error
+        }
+        secureStore.delete(id)
     }
 
     static func savePassphrase(
@@ -270,14 +281,55 @@ enum CredentialRepair {
         KeyUnlockCache.shared.storePassphrase(passphrase, for: key.keychainID)
     }
 
+    /// Unlinks the saved passphrase, persists that, and only then deletes the
+    /// secret. A failed save restores the link and leaves the secret in place.
     static func clearPassphrase(
         for key: KeyRecord,
-        secureStore: SecureStoreAdapter = .live
-    ) {
+        in context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws {
         guard let id = key.passphraseKeychainID else { return }
-        secureStore.delete(id)
         key.passphraseKeychainID = nil
+        do {
+            try save(context)
+        } catch {
+            key.passphraseKeychainID = id
+            throw error
+        }
+        secureStore.delete(id)
         KeyUnlockCache.shared.clear(id: key.keychainID)
+    }
+
+    /// Removes keys and the references servers hold to them. Their secrets are
+    /// deleted only after the save succeeds; a failed save rolls the context
+    /// back and leaves every secret in place.
+    static func deleteKeys(
+        _ keys: [KeyRecord],
+        servers: [ServerProfile],
+        in context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        unlockCache: KeyUnlockCache = .shared,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws {
+        var secretIDs: [String] = []
+        var keychainIDs: [String] = []
+        for key in keys {
+            for server in servers {
+                _ = server.removeStaleKeyID(key.keychainID)
+            }
+            secretIDs.append(contentsOf: SecretInventory.forKey(key).ownedSecretIDs)
+            keychainIDs.append(key.keychainID)
+            context.delete(key)
+        }
+        do {
+            try save(context)
+        } catch {
+            context.rollback()
+            throw error
+        }
+        for id in secretIDs { secureStore.delete(id) }
+        for id in keychainIDs { unlockCache.clear(id: id) }
     }
 
     static func reimportPrivateKey(

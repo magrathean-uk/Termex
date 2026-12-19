@@ -239,18 +239,12 @@ struct KeysView: View {
     private func delete(at offsets: IndexSet) {
         do {
             let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
-            for index in offsets {
-                let key = keys[index]
-                for server in servers {
-                    _ = server.removeStaleKeyID(key.keychainID)
-                }
-                for id in SecretInventory.forKey(key).ownedSecretIDs {
-                    LocalSecureStore.delete(id: id)
-                }
-                unlockCache.clear(id: key.keychainID)
-                modelContext.delete(key)
-            }
-            try modelContext.save()
+            try CredentialRepair.deleteKeys(
+                offsets.map { keys[$0] },
+                servers: servers,
+                in: modelContext,
+                unlockCache: unlockCache
+            )
         } catch {
             Log.general.error("Failed to delete key: \(error.localizedDescription, privacy: .private)")
         }

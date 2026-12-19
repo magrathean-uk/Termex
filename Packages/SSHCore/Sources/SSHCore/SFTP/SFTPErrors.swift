@@ -7,6 +7,8 @@ public enum SFTPError: Error, Equatable, Sendable {
     case unexpectedPacket
     case channelClosed
     case endOfFile
+    /// The server ended a read before the size it reported; the data is incomplete.
+    case unexpectedEndOfFile(expected: UInt64, received: UInt64)
     case noSuchFile(path: String?)
     case permissionDenied(path: String?)
     case serverFailure(message: String)
@@ -87,6 +89,8 @@ extension SFTPError: LocalizedError {
             return "The SFTP channel closed."
         case .endOfFile:
             return "Reached the end of the remote file."
+        case .unexpectedEndOfFile(let expected, let received):
+            return "The server ended the file early (\(received) of \(expected) bytes). The transfer is incomplete and can be retried."
         case .noSuchFile(let path):
             return path.map { "No such file or directory: \($0)" } ?? "No such file or directory."
         case .permissionDenied(let path):

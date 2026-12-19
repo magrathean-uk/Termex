@@ -840,6 +840,157 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertEqual(Set(entries.map(\.filename)), ["ok.txt", "..hidden"])
     }
 
+    // MARK: Early EOF and local-open failures
+
+    private func makeScratchDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    func testDownloadFailsOnEarlyEOFAndKeepsExistingDestination() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let directory = try makeScratchDirectory()
+        let destination = directory.appendingPathComponent("download.bin")
+        try Data("OLD".utf8).write(to: destination)
+
+        let task = Task {
+            try await sftp.download(remotePath: "/remote/source.bin", localURL: destination, chunkSize: 4, inFlightWindow: 1)
+        }
+        guard case .stat(let statID, _) = try await writer.nextPacket() else { return XCTFail("Expected STAT") }
+        await session.receive(.attrs(requestID: statID, attrs: .init(size: 8)))
+        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected OPEN") }
+        await session.receive(.handle(requestID: openID, handle: Data([1])))
+        guard case .read(let firstID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected READ") }
+        await session.receive(.data(requestID: firstID, data: Data([1, 2, 3, 4])))
+        guard case .read(let eofID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected READ") }
+        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else { return XCTFail("Expected CLOSE") }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        do {
+            _ = try await task.value
+            XCTFail("A truncated download was reported as success")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .unexpectedEndOfFile(expected: 8, received: 4))
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), Data("OLD".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["download.bin"])
+    }
+
+    func testResumableDownloadEarlyEOFKeepsPartialAndPublishesNothing() async throws {
+        let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
+        let task = Task {
+            try await sftp.downloadResumable(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                temporaryLocalURL: temporary,
+                resumeOffset: 0,
+                chunkSize: 4,
+                inFlightWindow: 1
+            )
+        }
+        try await answerOpen(session, writer: writer, fstat: .init(size: 8, mtime: 100))
+        guard case .read(let firstID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected READ") }
+        await session.receive(.data(requestID: firstID, data: Data([1, 2, 3, 4])))
+        guard case .read(let eofID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected READ") }
+        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else { return XCTFail("Expected CLOSE") }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+        do {
+            _ = try await task.value
+            XCTFail("A truncated download was reported as success")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .unexpectedEndOfFile(expected: 8, received: 4))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        XCTAssertEqual(try Data(contentsOf: temporary), Data([1, 2, 3, 4]))
+    }
+
+    func testDownloadLocalOpenFailureNeverOpensRemoteHandle() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let directory = try makeScratchDirectory()
+        // The parent folder does not exist, so the temp file cannot be opened.
+        let destination = directory.appendingPathComponent("missing", isDirectory: true).appendingPathComponent("x.bin")
+
+        let task = Task { try await sftp.download(remotePath: "/remote/source.bin", localURL: destination) }
+        guard case .stat(let statID, _) = try await writer.nextPacket() else { return XCTFail("Expected STAT") }
+        await session.receive(.attrs(requestID: statID, attrs: .init(size: 8)))
+        do {
+            _ = try await task.value
+            XCTFail("Expected local open failure")
+        } catch {}
+        let queued = await writer.queuedPacketCount()
+        XCTAssertEqual(queued, 0, "No remote handle may be opened (or leaked) when the local open fails")
+    }
+
+    func testUploadLocalOpenFailureNeverOpensRemoteHandle() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let missing = try makeScratchDirectory().appendingPathComponent("absent.bin")
+
+        do {
+            _ = try await sftp.upload(localURL: missing, remotePath: "/remote/x.bin")
+            XCTFail("Expected local open failure")
+        } catch {}
+        do {
+            _ = try await sftp.uploadResumable(
+                localURL: missing, remotePath: "/remote/x.bin", temporaryRemotePath: "/remote/.x.part", resumeOffset: 0
+            )
+            XCTFail("Expected local open failure")
+        } catch {}
+        let queued = await writer.queuedPacketCount()
+        XCTAssertEqual(queued, 0)
+    }
+
+    func testStageDownloadLocalOpenFailureNeverOpensRemoteHandle() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let temporary = try makeScratchDirectory().appendingPathComponent("missing", isDirectory: true)
+            .appendingPathComponent("p.part")
+        do {
+            _ = try await sftp.stageResumableDownload(
+                remotePath: "/remote/source.bin", temporaryLocalURL: temporary, resumeOffset: 0
+            )
+            XCTFail("Expected local open failure")
+        } catch {}
+        let queued = await writer.queuedPacketCount()
+        XCTAssertEqual(queued, 0)
+    }
+
+    func testStageDownloadRemoteOpenFailureRemovesNewlyCreatedPartial() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let temporary = try makeScratchDirectory().appendingPathComponent("p.part")
+        let task = Task {
+            try await sftp.stageResumableDownload(
+                remotePath: "/remote/source.bin", temporaryLocalURL: temporary, resumeOffset: 0
+            )
+        }
+        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected OPEN") }
+        await session.receive(.status(requestID: openID, code: .noSuchFile, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("Expected failure")
+        } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
+    }
+
     private func makePayload(size: Int) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("termex-sftp-test-\(UUID().uuidString).bin")
@@ -884,6 +1035,10 @@ private actor ManualSFTPWriter: SFTPWriter {
 
     func didSeeRename() -> Bool {
         sawRename
+    }
+
+    func queuedPacketCount() -> Int {
+        packets.count
     }
 }
 
