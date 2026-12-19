@@ -218,6 +218,12 @@ final class TerminalSessionEngine {
     private var bypassPersistentTmuxForNextConnect = false
     private var pendingTmuxRecoveryResult: TmuxAttachResult?
     private var hasConfirmedPersistentTmux = false
+    /// The kind of session this connection actually established. Set when the
+    /// connection is confirmed, cleared when it ends.
+    private(set) var establishedSessionKind: EstablishedSessionKind?
+    /// A user-requested reconnect is waiting for the old stream to close. The
+    /// late close must neither re-offer Reconnect nor start its own reconnect.
+    private var userReconnectPending = false
     /// Set by the user's "Start New tmux Session" choice; consumed by the next connect.
     private var startNewTmuxForNextConnect = false
     /// Keeps "Started a new tmux session." on screen briefly instead of clearing it on the next output chunk.
@@ -328,7 +334,7 @@ final class TerminalSessionEngine {
     }
 
     var canResumePersistentTmux: Bool {
-        server.usePersistentTmux && hasConfirmedPersistentTmux
+        server.usePersistentTmux && establishedSessionKind == .persistentTmux
     }
 
     var isDemoSession: Bool {
@@ -411,6 +417,8 @@ final class TerminalSessionEngine {
         pendingTmuxStartupCommandFailure = false
         didPresentTmuxStartupCommandFailure = false
         pendingTmuxRecoveryResult = nil
+        establishedSessionKind = nil
+        userReconnectPending = false
         pendingTmuxAttachTask?.cancel()
         pendingTmuxAttachTask = nil
         trustPromptMonitorTask?.cancel()
@@ -464,6 +472,7 @@ final class TerminalSessionEngine {
                     self.session = nil
                     self.tearDownInputWriter()
                     self.activeConnectionTransport = nil
+                    self.establishedSessionKind = nil
                     self.isConnected = false
                     self.stopStallWatchdog()
                     if self.backgroundTaskID != .invalid {
@@ -614,7 +623,7 @@ final class TerminalSessionEngine {
                     } else {
                         self.bypassPersistentTmuxForNextConnect = false
                         self.startNewTmuxForNextConnect = false
-                        self.finishTransportConnection(resumedConnection: resumedConnection)
+                        self.finishTransportConnection(resumedConnection: resumedConnection, kind: .plainShell)
                         if let startup = self.startupCommand {
                             self.sendSnippet(startup)
                         }
@@ -652,7 +661,8 @@ final class TerminalSessionEngine {
                         if !displayChunk.isEmpty {
                             self.terminalController.feed(bytes: displayChunk[displayChunk.startIndex...])
                         }
-                        if self.statusText != nil, self.pendingTmuxAttachMode == .none, !self.holdsNewTmuxSessionNotice {
+                        if self.statusText != nil, self.pendingTmuxAttachMode == .none, !self.holdsNewTmuxSessionNotice,
+                           self.pendingTmuxRecoveryResult == nil {
                             self.statusText = nil
                         }
                     }
@@ -669,24 +679,28 @@ final class TerminalSessionEngine {
                             self.pendingTmuxAttachMode = .none
                             self.pendingTmuxAttachOutputBuffer = []
                             self.tmuxResumeCoordinator = nil
+                            self.establishedSessionKind = nil
                             self.isConnected = false
                             let hasQueuedReconnect = self.pendingReconnectContainer != nil
+                            // The user already pressed Reconnect and it is waiting for this close.
+                            let userRetryPending = self.userReconnectPending
                             let shouldAttemptAutoResume = (self.appInBackground || hasQueuedReconnect)
                                 && self.autoResumeReconnectBudget.isArmed
-                            let shouldAttemptPersistentTmuxReconnect = shouldAutoReconnectPersistentTmux(
-                                appInBackground: self.appInBackground,
-                                usePersistentTmux: self.server.usePersistentTmux,
-                                pendingTmuxFailure: self.pendingTmuxRecoveryResult
-                            )
+                            let shouldAttemptPersistentTmuxReconnect = !userRetryPending
+                                && shouldAutoReconnectPersistentTmux(
+                                    appInBackground: self.appInBackground,
+                                    usePersistentTmux: self.server.usePersistentTmux,
+                                    pendingTmuxFailure: self.pendingTmuxRecoveryResult
+                                )
                             self.showReconnectPrompt = !self.appInBackground
                                 && !hasQueuedReconnect
+                                && !userRetryPending
                                 && !shouldAttemptPersistentTmuxReconnect
                             self.backgroundDisconnectMessagePending = self.appInBackground
                             self.shouldAutoReconnectOnResume = shouldAttemptAutoResume
-                            // The "session gone" choice must outlive the closing transport.
-                            if self.pendingTmuxRecoveryResult != .sessionGone {
-                                self.pendingTmuxRecoveryResult = nil
-                            }
+                            // A tmux failure (timeout, tmux missing, session gone) keeps its
+                            // reason and its recovery choices through the close, until the
+                            // user retries or disconnects.
                             self.recordEvent(
                                 kind: "network.lost",
                                 message: self.appInBackground
@@ -699,6 +713,15 @@ final class TerminalSessionEngine {
                                 self.setConnectionPhase(.suspended)
                                 self.sessionBadge = .paused
                                 self.connectionReport.lastStatus = "Paused in background"
+                            } else if self.pendingTmuxRecoveryResult == nil, !hasQueuedReconnect, !userRetryPending,
+                                      !shouldAttemptPersistentTmuxReconnect {
+                                // An interrupted connection says so instead of going quiet.
+                                self.lifecycleState = .failed
+                                self.connectionPhase = .failed
+                                self.sessionBadge = .error
+                                self.statusText = "Connection interrupted."
+                                self.connectionReport.lastStatus = "Connection interrupted"
+                                self.connectionReport.lastError = "The connection closed unexpectedly."
                             }
                             if let msg = disconnectBannerMessage(
                                 appInBackground: self.appInBackground,
@@ -766,6 +789,8 @@ final class TerminalSessionEngine {
         bypassPersistentTmuxForNextConnect = false
         startNewTmuxForNextConnect = false
         pendingTmuxRecoveryResult = nil
+        establishedSessionKind = nil
+        userReconnectPending = false
         holdsNewTmuxSessionNotice = false
         pendingReconnectContainer = nil
         pendingReconnectWithoutPersistentTmux = false
@@ -930,6 +955,7 @@ final class TerminalSessionEngine {
         lifecycleState = .failed
         setConnectionPhase(.failed, status: diagnostic.summary)
         pendingTmuxRecoveryResult = nil
+        establishedSessionKind = nil
         sessionBadge = .error
         showReconnectPrompt = !appInBackground
         connectionReport.lastStatus = "Failed"
@@ -1031,6 +1057,7 @@ final class TerminalSessionEngine {
     private func startLocalSession() {
         startLineSession(
             localSessionFactory(server.username.isEmpty ? "local" : server.username),
+            kind: .local,
             status: "Connected locally",
             event: "Started local terminal."
         )
@@ -1047,6 +1074,7 @@ final class TerminalSessionEngine {
         cachedAuth = SSHAuthentication.none
         startLineSession(
             DemoServer.makeTerminalSession(),
+            kind: .demo,
             status: "Connected to demo server",
             event: "Started demo server session."
         )
@@ -1055,7 +1083,12 @@ final class TerminalSessionEngine {
         }
     }
 
-    private func startLineSession(_ localSession: any TerminalTransportSession, status: String, event: String) {
+    private func startLineSession(
+        _ localSession: any TerminalTransportSession,
+        kind: EstablishedSessionKind,
+        status: String,
+        event: String
+    ) {
         guard session == nil else { return }
         userInitiatedDisconnect = false
         connectionError = nil
@@ -1068,6 +1101,7 @@ final class TerminalSessionEngine {
         lifecycleState = .connected
         connectionPhase = .connected
         statusText = nil
+        establishedSessionKind = kind
         isConnected = true
         session = localSession
         activeConnectionTransport = .local
@@ -1098,6 +1132,7 @@ final class TerminalSessionEngine {
                 if self.activeConnectionTransport == .local {
                     self.session = nil
                     self.activeConnectionTransport = nil
+                    self.establishedSessionKind = nil
                     self.isConnected = false
                     self.resumePendingReconnectIfNeeded()
                 }
@@ -1651,11 +1686,12 @@ final class TerminalSessionEngine {
         pendingTmuxAttachMode = .none
         pendingTmuxAttachOutputBuffer = []
         tmuxResumeCoordinator = nil
+        establishedSessionKind = nil
         isConnected = false
         lifecycleState = .failed
         connectionPhase = .failed
         sessionBadge = .error
-        showReconnectPrompt = !appInBackground
+        showReconnectPrompt = !appInBackground && !userReconnectPending
         pendingTmuxRecoveryResult = result
         self.statusText = statusText
         connectionReport.lastStatus = lastStatus
@@ -1778,12 +1814,18 @@ final class TerminalSessionEngine {
         }
     }
 
-    private func finishTransportConnection(resumedConnection: Bool, createdNewTmuxSession: Bool = false) {
-        if server.usePersistentTmux {
+    private func finishTransportConnection(
+        resumedConnection: Bool,
+        kind: EstablishedSessionKind,
+        createdNewTmuxSession: Bool = false
+    ) {
+        if kind == .persistentTmux {
             hasConfirmedPersistentTmux = true
             suppressTerminalDeviceAttributesUntil = Date().addingTimeInterval(3)
         }
         bypassPersistentTmuxForNextConnect = false
+        // Before isConnected: the session store reads the kind when that changes.
+        establishedSessionKind = kind
         isConnected = true
         lifecycleState = .connected
         connectionPhase = .connected
@@ -1796,7 +1838,7 @@ final class TerminalSessionEngine {
             ? "Started a new tmux session."
             : resumedConnection ? "Reconnected." : nil
         holdsNewTmuxSessionNotice = createdNewTmuxSession
-        if server.usePersistentTmux {
+        if kind == .persistentTmux {
             recordEvent(
                 kind: createdNewTmuxSession ? "tmux.session.created" : "tmux.attach.success",
                 message: createdNewTmuxSession
@@ -1836,7 +1878,11 @@ final class TerminalSessionEngine {
             pendingTmuxAttachMode = .none
             pendingTmuxAttachOutputBuffer = []
             tmuxResumeCoordinator = nil
-            finishTransportConnection(resumedConnection: resumedConnection, createdNewTmuxSession: createdNew)
+            finishTransportConnection(
+                resumedConnection: resumedConnection,
+                kind: .persistentTmux,
+                createdNewTmuxSession: createdNew
+            )
             connectionReport.lastStatus = createdNew
                 ? "Started a new tmux session"
                 : resumedConnection
@@ -1896,6 +1942,7 @@ final class TerminalSessionEngine {
     private func requestReconnect(using modelContext: ModelContext, withoutPersistentTmux: Bool) {
         showReconnectPrompt = false
         pendingTmuxRecoveryResult = nil
+        userReconnectPending = true
         if withoutPersistentTmux {
             bypassPersistentTmuxForNextConnect = true
         }

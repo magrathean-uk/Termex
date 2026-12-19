@@ -1,6 +1,7 @@
 import NIOCore
 import SSHCore
 import SwiftData
+import SwiftUI
 import XCTest
 @testable import Termex
 
@@ -605,6 +606,131 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let handles8080 = await transport.startedHandles().filter { $0.boundPort == 8080 }
         XCTAssertEqual(handles8080.count, 1)
         engine.disconnect()
+    }
+
+    // MARK: - Session kind and recovery state (#59)
+
+    func testConnectWithoutTmuxEstablishesPlainShellThatCannotResume() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.tmuxMissing.marker + "\r\n")
+        let failed = await eventually { engine.pendingTmuxFailure == .tmuxMissing }
+        XCTAssertTrue(failed)
+        // The choice survives the closing transport.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(engine.canRetryWithoutTmux, "Connect Without tmux vanished when the transport closed")
+        XCTAssertNil(engine.establishedSessionKind)
+
+        engine.requestReconnectWithoutTmux(using: context)
+        let connected = await eventually(timeout: 5) { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(engine.establishedSessionKind, .plainShell)
+        XCTAssertEqual(engine.establishedSessionKind?.label, "Shell · No tmux")
+        XCTAssertFalse(engine.canResumePersistentTmux, "a bypassed shell must not create a resume record")
+        XCTAssertFalse(driver.session(attempt: 1)?.sentText.contains("tmux attach-session") ?? false)
+
+        engine.disconnect()
+        XCTAssertNil(engine.establishedSessionKind)
+    }
+
+    func testPersistentAttachEstablishesTmuxKindUntilDisconnect() async throws {
+        let (engine, driver, _) = try await connectTmuxEngine()
+        XCTAssertNil(engine.establishedSessionKind, "not confirmed until tmux attaches")
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.created.marker + "\r\n")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(engine.establishedSessionKind, .persistentTmux)
+        XCTAssertTrue(engine.canResumePersistentTmux)
+        engine.disconnect()
+        XCTAssertNil(engine.establishedSessionKind)
+    }
+
+    func testAttachFailureReasonSurvivesStreamClosureWithoutAutoReconnect() async throws {
+        let (engine, driver, _) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attachFailed.marker + "\r\n")
+        let failed = await eventually { engine.pendingTmuxFailure == .attachFailed }
+        XCTAssertTrue(failed)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(engine.pendingTmuxFailure, .attachFailed)
+        XCTAssertEqual(engine.statusText, "Failed to restore tmux session.")
+        XCTAssertTrue(engine.showReconnectPrompt)
+        XCTAssertNotNil(engine.connectionReport.lastError)
+        XCTAssertEqual(driver.openCount(), 1, "a failed attach must not reconnect on its own")
+        engine.disconnect()
+    }
+
+    func testDelayedCloseDoesNotSwallowReconnectAlreadyRequested() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        let closeGate = Gate()
+        driver.holdClose(attempt: 0, until: closeGate)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        XCTAssertTrue(attaching)
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.tmuxMissing.marker + "\r\n")
+        let failed = await eventually { engine.pendingTmuxFailure == .tmuxMissing }
+        XCTAssertTrue(failed)
+
+        // Retry while the old shell is still closing, then let the close finish.
+        engine.requestReconnectWithoutTmux(using: context)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        driver.session(attempt: 0)?.endOutput()
+        await closeGate.open()
+
+        let connected = await eventually(timeout: 5) { engine.isConnected }
+        XCTAssertTrue(connected, "the late close swallowed the Retry")
+        XCTAssertEqual(driver.openCount(), 2)
+        XCTAssertEqual(engine.establishedSessionKind, .plainShell)
+        XCTAssertFalse(engine.showReconnectPrompt)
+        engine.disconnect()
+    }
+
+    func testInterruptedConnectionKeepsReasonAndOffersReconnect() async throws {
+        let (engine, _, driver, _) = try await connectedSSHEngine()
+        XCTAssertEqual(engine.establishedSessionKind, .plainShell)
+        driver.session(attempt: 0)?.endOutput()
+        let closed = await eventually { !engine.isConnected }
+        XCTAssertTrue(closed)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(engine.establishedSessionKind)
+        XCTAssertTrue(engine.showReconnectPrompt)
+        XCTAssertEqual(engine.statusText, "Connection interrupted.")
+        XCTAssertEqual(engine.connectionReport.lastError, "The connection closed unexpectedly.")
+        XCTAssertEqual(engine.sessionBadge, .error)
+        engine.disconnect()
+    }
+
+    func testDemoSessionIsDistinctKind() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Demo", hostname: "example.com", username: "deploy")
+        context.insert(server)
+        let engine = TerminalSessionEngine(server: server, isDemoModeEnabled: { true })
+        engine.start(using: context)
+        XCTAssertEqual(engine.establishedSessionKind, .demo)
+        engine.disconnect()
+        XCTAssertNil(engine.establishedSessionKind)
+    }
+
+    func testConnectionIndicatorOnlyShowsGreenWhenConfirmed() {
+        func resolve(
+            connected: Bool,
+            _ lifecycle: SessionLifecycleState,
+            badge: SessionBadge? = nil,
+            error: Bool = false,
+            kind: EstablishedSessionKind? = nil
+        ) -> TerminalConnectionIndicator {
+            .resolve(isConnected: connected, lifecycle: lifecycle, sessionBadge: badge, hasError: error, kind: kind)
+        }
+        XCTAssertEqual(resolve(connected: false, .idle), .idle)
+        XCTAssertEqual(resolve(connected: false, .attachingTmux), .pending)
+        XCTAssertEqual(resolve(connected: false, .connected), .disconnected)
+        XCTAssertEqual(resolve(connected: false, .failed, badge: .error), .failed)
+        XCTAssertEqual(resolve(connected: false, .idle, error: true), .failed)
+        XCTAssertEqual(resolve(connected: true, .connected, kind: .plainShell), .connected)
+        XCTAssertEqual(resolve(connected: true, .connected, kind: .persistentTmux), .connected)
+        XCTAssertEqual(resolve(connected: true, .connected, kind: .demo), .demo)
+        XCTAssertEqual(resolve(connected: true, .connected, kind: .local), .local)
+        XCTAssertEqual(resolve(connected: true, .suspended, badge: .paused, kind: .plainShell), .paused)
+        XCTAssertNotEqual(TerminalConnectionIndicator.idle.color, .green)
+        XCTAssertNotEqual(TerminalConnectionIndicator.demo.color, TerminalConnectionIndicator.local.color)
     }
 
     // MARK: - Helpers

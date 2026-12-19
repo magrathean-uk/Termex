@@ -99,7 +99,8 @@ final class SessionStore {
         connectedServerIDs.remove(serverID)
         serverOrder.removeAll { $0 == serverID }
         resumableServerIDs.removeAll { $0 == serverID }
-        RootRoutePersistence.clear()
+        // The saved root route (named workplace, workspace) is layout state and is
+        // left alone: closing one pane must not forget where the user was.
         persistResumableSessionIDs()
     }
 

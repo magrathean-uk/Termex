@@ -137,13 +137,7 @@ struct TerminalScreen: View {
                     .accessibilityIdentifier("terminal.closing")
             } else {
                 VStack(spacing: 0) {
-                    TerminalSurfaceView(viewModel: viewModel, onReconnect: {
-                        viewModel.requestReconnect(using: modelContext)
-                    }, onReconnectWithoutTmux: {
-                        viewModel.requestReconnectWithoutTmux(using: modelContext)
-                    }, onStartNewTmuxSession: {
-                        viewModel.requestStartNewTmuxSession(using: modelContext)
-                    })
+                    TerminalSurfaceView(viewModel: viewModel)
 
                     TerminalTransferChrome(
                         engine: transferChromeEngine,
@@ -180,9 +174,7 @@ struct TerminalScreen: View {
         .task {
             await deliverPendingShortcutSnippet()
         }
-        .terminalAlerts(viewModel, onReconnect: {
-            viewModel.requestReconnect(using: modelContext)
-        })
+        .terminalAlerts(viewModel)
         .sheet(isPresented: $showingForwards, onDismiss: {
             // A sheet cannot present over another one, so the preview opens
             // once the Forwards sheet has gone.
