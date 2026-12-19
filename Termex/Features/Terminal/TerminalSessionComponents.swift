@@ -29,7 +29,19 @@ struct TerminalSurfaceView: View {
     var viewModel: TerminalSessionViewModel
     @Environment(\.modelContext) private var modelContext
     private var settings = AppSettings.shared
-    @State private var modifierState = TerminalInputModifierState()
+    @State private var localModifierState = TerminalInputModifierState()
+    /// Set when a shared tray owns the Ctrl and Alt state, so typed input and tray keys agree.
+    var sharedModifierState: Binding<TerminalInputModifierState>?
+    private var modifierState: TerminalInputModifierState {
+        get { sharedModifierState?.wrappedValue ?? localModifierState }
+        nonmutating set {
+            if let sharedModifierState {
+                sharedModifierState.wrappedValue = newValue
+            } else {
+                localModifierState = newValue
+            }
+        }
+    }
     @State private var pinchBaseFontSize: Double?
     @State private var pendingExternalURL: URL?
     @State private var awakeToken = UUID()
@@ -61,8 +73,10 @@ struct TerminalSurfaceView: View {
     init(
         viewModel: TerminalSessionViewModel,
         showExtraKeys: Bool = true,
-        filesControl: ExtraKeysFilesControl? = nil
+        filesControl: ExtraKeysFilesControl? = nil,
+        sharedModifierState: Binding<TerminalInputModifierState>? = nil
     ) {
+        self.sharedModifierState = sharedModifierState
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
         self.filesControl = filesControl

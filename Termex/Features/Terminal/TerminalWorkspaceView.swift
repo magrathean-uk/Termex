@@ -1,3 +1,5 @@
+import GameController
+import SSHCore
 import SwiftData
 import SwiftUI
 import TerminalKit
@@ -26,6 +28,12 @@ struct TerminalWorkspaceView: View {
     @State private var snippetToConfirm: Snippet?
     @State private var snippetRecipients: [SnippetRecipient] = []
     @State private var selectionError: String?
+    /// Ctrl and Alt state per pane; the shared tray edits the focused pane's entry.
+    @State private var modifierStates: [UUID: TerminalInputModifierState] = [:]
+    /// Window size measured without the keyboard inset, so the keyboard never changes the arrangement.
+    @State private var stableSize: CGSize = .zero
+    @State private var hardwareKeyboardConnected = GCKeyboard.coalesced != nil
+    @AppStorage(ExtraKeyLayout.collapsedDefaultsKey) private var accessoryCollapsed = false
     private var theme: TerminalColorScheme {
         AppSettings.shared.terminalColorScheme
     }
@@ -67,40 +75,111 @@ struct TerminalWorkspaceView: View {
         return try? modelContext.fetch(descriptor).first
     }
 
+    /// The workplace name, or a plain title for the ad hoc workspace. Hosts are named in each pane header.
     private var workspaceTitle: String {
-        if activeServers.isEmpty { return "Workspace" }
-        return activeServers.map { $0.displayName }.joined(separator: " + ")
+        if isWorkplaceBacked, let workplaceID {
+            let descriptor = FetchDescriptor<Workplace>(predicate: #Predicate { $0.id == workplaceID })
+            if let name = try? modelContext.fetch(descriptor).first?.name,
+               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return name
+            }
+        }
+        return "Workspace"
+    }
+
+    private var trayVisible: Bool {
+        ExtraKeyLayout.isAccessoryVisible(collapsed: accessoryCollapsed, hardwareKeyboardConnected: hardwareKeyboardConnected)
+    }
+
+    private var visiblePaneCount: Int { min(paneIDs.count, maxPanes) }
+
+    /// Space the panes could use with no keyboard: the measured window less the tray.
+    private func decisionSize(actual: CGSize) -> CGSize {
+        guard stableSize != .zero else { return actual }
+        let tray = trayVisible && !paneIDs.isEmpty ? ExtraKeyLayout.nominalAccessoryHeight : 0
+        return CGSize(width: stableSize.width, height: max(0, stableSize.height - tray))
+    }
+
+    private func layoutPlan(actual: CGSize) -> WorkspaceLayoutPlan {
+        WorkspaceLayoutPlan.make(
+            size: actual,
+            decisionSize: decisionSize(actual: actual),
+            paneCount: visiblePaneCount,
+            minimumWidth: WorkspaceLayoutPlan.minimumWidth(fontSize: CGFloat(AppSettings.shared.terminalFontSize))
+        )
+    }
+
+    /// Panes that can take keystrokes, in order.
+    private var visibleServerIDs: [UUID] {
+        paneIDs.prefix(maxPanes).compactMap { resolveServer($0)?.id }
+    }
+
+    /// The pane that receives tray keys and shows the focus rule. Set by keyboard focus only.
+    private var trayTargetID: UUID? {
+        WorkspaceFocusTarget.resolve(
+            keyboardFocused: focusedPaneID(),
+            lastFocused: lastFocusedPaneID,
+            members: visibleServerIDs
+        )
+    }
+
+    private var switcherIsNeeded: Bool {
+        stableSize != .zero && !paneIDs.isEmpty && visibleServerIDs.count > 1
+            && layoutPlan(actual: stableSize).isFocusedPresentation
     }
 
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { proxy in
-                let layout = WorkspaceLayout(
-                    size: proxy.size,
-                    maxPanes: max(1, paneIDs.count),
-                    topInset: 0
-                )
+                let plan = layoutPlan(actual: proxy.size)
 
-                ZStack {
+                ZStack(alignment: .topLeading) {
                     if paneIDs.isEmpty {
                         emptyWorkspaceState
+                            .frame(width: proxy.size.width, height: proxy.size.height)
                     } else {
-                        grid(layout: layout)
-                            .padding(layout.padding)
+                        panes(plan: plan)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+
+            if !paneIDs.isEmpty, trayVisible, let id = trayTargetID,
+               let server = activeServers.first(where: { $0.id == id }),
+               SessionStore.shared.viewModel(for: server) != nil {
+                sharedTray(for: server)
+            }
+        }
+        .background {
+            // Ignoring only the keyboard inset gives the window size the keyboard cannot change.
+            Color.clear
+                .ignoresSafeArea(.keyboard)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { stableSize = $0 }
         }
         .background {
             Color(uiColor: paneIDs.isEmpty ? .systemBackground : theme.backgroundColor)
                 .ignoresSafeArea()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
+            hardwareKeyboardConnected = GCKeyboard.coalesced != nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+            hardwareKeyboardConnected = GCKeyboard.coalesced != nil
+        }
+        .onChange(of: focusedPaneID()) { _, newValue in
+            // Keyboard focus is the only thing that moves the target; hovering does not.
+            if let newValue { lastFocusedPaneID = newValue }
         }
         .navigationTitle(workspaceTitle)
         .navigationSubtitle(workspaceSubtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(paneIDs.isEmpty ? nil : theme.preferredChromeColorScheme, for: .navigationBar)
         .toolbar {
+            if switcherIsNeeded {
+                ToolbarItem(placement: .principal) {
+                    paneSwitcher
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !paneIDs.isEmpty {
                     Button("Snippets", systemImage: "text.badge.plus") {
@@ -227,32 +306,100 @@ struct TerminalWorkspaceView: View {
         appModeManager.isDemoMode && !paneIDs.isEmpty
     }
 
-    private func grid(layout: WorkspaceLayout) -> some View {
-        let slots = workspaceSlots(maxPanes: layout.maxPanes)
+    @ViewBuilder
+    private func panes(plan: WorkspaceLayoutPlan) -> some View {
+        let slots = workspaceSlots(maxPanes: maxPanes)
+        let targetID = trayTargetID
+        let shownIndex = slots.first { $0.server?.id == targetID }?.id ?? 0
+        let showsRule = slots.count > 1 && !plan.isFocusedPresentation
 
-        return LazyVGrid(columns: layout.columns, spacing: layout.spacing) {
-            ForEach(slots) { slot in
+        ForEach(slots) { slot in
+            let frame = plan.frames.indices.contains(slot.id) ? plan.frames[slot.id] : .zero
+            let isShown = !plan.isFocusedPresentation || slot.id == shownIndex
+
+            Group {
                 if let server = slot.server {
-                    TerminalPaneView(server: server) {
+                    TerminalPaneView(server: server, modifierState: modifierBinding(for: server.id)) {
                         remove(server)
                     }
                     .id(server.id)
-                    .frame(height: layout.cellHeight)
+                    .overlay {
+                        if showsRule && server.id == targetID {
+                            RoundedRectangle(cornerRadius: TermexDesign.Radius.card, style: .continuous)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 } else if let missingID = slot.missingID {
                     UnavailablePaneView(
                         canRemoveFromWorkplace: isWorkplaceBacked && workplaceID != nil,
                         onRemove: { removeMissing(missingID) }
                     )
                     .id(missingID)
-                    .frame(height: layout.cellHeight)
-                } else {
-                    AddPaneTile {
-                        showingPicker = true
-                    }
-                    .frame(height: layout.cellHeight)
                 }
             }
+            .frame(width: frame.width, height: frame.height)
+            .offset(x: frame.minX, y: frame.minY)
+            // Panes out of view stay alive, so output and connection state are kept.
+            .opacity(isShown ? 1 : 0)
+            .allowsHitTesting(isShown)
+            .accessibilityHidden(!isShown)
         }
+    }
+
+    private func modifierBinding(for id: UUID) -> Binding<TerminalInputModifierState> {
+        Binding(
+            get: { modifierStates[id] ?? TerminalInputModifierState() },
+            set: { modifierStates[id] = $0 }
+        )
+    }
+
+    /// The one accessory tray, bound to the focused pane.
+    private func sharedTray(for server: ServerProfile) -> some View {
+        let binding = modifierBinding(for: server.id)
+        let settings = TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: server),
+            settings: AppSettings.shared.runtimeDefaults,
+            keepAliveInterval: nil
+        )
+        let state = binding.wrappedValue
+        return ExtraKeysView(
+            ctrlMode: state.ctrlMode,
+            altMode: state.altMode,
+            lineMode: ExtraKeyLineModeStatus(isEnabled: settings.forceLineMode, isHolding: state.isHoldingLine),
+            onHideKeyboard: { SessionStore.shared.viewModel(for: server)?.terminalController.resignFirstResponder() }
+        ) { key, lock in
+            var current = binding.wrappedValue
+            let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &current, settings: settings)
+            binding.wrappedValue = current
+            if let bytes, !bytes.isEmpty {
+                SessionStore.shared.viewModel(for: server)?.send(bytes)
+            }
+        }
+        .id(server.id)
+    }
+
+    /// Chooses the visible pane when the window is too small for side-by-side terminals.
+    private var paneSwitcher: some View {
+        Picker("Pane", selection: Binding<UUID?>(
+            get: { trayTargetID },
+            set: { newID in
+                guard let newID, let server = activeServers.first(where: { $0.id == newID }) else { return }
+                let keyboardWasUp = focusedPaneID() != nil
+                lastFocusedPaneID = newID
+                guard keyboardWasUp else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    SessionStore.shared.viewModel(for: server)?.terminalController.becomeFirstResponder()
+                }
+            }
+        )) {
+            ForEach(activeServers.filter { visibleServerIDs.contains($0.id) }) { server in
+                Text(server.displayName).tag(UUID?.some(server.id))
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("workspace.paneSwitcher")
     }
 
     private struct WorkspaceSlot: Identifiable {
@@ -277,6 +424,7 @@ struct TerminalWorkspaceView: View {
     private func remove(_ server: ServerProfile) {
         lastFocusedPaneID = focusedPaneID() ?? lastFocusedPaneID
         SessionStore.shared.remove(serverID: server.id)
+        modifierStates[server.id] = nil
         paneIDs = WorkplaceMembers.removing(server.id, from: paneIDs)
     }
 
@@ -449,35 +597,6 @@ struct TerminalWorkspaceView: View {
     }
 }
 
-private struct WorkspaceLayout {
-    let columns: [GridItem]
-    let spacing: CGFloat
-    let padding: CGFloat
-    let cellHeight: CGFloat
-    let maxPanes: Int
-
-    @MainActor init(size: CGSize, maxPanes: Int, topInset: CGFloat = 0) {
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let isLandscape = size.width > size.height
-        let columnCount = isPad ? 2 : (isLandscape ? 2 : 1)
-        let spacing: CGFloat = 12
-        let padding: CGFloat = 12
-
-        let rows = max(1, Int(ceil(Double(maxPanes) / Double(columnCount))))
-        let availableHeight = max(
-            0,
-            size.height - (padding * 2) - topInset - (spacing * CGFloat(rows - 1))
-        )
-        let cellHeight = max(120, availableHeight / CGFloat(rows))
-
-        columns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount)
-        self.spacing = spacing
-        self.padding = padding
-        self.cellHeight = cellHeight
-        self.maxPanes = maxPanes
-    }
-}
-
 private struct UnavailablePaneView: View {
     let canRemoveFromWorkplace: Bool
     let onRemove: () -> Void
@@ -496,25 +615,6 @@ private struct UnavailablePaneView: View {
         }
         .background(.background.secondary)
         .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-    }
-}
-
-private struct AddPaneTile: View {
-    let action: () -> Void
-    private var theme: TerminalColorScheme {
-        AppSettings.shared.terminalColorScheme
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Label("Add Session", systemImage: "plus")
-                .font(TermexDesign.Typography.rowTitle)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle(radius: TermexDesign.Radius.card))
-        .tint(Color(uiColor: theme.chromeForegroundColor))
-        .accessibilityIdentifier("workspace.addSession")
     }
 }
 

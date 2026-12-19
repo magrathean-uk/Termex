@@ -1,0 +1,106 @@
+import CoreGraphics
+import XCTest
+@testable import Termex
+
+final class WorkspaceLayoutPlanTests: XCTestCase {
+    private typealias Plan = WorkspaceLayoutPlan
+
+    private func plan(_ w: CGFloat, _ h: CGFloat, panes: Int, keyboard: CGFloat = 0, minWidth: CGFloat = 120) -> Plan {
+        Plan.make(
+            size: CGSize(width: w, height: h - keyboard),
+            decisionSize: CGSize(width: w, height: h),
+            paneCount: panes,
+            minimumWidth: minWidth
+        )
+    }
+
+    private func assertFits(_ plan: Plan, in size: CGSize, file: StaticString = #filePath, line: UInt = #line) {
+        let bounds = CGRect(origin: .zero, size: size)
+        for frame in plan.frames {
+            XCTAssertTrue(bounds.contains(frame), "\(frame) outside \(bounds)", file: file, line: line)
+        }
+    }
+
+    func testOnePaneFillsUsableAreaEvenOnWideWindow() {
+        let p = plan(700, 900, panes: 1)
+        XCTAssertEqual(p.arrangement, .single)
+        XCTAssertEqual(p.frames, [CGRect(x: 8, y: 8, width: 684, height: 884)])
+    }
+
+    func testTwoPanesInSevenHundredPointsShareWidth() {
+        let p = plan(700, 900, panes: 2)
+        XCTAssertEqual(p.arrangement, .sideBySide)
+        XCTAssertEqual(p.frames[0].width, 338)
+        XCTAssertEqual(p.frames[1].maxX, 692)
+        XCTAssertEqual(p.frames[0].height, 884)
+    }
+
+    func testThreePanesSpanTheBottomRowWithNoEmptyTrack() {
+        let p = plan(1000, 800, panes: 3)
+        XCTAssertEqual(p.arrangement, .twoOverOne)
+        XCTAssertEqual(p.frames[2].width, 984)
+        XCTAssertEqual(p.frames[2].maxY, 792)
+        XCTAssertEqual(p.frames[0].maxX + Plan.spacing, p.frames[1].minX)
+        assertFits(p, in: CGSize(width: 1000, height: 800))
+    }
+
+    func testFourPanesFormTwoByTwo() {
+        let p = plan(1000, 800, panes: 4)
+        XCTAssertEqual(p.arrangement, .grid)
+        XCTAssertEqual(p.frames[3].maxX, 992)
+        XCTAssertEqual(p.frames[3].maxY, 792)
+        assertFits(p, in: CGSize(width: 1000, height: 800))
+    }
+
+    func testNarrowPhoneStacksTwoPanes() {
+        let p = plan(390, 700, panes: 2, minWidth: 200)
+        XCTAssertEqual(p.arrangement, .stacked)
+        XCTAssertEqual(p.frames[0].width, 374)
+        XCTAssertEqual(p.frames[1].maxY, 692)
+    }
+
+    func testMinimumWidthOverflowSwitchesToFocusedPresentation() {
+        // Two 40-column panes need 2 x 240 + gap; 400 points cannot hold that side by side.
+        let p = plan(400, 250, panes: 2, minWidth: 240)
+        XCTAssertEqual(p.arrangement, .focused)
+        XCTAssertEqual(p.frames.count, 2)
+        XCTAssertEqual(p.frames[0], p.frames[1])
+        XCTAssertEqual(plan(600, 900, panes: 4).arrangement, .grid)
+        XCTAssertEqual(plan(400, 900, panes: 3, minWidth: 240).arrangement, .focused)
+    }
+
+    func testMinimumWidthFollowsFontForFortyColumns() {
+        XCTAssertEqual(Plan.minimumWidth(fontSize: 14), 336)
+        XCTAssertEqual(Plan.minimumWidth(fontSize: 4), 120)
+    }
+
+    func testKeyboardHeightNeverChangesArrangement() {
+        for panes in 1...4 {
+            let closed = plan(390, 700, panes: panes)
+            let open = plan(390, 700, panes: panes, keyboard: 340)
+            XCTAssertEqual(open.arrangement, closed.arrangement, "\(panes) panes")
+            XCTAssertEqual(open.frames.count, closed.frames.count)
+        }
+        // The keyboard shrinks the frames, not the decision.
+        let open = plan(1000, 800, panes: 4, keyboard: 400)
+        XCTAssertEqual(open.arrangement, .grid)
+        XCTAssertLessThan(open.frames[3].maxY, 800 - 400 + 1)
+    }
+
+    func testRotationKeepsPaneOrder() {
+        let portrait = plan(800, 1100, panes: 3)
+        let landscape = plan(1100, 800, panes: 3)
+        XCTAssertEqual(portrait.frames.count, 3)
+        XCTAssertEqual(landscape.frames.count, 3)
+        XCTAssertLessThan(landscape.frames[0].minX, landscape.frames[1].minX)
+    }
+
+    func testFocusTargetFollowsKeyboardNotPointer() {
+        let a = UUID(), b = UUID(), c = UUID()
+        XCTAssertEqual(WorkspaceFocusTarget.resolve(keyboardFocused: b, lastFocused: a, members: [a, b]), b)
+        XCTAssertEqual(WorkspaceFocusTarget.resolve(keyboardFocused: nil, lastFocused: b, members: [a, b]), b)
+        // A stale id falls back to the first pane rather than a closed one.
+        XCTAssertEqual(WorkspaceFocusTarget.resolve(keyboardFocused: nil, lastFocused: c, members: [a, b]), a)
+        XCTAssertNil(WorkspaceFocusTarget.resolve(keyboardFocused: nil, lastFocused: nil, members: []))
+    }
+}

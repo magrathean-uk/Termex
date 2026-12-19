@@ -1102,7 +1102,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(workspaceButton, in: app))
         workspaceButton.tap()
 
-        let addSessionButton = app.buttons.matching(identifier: "workspace.addSession").firstMatch
+        let addSessionButton = app.buttons.matching(identifier: "workspace.addSessionToolbar").firstMatch
         XCTAssertTrue(addSessionButton.waitForExistence(timeout: 5))
         addSessionButton.tap()
 

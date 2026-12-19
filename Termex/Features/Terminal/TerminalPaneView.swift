@@ -13,9 +13,16 @@ struct TerminalPaneView: View {
 
     let server: ServerProfile
     let onClose: () -> Void
+    /// Ctrl and Alt state owned by the workspace's shared accessory tray.
+    let modifierState: Binding<TerminalInputModifierState>?
 
-    init(server: ServerProfile, onClose: @escaping () -> Void) {
+    init(
+        server: ServerProfile,
+        modifierState: Binding<TerminalInputModifierState>? = nil,
+        onClose: @escaping () -> Void
+    ) {
         self.server = server
+        self.modifierState = modifierState
         self.onClose = onClose
         // Refused at the session limit: no model exists, so nothing can connect.
         _viewModel = State(initialValue: SessionStore.shared.viewModel(for: server))
@@ -71,7 +78,7 @@ struct TerminalPaneView: View {
 
             if let viewModel {
                 TerminalSurfaceGate(server: server, compact: true, onBackToLibrary: onBackToLibrary) {
-                    TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
+                    TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, sharedModifierState: modifierState)
                         .onAppear {
                             viewModel.connect(using: modelContext)
                         }

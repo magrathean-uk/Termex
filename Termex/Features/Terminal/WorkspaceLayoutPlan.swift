@@ -1,0 +1,116 @@
+import CoreGraphics
+import Foundation
+
+/// Pure sizing rules for the multi-pane workspace. The arrangement is chosen from the space
+/// the window really offers, so one pane fills it and no track is left empty.
+struct WorkspaceLayoutPlan: Equatable {
+    enum Arrangement: Equatable {
+        case single
+        case sideBySide
+        case stacked
+        /// Two panes on top and one spanning the row below.
+        case twoOverOne
+        case grid
+        /// One pane at a time, chosen with the switcher. Every pane stays alive.
+        case focused
+    }
+
+    static let minimumPaneWidth: CGFloat = 120
+    static let minimumPaneHeight: CGFloat = 120
+    /// Columns a pane needs to be usable as a terminal at the current font.
+    static let minimumColumns = 40
+    static let spacing: CGFloat = 8
+    static let padding: CGFloat = 8
+
+    let arrangement: Arrangement
+    /// One frame per pane, in pane order, inside the padded area.
+    let frames: [CGRect]
+    let contentInsets: CGFloat
+
+    var isFocusedPresentation: Bool { arrangement == .focused }
+
+    /// Narrowest pane that still gives `minimumColumns` at this font size (cell width is about 0.6 em).
+    static func minimumWidth(fontSize: CGFloat) -> CGFloat {
+        max(minimumPaneWidth, (CGFloat(minimumColumns) * fontSize * 0.6).rounded(.up))
+    }
+
+    /// `decisionSize` picks the arrangement and must not include the keyboard inset, so raising the
+    /// keyboard never flips the choice. `size` is the space actually available for the frames.
+    static func make(
+        size: CGSize,
+        decisionSize: CGSize,
+        paneCount: Int,
+        minimumWidth: CGFloat = minimumPaneWidth
+    ) -> WorkspaceLayoutPlan {
+        let count = max(0, paneCount)
+        let arrangement = arrangement(for: decisionSize, paneCount: count, minimumWidth: minimumWidth)
+        let area = CGSize(
+            width: max(0, size.width - padding * 2),
+            height: max(0, size.height - padding * 2)
+        )
+        return WorkspaceLayoutPlan(
+            arrangement: arrangement,
+            frames: frames(for: arrangement, in: area, count: count),
+            contentInsets: padding
+        )
+    }
+
+    static func arrangement(for decisionSize: CGSize, paneCount: Int, minimumWidth: CGFloat) -> Arrangement {
+        let w = max(0, decisionSize.width - padding * 2)
+        let h = max(0, decisionSize.height - padding * 2)
+        let halfW = (w - spacing) / 2
+        let halfH = (h - spacing) / 2
+        switch paneCount {
+        case ...1:
+            return .single
+        case 2:
+            if halfW >= minimumWidth && h >= minimumPaneHeight { return .sideBySide }
+            if w >= minimumWidth && halfH >= minimumPaneHeight { return .stacked }
+            return .focused
+        default:
+            if halfW >= minimumWidth && halfH >= minimumPaneHeight {
+                return paneCount == 3 ? .twoOverOne : .grid
+            }
+            return .focused
+        }
+    }
+
+    static func frames(for arrangement: Arrangement, in area: CGSize, count: Int) -> [CGRect] {
+        let w = area.width
+        let h = area.height
+        let s = spacing
+        let halfW = max(0, (w - s) / 2)
+        let halfH = max(0, (h - s) / 2)
+        let origin = CGPoint(x: padding, y: padding)
+        func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+            CGRect(x: origin.x + x, y: origin.y + y, width: width, height: height)
+        }
+        switch arrangement {
+        case .single, .focused:
+            return Array(repeating: rect(0, 0, w, h), count: count)
+        case .sideBySide:
+            return (0..<count).map { rect(CGFloat($0) * (halfW + s), 0, halfW, h) }
+        case .stacked:
+            return (0..<count).map { rect(0, CGFloat($0) * (halfH + s), w, halfH) }
+        case .twoOverOne:
+            return [
+                rect(0, 0, halfW, halfH),
+                rect(halfW + s, 0, halfW, halfH),
+                rect(0, halfH + s, w, halfH)
+            ].prefix(count).map { $0 }
+        case .grid:
+            return (0..<count).map { rect(CGFloat($0 % 2) * (halfW + s), CGFloat($0 / 2) * (halfH + s), halfW, halfH) }
+        }
+    }
+}
+
+/// Which pane receives the shared accessory keys and shows the focus rule.
+enum WorkspaceFocusTarget {
+    /// The pane holding the keyboard wins; otherwise the last one that had it; otherwise the first.
+    /// Pointer position is never an input, so hovering cannot move keystrokes.
+    static func resolve(keyboardFocused: UUID?, lastFocused: UUID?, members: [UUID]) -> UUID? {
+        if let keyboardFocused, members.contains(keyboardFocused) { return keyboardFocused }
+        if let lastFocused, members.contains(lastFocused) { return lastFocused }
+        return members.first
+    }
+}
