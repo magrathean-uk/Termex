@@ -28,6 +28,28 @@ final class AgentKitTests: XCTestCase {
         _ = try await channel.finish()
     }
 
+    func testRepliesStayInRequestOrderWhenAnEarlierRequestIsSlow() async throws {
+        let provider = SlowIdentityProvider()
+        let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
+
+        var slow = AgentWireWriter()
+        slow.writeByte(AgentMessageType.requestIdentities.rawValue)
+        var invalid = AgentWireWriter()
+        invalid.writeByte(0xEE)
+        try await channel.writeInbound(frame(slow.data, allocator: channel.allocator))
+        try await channel.writeInbound(frame(invalid.data, allocator: channel.allocator))
+
+        // The failure for the second request is ready at once, but must wait.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        provider.release()
+
+        let first = try await outboundPayload(from: channel)
+        let second = try await outboundPayload(from: channel)
+        XCTAssertEqual(first.first, AgentMessageType.identitiesAnswer.rawValue)
+        XCTAssertEqual(second.first, AgentMessageType.failure.rawValue)
+        _ = try await channel.finish()
+    }
+
     func testSignRequestDelegatesToProviderAndReturnsSignature() async throws {
         let provider = RecordingAgentProvider(identities: [], signature: Data([7, 8, 9]))
         let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
@@ -189,4 +211,17 @@ private func sessionBindPayload(
     request.writeString(signatureBlob.data)
     request.writeBool(isForwarding)
     return request.data
+}
+
+private final class SlowIdentityProvider: AgentIdentityProvider, @unchecked Sendable {
+    private let gate = AsyncStream<Void>.makeStream()
+
+    func release() { gate.continuation.yield() }
+
+    func listIdentities() async throws -> [AgentIdentity] {
+        for await _ in gate.stream { break }
+        return []
+    }
+
+    func sign(publicKey: Data, data: Data, flags: UInt32) async throws -> Data { Data() }
 }

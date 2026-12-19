@@ -39,7 +39,7 @@ enum UITestBootstrap {
     }
 
     static var autoOpenJumpHostSetup: Bool {
-        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_AUTO_JUMP"] == "1"
+        hasEnvironmentFlag("TERMEX_UI_TEST_AUTO_JUMP")
     }
 
     static var keyFixture: IdentityFixture? {
@@ -107,6 +107,9 @@ enum UITestBootstrap {
     }
 
     private static func fixture(nameKey: String, textKey: String) -> IdentityFixture? {
+        #if !DEBUG
+        return nil
+        #else
         guard isEnabled, shouldUseDirectIdentityImport else { return nil }
 
         let environment = ProcessInfo.processInfo.environment
@@ -122,6 +125,7 @@ enum UITestBootstrap {
             name: (name?.isEmpty == false ? name : nil) ?? "ImportedIdentity",
             text: text
         )
+        #endif
     }
 
     private static func deleteAll<T: PersistentModel>(_ type: T.Type, in context: ModelContext) {
@@ -132,20 +136,38 @@ enum UITestBootstrap {
         }
     }
 
+    // Release builds never honour UI-test launch arguments or environment.
+    // Every hook reads through these helpers, so they are the single gate.
     private static func hasArgument(_ argument: String) -> Bool {
+        #if DEBUG
         ProcessInfo.processInfo.arguments.contains(argument)
+        #else
+        false
+        #endif
     }
 
     private static func hasEnvironmentFlag(_ key: String) -> Bool {
+        #if DEBUG
         ProcessInfo.processInfo.environment[key] == "1"
+        #else
+        false
+        #endif
     }
 
     private static var isHostedXCTest: Bool {
+        #if DEBUG
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        #else
+        false
+        #endif
     }
 
     private static var isLaunchedByTestManager: Bool {
+        #if DEBUG
         ProcessInfo.processInfo.environment["TESTMANAGERD_SIM_SOCK"] != nil
+        #else
+        false
+        #endif
     }
 
     private static var isExplicitUITestProcess: Bool {
