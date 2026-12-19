@@ -56,7 +56,9 @@ struct ContentGate: View {
             OverwritePromptPresenter(registry: .shared)
         }
         .animation(TermexDesign.Motion.emphasis, value: hasCompletedOnboarding)
-        .overlay(KnownHostsPromptPresenter(coordinator: .shared))
+        .background {
+            KnownHostsPromptPresenter(coordinator: .shared)
+        }
         .alert(item: $startupMaintenanceAlert) { alert in
             Alert(
                 title: Text(alert.title),
