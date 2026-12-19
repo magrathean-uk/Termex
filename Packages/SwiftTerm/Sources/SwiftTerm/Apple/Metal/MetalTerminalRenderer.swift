@@ -202,13 +202,22 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
     private let bufferPool: BufferPool
     private let shaperCache = ShaperCache(maxEntries: 2048)
     private let grayscaleAtlas: GlyphAtlas
-    private let colorAtlas: GlyphAtlas
+    // Termex: the colour (emoji) atlas and its CPU shadow are allocated on the first colour glyph.
+    private var colorAtlasStorage: GlyphAtlas?
+    private var colorAtlas: GlyphAtlas? { colorAtlasStorage }
+    private var imageConversionCount = 0
+    private var kittyConversionCount = 0
+    private var kittyEvictionCount = 0
+    private var kittyTextureUseTick: UInt64 = 0
+    private var atlasPressureRetries = 0
+    private static let maxKittyTextureCacheBytes = 128 * 1024 * 1024
+    private static let maxAtlasPressureRetries = 2
     private let rasterizer = CoreTextGlyphRasterizer()
     private var glyphCache: [GlyphKey: GlyphEntry] = [:]
     private var scaledFontCache: [GlyphKey: CTFont] = [:]
     private var customGlyphCache: [CustomGlyphKey: CustomGlyphEntry] = [:]
     private let imageTextureCache = NSMapTable<AnyObject, MTLTexture>(keyOptions: .weakMemory, valueOptions: .strongMemory)
-    private var kittyTextureCache: [UInt32: (signature: KittyImageSignature, texture: MTLTexture)] = [:]
+    private var kittyTextureCache: [UInt32: (signature: KittyImageSignature, texture: MTLTexture, lastUse: UInt64)] = [:]
     private var rowCache: [Int: RowCacheEntry] = [:]
     private var cacheBufferingMode: MetalBufferingMode?
     private var cacheSignature: CacheSignature?
@@ -270,14 +279,10 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         self.commandQueue = commandQueue
         guard let grayscaleAtlas = GlyphAtlas(device: device,
                                               maxSize: GlyphAtlas.recommendedMaxSize(device: device, format: .grayscale),
-                                              format: .grayscale),
-              let colorAtlas = GlyphAtlas(device: device,
-                                          maxSize: GlyphAtlas.recommendedMaxSize(device: device, format: .bgra),
-                                          format: .bgra) else {
+                                              format: .grayscale) else {
             throw MetalError.atlasUnavailable
         }
         self.grayscaleAtlas = grayscaleAtlas
-        self.colorAtlas = colorAtlas
         let library = try MetalTerminalRenderer.makeLibrary(device: device)
         guard let textPipeline = MetalTerminalRenderer.makeTextPipeline(device: device,
                                                                         library: library,
@@ -339,6 +344,42 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
 
     deinit {
         cursorBlinkTimer?.invalidate()
+    }
+
+    // Termex: storage diagnostics, exposed for tests.
+    struct StorageStats: Equatable {
+        var grayscaleAtlasSize = 0
+        var colorAtlasSize = 0
+        var atlasGrows = 0
+        var atlasResets = 0
+        var frozenMisses = 0
+        var imageConversions = 0
+        var kittyConversions = 0
+        var kittyEvictions = 0
+        var kittyCachedTextures = 0
+        var nominalAtlasBytes = 0
+    }
+
+    var storageStats: StorageStats {
+        var stats = StorageStats()
+        stats.grayscaleAtlasSize = grayscaleAtlas.size
+        stats.colorAtlasSize = colorAtlasStorage?.size ?? 0
+        stats.atlasGrows = grayscaleAtlas.growCount + (colorAtlasStorage?.growCount ?? 0)
+        stats.atlasResets = grayscaleAtlas.resetCount + (colorAtlasStorage?.resetCount ?? 0)
+        stats.frozenMisses = grayscaleAtlas.frozenMissCount + (colorAtlasStorage?.frozenMissCount ?? 0)
+        stats.imageConversions = imageConversionCount
+        stats.kittyConversions = kittyConversionCount
+        stats.kittyEvictions = kittyEvictionCount
+        stats.kittyCachedTextures = kittyTextureCache.count
+        stats.nominalAtlasBytes = grayscaleAtlas.nominalBytes + (colorAtlasStorage?.nominalBytes ?? 0)
+        return stats
+    }
+
+    /// Termex: rasterises a glyph through the same path as drawing (test hook).
+    /// Returns nil when the glyph has no bitmap (blank), otherwise whether it is placed.
+    func debugPrepareGlyph(font: CTFont, glyph: CGGlyph) -> Bool? {
+        guard rasterizer.rasterize(font: font, glyph: glyph) != nil else { return nil }
+        return glyphEntry(for: font, glyph: glyph) != nil
     }
 
     var isIdle: Bool {
@@ -538,7 +579,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                               bufferKey: \.glyphColorBuffer,
                               countKey: \.glyphColorCount,
                               pipeline: cellTextPipeline,
-                              texture: colorAtlas.texture,
+                              texture: colorAtlas?.texture,
                               encoder: encoder,
                               viewport: viewport)
 
@@ -592,7 +633,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 var viewportVar = viewport
                 encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
-                encoder.setFragmentTexture(colorAtlas.texture, index: 0)
+                encoder.setFragmentTexture(colorAtlas?.texture, index: 0)
                 encoder.setFragmentSamplerState(sampler, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: drawData.cursorGlyphVerticesColor.count)
             }
@@ -645,7 +686,24 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
     private func buildDrawData(scale: CGFloat) -> DrawData {
         defer {
             grayscaleAtlas.frozen = false
-            colorAtlas.frozen = false
+            colorAtlasStorage?.frozen = false
+        }
+        let missesBefore = grayscaleAtlas.frozenMissCount + (colorAtlasStorage?.frozenMissCount ?? 0)
+        defer {
+            // Termex: glyphs skipped on the frozen pass must not stay cached as blanks.
+            let missesAfter = grayscaleAtlas.frozenMissCount + (colorAtlasStorage?.frozenMissCount ?? 0)
+            if missesAfter > missesBefore {
+                rowCache.removeAll()
+                if atlasPressureRetries < Self.maxAtlasPressureRetries {
+                    atlasPressureRetries += 1
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, let view = self.view else { return }
+                        view.setNeedsDisplay(view.bounds)
+                    }
+                }
+            } else {
+                atlasPressureRetries = 0
+            }
         }
         var attempt = 0
         while true {
@@ -655,7 +713,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 // regions this pass has already referenced.
                 GlyphAtlas.log.fault("glyph working set exceeds max atlas capacity; some glyphs will be skipped this frame")
                 grayscaleAtlas.frozen = true
-                colorAtlas.frozen = true
+                colorAtlasStorage?.frozen = true
             }
             atlasInvalidatedDuringBuild = false
             let result = buildDrawDataPass(scale: scale)
@@ -1419,7 +1477,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                         let y1 = pxY + entry.size.height * fit.scale
                         let (tx0, ty0, tx1, ty1) = transformRect(x0: x0, y0: y0, x1: x1, y1: y1)
 
-                        let atlasSize = entry.atlasKind == .color ? colorAtlas.size : grayscaleAtlas.size
+                        let atlasSize = entry.atlasKind == .color ? (colorAtlas?.size ?? grayscaleAtlas.size) : grayscaleAtlas.size
                         let u0 = Float(entry.region.x) / Float(atlasSize)
                         let v0 = Float(entry.region.y) / Float(atlasSize)
                         let u1 = Float(entry.region.x + entry.region.width) / Float(atlasSize)
@@ -1678,7 +1736,18 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             return nil
         }
         let atlasKind: GlyphAtlasKind = bitmap.isColor ? .color : .grayscale
-        let atlas = atlasKind == .color ? colorAtlas : grayscaleAtlas
+        let atlas: GlyphAtlas
+        if atlasKind == .color {
+            if colorAtlasStorage == nil {
+                colorAtlasStorage = GlyphAtlas(device: device,
+                                               maxSize: GlyphAtlas.recommendedMaxSize(device: device, format: .bgra),
+                                               format: .bgra)
+            }
+            guard let created = colorAtlasStorage else { return nil }
+            atlas = created
+        } else {
+            atlas = grayscaleAtlas
+        }
         let previousSize = atlas.size
         let maybeRegion = atlas.ensureRegion(width: bitmap.width, height: bitmap.height)
         handleAtlasChange(atlas, previousSize: previousSize)
@@ -2317,7 +2386,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
 
         drawCellBuffer(frame.glyphCellsColor,
                        pipeline: cellTextPipeline,
-                       texture: colorAtlas.texture,
+                       texture: colorAtlas?.texture,
                        encoder: encoder,
                        viewport: viewport)
 
@@ -2605,7 +2674,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 let x1 = x0 + Float(entry.size.width * fit.scale)
                 let y1 = y0 + Float(entry.size.height * fit.scale)
 
-                let atlasSize = entry.atlasKind == .color ? colorAtlas.size : grayscaleAtlas.size
+                let atlasSize = entry.atlasKind == .color ? (colorAtlas?.size ?? grayscaleAtlas.size) : grayscaleAtlas.size
                 let u0 = Float(entry.region.x) / Float(atlasSize)
                 let v0 = Float(entry.region.y) / Float(atlasSize)
                 let u1 = Float(entry.region.x + entry.region.width) / Float(atlasSize)
@@ -2636,6 +2705,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             return cached
         }
         var texture: MTLTexture?
+        imageConversionCount += 1
         if let cgImage = cgImage(from: image.image) {
             texture = try? textureLoader.newTexture(cgImage: cgImage, options: textureOptions())
         }
@@ -2668,9 +2738,13 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             return nil
         }
         let signature = kittySignature(for: kittyImage.payload)
-        if let cached = kittyTextureCache[imageId], cached.signature == signature {
+        kittyTextureUseTick += 1
+        if var cached = kittyTextureCache[imageId], cached.signature == signature {
+            cached.lastUse = kittyTextureUseTick
+            kittyTextureCache[imageId] = cached
             return cached.texture
         }
+        kittyConversionCount += 1
         let texture: MTLTexture?
         switch kittyImage.payload {
         case .png(let data):
@@ -2679,7 +2753,8 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             texture = textureFromRGBA(bytes: bytes, width: width, height: height)
         }
         if let texture {
-            kittyTextureCache[imageId] = (signature, texture)
+            kittyTextureCache[imageId] = (signature, texture, kittyTextureUseTick)
+            evictKittyTexturesIfNeeded(keeping: imageId)
         } else {
 #if DEBUG
             if !kittyTextureFailures.contains(imageId) {
@@ -2691,15 +2766,37 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         return texture
     }
 
+    /// Termex: LRU bound on converted kitty textures (nominal RGBA bytes).
+    private func evictKittyTexturesIfNeeded(keeping keep: UInt32) {
+        func bytes(_ t: MTLTexture) -> Int { t.width * t.height * 4 }
+        var total = kittyTextureCache.values.reduce(0) { $0 + bytes($1.texture) }
+        guard total > Self.maxKittyTextureCacheBytes else { return }
+        for (id, entry) in kittyTextureCache.sorted(by: { $0.value.lastUse < $1.value.lastUse }) where id != keep {
+            if total <= Self.maxKittyTextureCacheBytes { break }
+            total -= bytes(entry.texture)
+            kittyTextureCache.removeValue(forKey: id)
+            kittyEvictionCount += 1
+        }
+    }
+
     private func kittySignature(for payload: KittyGraphicsPayload) -> KittyImageSignature {
         switch payload {
         case .png(let data):
             let headHash = hashBytes(data, limit: 64)
             return KittyImageSignature(kind: 1, width: 0, height: 0, byteCount: data.count, headHash: headHash)
         case .rgba(let bytes, let width, let height):
-            let headHash = hashBytes(Data(bytes), limit: 64)
+            let headHash = hashBytes(bytes.prefix(64))
             return KittyImageSignature(kind: 2, width: width, height: height, byteCount: bytes.count, headHash: headHash)
         }
+    }
+
+    private func hashBytes<S: Sequence>(_ bytes: S) -> UInt32 where S.Element == UInt8 {
+        var hash: UInt32 = 2166136261
+        for byte in bytes {
+            hash ^= UInt32(byte)
+            hash &*= 16777619
+        }
+        return hash
     }
 
     private func hashBytes(_ data: Data, limit: Int) -> UInt32 {

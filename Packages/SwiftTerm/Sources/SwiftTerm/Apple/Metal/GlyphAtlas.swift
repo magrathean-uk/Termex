@@ -66,6 +66,12 @@ final class GlyphAtlas {
     private var nextY = 0
     private var rowHeight = 0
     private(set) var didReset = false
+    // Termex: counters for storage diagnostics and tests.
+    private(set) var growCount = 0
+    private(set) var resetCount = 0
+    private(set) var frozenMissCount = 0
+    /// Nominal texel plus CPU shadow bytes (not measured resident memory).
+    var nominalBytes: Int { size * size * bytesPerPixel * 2 }
     /// While frozen, `ensureRegion` never grows or resets the atlas: a
     /// request that does not fit simply returns nil. The renderer freezes the
     /// atlases on its final rebuild pass so an overflowing working set
@@ -131,6 +137,7 @@ final class GlyphAtlas {
             return contentRegion(in: region, width: width, height: height)
         }
         if frozen {
+            frozenMissCount += 1
             if !loggedFrozenMiss {
                 loggedFrozenMiss = true
                 Self.log.fault("glyph atlas (\(self.format.label, privacy: .public)) frozen and full; glyphs will be skipped this frame")
@@ -159,6 +166,7 @@ final class GlyphAtlas {
         }
         reset()
         didReset = true
+        resetCount += 1
         return reserve(width: paddedWidth, height: paddedHeight).map {
             contentRegion(in: $0, width: width, height: height)
         }
@@ -299,6 +307,7 @@ final class GlyphAtlas {
             let dstOffset = row * newStride
             updatedData[dstOffset..<dstOffset + oldStride] = data[srcOffset..<srcOffset + oldStride]
         }
+        growCount += 1
         size = newSize
         data = updatedData
         texture = newTexture
