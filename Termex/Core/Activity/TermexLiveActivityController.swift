@@ -36,12 +36,11 @@ final class TermexLiveActivityController {
         }
 
         let state = TermexLiveActivityAttributes.ContentState(
-            summary: snapshot.summary,
             activeSessions: snapshot.activeSessions,
             runningTransfers: snapshot.runningTransfers,
-            latestRenderHealth: snapshot.latestRenderHealth,
-            activeServerName: snapshot.activeServerName,
-            transferFileName: snapshot.transferFileName,
+            retryingTransfers: snapshot.retryingTransfers,
+            operationID: snapshot.operationID,
+            transferPhase: snapshot.transferPhase,
             transferBytesTransferred: snapshot.transferBytesTransferred,
             transferBytesTotal: snapshot.transferBytesTotal,
             transferDirection: snapshot.transferDirection

@@ -21,11 +21,9 @@ struct TerminalScreen: View {
     @State private var paletteDestination: CommandPaletteRoute?
     @State private var showingTransfersSheet = false
     @State private var showingUploadImporter = false
-    @State private var showingDownloadPrompt = false
     @State private var showingRemoteFiles = false
     @State private var showingKeyDeployment = false
     @State private var showingShellIntegrationOffer = false
-    @State private var downloadPath = ""
     @State private var uploadCoordinator = UploadPickerCoordinator()
     @State private var exportURL: URL?
     @State private var webPreviewRequest: WebPreviewRequest?
@@ -254,31 +252,6 @@ struct TerminalScreen: View {
         }
         .sheet(item: $webPreviewRequest) { request in
             WebTunnelPreviewView(url: request.url)
-        }
-        .sheet(isPresented: $showingDownloadPrompt) {
-            NavigationStack {
-                Form {
-                    TextField("Remote path", text: $downloadPath)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("terminal.transfer.downloadPath")
-                }
-                .navigationTitle("Download")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            showingDownloadPrompt = false
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Download") {
-                            startDownload()
-                        }
-                        .disabled(downloadPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
-            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showingRemoteFiles) {
             if let browserViewModel = remoteFileBrowserViewModel() {
@@ -533,17 +506,6 @@ struct TerminalScreen: View {
         }
     }
 
-    private func startDownload() {
-        guard let engine = requireTransferEngine(action: "Download") else {
-            return
-        }
-        let coordinator = DownloadCoordinator(engine: engine, resolveCWD: { resolvedRemoteCWD })
-        guard coordinator.start(remotePath: downloadPath, defaultLocalDir: downloadsDirectory) else { return }
-        downloadPath = ""
-        showingDownloadPrompt = false
-        showingTransfersSheet = true
-    }
-
     private func installShellIntegration(rcPath: String, snippet: String) async throws -> String {
         guard let context = viewModel.transferConnectionContext else {
             throw ShellIntegrationInstallerError.missingAuthentication
@@ -763,8 +725,7 @@ private struct CommandPaletteDestinationSheet: View {
                         registry: .shared,
                         record: record,
                         onCancel: { engine(for: record)?.cancel(recordID: record.id) },
-                        onRetry: { engine(for: record)?.retry(record) },
-                        onReveal: { engine(for: record)?.reveal(record) }
+                        onRetry: { engine(for: record)?.retry(record) }
                     )
                 }
                 .navigationTitle("Transfer")

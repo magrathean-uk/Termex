@@ -1353,28 +1353,79 @@ struct AuthorizedKeysInstaller: Sendable {
     }
 }
 
+/// One transfer as seen by the Live Activity. Carries no server or file name.
+struct TermexActivityTransfer: Equatable, Sendable {
+    enum Phase: String, Sendable { case running, retrying }
+    var id: String
+    var phase: Phase
+    var isUpload: Bool
+    var bytesTransferred: Int64
+    var bytesTotal: Int64
+}
+
+/// Coherent, name-free snapshot: aggregate counts plus, when work is in
+/// flight, the progress of exactly one transfer (the first running one, else
+/// the first retrying one). No server is ever attributed to it.
 struct TermexActivitySnapshot: Equatable, Sendable {
+    static let progressBucketBytes: Int64 = 5 * 1024 * 1024
+
     var activeSessions: Int
     var runningTransfers: Int
-    var latestRenderHealth: String?
-    var activeServerName: String? = nil
-    var transferFileName: String? = nil
+    var retryingTransfers: Int = 0
+    var operationID: String? = nil
+    var transferPhase: String? = nil
     var transferBytesTransferred: Int64? = nil
     var transferBytesTotal: Int64? = nil
     var transferDirection: String? = nil
 
-    var shouldSurface: Bool {
-        activeSessions > 0 || runningTransfers > 0
+    init(
+        activeSessions: Int,
+        runningTransfers: Int,
+        retryingTransfers: Int = 0,
+        operationID: String? = nil,
+        transferPhase: String? = nil,
+        transferBytesTransferred: Int64? = nil,
+        transferBytesTotal: Int64? = nil,
+        transferDirection: String? = nil
+    ) {
+        self.activeSessions = activeSessions
+        self.runningTransfers = runningTransfers
+        self.retryingTransfers = retryingTransfers
+        self.operationID = operationID
+        self.transferPhase = transferPhase
+        self.transferBytesTransferred = transferBytesTransferred
+        self.transferBytesTotal = transferBytesTotal
+        self.transferDirection = transferDirection
     }
 
-    var summary: String {
-        var parts = [
-            activeServerName ?? "\(activeSessions) \(activeSessions == 1 ? "session" : "sessions")",
-            "\(runningTransfers) \(runningTransfers == 1 ? "transfer" : "transfers")",
+    /// `transfers` must be ordered; non-running/retrying entries are ignored.
+    init(activeSessions: Int, transfers: [TermexActivityTransfer]) {
+        let live = transfers.filter { $0.phase == .running || $0.phase == .retrying }
+        let chosen = live.first { $0.phase == .running } ?? live.first
+        self.init(
+            activeSessions: activeSessions,
+            runningTransfers: live.filter { $0.phase == .running }.count,
+            retryingTransfers: live.filter { $0.phase == .retrying }.count,
+            operationID: chosen?.id,
+            transferPhase: chosen?.phase.rawValue,
+            transferBytesTransferred: chosen?.bytesTransferred,
+            transferBytesTotal: chosen?.bytesTotal,
+            transferDirection: chosen.map { $0.isUpload ? "up" : "down" }
+        )
+    }
+
+    var totalTransfers: Int { runningTransfers + retryingTransfers }
+
+    var shouldSurface: Bool {
+        activeSessions > 0 || totalTransfers > 0
+    }
+
+    /// Changes on identity/state transitions always; byte progress only per bucket.
+    var updateKey: [String] {
+        let bucket = (transferBytesTransferred ?? 0) / Self.progressBucketBytes
+        return [
+            "\(activeSessions)", "\(runningTransfers)", "\(retryingTransfers)",
+            operationID ?? "-", transferPhase ?? "-", transferDirection ?? "-", "\(bucket)",
         ]
-        if let latestRenderHealth, !latestRenderHealth.isEmpty {
-            parts.append(latestRenderHealth)
-        }
-        return parts.joined(separator: ", ")
     }
 }

@@ -97,6 +97,12 @@ final class TransferEngineRegistry {
         engines.values.flatMap { $0.active.filter { $0.state == .running } }
     }
 
+    /// Queued, running and retrying transfers across engines, unsorted (shared
+    /// classification from TransferClassification). For counts and badges.
+    var inProgressTransfers: [TransferRecord] {
+        TransferClassification.inProgress(engines.values.flatMap { $0.active + $0.recent })
+    }
+
     var runningTransferCount: Int {
         engines.values.reduce(0) { total, engine in
             total + engine.active.reduce(0) { $1.state == .running ? $0 + 1 : $0 }

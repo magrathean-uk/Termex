@@ -64,6 +64,7 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertTrue(script.contains("startup_marker='@termexStartupCommand'"))
         XCTAssertTrue(script.contains("startup_already_ran=$(tmux show-options -t"))
         XCTAssertTrue(script.contains("if [ \"$startup_already_ran\" != \"$startup_command\" ]; then"))
+        XCTAssertTrue(script.contains("[ \"$termex_attach_marker\" = \"$termex_tmux_marker_created\" ]"))
         XCTAssertTrue(script.contains("tmux set-option -t"))
         XCTAssertTrue(script.contains("\"$startup_marker\" \"$startup_command\""))
         XCTAssertTrue(script.contains("startup_command='echo changed'"))
@@ -501,5 +502,49 @@ final class TmuxSessionPlanTests: XCTestCase {
         let result = probe(sandbox, .startNew)
         XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
         XCTAssertTrue(sandbox.hasSession(name))
+    }
+
+    // MARK: Startup keys (#47)
+
+    private func startupConfig(_ command: String) -> TmuxSessionConfig {
+        TmuxSessionConfig(
+            id: UUID(uuidString: "57575757-0000-1111-2222-333333333333")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com",
+            startupCommand: command
+        )
+    }
+
+    /// An existing session whose pane runs a foreground program (`cat`) must
+    /// not receive the startup command as input, even with no stored marker.
+    func testRealTmuxStartupKeysNeverReachForegroundProgramInExistingSession() throws {
+        let sandbox = try makeSandbox()
+        let config = startupConfig("echo STARTUP_RAN")
+        let name = TmuxSessionPlan.sessionName(for: config)
+        XCTAssertEqual(sandbox.tmuxRun("new-session", "-d", "-s", name, "-x", "80", "-y", "24", "cat").status, 0)
+        Thread.sleep(forTimeInterval: 0.3)
+
+        let result = sandbox.script(TmuxSessionPlan.startupProbeScript(for: config, intent: .initial))
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
+        Thread.sleep(forTimeInterval: 0.5)
+        let pane = sandbox.tmuxRun("capture-pane", "-p", "-t", name).out
+        XCTAssertFalse(pane.contains("STARTUP_RAN"), "keys reached the foreground program: \(pane)")
+        XCTAssertFalse(sandbox.tmuxRun("show-options", "-t", name, "-v", "@termexStartupCommand").out.contains("STARTUP_RAN"),
+                       "an unsent command must not be recorded as run")
+    }
+
+    /// A freshly created session still gets its startup command, once.
+    func testRealTmuxStartupCommandRunsInFreshlyCreatedSession() throws {
+        let sandbox = try makeSandbox()
+        let config = startupConfig("echo STARTUP_RAN")
+        let name = TmuxSessionPlan.sessionName(for: config)
+
+        let result = sandbox.script(TmuxSessionPlan.startupProbeScript(for: config, intent: .initial))
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
+        XCTAssertTrue(sandbox.waitUntil { sandbox.tmuxRun("capture-pane", "-p", "-t", name).out.contains("STARTUP_RAN") })
+        XCTAssertTrue(sandbox.tmuxRun("show-options", "-t", name, "-v", "@termexStartupCommand").out.contains("STARTUP_RAN"))
     }
 }

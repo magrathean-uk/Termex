@@ -23,6 +23,7 @@ enum ConnectionPhase: String, Codable, Hashable, Sendable {
     case checkingTmux
     case attachingTmux
     case connected
+    case checkingConnection
     case reconnecting
     case suspended
     case failed
@@ -45,6 +46,8 @@ enum ConnectionPhase: String, Codable, Hashable, Sendable {
             return "Checking tmux"
         case .attachingTmux:
             return "Attaching tmux session"
+        case .checkingConnection:
+            return "Checking connection"
         case .reconnecting:
             return "Reconnecting"
         case .suspended:

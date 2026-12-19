@@ -664,14 +664,18 @@ struct RootView: View {
             guard scenePhase == .active, !appLock.isLocked else { return }
             sessionStore.networkPathDidChange()
         }
-        .onChange(of: activeSessionCount) { _, _ in
+        .onChange(of: liveActivitySnapshot.updateKey) { _, _ in
             scheduleLiveActivityUpdate()
         }
-        .onChange(of: runningTransferCount) { _, _ in
-            scheduleLiveActivityUpdate()
-        }
-        .onChange(of: transferProgressFingerprint) { _, _ in
-            scheduleLiveActivityUpdate()
+        .task {
+            // Re-assert fresh evidence well inside the 120 s stale window
+            // while the app is alive; if the app is suspended this stops and
+            // the activity goes stale instead of claiming live state.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if Task.isCancelled { break }
+                scheduleLiveActivityUpdate()
+            }
         }
         .onChange(of: incomingURLRouter.pendingSSHInput) { _, value in
             guard value != nil else { return }
@@ -704,42 +708,35 @@ struct RootView: View {
     }
 
     private var runningTransferCount: Int {
-        transferRegistry.runningTransferCount
-            + TransferUITestFixtures.active.reduce(0) { $1.state == .running ? $0 + 1 : $0 }
+        transferRegistry.inProgressTransfers.count
+            + TransferClassification.inProgress(TransferUITestFixtures.active).count
     }
 
-    private var liveActivityServerName: String? {
-        let names = servers
-            .filter { sessionStore.isConnected(serverID: $0.id) }
-            .map(\.displayName)
-        guard let first = names.first else { return nil }
-        return names.count == 1 ? first : "\(first) + \(names.count - 1)"
+    private var liveActivitySnapshot: TermexActivitySnapshot {
+        let transfers: [TermexActivityTransfer] = (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
+            .compactMap { record in
+                let phase: TermexActivityTransfer.Phase
+                switch record.state {
+                case .running: phase = .running
+                case .retrying: phase = .retrying
+                default: return nil
+                }
+                return TermexActivityTransfer(
+                    id: record.id.uuidString,
+                    phase: phase,
+                    isUpload: record.kind == .upload,
+                    bytesTransferred: record.bytesTransferred,
+                    bytesTotal: record.bytesTotal
+                )
+            }
+        return TermexActivitySnapshot(activeSessions: activeSessionCount, transfers: transfers)
     }
 
     private func scheduleLiveActivityUpdate() {
-        let running = transferRegistry.firstRunningTransfer
-            ?? TransferUITestFixtures.active.first { $0.state == .running }
-        let snapshot = TermexActivitySnapshot(
-            activeSessions: activeSessionCount,
-            runningTransfers: runningTransferCount,
-            latestRenderHealth: nil,
-            activeServerName: liveActivityServerName,
-            transferFileName: running.map { URL(fileURLWithPath: $0.remotePath).lastPathComponent },
-            transferBytesTransferred: running?.bytesTransferred,
-            transferBytesTotal: running?.bytesTotal,
-            transferDirection: running.map { $0.kind == .upload ? "up" : "down" }
-        )
+        let snapshot = liveActivitySnapshot
         Task {
             await TermexLiveActivityController.shared.update(snapshot: snapshot)
         }
-    }
-
-    /// Coarse 5 MB buckets: enough granularity for the Live Activity progress
-    /// bar without burning its update budget on every progress emission.
-    private var transferProgressFingerprint: Int64 {
-        let running = transferRegistry.activeAcrossAllServers.first { $0.state == .running }
-        guard let running else { return -1 }
-        return running.bytesTransferred / (5 * 1024 * 1024)
     }
 
     private var credentialIssueCount: Int {

@@ -89,6 +89,36 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         try await client.shutdown()
     }
 
+    /// #60: a registered shell answers a connection check from the transport
+    /// keepalive alone, with no terminal output; an unanswered probe, a closed
+    /// shell and an unregistered shell all report false.
+    func testShellConnectionLivenessFollowsTransportProbe() async throws {
+        for answers in [true, false] {
+            let probe = ProbeStub(answers: answers)
+            let client = makeClient(probe: probe)
+            let connection = try await hangingTransport(host)
+            let shellChannel = NIOAsyncTestingChannel()
+            try await shellChannel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
+            let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
+            let shell = SSHShellSession(channel: shellChannel, output: output, continuation: continuation)
+
+            let unregistered = await shell.checkConnectionLiveness()
+            XCTAssertFalse(unregistered, "no transport probe wired")
+            await client.registerShell(shell, on: connection, key: key())
+
+            let alive = await shell.checkConnectionLiveness()
+            XCTAssertEqual(alive, answers)
+            XCTAssertEqual(probe.calls, 1)
+
+            await shell.close()
+            let afterClose = await shell.checkConnectionLiveness()
+            XCTAssertFalse(afterClose)
+            XCTAssertEqual(probe.calls, 1, "a closed shell must not probe")
+            _ = try? await shellChannel.finish(acceptAlreadyClosed: true)
+            await connection.close()
+        }
+    }
+
     /// The real probe reports false at once, without hanging, when the
     /// channel it is handed is not live.
     func testLivenessCheckWithoutLiveChannelIsFalse() async throws {

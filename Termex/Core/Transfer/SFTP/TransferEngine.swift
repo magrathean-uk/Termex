@@ -444,10 +444,6 @@ final class TransferEngine {
         startQueuedTransfers()
     }
 
-    func reveal(_ record: TransferRecord) {
-        _ = record
-    }
-
     func cancelAll() {
         let records = active.filter { $0.state == .queued || $0.state == .running || $0.state == .retrying }
         for record in records {
