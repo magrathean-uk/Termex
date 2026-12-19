@@ -19,6 +19,10 @@ struct RootView: View {
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
     private var sessionStore: SessionStore = .shared
+    /// Identifies this window. Persisted per scene so a restored window finds its own route.
+    @SceneStorage("termex.sceneID") private var storedSceneID = ""
+    @State private var fallbackSceneID = UUID().uuidString
+    private var sceneID: String { storedSceneID.isEmpty ? fallbackSceneID : storedSceneID }
     @Bindable private var appLock = AppLockCoordinator.shared
     @State private var showingAddServer = false
     @State private var showingAddWorkplace = false
@@ -433,7 +437,7 @@ struct RootView: View {
                         }
                     case let .workplace(workplaceID):
                         if let workplace = resolvedWorkplace(for: workplaceID) {
-                            let saved = RootRoutePersistence.load()
+                            let saved = RootRoutePersistence.load(scene: sceneID)
                             let savedForThis = saved.kind == .workplace && saved.id == workplace.id
                             let members = WorkplaceMembers.merged(
                                 savedRouteIDs: savedForThis ? saved.serverIDs : [],
@@ -562,9 +566,18 @@ struct RootView: View {
                 )
             }
         }
+        .environment(\.termexSceneID, sceneID)
+        .background {
+            SceneSessionReader { identifier in
+                sessionStore.registerScene(id: sceneID, sessionIdentifier: identifier)
+            }
+        }
         .animation(TermexDesign.Motion.standard, value: appLock.isLocked)
         .animation(TermexDesign.Motion.standard, value: scenePhase)
         .onAppear {
+            let isNewScene = storedSceneID.isEmpty
+            if isNewScene { storedSceneID = fallbackSceneID }
+            if scenePhase == .active { sessionStore.noteSceneActive(sceneID) }
             #if DEBUG
             let args = ProcessInfo.processInfo.arguments
             if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_DEMO_TERMINAL") {
@@ -589,6 +602,10 @@ struct RootView: View {
                 await TermexLiveActivityController.shared.adoptOrEndOrphans()
             }
             scheduleLiveActivityUpdate()
+            // An extra window opens at the library; it must not reopen what another window shows.
+            if isNewScene, sessionStore.hasOtherScene(than: sceneID) {
+                didRestoreLastRoute = true
+            }
             guard !didAutoOpenOnboardingServer, !didRestoreLastRoute else { return }
 
             if let serverID = pendingAutoOpenServerID {
@@ -629,7 +646,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
-                sessionStore.applicationDidEnterBackground()
+                sessionStore.sceneDidEnterBackground(sceneID)
                 TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
             case .active:
                 TermexTelemetry.sceneBecameActive()
@@ -637,7 +654,7 @@ struct RootView: View {
                 try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
                 TransferEngineRegistry.shared.livenessGuard.handleAppWillEnterForeground()
                 if !appLock.isLocked {
-                    sessionStore.applicationDidBecomeActive(using: modelContext)
+                    sessionStore.sceneDidBecomeActive(sceneID, using: modelContext)
                     consumeIncomingURLIfNeeded()
                     consumeShortcutRequestIfNeeded()
                 }
@@ -650,7 +667,7 @@ struct RootView: View {
         .onChange(of: appLock.isLocked) { wasLocked, isLocked in
             guard wasLocked, !isLocked, scenePhase == .active else { return }
             try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
-            sessionStore.applicationDidBecomeActive(using: modelContext)
+            sessionStore.sceneDidBecomeActive(sceneID, using: modelContext)
             consumeIncomingURLIfNeeded()
             consumeShortcutRequestIfNeeded()
             schedulePendingAutoOpen()
@@ -685,7 +702,7 @@ struct RootView: View {
 
     private func openServer(_ server: ServerProfile) {
         routeServerCache[server.id] = server
-        RootRoutePersistence.save(.server(server.id))
+        RootRoutePersistence.save(.server(server.id), scene: sceneID)
         path.append(Route.server(server.id))
     }
 
@@ -975,7 +992,7 @@ struct RootView: View {
                             feedback.show(.success, "Opened \(resolved.displayName).", requestID: envelope.id)
                         }
                     }
-                    RootRoutePersistence.save(.server(serverID))
+                    RootRoutePersistence.save(.server(serverID), scene: sceneID)
                     path = NavigationPath()
                     path.append(Route.server(serverID))
                     onAutoOpenConsumed?()
@@ -997,7 +1014,7 @@ struct RootView: View {
     }
 
     private func closeNavigationPath() {
-        RootRoutePersistence.clear()
+        RootRoutePersistence.clear(scene: sceneID)
         path = NavigationPath()
     }
 
@@ -1015,7 +1032,7 @@ struct RootView: View {
 
     private func restoreLastRoute() {
         let resumeTarget = sessionStore.persistedResumeTarget(validServers: servers)
-        let persistedRoute = RootRoutePersistence.load()
+        let persistedRoute = RootRoutePersistence.load(scene: sceneID)
         if RootRouteRestoreCoordinator.shouldRestoreResumeTarget(resumeTarget, over: persistedRoute) {
             restoreResumableSessionsIfNeeded(target: resumeTarget)
             return
@@ -1029,7 +1046,7 @@ struct RootView: View {
             guard let serverID = persistedRoute.id,
                   servers.contains(where: { $0.id == serverID })
             else {
-                RootRoutePersistence.clear()
+                RootRoutePersistence.clear(scene: sceneID)
                 restoreResumableSessionsIfNeeded(target: resumeTarget)
                 return
             }
@@ -1038,7 +1055,7 @@ struct RootView: View {
             guard let workplaceID = persistedRoute.id,
                   resolvedWorkplace(for: workplaceID) != nil
             else {
-                RootRoutePersistence.clear()
+                RootRoutePersistence.clear(scene: sceneID)
                 restoreResumableSessionsIfNeeded(target: resumeTarget)
                 return
             }
@@ -1047,14 +1064,14 @@ struct RootView: View {
             let workspaceIDs = persistedRoute.serverIDs
             let servers = orderedServers(from: workspaceIDs)
             guard !servers.isEmpty else {
-                RootRoutePersistence.clear()
+                RootRoutePersistence.clear(scene: sceneID)
                 restoreResumableSessionsIfNeeded(target: resumeTarget)
                 return
             }
 
             if servers.count != workspaceIDs.count {
                 let normalizedIDs = servers.map(\.id)
-                RootRoutePersistence.save(.workspace(normalizedIDs))
+                RootRoutePersistence.save(.workspace(normalizedIDs), scene: sceneID)
             }
             path.append(Route.workspace(servers.map(\.id)))
         }
@@ -1064,24 +1081,24 @@ struct RootView: View {
         RootRouteRestoreCoordinator.shouldDelayInitialRouteRestore(
             hasServers: !servers.isEmpty,
             resumeTarget: SessionResumeStore.load(),
-            route: RootRoutePersistence.load()
+            route: RootRoutePersistence.load(scene: sceneID)
         )
     }
 
     private func restoreResumableSessionsIfNeeded(target: ResumeTarget? = nil) {
         guard let target = target ?? sessionStore.persistedResumeTarget(validServers: servers) else {
-            RootRoutePersistence.clear()
+            RootRoutePersistence.clear(scene: sceneID)
             return
         }
 
         let resumableIDs = target.serverIDs
         if resumableIDs.count == 1, let serverID = target.primaryServerID ?? resumableIDs.first {
-            RootRoutePersistence.save(.server(serverID))
+            RootRoutePersistence.save(.server(serverID), scene: sceneID)
             path.append(Route.server(serverID))
             return
         }
 
-        RootRoutePersistence.save(.workspace(resumableIDs))
+        RootRoutePersistence.save(.workspace(resumableIDs), scene: sceneID)
         path.append(Route.workspace(resumableIDs))
     }
 

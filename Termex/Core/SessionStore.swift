@@ -17,9 +17,16 @@ final class SessionStore {
     private(set) var connectedServerIDs: Set<UUID> = []
 
     private var viewModels: [UUID: TerminalSessionViewModel] = [:]
+    /// Which window presents each terminal surface. Observed so a window that
+    /// loses its surface to "Move Here" updates at once.
+    private(set) var surfaceOwnership = TerminalSurfaceOwnership()
+    /// Scene id to UISceneSession identifier, so a closed window frees its claims
+    /// and another window can ask the system to bring it forward.
+    private var sceneSessionIDs: [String: String] = [:]
     private var serverOrder: [UUID] = []
     private var resumableServerIDs: [UUID]
-    private var deferredResume: (() -> Void)?
+    /// Resumes waiting for protected data, keyed so one window's request never replaces another's.
+    private var deferredResumes: [String: () -> Void] = [:]
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "SessionStore")
 
     private init() {
@@ -33,6 +40,18 @@ final class SessionStore {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.handleMemoryWarning()
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: UIScene.didDisconnectNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let scene = note.object as? UIScene else { return }
+            let sessionID = scene.session.persistentIdentifier
+            Task { @MainActor in
+                self?.sceneSessionDidDisconnect(sessionIdentifier: sessionID)
             }
         }
 
@@ -52,9 +71,10 @@ final class SessionStore {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let resume = self.deferredResume else { return }
-                self.deferredResume = nil
-                resume()
+                guard let self else { return }
+                let pending = self.deferredResumes
+                self.deferredResumes = [:]
+                for resume in pending.values { resume() }
             }
         }
     }
@@ -73,13 +93,24 @@ final class SessionStore {
         persistResumableSessionIDs()
     }
 
+    /// Servers that currently have a session, in the order they were opened.
+    var sessionServerIDs: [UUID] {
+        serverOrder.filter { viewModels[$0] != nil }
+    }
+
+    /// Whether a connectable session may exist for this server. Check this before
+    /// building anything that can connect.
+    func admission(for serverID: UUID, limit: Int = SessionStore.maxSessions) -> SessionAdmission {
+        SessionAdmission.evaluate(existingServerIDs: Set(viewModels.keys), serverID: serverID, limit: limit)
+    }
+
     /// Returns the existing ViewModel for the server, or creates a new one.
     /// Returns nil if the session limit has been reached.
     func viewModel(for server: ServerProfile) -> TerminalSessionViewModel? {
         if let existing = viewModels[server.id] {
             return existing
         }
-        guard viewModels.count < Self.maxSessions else {
+        guard admission(for: server.id) != .atCapacity else {
             logger.warning("Session limit reached (\(Self.maxSessions)). Refusing new session for \(server.id).")
             return nil
         }
@@ -96,6 +127,7 @@ final class SessionStore {
         viewModels[serverID]?.disconnect()
         viewModels[serverID]?.terminalController.dispose()
         viewModels.removeValue(forKey: serverID)
+        surfaceOwnership.forget(serverID)
         connectedServerIDs.remove(serverID)
         serverOrder.removeAll { $0 == serverID }
         resumableServerIDs.removeAll { $0 == serverID }
@@ -111,10 +143,12 @@ final class SessionStore {
             viewModel.terminalController.dispose()
         }
         viewModels.removeAll()
+        surfaceOwnership.forgetAll()
         connectedServerIDs.removeAll()
         serverOrder.removeAll()
         resumableServerIDs.removeAll()
         RootRoutePersistence.clear()
+        RootRoutePersistence.clearEveryScene()
         persistResumableSessionIDs()
     }
 
@@ -122,30 +156,83 @@ final class SessionStore {
         connectedServerIDs.contains(serverID)
     }
 
-    func applicationDidEnterBackground() {
-        for viewModel in viewModels.values {
-            viewModel.applicationDidEnterBackground()
+    // MARK: - Scene ownership
+
+    /// Records the system session behind a scene so it can be brought forward later.
+    func registerScene(id sceneID: String, sessionIdentifier: String) {
+        sceneSessionIDs[sceneID] = sessionIdentifier
+    }
+
+    /// A freshly created window has nothing of its own to restore when another window exists.
+    func hasOtherScene(than sceneID: String) -> Bool {
+        sceneSessionIDs.keys.contains { $0 != sceneID }
+    }
+
+    func noteSceneActive(_ sceneID: String) {
+        surfaceOwnership.sceneBecameActive(sceneID)
+    }
+
+    func sceneSessionDidDisconnect(sessionIdentifier: String) {
+        let closed = sceneSessionIDs.filter { $0.value == sessionIdentifier }.map(\.key)
+        for sceneID in closed {
+            sceneSessionIDs.removeValue(forKey: sceneID)
+            surfaceOwnership.releaseAll(from: sceneID)
         }
     }
 
-    func applicationDidBecomeActive(using modelContext: ModelContext) {
+    /// The window's request to present a server's terminal. Never takes it from another window.
+    func claimSurface(for serverID: UUID, scene sceneID: String) -> TerminalSurfaceOwnership.Claim {
+        surfaceOwnership.claim(serverID, for: sceneID)
+    }
+
+    /// Explicit "Move Here".
+    func moveSurface(for serverID: UUID, to sceneID: String) {
+        surfaceOwnership.move(serverID, to: sceneID)
+    }
+
+    /// Called when a window stops showing a terminal. The session keeps running.
+    func releaseSurface(for serverID: UUID, scene sceneID: String) {
+        surfaceOwnership.release(serverID, from: sceneID)
+    }
+
+    func ownerScene(of serverID: UUID) -> String? {
+        surfaceOwnership.owner(of: serverID)
+    }
+
+    /// The system session of the window that presents this server, if known.
+    func sceneSessionIdentifier(presenting serverID: UUID) -> String? {
+        surfaceOwnership.owner(of: serverID).flatMap { sceneSessionIDs[$0] }
+    }
+
+    // MARK: - Scene lifecycle
+
+    /// Only what this window presents is suspended; other windows keep working.
+    func sceneDidEnterBackground(_ sceneID: String) {
+        let affected = surfaceOwnership.sceneEnteredBackground(sceneID, allServers: Set(viewModels.keys))
+        for id in affected {
+            viewModels[id]?.applicationDidEnterBackground()
+        }
+    }
+
+    func sceneDidBecomeActive(_ sceneID: String, using modelContext: ModelContext) {
+        surfaceOwnership.sceneBecameActive(sceneID)
         guard protectedDataAvailable else {
             // Keychain reads fail while the device is locked; resuming now
             // would surface a bogus auth failure instead of reattaching tmux.
-            deferredResume = { [weak self] in
-                self?.applicationDidBecomeActive(using: modelContext)
+            deferredResumes["scene:\(sceneID)"] = { [weak self] in
+                self?.sceneDidBecomeActive(sceneID, using: modelContext)
             }
             logger.notice("Deferring session resume until protected data is available")
             return
         }
-        for viewModel in viewModels.values {
-            viewModel.applicationDidBecomeActive(using: modelContext)
+        for id in surfaceOwnership.serversToResume(forActive: sceneID, allServers: Set(viewModels.keys)) {
+            viewModels[id]?.applicationDidBecomeActive(using: modelContext)
         }
     }
 
     func networkDidRestore(using modelContext: ModelContext) {
         guard protectedDataAvailable else {
-            deferredResume = { [weak self] in
+            deferredResumes["network"] = { [weak self] in
                 self?.networkDidRestore(using: modelContext)
             }
             logger.notice("Deferring network-restore resume until protected data is available")

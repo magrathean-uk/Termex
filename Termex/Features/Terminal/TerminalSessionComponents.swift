@@ -459,13 +459,19 @@ extension View {
 struct TerminalSessionToolbar: ToolbarContent {
     let isConnected: Bool
     let onClose: () -> Void
+    let onBackToLibrary: () -> Void
     let onForwards: () -> Void
     let onSearch: () -> Void
     let onActions: () -> Void
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button(isConnected ? "Disconnect" : "Close", systemImage: "xmark", action: onClose)
+            Button("Back to Library", systemImage: "chevron.backward", action: onBackToLibrary)
+                .accessibilityIdentifier("terminal.backToLibrary")
+        }
+
+        ToolbarItem(placement: .topBarLeading) {
+            Button(isConnected ? "Disconnect" : "Close Session", systemImage: "xmark", action: onClose)
                 .tint(.red)
                 .accessibilityIdentifier("terminal.disconnect")
         }

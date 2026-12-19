@@ -4,9 +4,47 @@ import SwiftUI
 import TerminalKit
 import UniformTypeIdentifiers
 
+/// Entry point for a full-screen terminal. Checks the session limit before any
+/// connectable model exists, and lets only the owning window render the surface.
 struct TerminalScreen: View {
+    private let server: ServerProfile
+    private let closeNavigation: (() -> Void)?
+    @State private var viewModel: TerminalSessionViewModel?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.termexSceneID) private var sceneID
+
+    init(server: ServerProfile, closeNavigation: (() -> Void)? = nil) {
+        self.server = server
+        self.closeNavigation = closeNavigation
+        _viewModel = State(initialValue: SessionStore.shared.viewModel(for: server))
+    }
+
+    var body: some View {
+        if let viewModel {
+            TerminalSurfaceGate(server: server, onBackToLibrary: backToLibrary) {
+                TerminalSessionScreen(viewModel: viewModel, closeNavigation: closeNavigation)
+            }
+        } else {
+            SessionLimitView(
+                serverName: server.displayName,
+                onBackToLibrary: backToLibrary,
+                onRetry: { viewModel = SessionStore.shared.viewModel(for: server) }
+            )
+        }
+    }
+
+    /// Leaves this window's view of the terminal. The session keeps running.
+    private func backToLibrary() {
+        RootRoutePersistence.clear(scene: sceneID)
+        dismiss()
+        closeNavigation?()
+    }
+}
+
+struct TerminalSessionScreen: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.termexSceneID) private var sceneID
     private var viewModel: TerminalSessionViewModel
     @State private var showingForwards = false
     @State private var showingSnippets = false
@@ -158,15 +196,9 @@ struct TerminalScreen: View {
         return engine
     }
 
-    init(server: ServerProfile, closeNavigation: (() -> Void)? = nil) {
+    init(viewModel: TerminalSessionViewModel, closeNavigation: (() -> Void)? = nil) {
         self.closeNavigation = closeNavigation
-        if let vm = SessionStore.shared.viewModel(for: server) {
-            viewModel = vm
-        } else {
-            let vm = TerminalSessionViewModel(server: server)
-            vm.errorMessage = "Session limit reached (\(SessionStore.maxSessions)). Close an existing session first."
-            viewModel = vm
-        }
+        self.viewModel = viewModel
     }
 
     var body: some View {
@@ -199,6 +231,7 @@ struct TerminalScreen: View {
             TerminalSessionToolbar(
                 isConnected: viewModel.isConnected,
                 onClose: { disconnectAndClose() },
+                onBackToLibrary: { backToLibrary() },
                 // The screen's Forwards sheet can open the web preview.
                 onForwards: { showingForwards = true },
                 onSearch: { showingSearch = true },
@@ -207,7 +240,7 @@ struct TerminalScreen: View {
         }
         .onAppear {
             Log.sessionDebug("terminal screen onAppear server id=\(viewModel.server.id.uuidString) name=\(viewModel.server.displayName)")
-            RootRoutePersistence.save(.server(viewModel.server.id))
+            RootRoutePersistence.save(.server(viewModel.server.id), scene: sceneID)
             viewModel.connect(using: modelContext)
         }
         .task {
@@ -556,6 +589,15 @@ struct TerminalScreen: View {
         return try await installer.uninstall(rcPath: rcPath)
     }
 
+    /// Leaves this window's view only. The session, and any tmux session on the server, keep running.
+    private func backToLibrary() {
+        guard !isClosing else { return }
+        RootRoutePersistence.clear(scene: sceneID)
+        dismiss()
+        closeNavigation?()
+    }
+
+    /// Disconnects SSH and removes the session. A persistent tmux session keeps running on the server.
     private func disconnectAndClose() {
         guard !isClosing else { return }
         isClosing = true

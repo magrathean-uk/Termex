@@ -10,6 +10,7 @@ struct TerminalWorkspaceView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModeManager.self) private var appModeManager
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.termexSceneID) private var sceneID
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     /// Ordered pane ids. A workplace keeps ids whose profile is missing so the layout survives.
     @State private var paneIDs: [UUID]
@@ -372,9 +373,9 @@ struct TerminalWorkspaceView: View {
         if isWorkplaceBacked, let workplaceID {
             let focus = focusedPaneID() ?? lastFocusedPaneID
             lastFocusedPaneID = WorkplaceMembers.retainedFocus(focus, members: serverIDs)
-            RootRoutePersistence.save(.workplace(workplaceID, serverIDs: serverIDs, focusedPaneID: lastFocusedPaneID))
+            RootRoutePersistence.save(.workplace(workplaceID, serverIDs: serverIDs, focusedPaneID: lastFocusedPaneID), scene: sceneID)
         } else {
-            RootRoutePersistence.save(.workspace(serverIDs))
+            RootRoutePersistence.save(.workspace(serverIDs), scene: sceneID)
         }
     }
 

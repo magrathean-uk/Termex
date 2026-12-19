@@ -56,34 +56,52 @@ struct PersistedRootRoute: Codable, Hashable {
     }
 }
 
+/// Saved routes are kept per scene (window), so one window navigating or closing
+/// never rewrites where another window was. `scene: nil` is the legacy shared key,
+/// read once as a fallback for a window that has no route of its own yet.
 enum RootRoutePersistence {
     private static let routeStorageKey = "termex.lastRootRoute"
     private static let encoder = JSONEncoder()
     private static let decoder = JSONDecoder()
 
-    static func save(_ route: PersistedRootRoute, defaults: DefaultsAdapter = .live) {
+    static func storageKey(scene: String?) -> String {
+        guard let scene, !scene.isEmpty else { return routeStorageKey }
+        return "\(routeStorageKey).scene.\(scene)"
+    }
+
+    static func save(_ route: PersistedRootRoute, scene: String? = nil, defaults: DefaultsAdapter = .live) {
         do {
             let data = try encoder.encode(route)
             if let payload = String(data: data, encoding: .utf8) {
-                defaults.setString(payload, routeStorageKey)
+                defaults.setString(payload, storageKey(scene: scene))
             }
         } catch {
             print("Failed to save route: \(error.localizedDescription)")
         }
     }
 
-    static func clear(defaults: DefaultsAdapter = .live) {
-        defaults.remove(routeStorageKey)
+    static func clear(scene: String? = nil, defaults: DefaultsAdapter = .live) {
+        defaults.remove(storageKey(scene: scene))
+        // A scene that has chosen to leave must not fall back to the legacy route on next launch.
+        if scene != nil { defaults.remove(routeStorageKey) }
     }
 
-    static func load(defaults: DefaultsAdapter = .live) -> PersistedRootRoute {
-        guard
-            let payload = defaults.string(routeStorageKey),
-            let data = payload.data(using: .utf8),
-            let route = try? decoder.decode(PersistedRootRoute.self, from: data)
-        else {
-            return .none
+    /// Forgets every window's saved route (used when all app data is wiped).
+    static func clearEveryScene(defaults: UserDefaults = .standard) {
+        let prefix = "\(routeStorageKey).scene."
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            defaults.removeObject(forKey: key)
         }
-        return route
+    }
+
+    static func load(scene: String? = nil, defaults: DefaultsAdapter = .live) -> PersistedRootRoute {
+        if let route = decode(defaults.string(storageKey(scene: scene))) { return route }
+        guard scene != nil else { return .none }
+        return decode(defaults.string(routeStorageKey)) ?? .none
+    }
+
+    private static func decode(_ payload: String?) -> PersistedRootRoute? {
+        guard let payload, let data = payload.data(using: .utf8) else { return nil }
+        return try? decoder.decode(PersistedRootRoute.self, from: data)
     }
 }

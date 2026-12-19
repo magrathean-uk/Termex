@@ -3,7 +3,9 @@ import SwiftUI
 
 struct TerminalPaneView: View {
     @Environment(\.modelContext) private var modelContext
-    private var viewModel: TerminalSessionViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var viewModel: TerminalSessionViewModel?
+    @Environment(\.termexSceneID) private var sceneID
     private var theme: TerminalColorScheme {
         AppSettings.shared.terminalColorScheme
     }
@@ -14,13 +16,8 @@ struct TerminalPaneView: View {
     init(server: ServerProfile, onClose: @escaping () -> Void) {
         self.server = server
         self.onClose = onClose
-        if let vm = SessionStore.shared.viewModel(for: server) {
-            viewModel = vm
-        } else {
-            let vm = TerminalSessionViewModel(server: server)
-            vm.errorMessage = "Session limit reached (\(SessionStore.maxSessions)). Close an existing session first."
-            viewModel = vm
-        }
+        // Refused at the session limit: no model exists, so nothing can connect.
+        _viewModel = State(initialValue: SessionStore.shared.viewModel(for: server))
     }
 
     var body: some View {
@@ -39,7 +36,7 @@ struct TerminalPaneView: View {
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onClose) {
-                    Label("Close \(server.displayName)", systemImage: "xmark")
+                    Label("Disconnect \(server.displayName)", systemImage: "xmark")
                         .labelStyle(.iconOnly)
                         .foregroundStyle(.secondary)
                         .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
@@ -53,16 +50,32 @@ struct TerminalPaneView: View {
             .background(Color(uiColor: theme.chromeBackgroundColor))
             .environment(\.colorScheme, theme.preferredChromeColorScheme)
 
-            TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
+            if let viewModel {
+                TerminalSurfaceGate(server: server, compact: true, onBackToLibrary: onBackToLibrary) {
+                    TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
+                        .onAppear {
+                            viewModel.connect(using: modelContext)
+                        }
+                        .terminalAlerts(viewModel)
+                }
+            } else {
+                SessionLimitView(
+                    serverName: server.displayName,
+                    compact: true,
+                    onBackToLibrary: onBackToLibrary,
+                    onRetry: { viewModel = SessionStore.shared.viewModel(for: server) }
+                )
+            }
         }
         .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
-        .onAppear {
-            viewModel.connect(using: modelContext)
-        }
-        .terminalAlerts(viewModel)
+    }
+
+    /// Leaving the workspace keeps the session running.
+    private func onBackToLibrary() {
+        dismiss()
     }
 
     private var indicator: TerminalConnectionIndicator {
-        viewModel.connectionIndicator
+        viewModel?.connectionIndicator ?? .idle
     }
 }
