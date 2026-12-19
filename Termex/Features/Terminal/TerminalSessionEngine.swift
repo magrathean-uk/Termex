@@ -584,6 +584,11 @@ final class TerminalSessionEngine {
                     self.pendingTmuxAttachTask?.cancel()
                     let resumedConnection = reconnectingFromResume
                     self.session = terminalSession
+                    // The surface may have resized before or during connection; the remote only
+                    // knows the size the channel opened with. Send the latest grid now.
+                    if let grid = self.terminalController.terminalSize {
+                        self.resize(grid.columns, grid.rows)
+                    }
                     self.activeConnectionTransport = transportDriver.kind
                     self.recordActivity()
                     self.reconnectAttempt = 0

@@ -36,15 +36,17 @@ final class FeaturePlanningTests: XCTestCase {
         XCTAssertNil(QuickConnectParser.parse("deploy@:22"))
     }
 
-    func testRenderMetricsSummarizeFrameBudgetPressure() {
-        let healthy = TerminalRenderMetricsSnapshot()
-            .recordingFeed(byteCount: 2048, duration: 0.004, frameBudget: 0.016)
-        XCTAssertEqual(healthy.healthSummary, "Healthy")
+    func testRenderMetricsLabelFeedTimeAsProcessingNotFrameDelivery() {
+        let fast = TerminalRenderMetricsSnapshot()
+            .recordingFeed(byteCount: 2048, duration: 0.004)
+        XCTAssertTrue(fast.processingSummary.hasPrefix("Last 4.0 ms"))
+        XCTAssertEqual(fast.frameDeliverySummary, "Unavailable")
 
         var stressed = TerminalRenderMetricsSnapshot()
         for _ in 0..<3 {
-            stressed = stressed.recordingFeed(byteCount: 4096, duration: 0.022, frameBudget: 0.016)
+            stressed = stressed.recordingFeed(byteCount: 4096, duration: 0.022)
         }
-        XCTAssertEqual(stressed.healthSummary, "Frame budget misses: 3")
+        XCTAssertEqual(stressed.slowProcessingCount, 3)
+        XCTAssertFalse(stressed.processingSummary.contains("Frame"))
     }
 }

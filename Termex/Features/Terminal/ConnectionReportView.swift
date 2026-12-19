@@ -34,9 +34,11 @@ struct ConnectionReportView: View {
                         }
                         .accessibilityIdentifier("connectionReport.retryMetal")
                     }
-                    row("Surface", "\(metrics.visibleColumns ?? 0)x\(metrics.visibleRows ?? 0)")
+                    row("Surface", metrics.surfaceSummary)
+                    row("Surface Pixels", metrics.pixelSummary)
                     row("Transcript", ByteCountFormatter.string(fromByteCount: Int64(metrics.transcriptBytes), countStyle: .file))
-                    row("Render Health", metrics.healthSummary)
+                    row("Terminal Processing", metrics.processingSummary)
+                    row("Frame Delivery", metrics.frameDeliverySummary)
                     if let bufferingMode = metrics.activeBufferingMode {
                         row("Metal Buffering", bufferingMode)
                     }
