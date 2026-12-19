@@ -343,7 +343,7 @@ enum SessionLogWriter {
 enum CommandPaletteCategory: String, Codable, CaseIterable, Sendable {
     case server
     case snippet
-    case recentCommand
+    case sessionEvent
     case transfer
     case forward
     case setting
@@ -364,14 +364,25 @@ enum CommandPaletteRanker {
         guard !normalizedQuery.isEmpty else {
             return items.sorted { itemSortKey($0, now: now) > itemSortKey($1, now: now) }
         }
+        var seen = Set<String>()
         return items
-            .map { ($0, score(item: $0, query: normalizedQuery, now: now)) }
-            .filter { $0.1 > 0 }
+            .filter { seen.insert($0.id).inserted }
+            .compactMap { item -> (CommandPaletteItem, Double)? in
+                guard matches(item: item, query: normalizedQuery) else { return nil }
+                return (item, score(item: item, query: normalizedQuery, now: now))
+            }
             .sorted {
                 if $0.1 != $1.1 { return $0.1 > $1.1 }
                 return $0.0.title.localizedStandardCompare($1.0.title) == .orderedAscending
             }
             .map(\.0)
+    }
+
+    /// A non-empty query must appear in the title, subtitle or a keyword
+    /// before category and recency weights are allowed to rank the item.
+    static func matches(item: CommandPaletteItem, query: String) -> Bool {
+        ([item.title, item.subtitle] + item.keywords)
+            .contains { $0.normalizedPaletteToken.contains(query) }
     }
 
     private static func score(item: CommandPaletteItem, query: String, now: Date) -> Double {
@@ -389,7 +400,7 @@ enum CommandPaletteRanker {
         switch item.category {
         case .server: categoryWeight = 60
         case .snippet: categoryWeight = 50
-        case .recentCommand: categoryWeight = 40
+        case .sessionEvent: categoryWeight = 40
         case .transfer: categoryWeight = 30
         case .forward: categoryWeight = 20
         case .setting: categoryWeight = 10
@@ -410,15 +421,19 @@ enum CommandPaletteIndex {
     static func build(
         servers: [ServerProfile],
         snippets: [Snippet],
-        recentCommands: [DiagnosticsEvent],
+        sessionEvents: [DiagnosticsEvent],
         transfers: [TransferRecord],
-        forwards: [PortForwardConfig]
+        forwards: [PortForwardConfig],
+        currentServerID: UUID? = nil,
+        currentServerConnected: Bool = false
     ) -> [CommandPaletteItem] {
-        let serverItems = servers.map {
+        // Only the open session can be acted on from here, so when a current
+        // server is known no other server is advertised.
+        let serverItems = servers.filter { currentServerID == nil || $0.id == currentServerID }.map {
             CommandPaletteItem(
                 id: "server:\($0.id.uuidString)",
                 title: $0.displayName,
-                subtitle: "\($0.username)@\($0.hostname):\($0.port)",
+                subtitle: "\($0.username)@\($0.hostname):\($0.port)" + (currentServerID == nil ? "" : (currentServerConnected ? " · This session, connected" : " · This session, reconnect")),
                 category: .server,
                 keywords: [$0.hostname, $0.username]
             )
@@ -433,12 +448,12 @@ enum CommandPaletteIndex {
                 recency: $0.createdAt
             )
         }
-        let commandItems = recentCommands.map {
+        let eventItems = sessionEvents.map {
             CommandPaletteItem(
-                id: "recent:\($0.id.uuidString)",
+                id: "event:\($0.id.uuidString)",
                 title: $0.message,
-                subtitle: $0.state,
-                category: .recentCommand,
+                subtitle: "Session event · \($0.state)",
+                category: .sessionEvent,
                 keywords: [$0.state],
                 recency: $0.timestamp
             )
@@ -463,11 +478,11 @@ enum CommandPaletteIndex {
             )
         }
         let settingsItems = [
-            CommandPaletteItem(id: "setting:theme", title: "Terminal Theme", subtitle: "Settings", category: .setting, keywords: ["color", "appearance"]),
+            CommandPaletteItem(id: "setting:theme", title: "Colour Scheme", subtitle: "Settings", category: .setting, keywords: ["color", "colour", "theme", "terminal theme", "appearance"]),
             CommandPaletteItem(id: "setting:keys", title: "Keys", subtitle: "Settings", category: .setting, keywords: ["ssh", "identity"]),
             CommandPaletteItem(id: "setting:known-hosts", title: "Known Hosts", subtitle: "Settings", category: .setting, keywords: ["trust", "host"]),
         ]
-        return serverItems + snippetItems + commandItems + transferItems + forwardItems + settingsItems
+        return serverItems + snippetItems + eventItems + transferItems + forwardItems + settingsItems
     }
 }
 
