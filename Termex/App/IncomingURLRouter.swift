@@ -16,7 +16,8 @@ final class IncomingURLRouter {
 
     func handle(_ url: URL) {
         guard url.scheme?.lowercased() == "ssh" else { return }
-        guard QuickConnectParser.parse(url.absoluteString) != nil else { return }
+        // Validation happens in the confirmation flow, so an invalid port is
+        // explained to the user instead of being dropped silently.
         pendingSSHInput = url.absoluteString
     }
 
