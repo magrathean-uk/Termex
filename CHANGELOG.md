@@ -14,6 +14,37 @@ release metadata, not here.
 - A download or editor read that ends early is reported as a failure instead of saving a truncated file;
   resumable downloads keep their partial for Retry. Saved passwords, passphrases and key secrets are deleted
   only after the change that removes them has been saved (#47).
+- Host verification and key identity prompts stay readable in the window that asked for them. One unreadable key
+  no longer fails the whole connection, and a bad key is reported instead of falling back silently (#47, #77).
+- Returning to a suspended terminal shows a connection check before reconnecting (#60). Shell type, connection
+  state and recovery actions match across panes (#59).
+- Named workplaces restore with their identity, pane order and focused pane (#62). Each iPad window keeps control
+  of its own terminal presentation, with Disconnect or Close Session named for what it does (#61).
+- Snippets show which panes they go to and how they are inserted (#63). Shortcuts report progress and outcomes
+  against the terminal they were meant for (#83).
+- Uploads confirm the whole batch and keep their destination (#79). Queue status, completion actions and download
+  routes are consistent (#80), progress updates are coalesced without delaying completion (#81), and the dashboard
+  no longer repeats credential checks or queue sorting on every update (#72).
+- Cached folders are marked as cached, and the latest file action's result is kept (#78).
+- Live Activities match the real work and say how fresh they are (#84).
+- Port forward counts are accurate and web preview has a recovery state (#82).
+- Quick Connect shows the resolved destination and saving is an explicit step (#73). Sample profiles stay
+  recognisable after leaving demo mode (#76). Onboarding checks stay current and server setup matches editing
+  (#74). Discovery and import report the same outcomes from every source (#75).
+- Settings, startup recovery and maintenance actions say what they will do (#86).
+- The dashboard puts working sessions and useful search results first (#71). Every command palette result has a
+  matching action (#69).
+- Terminal: text selection is protected from gestures and zoom stays local (#66); extra keys repeat reliably and
+  show the input mode (#67); keyboard commands are discoverable and clearing keeps the terminal attached (#68);
+  transcript search is accurate during live output (#70); keys, Files and transfer progress share one recovery
+  row (#64); cells, wide glyphs and line drawing stay aligned across renderers and displays (#92); selection handles and drags
+  match in both renderers (#93).
+- Terminal rendering: redraw work is bounded and renderer resources are released on close (#90), glyph and image
+  storage is bounded across panes (#91), small updates keep adaptive buffering (#89), processing time is shown
+  apart from frame delivery (#88), and the active renderer and fallback are reported (#87).
+- The terminal settings preview shows the effective font, ANSI colours, cursor and selection together (#94).
+- Native chrome, technical labels, counts and artwork are consistent across compact and wide layouts (#85).
+- Workspace panes size to the window and the pane that receives input is highlighted (#65).
 
 ## 2027.1.0 (build 32), in App Review
 
