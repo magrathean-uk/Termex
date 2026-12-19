@@ -11,6 +11,7 @@ struct TerminalScreen: View {
     @State private var showingForwards = false
     @State private var showingSnippets = false
     @State private var snippetToFill: Snippet?
+    @State private var pendingSnippet: Snippet?
     @State private var showingConnectionReport = false
     @State private var showingSearch = false
     @State private var showingActions = false
@@ -80,14 +81,34 @@ struct TerminalScreen: View {
         if SnippetPlaceholders.hasPlaceholders(snippet.command) {
             snippetToFill = snippet
         } else {
-            viewModel.sendSnippetPayload(
-                snippetPayload(
-                    command: snippet.command,
-                    insertMode: snippet.insertMode,
-                    sendMode: snippet.sendMode
-                )
+            sendSnippet(
+                command: snippet.command,
+                insertMode: snippet.insertMode,
+                sendMode: snippet.sendMode
             )
         }
+    }
+
+    /// Shared send path for this session. A disconnected session reports instead of dropping the text.
+    private func sendSnippet(command: String, insertMode: SnippetInsertMode, sendMode: SnippetSendMode) {
+        let report = deliverSnippetPayload(
+            snippetPayload(command: command, insertMode: insertMode, sendMode: sendMode),
+            to: [SnippetDeliveryTarget(
+                id: viewModel.server.id,
+                label: viewModel.server.displayName,
+                target: viewModel
+            )]
+        )
+        if !report.isComplete {
+            viewModel.errorMessage = report.summary
+        }
+    }
+
+    /// Runs the snippet chosen in a sheet once that sheet has gone.
+    private func runPendingSnippet() {
+        guard let snippet = pendingSnippet else { return }
+        pendingSnippet = nil
+        runSnippet(snippet)
     }
 
     private func requireTransferEngine(action: String) -> TransferEngine? {
@@ -176,19 +197,23 @@ struct TerminalScreen: View {
                 showingForwards = false
             }
         }
-        .sheet(isPresented: $showingSnippets) {
+        .sheet(isPresented: $showingSnippets, onDismiss: runPendingSnippet) {
             SnippetsView { snippet in
-                runSnippet(snippet)
+                pendingSnippet = snippet
             }
         }
         .sheet(item: $snippetToFill) { snippet in
-            SnippetFillSheet(command: snippet.command) { filled in
-                viewModel.sendSnippetPayload(
-                    snippetPayload(
-                        command: filled,
-                        insertMode: snippet.insertMode,
-                        sendMode: snippet.sendMode
-                    )
+            SnippetFillSheet(
+                command: snippet.command,
+                insertMode: snippet.insertMode,
+                sendMode: snippet.sendMode,
+                recipients: [SnippetRecipient(id: viewModel.server.id, label: viewModel.server.displayName)],
+                defaultRecipientID: viewModel.server.id
+            ) { filled, _ in
+                sendSnippet(
+                    command: filled,
+                    insertMode: snippet.insertMode,
+                    sendMode: snippet.sendMode
                 )
             }
         }
@@ -349,12 +374,12 @@ struct TerminalScreen: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showingPalette) {
+        .sheet(isPresented: $showingPalette, onDismiss: runPendingSnippet) {
             CommandPaletteSheet(
                 transferEngine: transferChromeEngine,
                 server: viewModel.server,
                 onSnippet: { snippet in
-                    runSnippet(snippet)
+                    pendingSnippet = snippet
                 },
                 onFiles: { showingRemoteFiles = true },
                 onForwards: { showingForwards = true },

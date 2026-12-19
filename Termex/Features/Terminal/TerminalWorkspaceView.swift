@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import TerminalKit
 import UIKit
 
 struct TerminalWorkspaceView: View {
@@ -12,6 +13,12 @@ struct TerminalWorkspaceView: View {
     @State private var showingPicker = false
     @State private var showingAddServer = false
     @State private var showingSnippets = false
+    /// The pane that had keyboard focus when Snippets was tapped. Opening the sheet
+    /// takes focus away, so it is captured first and never re-read afterwards.
+    @State private var snippetFocusedPaneID: UUID?
+    @State private var pendingSnippet: Snippet?
+    @State private var snippetToConfirm: Snippet?
+    @State private var snippetRecipients: [SnippetRecipient] = []
     @State private var selectionError: String?
     private var theme: TerminalColorScheme {
         AppSettings.shared.terminalColorScheme
@@ -74,6 +81,7 @@ struct TerminalWorkspaceView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !activeServers.isEmpty {
                     Button("Snippets", systemImage: "text.badge.plus") {
+                        snippetFocusedPaneID = focusedPaneID()
                         showingSnippets = true
                     }
                     .accessibilityIdentifier("workspace.snippets")
@@ -108,17 +116,25 @@ struct TerminalWorkspaceView: View {
         .sheet(isPresented: $showingAddServer) {
             EditServerView(server: nil)
         }
-        .sheet(isPresented: $showingSnippets) {
+        .sheet(isPresented: $showingSnippets, onDismiss: beginPendingSnippet) {
             SnippetsView { snippet in
-                let sent = runSnippetInAllActivePanes(
-                    command: snippet.command,
-                    targets: activeSnippetTargets(),
+                pendingSnippet = snippet
+            }
+        }
+        .sheet(item: $snippetToConfirm) { snippet in
+            SnippetFillSheet(
+                command: snippet.command,
+                insertMode: snippet.insertMode,
+                sendMode: snippet.sendMode,
+                recipients: snippetRecipients,
+                defaultRecipientID: snippetFocusedPaneID
+            ) { filled, scope in
+                deliverSnippet(
+                    command: filled,
                     insertMode: snippet.insertMode,
-                    sendMode: snippet.sendMode
+                    sendMode: snippet.sendMode,
+                    scope: scope
                 )
-                if sent == 0 {
-                    selectionError = "No active panes are connected."
-                }
             }
         }
         .alert(
@@ -216,8 +232,65 @@ struct TerminalWorkspaceView: View {
         }
     }
 
-    private func activeSnippetTargets() -> [any SnippetDispatchTarget] {
-        activeServers.compactMap { SessionStore.shared.viewModel(for: $0) }
+    /// The pane whose terminal has keyboard focus, if exactly one does.
+    private func focusedPaneID() -> UUID? {
+        let focused = activeServers.filter {
+            SessionStore.shared.viewModel(for: $0)?.terminalController.isKeyboardFocused == true
+        }
+        return focused.count == 1 ? focused[0].id : nil
+    }
+
+    /// Pane labels; a repeated name gets its pane number so recipients stay distinguishable.
+    private func paneLabel(for server: ServerProfile, at index: Int) -> String {
+        let duplicated = activeServers.filter { $0.displayName == server.displayName }.count > 1
+        return duplicated ? "\(server.displayName) (pane \(index + 1))" : server.displayName
+    }
+
+    /// Runs once the snippet list has gone: fixes the recipient list, then asks for confirmation.
+    private func beginPendingSnippet() {
+        guard let snippet = pendingSnippet else { return }
+        pendingSnippet = nil
+        TermexTelemetry.feature("snippets")
+        let connected = activeServers.enumerated().compactMap { index, server -> SnippetRecipient? in
+            guard SessionStore.shared.viewModel(for: server)?.isConnected == true else { return nil }
+            return SnippetRecipient(id: server.id, label: paneLabel(for: server, at: index))
+        }
+        guard !connected.isEmpty else {
+            selectionError = "No sessions are connected, so nothing can receive the snippet. Reconnect a pane and try again."
+            return
+        }
+        snippetRecipients = connected
+        snippetToConfirm = snippet
+    }
+
+    /// Sends to the panes chosen in the sheet. Panes that dropped since the sheet opened are skipped and counted.
+    private func deliverSnippet(
+        command: String,
+        insertMode: SnippetInsertMode,
+        sendMode: SnippetSendMode,
+        scope: SnippetDeliveryScope
+    ) {
+        let payload = snippetPayload(command: command, insertMode: insertMode, sendMode: sendMode)
+        let ids = snippetRecipientIDs(for: scope, in: snippetRecipients)
+        var targets: [SnippetDeliveryTarget] = []
+        for id in ids {
+            guard let index = activeServers.firstIndex(where: { $0.id == id }),
+                  let viewModel = SessionStore.shared.viewModel(for: activeServers[index])
+            else {
+                let label = snippetRecipients.first { $0.id == id }?.label ?? "A closed pane"
+                targets.append(SnippetDeliveryTarget(id: id, label: label, target: ClosedSnippetTarget()))
+                continue
+            }
+            targets.append(SnippetDeliveryTarget(
+                id: id,
+                label: snippetRecipients.first { $0.id == id }?.label ?? activeServers[index].displayName,
+                target: viewModel
+            ))
+        }
+        let report = deliverSnippetPayload(payload, to: targets)
+        if scope == .allConnected || !report.isComplete {
+            selectionError = report.summary
+        }
     }
 
     private func saveCurrentRoute(for serverIDs: [UUID]) {
@@ -344,4 +417,10 @@ private struct WorkspaceServerPicker: View {
             }
         }
     }
+}
+
+/// Stands in for a pane that left the workspace after the sheet opened.
+private final class ClosedSnippetTarget: SnippetDispatchTarget {
+    var isConnected: Bool { false }
+    func sendSnippetPayload(_ payload: String) {}
 }

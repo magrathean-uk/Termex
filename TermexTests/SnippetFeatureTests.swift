@@ -53,22 +53,73 @@ final class SnippetFeatureTests: XCTestCase {
         XCTAssertEqual(ordered.map(\.sortOrder), [0, 1, 2])
     }
 
-    func testRunSnippetInAllActivePanesSkipsInactiveSessions() {
+    private func delivery(_ label: String, _ target: RecordingSnippetTarget, id: UUID = UUID()) -> SnippetDeliveryTarget {
+        SnippetDeliveryTarget(id: id, label: label, target: target)
+    }
+
+    func testDeliverySkipsDisconnectedTargetsAndReportsCounts() {
         let first = RecordingSnippetTarget(isConnected: true)
         let second = RecordingSnippetTarget(isConnected: false)
         let third = RecordingSnippetTarget(isConnected: true)
 
-        let count = runSnippetInAllActivePanes(
-            command: "date",
-            targets: [first, second, third],
-            insertMode: .send,
-            sendMode: .enter
+        let report = deliverSnippetPayload(
+            "date\n",
+            to: [delivery("A", first), delivery("B", second), delivery("C", third)]
         )
 
-        XCTAssertEqual(count, 2)
+        XCTAssertEqual(report.sentCount, 2)
+        XCTAssertEqual(report.skippedCount, 1)
+        XCTAssertEqual(report.skippedLabels, ["B"])
+        XCTAssertFalse(report.isComplete)
         XCTAssertEqual(first.sent, ["date\n"])
         XCTAssertEqual(second.sent, [])
         XCTAssertEqual(third.sent, ["date\n"])
+        XCTAssertTrue(report.summary.contains("Sent to 2"))
+        XCTAssertTrue(report.summary.contains("Skipped 1"))
+    }
+
+    func testDeliveryWithNoConnectedTargetExplainsWhy() {
+        let target = RecordingSnippetTarget(isConnected: false)
+        let report = deliverSnippetPayload("ls", to: [delivery("A", target)])
+
+        XCTAssertEqual(report.sentCount, 0)
+        XCTAssertTrue(report.summary.contains("Nothing was sent"))
+        XCTAssertTrue(report.summary.contains("A"))
+        XCTAssertEqual(target.sent, [])
+        XCTAssertTrue(deliverSnippetPayload("ls", to: []).summary.contains("no session"))
+    }
+
+    func testDeliveryDoesNotSendTwiceToDuplicateIDs() {
+        let id = UUID()
+        let target = RecordingSnippetTarget(isConnected: true)
+        let report = deliverSnippetPayload("ls", to: [delivery("A", target, id: id), delivery("A", target, id: id)])
+
+        XCTAssertEqual(report.sentCount, 1)
+        XCTAssertEqual(target.sent, ["ls"])
+    }
+
+    func testFocusedPaneScopeTargetsOnlyThatPane() {
+        let a = SnippetRecipient(id: UUID(), label: "A")
+        let b = SnippetRecipient(id: UUID(), label: "B")
+
+        XCTAssertEqual(snippetRecipientIDs(for: .pane(b.id), in: [a, b]), [b.id])
+        XCTAssertEqual(snippetRecipientIDs(for: .allConnected, in: [a, b]), [a.id, b.id])
+    }
+
+    func testActionLabelFollowsEnter() {
+        XCTAssertEqual(snippetActionLabel(insertMode: .insert, sendMode: .enter), "Insert")
+        XCTAssertEqual(snippetActionLabel(insertMode: .send, sendMode: .none), "Insert")
+        XCTAssertEqual(snippetActionLabel(insertMode: .send, sendMode: .enter), "Run")
+        XCTAssertEqual(snippetActionLabel(insertMode: .send, sendMode: .controlM), "Run")
+        XCTAssertFalse(snippetSendsEnter(insertMode: .insert, sendMode: .controlM))
+    }
+
+    func testPlaceholderValuesWithLineBreaksAreFlagged() {
+        let flagged = SnippetPlaceholders.namesWithLineBreaks(
+            in: ["a": "ok", "b": "x\ny", "c": "p\rq"]
+        )
+        XCTAssertEqual(flagged, ["b", "c"])
+        XCTAssertTrue(SnippetPlaceholders.namesWithLineBreaks(in: ["a": "fine"]).isEmpty)
     }
 }
 

@@ -50,6 +50,12 @@ enum SnippetPlaceholders {
         return result
     }
 
+    /// Names whose value contains a line break. A line break typed into a value
+    /// would act as Enter on the remote shell, so such values are rejected.
+    static func namesWithLineBreaks(in values: [String: String]) -> [String] {
+        values.filter { $0.value.contains(where: \.isNewline) }.keys.sorted()
+    }
+
     static func hasPlaceholders(_ command: String) -> Bool {
         !names(in: command).isEmpty
     }

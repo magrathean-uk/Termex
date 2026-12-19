@@ -34,16 +34,84 @@ protocol SnippetDispatchTarget: AnyObject {
     func sendSnippetPayload(_ payload: String)
 }
 
-func runSnippetInAllActivePanes(
-    command: String,
-    targets: [any SnippetDispatchTarget],
-    insertMode: SnippetInsertMode,
-    sendMode: SnippetSendMode
-) -> Int {
-    let payload = snippetPayload(command: command, insertMode: insertMode, sendMode: sendMode)
-    let activeTargets = targets.filter(\.isConnected)
-    activeTargets.forEach { $0.sendSnippetPayload(payload) }
-    return activeTargets.count
+/// Whether the snippet will press Enter (or Control-M) after the text.
+func snippetSendsEnter(insertMode: SnippetInsertMode, sendMode: SnippetSendMode) -> Bool {
+    insertMode == .send && sendMode != .none
+}
+
+/// "Run" when the payload ends with Enter, otherwise "Insert".
+func snippetActionLabel(insertMode: SnippetInsertMode, sendMode: SnippetSendMode) -> String {
+    snippetSendsEnter(insertMode: insertMode, sendMode: sendMode) ? "Run" : "Insert"
+}
+
+/// A named pane that may receive snippet text. `id` is the server id of the pane.
+struct SnippetRecipient: Identifiable, Equatable {
+    let id: UUID
+    let label: String
+}
+
+/// Who a snippet goes to. Chosen in the confirmation sheet, never inferred at send time.
+enum SnippetDeliveryScope: Hashable {
+    case pane(UUID)
+    case allConnected
+}
+
+/// A recipient resolved to something that can be sent to.
+struct SnippetDeliveryTarget {
+    let id: UUID
+    let label: String
+    let target: any SnippetDispatchTarget
+}
+
+struct SnippetDeliveryReport: Equatable {
+    var sentLabels: [String]
+    var skippedLabels: [String]
+
+    var sentCount: Int { sentLabels.count }
+    var skippedCount: Int { skippedLabels.count }
+    var isComplete: Bool { skippedLabels.isEmpty && !sentLabels.isEmpty }
+
+    var summary: String {
+        if sentLabels.isEmpty {
+            if skippedLabels.isEmpty {
+                return "There is no session to send to. Open a session and try again."
+            }
+            return "Nothing was sent. No connected session to receive it (\(skippedLabels.joined(separator: ", ")) not connected). Reconnect and try again."
+        }
+        let sent = "Sent to \(sentLabels.count) \(sentLabels.count == 1 ? "session" : "sessions") (\(sentLabels.joined(separator: ", ")))."
+        guard !skippedLabels.isEmpty else { return sent }
+        return "\(sent) Skipped \(skippedLabels.count) not connected (\(skippedLabels.joined(separator: ", ")))."
+    }
+}
+
+/// Sends `payload` to each recipient that is still connected and reports the rest as skipped.
+func deliverSnippetPayload(
+    _ payload: String,
+    to recipients: [SnippetDeliveryTarget]
+) -> SnippetDeliveryReport {
+    var report = SnippetDeliveryReport(sentLabels: [], skippedLabels: [])
+    var delivered = Set<UUID>()
+    for recipient in recipients {
+        // A duplicated id must not receive the text twice.
+        guard delivered.insert(recipient.id).inserted else { continue }
+        if recipient.target.isConnected {
+            recipient.target.sendSnippetPayload(payload)
+            report.sentLabels.append(recipient.label)
+        } else {
+            report.skippedLabels.append(recipient.label)
+        }
+    }
+    return report
+}
+
+/// Pane ids a scope covers, from the recipients captured when the sheet opened.
+func snippetRecipientIDs(for scope: SnippetDeliveryScope, in recipients: [SnippetRecipient]) -> [UUID] {
+    switch scope {
+    case .pane(let id):
+        return [id]
+    case .allConnected:
+        return recipients.map(\.id)
+    }
 }
 
 func makeSnippetDuplicate(from snippet: Snippet) -> Snippet {
@@ -66,7 +134,6 @@ struct SnippetsView: View {
 
     @State private var showingAddSheet = false
     @State private var editingSnippet: Snippet?
-    @State private var fillingSnippet: Snippet?
     @State private var searchText = ""
 
     private var filteredSnippets: [Snippet] {
@@ -107,19 +174,6 @@ struct SnippetsView: View {
             .sheet(item: $editingSnippet) { snippet in
                 SnippetEditorView(snippet: snippet)
             }
-            .sheet(item: $fillingSnippet) { snippet in
-                SnippetFillSheet(command: snippet.command) { filled in
-                    let transient = Snippet(
-                        name: snippet.name,
-                        command: filled,
-                        sortOrder: snippet.sortOrder,
-                        insertModeRaw: snippet.insertMode.rawValue,
-                        sendModeRaw: snippet.sendMode.rawValue
-                    )
-                    onSelect?(transient)
-                    dismiss()
-                }
-            }
         }
     }
 
@@ -151,12 +205,8 @@ struct SnippetsView: View {
             if let onSelect {
                 ForEach(filteredSnippets) { snippet in
                     Button {
-                        if SnippetPlaceholders.hasPlaceholders(snippet.command) {
-                            fillingSnippet = snippet
-                        } else {
-                            onSelect(snippet)
-                            dismiss()
-                        }
+                        onSelect(snippet)
+                        dismiss()
                     } label: {
                         snippetRow(for: snippet)
                     }
