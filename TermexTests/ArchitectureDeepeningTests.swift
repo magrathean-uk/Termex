@@ -163,19 +163,172 @@ final class ArchitectureDeepeningTests: XCTestCase {
         store.seed(id: keyID, value: "not-a-real-private-key")
         let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
 
+        // A stored key that cannot be parsed must fail the connection, naming the key,
+        // instead of reaching SSHCore as an empty or deferred key list that ends in `none`.
+        do {
+            _ = try await ConnectionResolver.resolve(
+                snapshot: ServerSnapshot(server: server),
+                context: context,
+                keyResolver: resolver,
+                secureStore: store.adapter
+            )
+            XCTFail("An unreadable key must fail the connection")
+        } catch let AuthResolutionError.keyUnreadable(failures) {
+            XCTAssertEqual(failures.map(\.displayName), ["adapter-key"])
+            XCTAssertEqual(
+                failures.first?.message,
+                "Key adapter-key could not be read: it is not a valid OpenSSH private key."
+            )
+        }
+        XCTAssertTrue(store.readIDs.contains(keyID))
+    }
+
+    /// Generated per run, so no private key is committed.
+    private static let usableKeyFixture = String(decoding: KeyGenerator.generateEd25519(name: "fixture").privateKey, as: UTF8.self)
+
+    private func makeKeyServer(
+        authMode: AuthMode,
+        password: String? = nil,
+        keys: [(id: String, name: String, contents: String)]
+    ) throws -> (ModelContext, ServerSnapshot, RecordingSecureStore) {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        let server = ServerProfile(
+            name: "Mixed Keys",
+            hostname: "mixed.example.com",
+            username: "deploy",
+            authModeRaw: authMode.rawValue
+        )
+        server.preferredKeyIDs = keys.map(\.id)
+        if let password {
+            let passwordID = "mixed-password-id"
+            server.passwordKeychainID = passwordID
+            store.seed(id: passwordID, value: password)
+        }
+        context.insert(server)
+        for key in keys {
+            context.insert(KeyRecord(name: key.name, keyType: "ed25519", keychainID: key.id))
+            store.seed(id: key.id, value: key.contents)
+        }
+        try context.save()
+        return (context, ServerSnapshot(server: server), store)
+    }
+
+    func testConnectionResolverDropsUnreadableKeyWhenAnotherKeyIsUsable() async throws {
+        let (context, snapshot, store) = try makeKeyServer(
+            authMode: .key,
+            keys: [
+                (id: "bad-id", name: "a-broken", contents: "not-a-real-private-key"),
+                (id: "good-id", name: "b-good", contents: Self.usableKeyFixture),
+            ]
+        )
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+
         let plan = try await ConnectionResolver.resolve(
-            snapshot: ServerSnapshot(server: server),
+            snapshot: snapshot,
             context: context,
             keyResolver: resolver,
             secureStore: store.adapter
         )
 
-        if case .keys(let materials) = plan.auth {
-            XCTAssertEqual(materials.count, 1)
-        } else {
-            XCTFail("Expected key authentication.")
+        guard case .keys(let materials) = plan.auth else { return XCTFail("Expected key authentication.") }
+        XCTAssertEqual(materials.count, 1)
+        XCTAssertNotNil(materials.first?.privateKey)
+    }
+
+    func testConnectionResolverNamesEveryUnreadableKeyWhenNoneIsUsable() async throws {
+        let (context, snapshot, store) = try makeKeyServer(
+            authMode: .key,
+            keys: [
+                (id: "bad-1", name: "first-bad", contents: "junk"),
+                (id: "bad-2", name: "second-bad", contents: "more junk"),
+            ]
+        )
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+
+        do {
+            _ = try await ConnectionResolver.resolve(
+                snapshot: snapshot,
+                context: context,
+                keyResolver: resolver,
+                secureStore: store.adapter
+            )
+            XCTFail("Expected failure")
+        } catch let AuthResolutionError.keyUnreadable(failures) {
+            XCTAssertEqual(Set(failures.map(\.displayName)), ["first-bad", "second-bad"])
         }
-        XCTAssertTrue(store.readIDs.contains(keyID))
+    }
+
+    func testEncryptedKeyStillPromptsAndDismissingThePromptFailsByName() async throws {
+        let (context, snapshot, store) = try makeKeyServer(
+            authMode: .key,
+            keys: [(id: "enc-id", name: "locked", contents: ThrowawayKeyFixtures.encryptedEd25519FixturePass)]
+        )
+        let prompted = PromptLog()
+        let dismissing = KeyMaterialResolver(secureStore: store.adapter) { prompt in
+            prompted.record(prompt.displayName)
+            return nil
+        }
+        do {
+            _ = try await ConnectionResolver.resolve(
+                snapshot: snapshot,
+                context: context,
+                keyResolver: dismissing,
+                secureStore: store.adapter
+            )
+            XCTFail("Expected failure")
+        } catch let AuthResolutionError.keyUnreadable(failures) {
+            XCTAssertEqual(failures.map(\.displayName), ["locked"])
+        }
+        XCTAssertEqual(prompted.names, ["locked"])
+
+        let answering = KeyMaterialResolver(secureStore: store.adapter) { _ in "fixture-pass" }
+        let plan = try await ConnectionResolver.resolve(
+            snapshot: snapshot,
+            context: context,
+            keyResolver: answering,
+            secureStore: store.adapter
+        )
+        guard case .keys(let materials) = plan.auth else { return XCTFail("Expected key authentication.") }
+        XCTAssertFalse(materials.isEmpty)
+    }
+
+    func testAutoModeWithPasswordAndUnreadableKeyUsesThePassword() async throws {
+        let (context, snapshot, store) = try makeKeyServer(
+            authMode: .auto,
+            password: "configured-password",
+            keys: [(id: "bad-id", name: "broken", contents: "junk")]
+        )
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+
+        let plan = try await ConnectionResolver.resolve(
+            snapshot: snapshot,
+            context: context,
+            keyResolver: resolver,
+            secureStore: store.adapter
+        )
+
+        guard case .password(let password) = plan.auth else { return XCTFail("Expected the configured password.") }
+        XCTAssertEqual(password, "configured-password")
+    }
+
+    func testAutoModeWithoutPasswordAndUnreadableKeyFailsInsteadOfTryingNone() async throws {
+        let (context, snapshot, store) = try makeKeyServer(
+            authMode: .auto,
+            keys: [(id: "bad-id", name: "broken", contents: "junk")]
+        )
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+
+        do {
+            _ = try await ConnectionResolver.resolve(
+                snapshot: snapshot,
+                context: context,
+                keyResolver: resolver,
+                secureStore: store.adapter
+            )
+            XCTFail("Expected failure")
+        } catch AuthResolutionError.keyUnreadable {
+        }
     }
 
     func testArchiveExportReadsSecretsThroughSecureStoreAdapter() throws {
@@ -724,5 +877,22 @@ private final class RecordingSecureStore: @unchecked Sendable {
                 self?.savedPayloads.removeValue(forKey: id)
             }
         )
+    }
+}
+
+private final class PromptLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+
+    func record(_ name: String) {
+        lock.lock()
+        recorded.append(name)
+        lock.unlock()
+    }
+
+    var names: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
     }
 }

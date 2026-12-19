@@ -338,6 +338,61 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertEqual(records.first?.keyType, "ssh-ed25519")
     }
 
+    /// Hostnames match case-insensitively; ports match exactly. A pinned key for `Example.COM`
+    /// governs `example.com`, a different key under another spelling is a mismatch (never a new
+    /// TOFU prompt), and removal finds the record whatever the spelling.
+    func testKnownHostsStoreMatchesHostnameCaseInsensitivelyAndPortExactly() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        context.insert(
+            KnownHostRecord(
+                hostname: "Example.COM",
+                port: 22,
+                keyFingerprint: "SHA256:pinned",
+                keyType: "ssh-ed25519"
+            )
+        )
+        try context.save()
+
+        try await KnownHostsStore.shared.validate(
+            KnownHostTrustRequest(hostname: "example.com", port: 22, fingerprint: "SHA256:pinned", keyType: "ssh-ed25519"),
+            container: container
+        )
+        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 1)
+
+        do {
+            try await KnownHostsStore.shared.validate(
+                KnownHostTrustRequest(hostname: "EXAMPLE.com", port: 22, fingerprint: "SHA256:other", keyType: "ssh-ed25519"),
+                container: container
+            )
+            XCTFail("A different key under another hostname spelling must be a mismatch")
+        } catch KnownHostsError.keyMismatch {
+        }
+        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+
+        // Another port is another endpoint: the pin for port 22 does not cover it.
+        let otherPort = Task {
+            try await KnownHostsStore.shared.validate(
+                KnownHostTrustRequest(hostname: "example.com", port: 2222, fingerprint: "SHA256:other", keyType: "ssh-ed25519"),
+                container: container
+            )
+        }
+        for _ in 0..<200 where KnownHostsPromptCoordinator.shared.pendingRequest == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let request = try XCTUnwrap(KnownHostsPromptCoordinator.shared.pendingRequest, "port 2222 must be unpinned")
+        KnownHostsPromptCoordinator.shared.respond(to: request, approved: false)
+        do {
+            try await otherPort.value
+            XCTFail("The prompt was declined")
+        } catch KnownHostsError.trustDenied {
+        }
+
+        try await KnownHostsStore.shared.removeEntry(hostname: "EXAMPLE.COM", port: 22, container: container)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<KnownHostRecord>()).isEmpty)
+    }
+
     func testSSHFPMatchPersistsTrustWithoutPrompt() async throws {
         let container = try makeContainer()
         let fingerprint = "SHA256:\(Data([0xAA, 0xBB]).base64EncodedString())"

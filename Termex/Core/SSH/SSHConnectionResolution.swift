@@ -140,6 +140,7 @@ enum AuthResolutionError: LocalizedError {
     case missingPassword
     case missingKeys
     case keyUnlockFailed(String)
+    case keyUnreadable([KeyReadFailure])
     case missingProxyJumpCredentials(String)
     case jumpHostNotFound(String)
     case jumpHostCycle(String)
@@ -152,6 +153,8 @@ enum AuthResolutionError: LocalizedError {
             return "No keys available for this server."
         case .keyUnlockFailed(let name):
             return "Failed to unlock \(name)."
+        case .keyUnreadable(let failures):
+            return failures.map(\.message).joined(separator: "\n")
         case .missingProxyJumpCredentials(let host):
             return "No saved credentials for proxy jump host \(host). Add it as a server profile or specify IdentityFile in SSH config."
         case .jumpHostNotFound(let serverName):
@@ -172,9 +175,22 @@ struct KeyUnlockFailure: Sendable {
     let displayName: String
 }
 
+/// A configured key that could not be turned into usable credentials. Unlike
+/// `KeyUnlockFailure` this covers every cause, not only a wrong passphrase.
+struct KeyReadFailure: Sendable {
+    let keychainID: String
+    let displayName: String
+    let reason: String
+
+    var message: String {
+        "Key \(displayName) could not be read: \(reason)."
+    }
+}
+
 struct KeyResolutionResult: Sendable {
     let materials: [SSHKeyMaterial]
     let unlockFailures: [KeyUnlockFailure]
+    var readFailures: [KeyReadFailure] = []
 }
 
 struct AuthResolutionOutcome: Sendable {
@@ -230,8 +246,16 @@ struct KeyMaterialResolver {
 
         var materials: [SSHKeyMaterial] = []
         var failures: [KeyUnlockFailure] = []
+        var readFailures: [KeyReadFailure] = []
         for record in orderedKeys {
             guard let keyData = secureStore.read(record.keychainID) else {
+                readFailures.append(
+                    KeyReadFailure(
+                        keychainID: record.keychainID,
+                        displayName: record.displayName,
+                        reason: "its data is missing from the keychain"
+                    )
+                )
                 continue
             }
 
@@ -240,7 +264,7 @@ struct KeyMaterialResolver {
                 id: record.passphraseKeychainID,
                 secureStore: secureStore
             )
-            let (privateKeys, didFailPassphrase) = await resolvePrivateKeys(
+            let (privateKeys, didFailPassphrase, failureReason) = await resolvePrivateKeys(
                 from: keyData,
                 prompt: prompt,
                 storedPassphrase: storedPassphrase
@@ -250,52 +274,53 @@ struct KeyMaterialResolver {
                     KeyUnlockFailure(keychainID: record.keychainID, displayName: record.displayName)
                 )
             }
+            if privateKeys.isEmpty {
+                // Never hand an unreadable key on as deferred raw data: it could only
+                // fail later, or leave the connection with nothing to offer.
+                readFailures.append(
+                    KeyReadFailure(
+                        keychainID: record.keychainID,
+                        displayName: record.displayName,
+                        reason: failureReason ?? "it produced no usable signing keys"
+                    )
+                )
+                continue
+            }
             let certIDs = preferredCertificateIDs.isEmpty
                 ? record.certificateIDs
                 : record.certificateIDs.filter { preferredCertificateIDs.contains($0) }
             let certs = certIDs.compactMap { certificateLookup[$0] }
             let certifiedKeys = certs.compactMap { certifiedKey(from: $0) }
 
-            if !privateKeys.isEmpty {
-                for privateKey in privateKeys {
-                    for certifiedKey in certifiedKeys {
-                        materials.append(
-                            SSHKeyMaterial(privateKey: privateKey, certifiedKey: certifiedKey)
-                        )
-                    }
-                    materials.append(SSHKeyMaterial(privateKey: privateKey))
-                }
-            } else {
+            for privateKey in privateKeys {
                 for certifiedKey in certifiedKeys {
                     materials.append(
-                        SSHKeyMaterial(
-                            keyData: keyData,
-                            passphrase: storedPassphrase,
-                            certifiedKey: certifiedKey
-                        )
+                        SSHKeyMaterial(privateKey: privateKey, certifiedKey: certifiedKey)
                     )
                 }
-                materials.append(SSHKeyMaterial(keyData: keyData, passphrase: storedPassphrase))
+                materials.append(SSHKeyMaterial(privateKey: privateKey))
             }
         }
-        return KeyResolutionResult(materials: materials, unlockFailures: failures)
+        return KeyResolutionResult(materials: materials, unlockFailures: failures, readFailures: readFailures)
     }
 
+    /// Returns the usable keys, whether a supplied passphrase failed, and, when
+    /// no key is usable, why. A dismissed passphrase prompt is a failure too.
     private func resolvePrivateKeys(
         from keyData: Data,
         prompt: KeyPrompt,
         storedPassphrase: String?
-    ) async -> ([NIOSSHPrivateKey], Bool) {
+    ) async -> ([NIOSSHPrivateKey], Bool, String?) {
         if SecureEnclaveKeyStore.isStoredReference(keyData) {
             do {
                 if let privateKey = try SecureEnclaveKeyStore.privateKey(from: keyData) {
                     await MainActor.run {
                         KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
                     }
-                    return ([privateKey], false)
+                    return ([privateKey], false, nil)
                 }
             } catch {
-                return ([], false)
+                return ([], false, Self.readReason(error))
             }
         }
 
@@ -304,10 +329,10 @@ struct KeyMaterialResolver {
             await MainActor.run {
                 KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
             }
-            return (parsedKeys, false)
+            return (parsedKeys, false, nil)
         } catch OpenSSHKeyParserError.encryptedKeyUnsupported {
         } catch {
-            return ([], false)
+            return ([], false, Self.readReason(error))
         }
 
         if let storedPassphrase {
@@ -319,7 +344,7 @@ struct KeyMaterialResolver {
                 await MainActor.run {
                     KeyUnlockCache.shared.storePassphrase(storedPassphrase, for: prompt.keychainID)
                 }
-                return (parsedKeys, false)
+                return (parsedKeys, false, nil)
             } catch {
                 await MainActor.run {
                     KeyUnlockCache.shared.clear(id: prompt.keychainID)
@@ -328,7 +353,7 @@ struct KeyMaterialResolver {
         }
 
         guard let passphrase = await requestPassphrase(prompt) else {
-            return ([], false)
+            return ([], false, "it is encrypted and no passphrase was entered")
         }
 
         do {
@@ -339,12 +364,32 @@ struct KeyMaterialResolver {
             await MainActor.run {
                 KeyUnlockCache.shared.storePassphrase(passphrase, for: prompt.keychainID)
             }
-            return (parsedKeys, false)
+            return (parsedKeys, false, nil)
         } catch {
             await MainActor.run {
                 KeyUnlockCache.shared.clear(id: prompt.keychainID)
             }
-            return ([], true)
+            return ([], true, "the passphrase did not unlock it")
+        }
+    }
+
+    private static func readReason(_ error: Error) -> String {
+        guard let parserError = error as? OpenSSHKeyParserError else {
+            return error.localizedDescription
+        }
+        switch parserError {
+        case .invalidFormat:
+            return "it is not a valid OpenSSH private key"
+        case .unsupportedCipher:
+            return "its cipher is not supported"
+        case .invalidKeyType:
+            return "its key type is not supported"
+        case .invalidKeyData:
+            return "its data is incomplete or corrupted"
+        case .encryptedKeyUnsupported:
+            return "it is encrypted"
+        case .unsupportedKDFRounds:
+            return "it asks for an unreasonable amount of key-derivation work"
         }
     }
 
@@ -367,23 +412,41 @@ struct KeyMaterialResolver {
     /// Loads key materials by reading key files directly from the filesystem.
     /// Used when SSH config specifies IdentityFile paths that don't match any imported key
     /// by name, which is common when keys live in ~/.ssh but haven't been imported into the app.
-    func loadFilesystemKeyMaterials(from paths: [String]) async -> [SSHKeyMaterial] {
+    func loadFilesystemKeyMaterials(from paths: [String]) async -> KeyResolutionResult {
         var materials: [SSHKeyMaterial] = []
+        var unlockFailures: [KeyUnlockFailure] = []
+        var readFailures: [KeyReadFailure] = []
         for path in paths {
             let expandedPath = (path as NSString).expandingTildeInPath
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: expandedPath)) else { continue }
             let filename = URL(fileURLWithPath: expandedPath).lastPathComponent
             let prompt = KeyPrompt(keychainID: "fs:\(expandedPath)", displayName: filename)
-            let (privateKeys, _) = await resolvePrivateKeys(from: data, prompt: prompt, storedPassphrase: nil)
-            if !privateKeys.isEmpty {
-                materials.append(contentsOf: privateKeys.map { SSHKeyMaterial(privateKey: $0) })
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: expandedPath)) else {
+                readFailures.append(
+                    KeyReadFailure(keychainID: prompt.keychainID, displayName: filename, reason: "the file could not be opened")
+                )
+                continue
+            }
+            let (privateKeys, didFailPassphrase, failureReason) = await resolvePrivateKeys(
+                from: data,
+                prompt: prompt,
+                storedPassphrase: nil
+            )
+            if didFailPassphrase {
+                unlockFailures.append(KeyUnlockFailure(keychainID: prompt.keychainID, displayName: filename))
+            }
+            if privateKeys.isEmpty {
+                readFailures.append(
+                    KeyReadFailure(
+                        keychainID: prompt.keychainID,
+                        displayName: filename,
+                        reason: failureReason ?? "it produced no usable signing keys"
+                    )
+                )
             } else {
-                // Parsing failed (e.g. encrypted key where passphrase prompt was dismissed).
-                // Add as deferred raw-data material so the auth layer can retry with a prompt.
-                materials.append(SSHKeyMaterial(keyData: data, passphrase: nil))
+                materials.append(contentsOf: privateKeys.map { SSHKeyMaterial(privateKey: $0) })
             }
         }
-        return materials
+        return KeyResolutionResult(materials: materials, unlockFailures: unlockFailures, readFailures: readFailures)
     }
 
     private func certifiedKey(from record: CertificateRecord) -> NIOSSHCertifiedPublicKey? {
@@ -463,14 +526,20 @@ func resolveAuthentication(
     // config that weren't matched to an imported key by name. This handles the common case
     // where a key lives in ~/.ssh but hasn't been explicitly imported into the app.
     let fsPaths = unmatchedIdentityFilePaths(config: config, records: records)
-    let fsMaterials = await keyResolver.loadFilesystemKeyMaterials(from: fsPaths)
-    let keyMaterials = keyResult.materials + fsMaterials
-    let unlockFailures = keyResult.unlockFailures
+    let fsResult = await keyResolver.loadFilesystemKeyMaterials(from: fsPaths)
+    let keyMaterials = keyResult.materials + fsResult.materials
+    let unlockFailures = keyResult.unlockFailures + fsResult.unlockFailures
+    let readFailures = keyResult.readFailures + fsResult.readFailures
     let unlockFailureName = unlockFailures.first?.displayName
+    // Keys were configured but none is usable: fail naming them rather than try `none`.
+    let unusableKeysError: AuthResolutionError? = readFailures.isEmpty ? nil : .keyUnreadable(readFailures)
 
     let forceKeys = !(config?.identityFiles.isEmpty ?? true)
     if forceKeys {
         guard !keyMaterials.isEmpty else {
+            if let unusableKeysError {
+                throw unusableKeysError
+            }
             if let unlockFailureName {
                 throw AuthResolutionError.keyUnlockFailed(unlockFailureName)
             }
@@ -487,6 +556,9 @@ func resolveAuthentication(
         return AuthResolutionOutcome(auth: .password(password), unlockFailures: unlockFailures)
     case .key:
         guard !keyMaterials.isEmpty else {
+            if let unusableKeysError {
+                throw unusableKeysError
+            }
             if let unlockFailureName {
                 throw AuthResolutionError.keyUnlockFailed(unlockFailureName)
             }
@@ -505,6 +577,9 @@ func resolveAuthentication(
         }
         if let password {
             return AuthResolutionOutcome(auth: .password(password), unlockFailures: unlockFailures)
+        }
+        if let unusableKeysError {
+            throw unusableKeysError
         }
         if let unlockFailureName {
             throw AuthResolutionError.keyUnlockFailed(unlockFailureName)
@@ -612,8 +687,9 @@ func resolveProxyHops(
         )
         failures.append(contentsOf: keyResult.unlockFailures)
         let hopFsPaths = unmatchedIdentityFilePaths(config: configHost, records: configRecords)
-        let hopFsMaterials = await keyResolver.loadFilesystemKeyMaterials(from: hopFsPaths)
-        let hopMaterials = keyResult.materials + hopFsMaterials
+        let hopFsResult = await keyResolver.loadFilesystemKeyMaterials(from: hopFsPaths)
+        failures.append(contentsOf: hopFsResult.unlockFailures)
+        let hopMaterials = keyResult.materials + hopFsResult.materials
 
         if !hopMaterials.isEmpty {
             let auth: SSHAuthentication = .keys(hopMaterials)
@@ -621,8 +697,9 @@ func resolveProxyHops(
             hops.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: false))
             continue
         }
-        if let unlockFailureName = keyResult.unlockFailures.first?.displayName {
-            throw AuthResolutionError.keyUnlockFailed(unlockFailureName)
+        let hopReadFailures = keyResult.readFailures + hopFsResult.readFailures
+        if !hopReadFailures.isEmpty {
+            throw AuthResolutionError.keyUnreadable(hopReadFailures)
         }
         throw AuthResolutionError.missingProxyJumpCredentials(hostname)
     }

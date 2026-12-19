@@ -325,6 +325,15 @@ struct SSHDiagnostic {
                 rawMessage: e.errorDescription ?? String(describing: e),
                 isAuthFailure: true
             )
+        case .keyUnreadable(let failures):
+            return .init(
+                title: "Key Could Not Be Read",
+                summary: failures.count == 1 ? "A configured key could not be used." : "None of the configured keys could be used.",
+                detail: failures.map(\.message).joined(separator: " "),
+                suggestion: "Re-import the key, correct its passphrase, or choose a different key for this server. Termex did not try to sign in without a key.",
+                rawMessage: e.errorDescription ?? String(describing: e),
+                isAuthFailure: true
+            )
         case .missingProxyJumpCredentials(let host):
             return .init(
                 title: "Proxy Jump Not Ready",
@@ -359,6 +368,15 @@ struct SSHDiagnostic {
 
     private static func fromSSHCore(_ e: SSHCoreError) -> SSHDiagnostic {
         switch e {
+        case .invalidKey(let reason):
+            return .init(
+                title: "Key Could Not Be Used",
+                summary: "None of the configured keys could be read.",
+                detail: reason,
+                suggestion: "Check the key in Keys, re-import it if needed, or enter its passphrase again.",
+                rawMessage: "SSHCoreError.invalidKey",
+                isAuthFailure: true
+            )
         case .timeout:
             return .init(
                 title: "Operation Timed Out",
