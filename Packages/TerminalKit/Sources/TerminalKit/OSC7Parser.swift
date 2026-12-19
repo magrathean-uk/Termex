@@ -9,13 +9,20 @@ public struct OSC7Parser {
     private enum State {
         case scanning
         case sawESC
-        case inOSC(buffer: [UInt8])
-        case inOSCSawESC(buffer: [UInt8])
+        case inOSC
+        case inOSCSawESC
     }
 
-    private var state: State = .scanning
+    private static let maxPayload = 4096
 
-    public init() {}
+    private var state: State = .scanning
+    /// Payload of the OSC sequence in progress. Kept outside `State` so appending
+    /// never copies the buffer (an enum payload would be copied on every byte).
+    private var buffer: [UInt8] = []
+
+    public init() {
+        buffer.reserveCapacity(256)
+    }
 
     public mutating func feed(_ bytes: Data) {
         for byte in bytes {
@@ -31,26 +38,32 @@ public struct OSC7Parser {
             }
         case .sawESC:
             if byte == 0x5D {
-                state = .inOSC(buffer: [])
+                buffer.removeAll(keepingCapacity: true)
+                state = .inOSC
             } else if byte == 0x1B {
                 state = .sawESC
             } else {
                 state = .scanning
             }
-        case .inOSC(var buffer):
+        case .inOSC:
             if byte == 0x07 {
                 finishOSC(buffer)
+                buffer.removeAll(keepingCapacity: true)
                 state = .scanning
             } else if byte == 0x1B {
-                state = .inOSCSawESC(buffer: buffer)
+                state = .inOSCSawESC
             } else {
                 buffer.append(byte)
-                state = buffer.count > 4096 ? .scanning : .inOSC(buffer: buffer)
+                if buffer.count > Self.maxPayload {
+                    buffer.removeAll(keepingCapacity: true)
+                    state = .scanning
+                }
             }
-        case .inOSCSawESC(let buffer):
+        case .inOSCSawESC:
             if byte == 0x5C {
                 finishOSC(buffer)
             }
+            buffer.removeAll(keepingCapacity: true)
             state = .scanning
         }
     }
