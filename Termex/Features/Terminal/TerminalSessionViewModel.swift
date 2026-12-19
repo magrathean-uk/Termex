@@ -43,6 +43,8 @@ final class TerminalSessionViewModel {
     var lifecycleState: SessionLifecycleState { engine.lifecycleState }
     var connectionPhase: ConnectionPhase { engine.connectionPhase }
     var activeForwards: [ForwardSession] { engine.activeForwards }
+    /// Forwards with a confirmed listener; stopped and failed entries stay in `activeForwards`.
+    var confirmedForwardCount: Int { ForwardSession.confirmedListenerCount(in: engine.activeForwards) }
     var isConnected: Bool { engine.isConnected }
     var connectionReport: ConnectionReport { engine.connectionReport }
     var sessionBadge: SessionBadge? { engine.sessionBadge }
