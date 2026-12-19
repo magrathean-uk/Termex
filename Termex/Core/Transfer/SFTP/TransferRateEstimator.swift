@@ -9,6 +9,12 @@ struct TransferRateEstimator {
     private var smoothedBytesPerSecond: Double = 0
     private var lastBytes: UInt64?
     private var lastTime: TimeInterval?
+    private var firstTime: TimeInterval?
+    private var sampleCount = 0
+
+    /// An estimate is only meaningful after this many samples over this long.
+    static let minimumEtaSamples = 4
+    static let minimumEtaDuration: TimeInterval = 2
 
     init(alpha: Double = 0.3) {
         self.alpha = min(max(alpha, 0.01), 1)
@@ -17,6 +23,8 @@ struct TransferRateEstimator {
     /// Feed a progress sample; returns the smoothed bytes/sec.
     @discardableResult
     mutating func update(bytes: UInt64, at time: TimeInterval) -> Double {
+        if firstTime == nil { firstTime = time }
+        sampleCount += 1
         defer {
             lastBytes = bytes
             lastTime = time
@@ -37,7 +45,9 @@ struct TransferRateEstimator {
 
     /// Seconds remaining to reach `total`, or nil if rate is unknown/zero.
     func eta(bytesTransferred: UInt64, bytesTotal: UInt64) -> TimeInterval? {
-        guard smoothedBytesPerSecond > 0, bytesTotal > bytesTransferred else { return nil }
+        guard smoothedBytesPerSecond > 0, bytesTotal > bytesTransferred,
+              sampleCount >= Self.minimumEtaSamples,
+              let firstTime, let lastTime, lastTime - firstTime >= Self.minimumEtaDuration else { return nil }
         return Double(bytesTotal - bytesTransferred) / smoothedBytesPerSecond
     }
 

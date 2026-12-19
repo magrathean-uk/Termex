@@ -497,7 +497,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let items = CommandPaletteIndex.build(
             servers: [server],
             snippets: [Snippet(name: "Deploy", command: "make deploy")],
-            recentCommands: [],
+            sessionEvents: [],
             transfers: [],
             forwards: []
         )
@@ -506,6 +506,44 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         XCTAssertEqual(ranked.first?.category, .server)
         XCTAssertEqual(ranked.first?.title, "Prod")
+    }
+
+    func testCommandPaletteExcludesItemsThatDoNotMatchQuery() {
+        let server = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        let items = CommandPaletteIndex.build(
+            servers: [server],
+            snippets: [Snippet(name: "Deploy", command: "make deploy")],
+            sessionEvents: [],
+            transfers: [],
+            forwards: []
+        )
+
+        XCTAssertTrue(CommandPaletteRanker.rankedItems(query: "zzzqx", items: items).isEmpty)
+        XCTAssertFalse(CommandPaletteRanker.rankedItems(query: "", items: items).isEmpty)
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "KNÖWN", items: items).map(\.id), ["setting:known-hosts"])
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "Known Hosts", items: items).map(\.id), ["setting:known-hosts"])
+    }
+
+    func testCommandPaletteLabelsSessionEventsAndOnlyOffersCurrentServer() {
+        let current = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        let other = ServerProfile(name: "Prod Two", hostname: "two.example.com", username: "deploy")
+        let event = DiagnosticsEvent(timestamp: Date(), subsystem: "ssh", state: "connected", serverID: current.id, message: "Connected")
+        let items = CommandPaletteIndex.build(
+            servers: [current, other],
+            snippets: [],
+            sessionEvents: [event],
+            transfers: [],
+            forwards: [],
+            currentServerID: current.id
+        )
+
+        XCTAssertEqual(items.filter { $0.category == .server }.map(\.title), ["Prod"])
+        XCTAssertEqual(items.first { $0.category == .sessionEvent }?.subtitle, "Session event · connected")
+    }
+
+    func testCommandPaletteDropsDuplicateIDs() {
+        let item = CommandPaletteItem(id: "x", title: "Same", subtitle: "", category: .setting, keywords: [])
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "same", items: [item, item]).count, 1)
     }
 
     func testStartupCommandPlanEscapesEnvironmentAndOrdersSnippets() {
@@ -822,15 +860,24 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         await viewModel.load()
 
         XCTAssertEqual(viewModel.entries.map(\.filename), ["app.log"])
-        XCTAssertTrue(viewModel.errorMessage?.contains("cached") == true)
+        // The cached state is persistent, not a dismissible alert.
+        XCTAssertNil(viewModel.errorMessage)
+        guard case .cached(let capturedAt, _) = viewModel.listingState else {
+            return XCTFail("Expected a cached listing, got \(viewModel.listingState)")
+        }
+        XCTAssertEqual(capturedAt, Date(timeIntervalSince1970: 10))
+        XCTAssertFalse(viewModel.hasConfirmedMetadata)
+        XCTAssertNil(viewModel.entries[0].attrs.permissions)
+        XCTAssertNil(viewModel.entries[0].attrs.size)
     }
 
     @MainActor
-    func testRemoteBrowserDownloadableEntriesSkipDirectories() async throws {
+    func testRemoteBrowserDownloadableEntriesIncludeFoldersAndSkipUnknownKinds() async throws {
         let backend = StaticRemoteFileBrowserBackend(entries: [
             .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
             .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
             .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
+            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
         ])
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "77777777-7777-7777-7777-777777777777")!,
@@ -841,18 +888,20 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         await viewModel.load()
         let selected = viewModel.downloadableEntries(matching: [
             "/srv/app/logs",
-            "/srv/app/app.log"
+            "/srv/app/app.log",
+            "/srv/app/current"
         ])
 
-        XCTAssertEqual(selected.map(\.path), ["/srv/app/app.log"])
+        XCTAssertEqual(selected.map(\.path), ["/srv/app/logs", "/srv/app/app.log"])
     }
 
     @MainActor
-    func testRemoteBrowserDownloadSelectionPlanCountsSkippedDirectories() async throws {
+    func testRemoteBrowserDownloadSelectionPlanIncludesFoldersAndCountsSkippedItems() async throws {
         let backend = StaticRemoteFileBrowserBackend(entries: [
             .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
             .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
             .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
+            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
         ])
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "88888888-8888-8888-8888-888888888888")!,
@@ -863,17 +912,15 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         await viewModel.load()
         let plan = viewModel.downloadSelectionPlan(matching: [
             "/srv/app/logs",
-            "/srv/app/db.log"
+            "/srv/app/db.log",
+            "/srv/app/current"
         ])
 
-        XCTAssertEqual(plan.entries.map(\.path), ["/srv/app/db.log"])
-        XCTAssertEqual(plan.skippedDirectoryCount, 1)
-        XCTAssertEqual(plan.selectedEntryCount, 2)
-        XCTAssertEqual(plan.skippedPaths, ["/srv/app/logs"])
-        XCTAssertEqual(
-            plan.skippedDirectoriesMessage,
-            "Skipped 1 folder. Multi-select download currently transfers files only."
-        )
+        XCTAssertEqual(plan.entries.map(\.path), ["/srv/app/logs", "/srv/app/db.log"])
+        XCTAssertEqual(plan.skippedCount, 1)
+        XCTAssertEqual(plan.selectedEntryCount, 3)
+        XCTAssertEqual(plan.skippedPaths, ["/srv/app/current"])
+        XCTAssertEqual(plan.skippedMessage, "Skipped 1 item that can't be downloaded.")
     }
 
     @MainActor
@@ -1082,15 +1129,56 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         }
     }
 
-    func testActivitySnapshotSummarizesUsefulState() {
-        let snapshot = TermexActivitySnapshot(
-            activeSessions: 2,
-            runningTransfers: 1,
-            latestRenderHealth: "Frame budget misses: 3"
-        )
+    func testActivitySnapshotChoosesOneTransferWithoutServerAttribution() {
+        let retrying = TermexActivityTransfer(id: "a", phase: .retrying, isUpload: true, bytesTransferred: 1, bytesTotal: 10)
+        let running = TermexActivityTransfer(id: "b", phase: .running, isUpload: false, bytesTransferred: 5, bytesTotal: 10)
+        let snapshot = TermexActivitySnapshot(activeSessions: 2, transfers: [retrying, running])
 
-        XCTAssertEqual(snapshot.summary, "2 sessions, 1 transfer, Frame budget misses: 3")
+        XCTAssertEqual(snapshot.operationID, "b")
+        XCTAssertEqual(snapshot.runningTransfers, 1)
+        XCTAssertEqual(snapshot.retryingTransfers, 1)
+        XCTAssertEqual(snapshot.transferDirection, "down")
         XCTAssertTrue(snapshot.shouldSurface)
+        XCTAssertFalse(TermexActivitySnapshot(activeSessions: 0, transfers: []).shouldSurface)
+    }
+
+    func testActivityUpdateKeyChangesWhenOperationReplacedInSameBucket() {
+        let a = TermexActivityTransfer(id: "a", phase: .running, isUpload: true, bytesTransferred: 100, bytesTotal: 1000)
+        var b = a
+        b.id = "b"
+        XCTAssertNotEqual(
+            TermexActivitySnapshot(activeSessions: 1, transfers: [a]).updateKey,
+            TermexActivitySnapshot(activeSessions: 1, transfers: [b]).updateKey
+        )
+        var retry = a
+        retry.phase = .retrying
+        XCTAssertNotEqual(
+            TermexActivitySnapshot(activeSessions: 1, transfers: [a]).updateKey,
+            TermexActivitySnapshot(activeSessions: 1, transfers: [retry]).updateKey
+        )
+        var moved = a
+        moved.bytesTransferred = 200
+        XCTAssertEqual(
+            TermexActivitySnapshot(activeSessions: 1, transfers: [a]).updateKey,
+            TermexActivitySnapshot(activeSessions: 1, transfers: [moved]).updateKey
+        )
+    }
+
+    func testActivityContentStatePresentation() {
+        typealias S = TermexLiveActivityAttributes.ContentState
+        let ssh = S(activeSessions: 2, runningTransfers: 0)
+        XCTAssertEqual(ssh.compactText, "2 sessions")
+        XCTAssertEqual(ssh.detailLine, "2 SSH sessions")
+
+        let up = S(activeSessions: 0, runningTransfers: 1, operationID: "x", transferPhase: "running",
+                   transferBytesTransferred: 45, transferBytesTotal: 100, transferDirection: "up")
+        XCTAssertEqual(up.compactText, "Upload 45 %")
+        XCTAssertEqual(up.headline, "Upload in progress")
+        XCTAssertEqual(up.detailLine, "1 transfer")
+
+        let retry = S(activeSessions: 1, runningTransfers: 0, retryingTransfers: 1, transferPhase: "retrying", transferDirection: "down")
+        XCTAssertEqual(retry.compactText, "Retrying")
+        XCTAssertEqual(retry.detailLine, "1 SSH session, 1 retrying")
     }
 
     func testShortcutRequestStoreRoundTripsRunSnippetRequest() {

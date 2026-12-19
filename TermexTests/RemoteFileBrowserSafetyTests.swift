@@ -42,6 +42,9 @@ final class RemoteFileBrowserSafetyTests: XCTestCase {
         }
         let invalidCalls = await backend.calls
         XCTAssertEqual(invalidCalls, [])
+        // Rename now refuses an item that is not in the current listing, so load it first.
+        await backend.setListing([entry])
+        await model.load()
         await model.createFolder(named: " new folder ")
         await model.rename(entry, to: " new name ")
         let validCalls = await backend.calls
@@ -51,8 +54,10 @@ final class RemoteFileBrowserSafetyTests: XCTestCase {
 
 private actor BrowserSafetyBackend: RemoteFileBrowserBackend {
     var calls: [String] = []
+    var listing: [SFTPClient.DirectoryEntry] = []
+    func setListing(_ entries: [SFTPClient.DirectoryEntry]) { listing = entries }
     func homeDirectory() async throws -> String { "/srv" }
-    func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] { [] }
+    func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] { listing }
     func createDirectory(path: String) async throws { calls.append("mkdir:\(path)") }
     func rename(oldPath: String, newPath: String) async throws { calls.append("rename:\(oldPath):\(newPath)") }
     func removeFile(path: String) async throws { calls.append("remove:\(path)") }

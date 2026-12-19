@@ -12,42 +12,43 @@ struct TermexWidgetsBundle: WidgetBundle {
 struct TermexLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TermexLiveActivityAttributes.self) { context in
-            TermexLiveActivityLockScreenView(state: context.state)
+            TermexLiveActivityLockScreenView(state: context.state, isStale: context.isStale)
                 .activityBackgroundTint(Color(.secondarySystemBackground))
                 .activitySystemActionForegroundColor(.accentColor)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    TermexLiveActivityMetric(
-                        title: context.state.activeServerName == nil ? "Sessions" : "Server",
-                        value: context.state.activeServerName ?? "\(context.state.activeSessions)"
-                    )
+                    if context.state.activeSessions > 0 {
+                        TermexLiveActivityMetric(title: "SSH", value: "\(context.state.activeSessions)")
+                    }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    TermexLiveActivityMetric(
-                        title: "Transfers",
-                        value: "\(context.state.runningTransfers)"
-                    )
+                    if context.state.totalTransfers > 0 {
+                        TermexLiveActivityMetric(title: "Transfers", value: "\(context.state.totalTransfers)")
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if let progress = TermexTransferProgress(state: context.state) {
-                        TermexTransferProgressView(progress: progress)
+                    if context.isStale {
+                        Text("Status not confirmed")
+                            .font(TermexLiveActivityStyle.captionFont)
+                            .foregroundStyle(.secondary)
+                    } else if let fraction = context.state.transferFraction, context.state.totalTransfers == 1 {
+                        TermexTransferProgressView(state: context.state, fraction: fraction)
                     } else {
-                        Text(termexActivitySubtitle(context.state))
+                        Text(context.state.detailLine)
                             .font(TermexLiveActivityStyle.captionFont)
                             .lineLimit(2)
                     }
                 }
             } compactLeading: {
-                Text(termexCompactActivityTitle(context.state))
+                Image(systemName: context.isStale ? "questionmark.circle" : context.state.compactSymbol)
+            } compactTrailing: {
+                Text(context.isStale ? "Not live" : context.state.compactText)
                     .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
-            } compactTrailing: {
-                Text("\(context.state.runningTransfers)")
-                    .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
             } minimal: {
-                Image(systemName: "terminal")
+                Image(systemName: context.isStale ? "questionmark.circle" : context.state.compactSymbol)
             }
         }
     }
@@ -60,34 +61,19 @@ private enum TermexLiveActivityStyle {
     static let metricFont = Font.system(size: 18, weight: .semibold, design: .monospaced)
 }
 
-private struct TermexTransferProgress {
-    let fileName: String
-    let fraction: Double
-    let direction: String
-
-    init?(state: TermexLiveActivityAttributes.ContentState) {
-        guard let total = state.transferBytesTotal, total > 0,
-              let transferred = state.transferBytesTransferred,
-              let fileName = state.transferFileName
-        else { return nil }
-        self.fileName = fileName
-        self.fraction = min(1, Double(transferred) / Double(total))
-        self.direction = state.transferDirection ?? "down"
-    }
-}
-
 private struct TermexTransferProgressView: View {
-    let progress: TermexTransferProgress
+    let state: TermexLiveActivityAttributes.ContentState
+    let fraction: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Label(
-                progress.fileName,
-                systemImage: progress.direction == "up" ? "arrow.up" : "arrow.down"
+                state.headline,
+                systemImage: state.transferDirection == "up" ? "arrow.up" : "arrow.down"
             )
             .font(TermexLiveActivityStyle.captionFont)
             .lineLimit(1)
-            ProgressView(value: progress.fraction)
+            ProgressView(value: fraction)
         }
         .padding(10)
         .background(.primary.opacity(0.08))
@@ -97,49 +83,33 @@ private struct TermexTransferProgressView: View {
 
 private struct TermexLiveActivityLockScreenView: View {
     let state: TermexLiveActivityAttributes.ContentState
+    let isStale: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "terminal")
+                Image(systemName: isStale ? "questionmark.circle" : "terminal")
                     .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
                     .frame(width: 24, height: 24)
                     .background(.primary.opacity(0.10))
                     .clipShape(RoundedRectangle(cornerRadius: TermexLiveActivityStyle.radius, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(termexActivityTitle(state))
+                    Text(isStale ? "Termex status not confirmed" : state.headline)
                         .font(TermexLiveActivityStyle.bodyFont.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.76)
 
-                    Text(termexActivitySubtitle(state))
+                    Text(isStale ? "Open Termex to refresh" : state.detailLine)
                         .font(TermexLiveActivityStyle.captionFont)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-
                 Spacer(minLength: 8)
-
-                if let latestRenderHealth = state.latestRenderHealth {
-                    Text(latestRenderHealth)
-                        .font(TermexLiveActivityStyle.captionFont.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(.primary.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: TermexLiveActivityStyle.radius, style: .continuous))
-                }
             }
 
-            if let progress = TermexTransferProgress(state: state) {
-                TermexTransferProgressView(progress: progress)
-            }
-
-            HStack(spacing: 8) {
-                TermexLiveActivityMetric(title: "Sessions", value: "\(state.activeSessions)", boxed: true)
-                TermexLiveActivityMetric(title: "Transfers", value: "\(state.runningTransfers)", boxed: true)
+            if !isStale, state.totalTransfers == 1, let fraction = state.transferFraction {
+                TermexTransferProgressView(state: state, fraction: fraction)
             }
         }
         .padding(.horizontal, 14)
@@ -179,21 +149,4 @@ private struct TermexMetricContainer: ViewModifier {
             content
         }
     }
-}
-
-private func termexActivityTitle(_ state: TermexLiveActivityAttributes.ContentState) -> String {
-    state.activeServerName ?? "Termex"
-}
-
-private func termexActivitySubtitle(_ state: TermexLiveActivityAttributes.ContentState) -> String {
-    let sessions = "\(state.activeSessions) \(state.activeSessions == 1 ? "session" : "sessions")"
-    let transfers = "\(state.runningTransfers) \(state.runningTransfers == 1 ? "transfer" : "transfers")"
-    return "\(sessions), \(transfers)"
-}
-
-private func termexCompactActivityTitle(_ state: TermexLiveActivityAttributes.ContentState) -> String {
-    if let activeServerName = state.activeServerName, !activeServerName.isEmpty {
-        return activeServerName
-    }
-    return "Termex"
 }

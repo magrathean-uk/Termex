@@ -1,4 +1,3 @@
-import Combine
 import SSHCore
 import SwiftUI
 
@@ -35,10 +34,15 @@ struct ForwardsView: View {
                                 Circle()
                                     .fill(statusColor(for: session.status))
                                     .frame(width: 8, height: 8)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(format(session.forward))
+                                    Text("\(session.directionTitle) • \(session.status.rawValue.capitalized)")
                                         .font(TermexDesign.Typography.rowTitle)
-                                    Text("\(session.source.rawValue.capitalized) • \(session.status.rawValue.capitalized)")
+                                    Text("Listening: \(session.listeningDescription)")
+                                        .font(TermexDesign.Typography.caption)
+                                    Text("To: \(session.destinationDescription)")
+                                        .font(TermexDesign.Typography.caption)
+                                    Text("Source: \(session.source.rawValue.capitalized)")
                                         .font(TermexDesign.Typography.caption)
                                         .foregroundStyle(.secondary)
                                     if let lastError = session.lastError, !lastError.isEmpty {
@@ -47,6 +51,7 @@ struct ForwardsView: View {
                                             .foregroundStyle(.red)
                                     }
                                 }
+                                .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 // Several buttons share this Form row; borderless
                                 // styles keep a tap from firing all of them.
@@ -83,16 +88,6 @@ struct ForwardsView: View {
                                 .buttonStyle(.borderless)
                             }
                         }
-                    }
-                }
-                .onAppear {
-                    Task {
-                        await viewModel.updateForwardStatus()
-                    }
-                }
-                .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
-                    Task {
-                        await viewModel.updateForwardStatus()
                     }
                 }
 
@@ -152,6 +147,13 @@ struct ForwardsView: View {
                         .foregroundStyle(.red)
                 }
             }
+            // Refresh only while this sheet is presented; the task is cancelled on dismissal.
+            .task {
+                while !Task.isCancelled {
+                    await viewModel.updateForwardStatus()
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
             .navigationTitle("Forwards")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -185,19 +187,6 @@ struct ForwardsView: View {
             if preview, let session, let url = ForwardWebPreviewPlanner.previewURL(for: session) {
                 onPreview?(url)
             }
-        }
-    }
-
-    private func format(_ forward: SSHForward) -> String {
-        switch forward.kind {
-        case .local:
-            return
-                "L \(forward.bindAddress):\(forward.bindPort) -> \(forward.targetHost ?? "?"):\(forward.targetPort ?? 0)"
-        case .remote:
-            return
-                "R \(forward.bindAddress):\(forward.bindPort) -> \(forward.targetHost ?? "?"):\(forward.targetPort ?? 0)"
-        case .dynamic:
-            return "D \(forward.bindAddress):\(forward.bindPort)"
         }
     }
 

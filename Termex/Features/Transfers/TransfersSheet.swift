@@ -13,7 +13,7 @@ struct TransfersSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if activeRecords.isEmpty && recentRecords.isEmpty {
+                if inProgressRecords.isEmpty && attentionRecords.isEmpty && recentRecords.isEmpty {
                     ContentUnavailableView(
                         "No Transfers",
                         systemImage: "arrow.up.arrow.down",
@@ -21,25 +21,28 @@ struct TransfersSheet: View {
                     )
                     .transition(.opacity)
                 } else {
-                    Section("Active") {
-                        if activeRecords.isEmpty {
-                            Text("No active transfers")
+                    Section("In Progress") {
+                        if inProgressRecords.isEmpty {
+                            Text("No transfers in progress")
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(activeRecords) { record in
-                                TransferRowView(
-                                    registry: registry,
-                                    record: record,
-                                    onCancel: { engine(for: record)?.cancel(recordID: record.id) },
-                                    onRetry: { engine(for: record)?.retry(record) },
-                                    onReveal: { engine(for: record)?.reveal(record) }
-                                )
-                                .transition(
-                                    .asymmetric(
-                                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
-                                        removal: .opacity.combined(with: .move(edge: .leading))
+                            ForEach(inProgressRecords) { record in
+                                row(for: record)
+                                    .transition(
+                                        .asymmetric(
+                                            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
+                                            removal: .opacity.combined(with: .move(edge: .leading))
+                                        )
                                     )
-                                )
+                            }
+                        }
+                    }
+
+                    if !attentionRecords.isEmpty {
+                        Section("Needs Attention") {
+                            ForEach(attentionRecords) { record in
+                                row(for: record)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
                             }
                         }
                     }
@@ -50,22 +53,15 @@ struct TransfersSheet: View {
                                 .foregroundStyle(.secondary)
                         } else {
                             ForEach(recentRecords.prefix(50)) { record in
-                                TransferRowView(
-                                    registry: registry,
-                                    record: record,
-                                    onCancel: {},
-                                    onRetry: { engine(for: record)?.retry(record) },
-                                    onReveal: { engine(for: record)?.reveal(record) }
-                                )
-                                .transition(
-                                    .opacity.combined(with: .move(edge: .top))
-                                )
+                                row(for: record)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
                             }
                         }
                     }
                 }
             }
-            .animation(TermexDesign.Motion.standard, value: activeRecords.map(\.id))
+            .animation(TermexDesign.Motion.standard, value: inProgressRecords.map(\.id))
+            .animation(TermexDesign.Motion.standard, value: attentionRecords.map(\.id))
             .animation(TermexDesign.Motion.standard, value: recentRecords.map(\.id))
             .navigationTitle("Transfers")
             .toolbar {
@@ -79,12 +75,38 @@ struct TransfersSheet: View {
         }
     }
 
-    private var activeRecords: [TransferRecord] {
-        filtered(registry.activeAcrossAllServers + TransferUITestFixtures.active)
+    private var inProgressRecords: [TransferRecord] {
+        TransferClassification.inProgress(allRecords)
+            .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    private var attentionRecords: [TransferRecord] {
+        TransferClassification.needsAttention(allRecords)
+            .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
     }
 
     private var recentRecords: [TransferRecord] {
-        filtered(registry.recentAcrossAllServers + TransferUITestFixtures.recent)
+        TransferClassification.recent(allRecords)
+            .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
+    }
+
+    /// Both engine lists, because paused, resumable and failed rows live in
+    /// `recent` while retrying ones are in `active`. Server filtering applies
+    /// to all of them.
+    private var allRecords: [TransferRecord] {
+        filtered(
+            registry.activeAcrossAllServers + registry.recentAcrossAllServers
+                + TransferUITestFixtures.active + TransferUITestFixtures.recent
+        )
+    }
+
+    private func row(for record: TransferRecord) -> some View {
+        TransferRowView(
+            registry: registry,
+            record: record,
+            onCancel: { engine(for: record)?.cancel(recordID: record.id) },
+            onRetry: { engine(for: record)?.retry(record) }
+        )
     }
 
     private func filtered(_ records: [TransferRecord]) -> [TransferRecord] {

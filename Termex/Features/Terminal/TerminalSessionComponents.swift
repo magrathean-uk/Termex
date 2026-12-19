@@ -32,6 +32,7 @@ struct TerminalSurfaceView: View {
     @State private var pinchBaseFontSize: Double?
     @State private var pendingExternalURL: URL?
     @State private var awakeToken = UUID()
+    @Environment(\.scenePhase) private var scenePhase
     var showExtraKeys: Bool = true
     private var theme: TerminalColorScheme {
         settings.terminalColorScheme
@@ -209,10 +210,21 @@ struct TerminalSurfaceView: View {
             Text(pendingExternalURL?.absoluteString ?? "")
         }
         .onAppear {
+            viewModel.terminalController.setSurfaceAppActive(scenePhase == .active)
+            viewModel.terminalController.setSurfacePresented(true)
             updateScreenAwakeState()
         }
         .onDisappear {
-            TerminalScreenAwakeCoordinator.shared.setActive(false, for: awakeToken)
+            // Leaving only pauses recurring work; final disposal happens when the session is removed.
+            viewModel.terminalController.setSurfacePresented(false)
+            updateScreenAwakeState()
+        }
+        .onChange(of: scenePhase) { _, _ in
+            viewModel.terminalController.setSurfaceAppActive(scenePhase == .active)
+            updateScreenAwakeState()
+        }
+        .onChange(of: viewModel.isConnected) { _, _ in
+            updateScreenAwakeState()
         }
         .onChange(of: settings.keepScreenAwakeDuringSession) { _, _ in
             updateScreenAwakeState()
@@ -260,7 +272,10 @@ struct TerminalSurfaceView: View {
     }
 
     private func updateScreenAwakeState() {
-        TerminalScreenAwakeCoordinator.shared.setActive(settings.keepScreenAwakeDuringSession, for: awakeToken)
+        // Only while visible, in the foreground and with a connected session.
+        let allowed = settings.keepScreenAwakeDuringSession
+            && viewModel.terminalController.surfaceState.allowsKeepAwake(sessionConnected: viewModel.isConnected)
+        TerminalScreenAwakeCoordinator.shared.setActive(allowed, for: awakeToken)
     }
 
     private func handleBell() {
@@ -417,11 +432,12 @@ struct TerminalStatusBar: View {
 
             Spacer()
 
-            if !viewModel.activeForwards.isEmpty {
+            if viewModel.confirmedForwardCount > 0 {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.triangle.branch")
                         .font(TermexDesign.Typography.caption)
-                    Text("\(viewModel.activeForwards.count)")
+                    Text("\(viewModel.confirmedForwardCount)")
+                        .accessibilityLabel("\(viewModel.confirmedForwardCount) active forwards")
                         .font(TermexDesign.Typography.caption.monospaced())
                 }
                 .padding(.horizontal, 8)

@@ -27,6 +27,16 @@ private func resolveMonospaceFont(name: String, size: CGFloat) -> UIFont {
     return .monospacedSystemFont(ofSize: size, weight: .regular)
 }
 
+extension TerminalView: TerminalRenderLoop {
+    public func setRenderingSuspended(_ suspended: Bool) {
+        termexSetRenderingSuspended(suspended)
+    }
+
+    public func finalizeRendering() {
+        updateUiClosed()
+    }
+}
+
 /// Receives clipboard pastes separately from typed input, so the session can tell them apart.
 @MainActor
 protocol TerminalPasteReceiving: AnyObject {
@@ -175,6 +185,29 @@ public final class TerminalController {
     @ObservationIgnored
     private var osc7Parser = OSC7Parser()
     public private(set) var isKeyboardFocused = false
+    @ObservationIgnored
+    private let surfaceLifecycle = TerminalSurfaceLifecycle()
+    public var surfaceState: TerminalSurfaceState { surfaceLifecycle.state }
+    public var surfaceCounters: TerminalSurfaceCounters { surfaceLifecycle.counters }
+    /// Display-link ticks seen while the surface was suspended. Expected to stay zero.
+    public var displayLinkTicksWhileSuspended: Int { terminalView?.termexTicksWhileSuspended ?? 0 }
+
+    /// The surface is on screen (or not). Leaving only pauses recurring work; the emulator is kept.
+    public func setSurfacePresented(_ presented: Bool) {
+        surfaceLifecycle.setPresented(presented)
+    }
+
+    /// The app is active (or inactive/backgrounded).
+    public func setSurfaceAppActive(_ active: Bool) {
+        surfaceLifecycle.setAppActive(active)
+    }
+
+    /// Final close: releases the display link, timers, Metal renderer and view. Idempotent.
+    /// Call only when the session is removed for good, never when merely navigating away.
+    public func dispose() {
+        guard surfaceLifecycle.dispose() else { return }
+        reset()
+    }
     public private(set) var remoteCWD: String?
     /// Counts OSC 7 reports (repeats included) and never goes backwards, even across `reset()`,
     /// so callers can tell whether the folder was reported again after some event.
@@ -390,6 +423,7 @@ public final class TerminalController {
         } else {
             view = PasteSafeTerminalView(frame: .zero)
             terminalView = view
+            surfaceLifecycle.attach(view)
             isReusingExistingView = false
         }
 
@@ -422,6 +456,8 @@ public final class TerminalController {
         pendingRendererActivationWorkItem?.cancel()
         pendingRendererActivationAttempts = 0
         resetSearch()
+        // Release the outgoing view's display link (it retains the view) before dropping it.
+        terminalView?.finalizeRendering()
         terminalView?.removeFromSuperview()
         terminalView = nil
         osc7ReportBase += osc7Parser.reportCount
