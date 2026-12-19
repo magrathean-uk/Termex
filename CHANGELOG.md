@@ -3,7 +3,19 @@
 Termex uses calendar versions from 2026.12.0. App Store "What's New" copy is approved separately and kept with the
 release metadata, not here.
 
-## 2027.1.0 (build 32), unreleased
+## 2027.1.1 (build 33), unreleased
+
+- Restoring a terminal never replaces a tmux session that still has a live pane in any window. If the saved
+  session has ended, Termex says so and offers to start a new one instead of starting one silently, and only a
+  real reattach is reported as resumed (#57).
+- The remote file editor only allows Save after the file has loaded. A failed or non-UTF-8 read shows the reason
+  with Retry; a changed, missing or unknown remote version blocks the write and offers Reload, Keep a Copy or a
+  confirmed Overwrite Anyway. Close and swipe ask before discarding edits (#58).
+- A download or editor read that ends early is reported as a failure instead of saving a truncated file;
+  resumable downloads keep their partial for Retry. Saved passwords, passphrases and key secrets are deleted
+  only after the change that removes them has been saved (#47).
+
+## 2027.1.0 (build 32), in App Review
 
 - Anonymous usage counts (opens per day, setup size in buckets, auth mix, connection success, session length
   buckets, SFTP, tmux, port forwards and snippets used) go to Magrathean's own statistics server (Umami), with no
