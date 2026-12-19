@@ -822,15 +822,24 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         await viewModel.load()
 
         XCTAssertEqual(viewModel.entries.map(\.filename), ["app.log"])
-        XCTAssertTrue(viewModel.errorMessage?.contains("cached") == true)
+        // The cached state is persistent, not a dismissible alert.
+        XCTAssertNil(viewModel.errorMessage)
+        guard case .cached(let capturedAt, _) = viewModel.listingState else {
+            return XCTFail("Expected a cached listing, got \(viewModel.listingState)")
+        }
+        XCTAssertEqual(capturedAt, Date(timeIntervalSince1970: 10))
+        XCTAssertFalse(viewModel.hasConfirmedMetadata)
+        XCTAssertNil(viewModel.entries[0].attrs.permissions)
+        XCTAssertNil(viewModel.entries[0].attrs.size)
     }
 
     @MainActor
-    func testRemoteBrowserDownloadableEntriesSkipDirectories() async throws {
+    func testRemoteBrowserDownloadableEntriesIncludeFoldersAndSkipUnknownKinds() async throws {
         let backend = StaticRemoteFileBrowserBackend(entries: [
             .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
             .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
             .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
+            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
         ])
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "77777777-7777-7777-7777-777777777777")!,
@@ -841,18 +850,20 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         await viewModel.load()
         let selected = viewModel.downloadableEntries(matching: [
             "/srv/app/logs",
-            "/srv/app/app.log"
+            "/srv/app/app.log",
+            "/srv/app/current"
         ])
 
-        XCTAssertEqual(selected.map(\.path), ["/srv/app/app.log"])
+        XCTAssertEqual(selected.map(\.path), ["/srv/app/logs", "/srv/app/app.log"])
     }
 
     @MainActor
-    func testRemoteBrowserDownloadSelectionPlanCountsSkippedDirectories() async throws {
+    func testRemoteBrowserDownloadSelectionPlanIncludesFoldersAndCountsSkippedItems() async throws {
         let backend = StaticRemoteFileBrowserBackend(entries: [
             .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
             .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
             .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
+            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
         ])
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "88888888-8888-8888-8888-888888888888")!,
@@ -863,17 +874,15 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         await viewModel.load()
         let plan = viewModel.downloadSelectionPlan(matching: [
             "/srv/app/logs",
-            "/srv/app/db.log"
+            "/srv/app/db.log",
+            "/srv/app/current"
         ])
 
-        XCTAssertEqual(plan.entries.map(\.path), ["/srv/app/db.log"])
-        XCTAssertEqual(plan.skippedDirectoryCount, 1)
-        XCTAssertEqual(plan.selectedEntryCount, 2)
-        XCTAssertEqual(plan.skippedPaths, ["/srv/app/logs"])
-        XCTAssertEqual(
-            plan.skippedDirectoriesMessage,
-            "Skipped 1 folder. Multi-select download currently transfers files only."
-        )
+        XCTAssertEqual(plan.entries.map(\.path), ["/srv/app/logs", "/srv/app/db.log"])
+        XCTAssertEqual(plan.skippedCount, 1)
+        XCTAssertEqual(plan.selectedEntryCount, 3)
+        XCTAssertEqual(plan.skippedPaths, ["/srv/app/current"])
+        XCTAssertEqual(plan.skippedMessage, "Skipped 1 item that can't be downloaded.")
     }
 
     @MainActor
