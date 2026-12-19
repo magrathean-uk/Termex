@@ -16,7 +16,7 @@ struct KnownHostsView: View {
         List {
             if let message {
                 Text(message)
-                    .font(TermexDesign.Typography.caption)
+                    .font(TermexDesign.Typography.metadata)
                     .foregroundStyle(.secondary)
             }
             if knownHosts.isEmpty {

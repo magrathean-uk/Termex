@@ -598,10 +598,10 @@ struct SettingsView: View {
                     Text("Font Size")
                 } minimumValueLabel: {
                     Text("\(Int(AppSettings.minFontSize))")
-                        .font(TermexDesign.Typography.caption)
+                        .font(TermexDesign.Typography.metadata)
                 } maximumValueLabel: {
                     Text("\(Int(AppSettings.maxFontSize))")
-                        .font(TermexDesign.Typography.caption)
+                        .font(TermexDesign.Typography.metadata)
                 }
                 .onChange(of: fontSize) { _, newValue in
                     settings.terminalFontSize = newValue
@@ -778,7 +778,7 @@ struct SettingsView: View {
                         subtitle: "Reports, logs, and connection detail"
                     )
                     if missingLocalSecretsCount > 0 {
-                        Text("\(missingLocalSecretsCount) credential issue\(missingLocalSecretsCount == 1 ? "" : "s")")
+                        Text(TermexDesign.plural(missingLocalSecretsCount, "credential issue"))
                             .font(TermexDesign.Typography.badge)
                             .foregroundStyle(.orange)
                     }
@@ -789,7 +789,7 @@ struct SettingsView: View {
 
             if missingLocalSecretsCount > 0 {
                 Text("Some synced credentials need to be re-imported on this device before those servers or keys will work.")
-                    .font(TermexDesign.Typography.caption)
+                    .font(TermexDesign.Typography.metadata)
                     .foregroundStyle(.secondary)
             }
 
@@ -902,7 +902,7 @@ struct SettingsView: View {
                     Text("Terminal Preview")
                         .font(TermexDesign.Typography.rowTitle)
                     Text(settings.terminalColorScheme.detail)
-                        .font(TermexDesign.Typography.caption)
+                        .font(TermexDesign.Typography.metadata)
                         .foregroundStyle(.secondary)
                 }
                 if !dynamicTypeSize.isAccessibilitySize {
@@ -965,7 +965,7 @@ private struct AdvancedCapabilitiesView: View {
                                     .foregroundStyle(color(for: status.availability))
                             }
                             Text(status.detail)
-                                .font(TermexDesign.Typography.caption)
+                                .font(TermexDesign.Typography.metadata)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1024,7 +1024,7 @@ private struct TerminalRendererPickerView: View {
                                     .font(TermexDesign.Typography.rowTitle)
                                     .foregroundStyle(.primary)
                                 Text(backend.detail)
-                                    .font(TermexDesign.Typography.caption)
+                                    .font(TermexDesign.Typography.metadata)
                                     .foregroundStyle(.secondary)
                             }
 
@@ -1058,7 +1058,7 @@ private struct SettingsFeatureRow: View {
             Text(title)
                 .foregroundStyle(.primary)
             Text(subtitle)
-                .font(TermexDesign.Typography.caption)
+                .font(TermexDesign.Typography.metadata)
                 .foregroundStyle(.secondary)
         }
     }

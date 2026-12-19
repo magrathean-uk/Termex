@@ -64,11 +64,11 @@ struct ConnectionReportView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(alignment: .firstTextBaseline) {
                                     Text(event.kind)
-                                        .font(TermexDesign.Typography.caption)
+                                        .font(TermexDesign.Typography.metadata)
                                         .foregroundStyle(.secondary)
                                     Spacer()
                                     Text(event.date, format: .dateTime.hour().minute().second())
-                                        .font(TermexDesign.Typography.caption)
+                                        .font(TermexDesign.Typography.metadata)
                                         .foregroundStyle(.secondary)
                                 }
                                 Text(event.message)
@@ -91,7 +91,7 @@ struct ConnectionReportView: View {
     /// Actual columns and rows, or "Unknown" before the terminal has reported a size.
     static func gridSummary(_ size: (columns: Int, rows: Int)?) -> String {
         guard let size, size.columns > 0, size.rows > 0 else { return "Unknown" }
-        return "\(size.columns)x\(size.rows)"
+        return "\(size.columns) × \(size.rows)"
     }
 
     /// Local conditions only: this says nothing about whether the server connection is alive.
@@ -108,9 +108,10 @@ struct ConnectionReportView: View {
     private func row(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(TermexDesign.Typography.caption)
+                .font(TermexDesign.Typography.metadata)
                 .foregroundStyle(.secondary)
             Text(value)
+                .monospacedDigit()
                 .textSelection(.enabled)
         }
         .padding(.vertical, 2)

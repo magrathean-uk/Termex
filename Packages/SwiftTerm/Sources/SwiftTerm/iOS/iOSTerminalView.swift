@@ -250,6 +250,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
 #endif
     var cellDimension: CellDimension
+    // Termex: display scale the cell metrics were last snapped to.
+    var appliedDisplayScale: CGFloat = 1
     var caretView: CaretView?
     var _lineSpacing: CGFloat = 1.0
     var terminal: Terminal!
@@ -396,6 +398,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
     open override func didMoveToWindow() {
         super.didMoveToWindow()
+        refreshForDisplayScaleChange()
         updateTextBlinkLifecycle()
 #if canImport(MetalKit)
         if isMetalRendererEligibleForRetry {
@@ -1292,7 +1295,13 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             let hit = calculateTapHit(gesture: gestureRecognizer).grid
             if selection.active {
                 var extend = false
-                if near (selection.start, hit) {
+                // Termex: grab by the visible handle geometry first, then by cell proximity.
+                let grabbed = selectionHandleGeometry()?.target(at: gestureRecognizer.location(in: self))
+                let (lo, hi) = SelectionHandleGeometry.normalised(selection.start, selection.end)
+                if let grabbed {
+                    selection.pivot = grabbed == .start ? hi : lo
+                    extend = true
+                } else if near (selection.start, hit) {
                     selection.pivot = selection.end
                     extend = true
                 } else if near (selection.end, hit) {
@@ -1684,7 +1693,53 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         }
         set {
             _selectionHandleColor = newValue
+            updateSelectionHandles()
         }
+    }
+
+    // Termex: shared selection-handle overlay, used by Metal and Compatibility.
+    var termexStartHandleLayer: CAShapeLayer?
+    var termexEndHandleLayer: CAShapeLayer?
+
+    /// Current handle geometry for the emulator selection, or nil when empty.
+    func selectionHandleGeometry() -> SelectionHandleGeometry? {
+        guard selection.active, cellDimension.width > 0, cellDimension.height > 0 else { return nil }
+        let geometry = SelectionHandleGeometry(selectionStart: selection.start, selectionEnd: selection.end,
+                                               cellWidth: cellDimension.width, cellHeight: cellDimension.height)
+        // An empty selection has no endpoints to show.
+        if Position.compare(selection.start, selection.end) == .equal { return nil }
+        return geometry
+    }
+
+    func updateSelectionHandles() {
+        guard let geometry = selectionHandleGeometry() else {
+            termexStartHandleLayer?.isHidden = true
+            termexEndHandleLayer?.isHidden = true
+            return
+        }
+        func layer(_ existing: CAShapeLayer?) -> CAShapeLayer {
+            if let existing { return existing }
+            let l = CAShapeLayer()
+            l.zPosition = 1000
+            l.lineWidth = 2
+            l.actions = ["path": NSNull(), "position": NSNull(), "hidden": NSNull()]
+            self.layer.addSublayer(l)
+            return l
+        }
+        func apply(_ l: CAShapeLayer, _ h: SelectionHandleGeometry.Handle) {
+            let path = CGMutablePath()
+            path.addRect(h.line)
+            path.addEllipse(in: h.knob)
+            l.path = path
+            l.fillColor = selectionHandleColor.cgColor
+            l.strokeColor = selectionHandleColor.cgColor
+            l.isHidden = false
+        }
+        let s = layer(termexStartHandleLayer), e = layer(termexEndHandleLayer)
+        termexStartHandleLayer = s
+        termexEndHandleLayer = e
+        apply(s, geometry.start)
+        apply(e, geometry.end)
     }
 
     /// Whether the terminal currently has an active text selection.
@@ -1760,7 +1815,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
     
     func getImageScale () -> CGFloat {
-        self.window?.contentScaleFactor ?? 1
+        // Termex: same source as backingScaleFactor() so images and cells agree.
+        backingScaleFactor()
     }
     
     func getEffectiveWidth (size: CGSize) -> CGFloat
@@ -1988,6 +2044,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
 
     func requestDisplay() {
+        updateSelectionHandles()
 #if canImport(MetalKit)
         if useMetalRenderer {
             queueMetalDisplay()
@@ -1999,11 +2056,31 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
     func backingScaleFactor () -> CGFloat
     {
+        // Termex: derive the scale from the window's own display, not the main
+        // screen, so an iPad window on another display or scene stays aligned.
         #if os(visionOS)
         1.0
         #else
-        UIScreen.main.scale
+        if let scale = window?.windowScene?.screen.scale, scale > 0 { return scale }
+        if let scale = window?.traitCollection.displayScale, scale > 0 { return scale }
+        let own = traitCollection.displayScale
+        if own > 0 { return own }
+        return UIScreen.main.scale
         #endif
+    }
+
+    // Termex: re-snap cell metrics and drop dependent caches when the display scale changes.
+    func refreshForDisplayScaleChange ()
+    {
+        guard didFinishSetup, displayScaleChanged() else { return }
+        resetFont()
+    }
+
+    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.displayScale != traitCollection.displayScale {
+            refreshForDisplayScaleChange()
+        }
     }
     
     override public func draw (_ dirtyRect: CGRect) {
@@ -2057,6 +2134,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 #endif
 
         lastLayoutBounds = currentBounds
+        updateSelectionHandles()
     }
 
     open override var contentOffset: CGPoint {
@@ -3377,6 +3455,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             
             self.inputDelegate?.selectionWillChange (self)
             self.inputDelegate?.selectionDidChange(self)
+            self.updateSelectionHandles()
  
 #if canImport(MetalKit)
             if self.metalView != nil {

@@ -10,24 +10,27 @@ struct TransferRowView: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Image(systemName: record.kind == .upload ? "arrow.up.doc" : "arrow.down.doc")
-                    .font(.subheadline.weight(.semibold))
+                    .font(TermexDesign.Typography.rowTitle)
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text(fileName)
                     .font(TermexDesign.Typography.rowTitle)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer(minLength: 8)
                 trailing
             }
 
             Text(record.remotePath)
-                .font(TermexDesign.Typography.caption.monospaced())
+                .font(TermexDesign.Typography.metadata.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .environment(\.layoutDirection, .leftToRight)
 
             if let reason = failureExplanation {
                 Text(reason)
-                    .font(TermexDesign.Typography.caption)
+                    .font(TermexDesign.Typography.metadata)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,7 +50,7 @@ struct TransferRowView: View {
                             Text(rateSummary)
                                 .font(TermexDesign.Typography.chromeMeta)
                                 .monospacedDigit()
-                                .lineLimit(1)
+                                .lineLimit(2)
                                 .foregroundStyle(.secondary)
                         }
                     }

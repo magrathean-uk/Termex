@@ -432,10 +432,43 @@ extension TerminalView {
         let cellWidth = "W".size(withAttributes: fontAttributes).width
         #endif
         // Snap to pixel grid to avoid sub-pixel seams between adjacent cells
+        // Termex: scale comes from the current window's display, see backingScaleFactor().
         let scale = backingScaleFactor()
+        appliedDisplayScale = scale
+        return TerminalView.snapCellDimension(cellWidth: cellWidth, cellHeight: cellHeight, scale: scale)
+    }
+
+    // Termex: pure snapping helper shared by both renderers' metrics and tests.
+    static func snapCellDimension(cellWidth: CGFloat, cellHeight: CGFloat, scale: CGFloat) -> CellDimension
+    {
+        let scale = max(scale, 1)
         let snappedWidth = (cellWidth * scale).rounded() / scale
         let snappedHeight = ceil(cellHeight * scale) / scale
         return CellDimension(width: max(1, snappedWidth), height: max(min(snappedHeight, 8192), 1))
+    }
+
+    // Termex: snapped row origin shared by both renderers. Baseline, underline, cursor and
+    // custom glyph rects all derive from this one value.
+    static func snappedRowOrigin(y: CGFloat, scale: CGFloat) -> CGFloat
+    {
+        let scale = max(scale, 1)
+        return (y * scale).rounded() / scale
+    }
+
+    // Termex: device-pixel span of `columns` cells starting at `index`. Every edge is
+    // round(origin + n * cellPx), so the end of cell n is exactly the start of cell n+1
+    // for any (including fractional) cell size. Used horizontally (columns) and vertically (rows).
+    static func snappedSpanPx(origin: CGFloat, index: Int, count: Int = 1, cellPx: CGFloat) -> (min: CGFloat, max: CGFloat)
+    {
+        let lo = (origin + CGFloat(index) * cellPx).rounded()
+        let hi = (origin + CGFloat(index + count) * cellPx).rounded()
+        return (lo, max(hi, lo + 1))
+    }
+
+    // Termex: true when the display scale differs from the one the cell metrics were snapped to.
+    func displayScaleChanged() -> Bool
+    {
+        return backingScaleFactor() != appliedDisplayScale
     }
 
     /// Computes how to center `glyph` within its `columnWidth`-cell slot (and
@@ -1671,9 +1704,11 @@ extension TerminalView {
         let cellHeight = cellDimension.height
 
         for element in elements {
-            let cellWidth = cellDimension.width * CGFloat(element.columnWidth)
-            let cellOrigin = CGPoint(x: lineOrigin.x + CGFloat(element.column) * cellDimension.width,
-                                     y: lineOrigin.y)
+            // Termex: edges come from the shared snapped grid so neighbours meet exactly.
+            let span = TerminalView.snappedSpanPx(origin: lineOrigin.x * scale, index: element.column,
+                                                  count: element.columnWidth, cellPx: cellDimension.width * scale)
+            let cellWidth = (span.max - span.min) / scale
+            let cellOrigin = CGPoint(x: span.min / scale, y: lineOrigin.y)
             let xEighth = cellWidth / 8.0
             let yEighth = cellHeight / 8.0
             let baseAlpha = element.foregroundColor.cgColor.alpha
@@ -1708,17 +1743,18 @@ extension TerminalView {
         let minThicknessPx = max(1, Int(round(scale)))
         let baseThicknessPx = max(minThicknessPx,
                                   Int(round(scale * fontSet.underlineThickness() * boxThicknessScale)))
-        let baseCellWidthPx = max(1, Int(round(cellDimension.width * scale)))
-        let baseCellHeightPx = max(1, Int(round(cellDimension.height * scale)))
-        let cellHeight = CGFloat(baseCellHeightPx) / scale
         let lineOriginPxX = round(lineOrigin.x * scale)
         let lineOriginPxY = round(lineOrigin.y * scale)
+        // Termex: vertical edges also come from the shared snapped span.
+        let vSpan = TerminalView.snappedSpanPx(origin: lineOriginPxY, index: 0, cellPx: cellDimension.height * scale)
+        let cellHeight = (vSpan.max - vSpan.min) / scale
 
         for item in items {
-            let cellWidthPx = baseCellWidthPx * item.columnWidth
-            let cellWidth = CGFloat(cellWidthPx) / scale
-            let cellOrigin = CGPoint(x: (lineOriginPxX + CGFloat(item.column * baseCellWidthPx)) / scale,
-                                     y: lineOriginPxY / scale)
+            let span = TerminalView.snappedSpanPx(origin: lineOriginPxX, index: item.column,
+                                                  count: item.columnWidth, cellPx: cellDimension.width * scale)
+            let cellWidth = (span.max - span.min) / scale
+            let cellOrigin = CGPoint(x: span.min / scale,
+                                     y: vSpan.min / scale)
             let baseAlpha = item.foregroundColor.cgColor.alpha
             let resolvedAlpha = max(0, min(1, baseAlpha))
             let color = item.foregroundColor.withAlphaComponent(resolvedAlpha)
@@ -1819,7 +1855,7 @@ extension TerminalView {
             }
             let renderMode = displayBuffer.lines [row].renderMode
             let lineOffset = calcLineOffset(forRow: row)
-            let lineOrigin = CGPoint(x: 0, y: frame.height - lineOffset)
+            let lineOrigin = CGPoint(x: 0, y: TerminalView.snappedRowOrigin(y: frame.height - lineOffset, scale: backingScaleFactor())) // Termex
 
             switch renderMode {
             case .single:
@@ -2247,53 +2283,8 @@ extension TerminalView {
         }
 #endif
         
-#if os(iOS) || os(visionOS)
-        if selection.active {
-            let start, end: Position
-
-            func drawSelectionHandle (drawStart: Bool, row: Int) {
-                let lineOffset = calcLineOffset(forRow: row)
-                let lineOrigin = frame.height - lineOffset
-                
-                context.saveGState ()
-                let start = CGPoint (
-                    x: CGFloat (drawStart ? start.col : end.col) * cellDimension.width,
-                    y: lineOrigin)
-                let end = CGPoint(x: start.x, y: start.y + cellDimension.height)
-                
-                context.move(to: end)
-                context.addLine(to: start)
-                let size = 12.0
-                let location = drawStart ? end : start
-                
-                let rect = CGRect (origin:
-                                    CGPoint (x: location.x-(size/2.0),
-                                             y: location.y - (drawStart ? 0.0 : size)),
-                                   size: CGSize (width: size, height: size))
-                context.addEllipse(in: rect)
-                context.closePath()
-                context.setLineWidth(2)
-                selectionHandleColor.set ()
-                //TTColor.systemBlue.set ()
-                context.drawPath(using: .fillStroke)
-                context.restoreGState()
-            }
-            
-            // Normalize the selection start/end, regardless of where it started
-            let sstart = selection.start
-            let send = selection.end
-            if Position.compare (sstart, send) == .before {
-                start = sstart
-                end = send
-            } else {
-                start = send
-                end = sstart
-            }
-            
-            drawSelectionHandle (drawStart: true, row: start.row)
-            drawSelectionHandle (drawStart: false, row: end.row)
-        }
-#endif
+        // Termex: selection handles are painted by the shared UIKit overlay
+        // (SelectionHandleGeometry), so Compatibility and Metal show one set.
     }
     
     #if canImport(MetalKit)
@@ -2531,7 +2522,7 @@ extension TerminalView {
         let lineOrigin = CGPoint(x: 0, y: offset)
         #else
         let offset = (cellDimension.height * (CGFloat(buffer.y-(buffer.yDisp-buffer.yBase)+1)))
-        let lineOrigin = CGPoint(x: 0, y: frame.height - offset)
+        let lineOrigin = CGPoint(x: 0, y: TerminalView.snappedRowOrigin(y: frame.height - offset, scale: backingScaleFactor())) // Termex
         #endif
         let charUnderCursor = buffer.lines [vy][buffer.x]
         // Span the caret across the full character so a block cursor covers a
