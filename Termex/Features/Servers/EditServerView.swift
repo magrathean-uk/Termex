@@ -65,6 +65,9 @@ struct EditServerView: View {
 
     private let server: ServerProfile?
     private let seed: ServerDraftSeed?
+    /// Close on Disconnect is not read by the terminal runtime, so it has no effect and the control
+    /// is withheld. The stored value is carried through unchanged.
+    private let storedCloseOnDisconnect: Bool?
 
     @State private var name: String
     @State private var hostname: String
@@ -92,7 +95,6 @@ struct EditServerView: View {
     @State private var deleteSendsBackspace: Bool
     @State private var forceLineMode: Bool
     @State private var allowClipboardWriting: Bool
-    @State private var closeOnDisconnect: Bool
     @State private var keepAliveIntervalOverride: String
     @State private var sshfpCheck: Bool
     @State private var agentForwarding: Bool
@@ -101,11 +103,13 @@ struct EditServerView: View {
     @State private var jumpHostChoiceMessage: String?
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
+    @State private var showAdvancedTerminal = false
     @FocusState private var focusedField: EditServerFocusedField?
 
     init(server: ServerProfile?, seed: ServerDraftSeed? = nil) {
         self.server = server
         self.seed = seed
+        self.storedCloseOnDisconnect = server?.closeOnDisconnectOverride
         _name = State(initialValue: server?.name ?? seed?.name ?? "")
         _hostname = State(initialValue: server?.hostname ?? seed?.hostname ?? "")
         _port = State(initialValue: String(server?.port ?? seed?.port ?? 22))
@@ -129,7 +133,6 @@ struct EditServerView: View {
         _deleteSendsBackspace = State(initialValue: server?.deleteSendsBackspaceOverride ?? false)
         _forceLineMode = State(initialValue: server?.forceLineModeOverride ?? false)
         _allowClipboardWriting = State(initialValue: server?.allowClipboardWritingOverride ?? true)
-        _closeOnDisconnect = State(initialValue: server?.closeOnDisconnectOverride ?? false)
         _keepAliveIntervalOverride = State(initialValue: server?.keepAliveIntervalOverride.map(String.init) ?? "")
         _sshfpCheck = State(initialValue: server?.sshfpCheckOverride ?? false)
         _agentForwarding = State(initialValue: server?.agentForwardingOverride ?? false)
@@ -139,32 +142,34 @@ struct EditServerView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("SSH Config") {
-                    if configHosts.isEmpty {
-                        Text(configError ?? "No ssh_config hosts found.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(configHosts) { host in
-                            Button {
-                                applyConfigHost(host)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(host.hostAlias)
-                                        .font(TermexDesign.Typography.rowTitle)
-                                    Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
-                                        .font(TermexDesign.Typography.body)
-                                        .foregroundStyle(.secondary)
+                if capabilities.showsRemoteEndpoint {
+                    Section("SSH Config") {
+                        if configHosts.isEmpty {
+                            Text(configError ?? "No ssh_config hosts found.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(configHosts) { host in
+                                Button {
+                                    applyConfigHost(host)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(host.hostAlias)
+                                            .font(TermexDesign.Typography.rowTitle)
+                                        Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
+                                            .font(TermexDesign.Typography.body)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Button("Refresh Config Hosts") {
-                        loadConfigHosts()
-                    }
+                        Button("Refresh Config Hosts") {
+                            loadConfigHosts()
+                        }
 
-                    Button("Import SSH Config") {
-                        showingConfigImport = true
+                        Button("Import SSH Config") {
+                            showingConfigImport = true
+                        }
                     }
                 }
                 Section("Server") {
@@ -174,36 +179,44 @@ struct EditServerView: View {
                         .textInputAutocapitalization(.never)
                         .focused($focusedField, equals: .name)
                         .submitLabel(.next)
-                        .onSubmit { focusedField = .hostname }
+                        .onSubmit { focusedField = capabilities.showsRemoteEndpoint ? .hostname : nil }
                         .accessibilityIdentifier("editServer.name")
 
-                    TextField("Host", text: $hostname)
-                        .textContentType(.none)
-                        .keyboardType(.asciiCapable)  // Critical for avoiding emoji/smart keyboard lag
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
-                        .focused($focusedField, equals: .hostname)
-                        .submitLabel(.next)
-                        .onSubmit { focusedField = .port }
-                        .accessibilityIdentifier("editServer.host")
+                    if capabilities.showsRemoteEndpoint {
+                        TextField("Host", text: $hostname)
+                            .textContentType(.none)
+                            .keyboardType(.asciiCapable)  // Critical for avoiding emoji/smart keyboard lag
+                            .autocorrectionDisabled(true)
+                            .textInputAutocapitalization(.never)
+                            .focused($focusedField, equals: .hostname)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .port }
+                            .accessibilityIdentifier("editServer.host")
 
-                    TextField("Port", text: $port)
-                        .textContentType(.none)
-                        .keyboardType(.numberPad)
-                        .focused($focusedField, equals: .port)
-                        .accessibilityIdentifier("editServer.port")
+                        TextField("Port", text: $port)
+                            .textContentType(.none)
+                            .keyboardType(.numberPad)
+                            .focused($focusedField, equals: .port)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .username }
+                            .onChange(of: port) { _, newValue in
+                                let digits = ServerPortInput.digitsOnly(newValue)
+                                if digits != newValue { port = digits }
+                            }
+                            .accessibilityIdentifier("editServer.port")
 
-                    TextField("Username", text: $username)
-                        .textContentType(.none)
-                        .keyboardType(.asciiCapable)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
-                        .focused($focusedField, equals: .username)
-                        .submitLabel(authMode == .password ? .next : .done)
-                        .onSubmit {
-                            focusedField = authMode == .password ? .password : nil
-                        }
-                        .accessibilityIdentifier("editServer.username")
+                        TextField("Username", text: $username)
+                            .textContentType(.none)
+                            .keyboardType(.asciiCapable)
+                            .autocorrectionDisabled(true)
+                            .textInputAutocapitalization(.never)
+                            .focused($focusedField, equals: .username)
+                            .submitLabel(authMode == .password ? .next : .done)
+                            .onSubmit {
+                                focusedField = authMode == .password ? .password : nil
+                            }
+                            .accessibilityIdentifier("editServer.username")
+                    }
                 }
 
                 Section("Connection") {
@@ -216,130 +229,143 @@ struct EditServerView: View {
                     }
                     .accessibilityIdentifier("editServer.transport")
 
-                    if let transportUnavailableMessage {
-                        Text(transportUnavailableMessage)
-                            .font(TermexDesign.Typography.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section("Authentication") {
-                    Picker("Auth Mode", selection: $authMode) {
-                        Text("Password").tag(AuthMode.password)
-                        Text("Key").tag(AuthMode.key)
-                        Text("Auto").tag(AuthMode.auto)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("editServer.authMode")
-
-                    if authMode != .key {
-                        SecureField("Password", text: $password)
-                            .textContentType(.oneTimeCode)
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .password)
-                            .submitLabel(.done)
-                            .onSubmit { focusedField = nil }
-                            .accessibilityIdentifier("editServer.password")
-                        if server?.passwordKeychainID != nil {
-                            Text("Leave blank to keep existing password.")
+                    ForEach(unavailableTransports) { transport in
+                        if let reason = transport.unavailableReason() {
+                            Text("\(transport.displayName) is unavailable. \(reason)")
                                 .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
-
-                    if authMode != .password {
-                        Toggle("IdentitiesOnly", isOn: $identitiesOnly)
-                        if keys.isEmpty {
-                            Button {
-                                beginKeyImport()
-                            } label: {
-                                Text("Import Key")
-                            }
-                            .accessibilityIdentifier("editServer.importKey")
-                        } else {
-                            ForEach(keys) { key in
-                                Button {
-                                    toggleKeySelection(key.keychainID)
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(key.displayName)
-                                            Text(key.keyType)
-                                                .font(TermexDesign.Typography.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        if selectedKeyIDs.contains(key.keychainID) {
-                                            Image(systemName: "checkmark.square.fill")
-                                        } else {
-                                            Image(systemName: "square")
-                                        }
-                                    }
-                                }
-                            }
-                            Button {
-                                beginKeyImport()
-                            } label: {
-                                Text("Import Key")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .accessibilityIdentifier("editServer.importKey")
-                        }
-                    }
-                }
-
-                if authMode != .password {
-                    Section("Certificates") {
-                        if certificates.isEmpty {
-                            Text("No certificates imported yet.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(certificates) { cert in
-                                Button {
-                                    toggleCertificateSelection(cert.id)
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(cert.displayName)
-                                            Text(cert.certType)
-                                                .font(TermexDesign.Typography.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        if selectedCertificateIDs.contains(cert.id) {
-                                            Image(systemName: "checkmark.square.fill")
-                                        } else {
-                                            Image(systemName: "square")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Button {
-                            beginCertificateImport()
-                        } label: {
-                            Text("Import Certificate")
-                                .foregroundStyle(certificates.isEmpty ? .primary : .secondary)
-                        }
-                        .accessibilityIdentifier("editServer.importCertificate")
-                    }
-                }
-
-                Section("Persistent tmux Session") {
-                    Toggle("Keep one session alive", isOn: $usePersistentTmux)
-                        .accessibilityIdentifier("editServer.tmux.enabled")
-
-                    if usePersistentTmux {
-                        TextField("Start directory (optional)", text: $tmuxWorkingDirectory)
-                            .textContentType(.none)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .focused($focusedField, equals: .tmuxWorkingDirectory)
-                            .submitLabel(.done)
-                            .onSubmit { focusedField = nil }
-                        Text("When enabled, Termex creates or reuses one tmux session per server. Leave directory blank to start at your home directory.")
+                    if !capabilities.showsRemoteEndpoint {
+                        Text("Local runs on this device. It has no host, login, jump host, port forwarding or tmux.")
                             .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                if capabilities.showsAuthentication {
+                    Section("Authentication") {
+                        Picker("Auth Mode", selection: $authMode) {
+                            Text("Password").tag(AuthMode.password)
+                            Text("Key").tag(AuthMode.key)
+                            Text("Auto").tag(AuthMode.auto)
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("editServer.authMode")
+
+                        if authMode != .key {
+                            SecureField("Password", text: $password)
+                                .textContentType(.oneTimeCode)
+                                .autocorrectionDisabled()
+                                .focused($focusedField, equals: .password)
+                                .submitLabel(.done)
+                                .onSubmit { focusedField = nil }
+                                .accessibilityIdentifier("editServer.password")
+                            if server?.passwordKeychainID != nil {
+                                Text("Leave blank to keep existing password.")
+                                    .font(TermexDesign.Typography.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if authMode != .password {
+                            Toggle("IdentitiesOnly", isOn: $identitiesOnly)
+                            if keys.isEmpty {
+                                Button {
+                                    beginKeyImport()
+                                } label: {
+                                    Text("Import Key")
+                                }
+                                .accessibilityIdentifier("editServer.importKey")
+                            } else {
+                                ForEach(keys) { key in
+                                    Button {
+                                        toggleKeySelection(key.keychainID)
+                                    } label: {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(key.displayName)
+                                                Text(key.keyType)
+                                                    .font(TermexDesign.Typography.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            if selectedKeyIDs.contains(key.keychainID) {
+                                                Image(systemName: "checkmark.square.fill")
+                                            } else {
+                                                Image(systemName: "square")
+                                            }
+                                        }
+                                    }
+                                }
+                                Button {
+                                    beginKeyImport()
+                                } label: {
+                                    Text("Import Key")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .accessibilityIdentifier("editServer.importKey")
+                            }
+                        }
+                    }
+                }
+
+                if capabilities.showsAuthentication, authMode != .password {
+                    if authMode != .password {
+                        Section("Certificates") {
+                            if certificates.isEmpty {
+                                Text("No certificates imported yet.")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(certificates) { cert in
+                                    Button {
+                                        toggleCertificateSelection(cert.id)
+                                    } label: {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(cert.displayName)
+                                                Text(cert.certType)
+                                                    .font(TermexDesign.Typography.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            if selectedCertificateIDs.contains(cert.id) {
+                                                Image(systemName: "checkmark.square.fill")
+                                            } else {
+                                                Image(systemName: "square")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Button {
+                                beginCertificateImport()
+                            } label: {
+                                Text("Import Certificate")
+                                    .foregroundStyle(certificates.isEmpty ? .primary : .secondary)
+                            }
+                            .accessibilityIdentifier("editServer.importCertificate")
+                        }
+                    }
+                }
+
+                if capabilities.showsPersistentTmux {
+                    Section("Persistent tmux Session") {
+                        Toggle("Keep one session alive", isOn: $usePersistentTmux)
+                            .accessibilityIdentifier("editServer.tmux.enabled")
+
+                        if usePersistentTmux {
+                            TextField("Start directory (optional)", text: $tmuxWorkingDirectory)
+                                .textContentType(.none)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .focused($focusedField, equals: .tmuxWorkingDirectory)
+                                .submitLabel(.done)
+                                .onSubmit { focusedField = nil }
+                            Text("When enabled, Termex creates or reuses one tmux session per server. Leave directory blank to start at your home directory.")
+                                .font(TermexDesign.Typography.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -387,96 +413,114 @@ struct EditServerView: View {
                         .accessibilityIdentifier("editServer.environment")
                 }
 
-                Section("Terminal Overrides") {
-                    TextField("TERM (default xterm-256color)", text: $terminalTypeOverride)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("editServer.terminalType")
+                Section {
+                    DisclosureGroup("Advanced terminal options", isExpanded: $showAdvancedTerminal) {
+                        TextField("TERM (default xterm-256color)", text: $terminalTypeOverride)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("editServer.terminalType")
 
-                    Picker("Encoding", selection: $textEncoding) {
-                        Text("Default").tag(nil as TerminalTextEncoding?)
-                        ForEach(TerminalTextEncoding.allCases) { encoding in
-                            Text(encoding.displayName).tag(encoding as TerminalTextEncoding?)
+                        Picker("Encoding", selection: $textEncoding) {
+                            Text("Default").tag(nil as TerminalTextEncoding?)
+                            ForEach(TerminalTextEncoding.allCases) { encoding in
+                                Text(encoding.displayName).tag(encoding as TerminalTextEncoding?)
+                            }
+                        }
+
+                        Toggle("Mouse Reporting", isOn: $mouseReporting)
+                        Toggle("Option as Meta", isOn: $optionAsMeta)
+                        Toggle("Delete sends ^H", isOn: $deleteSendsBackspace)
+                        Toggle("Force Line Mode", isOn: $forceLineMode)
+                        Toggle("Allow Clipboard Writing", isOn: $allowClipboardWriting)
+
+                        if capabilities.showsSSHOnlyTerminalOptions {
+                            Toggle("SSHFP Check", isOn: $sshfpCheck)
+                        }
+                        if capabilities.showsAgentForwarding {
+                            Toggle("Agent Forwarding", isOn: $agentForwarding)
+                            Text("When on, the server can ask this device to sign with your keys. Forwarded-agent requests are signed without asking you each time, so only enable it for servers you trust.")
+                                .font(TermexDesign.Typography.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if capabilities.showsSSHOnlyTerminalOptions {
+                            TextField("Keepalive seconds (global default)", text: $keepAliveIntervalOverride)
+                                .keyboardType(.numberPad)
+                                .onChange(of: keepAliveIntervalOverride) { _, newValue in
+                                    let digits = ServerPortInput.digitsOnly(newValue)
+                                    if digits != newValue { keepAliveIntervalOverride = digits }
+                                }
+                                .accessibilityIdentifier("editServer.keepAliveInterval")
                         }
                     }
-
-                    Toggle("Mouse Reporting", isOn: $mouseReporting)
-                    Toggle("Option as Meta", isOn: $optionAsMeta)
-                    Toggle("Delete sends ^H", isOn: $deleteSendsBackspace)
-                    Toggle("Force Line Mode", isOn: $forceLineMode)
-                    Toggle("Allow Clipboard Writing", isOn: $allowClipboardWriting)
-                    Toggle("Close on Disconnect", isOn: $closeOnDisconnect)
-                    Toggle("SSHFP Check", isOn: $sshfpCheck)
-                    Toggle("Agent Forwarding", isOn: $agentForwarding)
-                    Text("When on, the server can ask this device to sign with your keys. Forwarded-agent requests are signed without asking you each time, so only enable it for servers you trust.")
-                        .font(TermexDesign.Typography.caption)
-                        .foregroundStyle(.secondary)
-
-                    TextField("Keepalive seconds (global default)", text: $keepAliveIntervalOverride)
-                        .keyboardType(.numberPad)
-                        .accessibilityIdentifier("editServer.keepAliveInterval")
                 }
 
-                if authMode != .password, !selectedKeyIDs.isEmpty {
-                    Section("Key Certificates") {
-                        ForEach(selectedKeys) { key in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(key.displayName)
-                                    .font(TermexDesign.Typography.body)
-                                if attachedCertificateNames(for: key).isEmpty {
-                                    Text("No certificates attached.")
-                                        .font(TermexDesign.Typography.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text(attachedCertificateNames(for: key).joined(separator: ", "))
-                                        .font(TermexDesign.Typography.caption)
-                                        .foregroundStyle(.secondary)
+                if capabilities.showsAuthentication {
+                    if authMode != .password, !selectedKeyIDs.isEmpty {
+                        Section("Key Certificates") {
+                            ForEach(selectedKeys) { key in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(key.displayName)
+                                        .font(TermexDesign.Typography.body)
+                                    if attachedCertificateNames(for: key).isEmpty {
+                                        Text("No certificates attached.")
+                                            .font(TermexDesign.Typography.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text(attachedCertificateNames(for: key).joined(separator: ", "))
+                                            .font(TermexDesign.Typography.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Section("Port Forwarding") {
-                    if portForwards.isEmpty {
-                        Text("No port forwards configured.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach($portForwards) { $forward in
-                            PortForwardRow(forward: $forward)
+                if capabilities.showsPortForwarding {
+                    Section("Port Forwarding") {
+                        if portForwards.isEmpty {
+                            Text("No port forwards configured.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach($portForwards) { $forward in
+                                PortForwardRow(forward: $forward)
+                            }
+                            .onDelete(perform: deletePortForward)
                         }
-                        .onDelete(perform: deletePortForward)
+                        Button {
+                            portForwards.append(PortForwardConfig())
+                        } label: {
+                            Text("Add Port Forward")
+                        }
+                        .accessibilityIdentifier("editServer.addPortForward")
                     }
-                    Button {
-                        portForwards.append(PortForwardConfig())
-                    } label: {
-                        Text("Add Port Forward")
-                    }
-                    .accessibilityIdentifier("editServer.addPortForward")
                 }
 
-                Section("Jump Host") {
-                    Picker("Connect via", selection: Binding(
-                        get: { selectedJumpHostID },
-                        set: { selectedJumpHostID = $0; jumpHostChoiceMessage = nil }
-                    )) {
-                        Text("Direct Connection").tag(nil as UUID?)
-                        ForEach(availableJumpHosts) { host in
-                            Text(host.displayName).tag(host.id as UUID?)
+                if capabilities.showsJumpHost {
+                    Section("Jump Host") {
+                        Picker("Connect via", selection: Binding(
+                            get: { selectedJumpHostID },
+                            set: { selectedJumpHostID = $0; jumpHostChoiceMessage = nil }
+                        )) {
+                            Text("Direct Connection").tag(nil as UUID?)
+                            ForEach(availableJumpHosts) { host in
+                                Text(host.displayName).tag(host.id as UUID?)
+                            }
                         }
-                    }
 
-                    if let choiceMessage = jumpHostChoiceMessage {
-                        Label(choiceMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(TermexDesign.Typography.caption)
-                            .foregroundStyle(.orange)
-                        Button("Connect directly") { jumpHostChoiceMessage = nil }
-                    }
+                        if let choiceMessage = jumpHostChoiceMessage {
+                            Label(choiceMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(TermexDesign.Typography.caption)
+                                .foregroundStyle(.orange)
+                            Button("Connect directly") { jumpHostChoiceMessage = nil }
+                        }
 
-                    if let jumpHostValidationMessage {
-                        Label(jumpHostValidationMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(TermexDesign.Typography.caption)
-                            .foregroundStyle(.orange)
+                        if let jumpHostValidationMessage {
+                            Label(jumpHostValidationMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(TermexDesign.Typography.caption)
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
 
@@ -497,7 +541,7 @@ struct EditServerView: View {
                     Button("Save") {
                         save()
                     }
-                    .disabled(jumpHostValidationMessage != nil)
+                    .disabled(capabilities.showsJumpHost && jumpHostValidationMessage != nil)
                     .accessibilityIdentifier("editServer.save")
                 }
                 ToolbarItemGroup(placement: .keyboard) {
@@ -560,13 +604,13 @@ struct EditServerView: View {
     private var nextFocusedField: EditServerFocusedField? {
         switch focusedField {
         case .name:
-            return .hostname
+            return capabilities.showsRemoteEndpoint ? .hostname : nil
         case .hostname:
             return .port
         case .port:
             return .username
         case .username:
-            return authMode == .password ? .password : nil
+            return authMode == .password && capabilities.showsAuthentication ? .password : nil
         case .password, .tmuxWorkingDirectory, .startupCommand, nil:
             return nil
         }
@@ -581,6 +625,14 @@ struct EditServerView: View {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
+    }
+
+    private var capabilities: ServerTransportCapabilities {
+        ServerTransportCapabilities(connectionTransport)
+    }
+
+    private var unavailableTransports: [ConnectionTransport] {
+        ConnectionTransport.allCases.filter { !$0.isSelectable() }
     }
 
     private var transportUnavailableMessage: String? {
@@ -600,14 +652,19 @@ struct EditServerView: View {
             return
         }
 
-        if let jumpHostChoiceMessage {
-            errorMessage = jumpHostChoiceMessage
-            return
-        }
-
-        if let jumpHostValidationMessage {
-            errorMessage = jumpHostValidationMessage
-            return
+        if capabilities.showsRemoteEndpoint {
+            if let message = ServerEssentialsValidation.message(hostname: hostname, username: username, port: port) {
+                errorMessage = message
+                return
+            }
+            if let jumpHostChoiceMessage {
+                errorMessage = jumpHostChoiceMessage
+                return
+            }
+            if let jumpHostValidationMessage {
+                errorMessage = jumpHostValidationMessage
+                return
+            }
         }
 
         do {
@@ -652,7 +709,7 @@ struct EditServerView: View {
             deleteSendsBackspaceOverride: deleteSendsBackspace,
             forceLineModeOverride: forceLineMode,
             allowClipboardWritingOverride: allowClipboardWriting,
-            closeOnDisconnectOverride: closeOnDisconnect,
+            closeOnDisconnectOverride: storedCloseOnDisconnect,
             keepAliveIntervalOverride: Int(keepAliveIntervalOverride.trimmingCharacters(in: .whitespacesAndNewlines)),
             sshfpCheckOverride: sshfpCheck,
             agentForwardingOverride: agentForwarding
@@ -934,7 +991,7 @@ struct PortForwardRow: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .textContentType(.none)
-                TextField("Port", value: $forward.bindPort, format: .number)
+                TextField("Port", value: $forward.bindPort, format: .number.grouping(.never))
                     .keyboardType(.numberPad)
                     .textContentType(.none)
                     .frame(width: 80)
@@ -946,7 +1003,7 @@ struct PortForwardRow: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.none)
-                    TextField("Port", value: $forward.targetPort, format: .number)
+                    TextField("Port", value: $forward.targetPort, format: .number.grouping(.never))
                         .keyboardType(.numberPad)
                         .textContentType(.none)
                         .frame(width: 80)

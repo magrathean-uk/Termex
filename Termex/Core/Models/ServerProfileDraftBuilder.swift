@@ -52,7 +52,8 @@ struct ServerProfileDraftBuilder {
     func makeDraft() -> OnboardingServerDraft? {
         let trimmedHost = hostname.trimmedForDraft
         let trimmedUser = username.trimmedForDraft
-        guard !trimmedHost.isEmpty, !trimmedUser.isEmpty else { return nil }
+        // A local profile has no remote endpoint, so it may be saved without a host or login.
+        guard connectionTransport == .local || (!trimmedHost.isEmpty && !trimmedUser.isEmpty) else { return nil }
 
         let trimmedTmux = tmuxWorkingDirectory.trimmedForDraft
         return OnboardingServerDraft(
