@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftData
 import SwiftUI
 import TerminalKit
@@ -721,12 +722,15 @@ struct SettingsView: View {
         }
 
         if appModeManager.isDemoMode {
-            Section("Demo Mode") {
+            Section {
                 Button("Exit Demo Mode") {
-                    SessionStore.shared.removeAll()
-                    appModeManager.isDemoMode = false
+                    exitDemoMode()
                 }
                 .accessibilityIdentifier("settings.exitDemoMode")
+            } header: {
+                Text("Demo Mode")
+            } footer: {
+                Text("Exiting removes the sample servers, workspace and snippets you have not changed. Your own items stay. A sample you edited stays but will not connect until you change its host.")
             }
         }
 
@@ -1020,5 +1024,21 @@ private struct SettingsFeatureRow: View {
                 .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+
+extension SettingsView {
+    /// Sessions are simulated, so they go first. Samples follow; if removal
+    /// fails the samples stay, and the connect-time guard keeps them inert.
+    @MainActor
+    fileprivate func exitDemoMode() {
+        SessionStore.shared.removeAll()
+        do {
+            try DemoSamples.purgeUnmodified(in: modelContext)
+        } catch {
+            Log.general.error("Failed to remove demo samples: \(error.localizedDescription, privacy: .private)")
+        }
+        appModeManager.isDemoMode = false
     }
 }
