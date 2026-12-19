@@ -26,4 +26,21 @@ final class IncomingURLRouterTests: XCTestCase {
             XCTAssertNil(router.consumePendingSSHInput())
         }
     }
+
+    func testSSHURLWithInvalidPortIsStillHandedToTheConfirmationFlow() async {
+        await MainActor.run {
+            let router = IncomingURLRouter.shared
+            _ = router.consumePendingSSHInput()
+            defer { _ = router.consumePendingSSHInput() }
+
+            router.handle(URL(string: "ssh://deploy@example.com:70000")!)
+
+            let pending = router.consumePendingSSHInput()
+            XCTAssertEqual(pending, "ssh://deploy@example.com:70000")
+            XCTAssertEqual(
+                QuickConnectParser.evaluate(pending ?? ""),
+                .failure(.portOutOfRange)
+            )
+        }
+    }
 }

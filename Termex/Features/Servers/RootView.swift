@@ -36,6 +36,7 @@ struct RootView: View {
     @State private var showingTailnetImport = false
     @State private var quickConnectInput = ""
     @State private var quickConnectError: String?
+    @State private var quickConnectDraft: QuickConnectDraft?
     @State private var serverDeletionError: String?
     @State private var serverSearch = ""
     #if DEBUG
@@ -528,7 +529,25 @@ struct RootView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(quickConnectError ?? "Enter a saved-server target.")
+                Text(quickConnectError ?? "Enter user@host or user@host:port. You can review it before anything is saved.")
+            }
+            .sheet(item: $quickConnectDraft) { draft in
+                QuickConnectConfirmationView(
+                    draft: draft,
+                    servers: servers,
+                    onOpenSaved: { server in
+                        quickConnectDraft = nil
+                        openServer(server)
+                    },
+                    onConnect: { target in
+                        quickConnectDraft = nil
+                        connectOnce(to: target)
+                    },
+                    onSaveAndConnect: { target in
+                        saveAndConnect(to: target)
+                    },
+                    onCancel: { quickConnectDraft = nil }
+                )
             }
         }
         .animation(TermexDesign.Motion.standard, value: appLock.isLocked)
@@ -722,43 +741,52 @@ struct RootView: View {
         showingAddServer = true
     }
 
+    /// Validates the typed input and opens the editable confirmation. Nothing is
+    /// opened or saved here; an invalid input keeps the draft in the alert.
     private func handleQuickConnect() {
         quickConnectError = nil
-        guard let request = QuickConnectParser.parse(quickConnectInput),
-              let username = request.username
-        else {
-            quickConnectError = "Use user@host or user@host:port."
-            showingQuickConnect = true
-            return
-        }
-
-        let port = request.port ?? 22
-        if let existing = servers.first(where: {
-            $0.hostname == request.hostname && $0.username == username && $0.port == port
-        }) {
+        switch QuickConnectParser.evaluate(quickConnectInput) {
+        case let .success(request):
             quickConnectInput = ""
-            openServer(existing)
-            return
+            quickConnectDraft = QuickConnectDraft(request: request)
+        case let .failure(error):
+            quickConnectError = error.errorDescription
+            showingQuickConnect = true
         }
+    }
 
+    /// One-off session: the profile is never inserted into the model context, so it
+    /// is not in the library and is not offered for route restoration.
+    private func connectOnce(to target: QuickConnectTarget) {
+        let server = ServerProfile(
+            name: target.hostname,
+            hostname: target.hostname,
+            port: target.port,
+            username: target.username,
+            authModeRaw: AuthMode.auto.rawValue
+        )
+        routeServerCache[server.id] = server
+        path.append(Route.server(server.id))
+    }
+
+    /// Inserts only after the explicit Save & Connect action. Returns an error message on failure.
+    private func saveAndConnect(to target: QuickConnectTarget) -> String? {
         // Quick Connect creates a saved server, so the writer counts it against the limit.
         let server = ServerProfile(
-            name: request.hostname,
-            hostname: request.hostname,
-            port: port,
-            username: username,
+            name: target.hostname,
+            hostname: target.hostname,
+            port: target.port,
+            username: target.username,
             authModeRaw: AuthMode.auto.rawValue
         )
         do {
             try ServerProfileWriter.insertImported([server], context: modelContext)
-            quickConnectInput = ""
-            routeServerCache[server.id] = server
-            RootRoutePersistence.save(.server(server.id))
-            path.append(Route.server(server.id))
         } catch {
-            quickConnectError = "Could not save quick connect target."
-            showingQuickConnect = true
+            return "Could not save this server: \(error.localizedDescription)"
         }
+        quickConnectDraft = nil
+        openServer(server)
+        return nil
     }
 
     private func consumeShortcutRequestIfNeeded() {
@@ -776,9 +804,19 @@ struct RootView: View {
     private func consumeIncomingURLIfNeeded() {
         guard !sensitiveContentIsBlocked else { return }
         guard let input = incomingURLRouter.consumePendingSSHInput() else { return }
-        quickConnectInput = input
         quickConnectError = nil
-        showingQuickConnect = true
+        // Incoming URLs go through the same checks as typed input.
+        switch QuickConnectParser.evaluate(input) {
+        case let .success(request):
+            quickConnectInput = ""
+            showingQuickConnect = false
+            quickConnectDraft = QuickConnectDraft(request: request)
+        case let .failure(error):
+            quickConnectInput = input
+            quickConnectError = error.errorDescription
+            quickConnectDraft = nil
+            showingQuickConnect = true
+        }
     }
 
     private func deleteServer(_ server: ServerProfile) {
