@@ -68,28 +68,17 @@ struct ExtraKeysSettingsView: View {
             }
 
             Section {
-                LabeledContent("Esc") {
-                    Text("Send Escape")
-                }
-                LabeledContent("Cmd-R") {
-                    Text("Reconnect")
-                }
-                LabeledContent("Cmd-W") {
-                    Text("Disconnect")
-                }
-                LabeledContent("Cmd-F") {
-                    Text("Search Transcript")
-                }
-                LabeledContent("Cmd-Shift-F") {
-                    Text("Forwards")
-                }
-                LabeledContent("Cmd-Shift-E") {
-                    Text("Export Diagnostics")
+                // The same list the Terminal menu binds, so nothing is listed that does not work.
+                ForEach(TerminalCommand.advertised) { command in
+                    LabeledContent(command.shortcutLabel ?? "") {
+                        Text(command.settingsDetail)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
             } header: {
                 Text("Hardware Keyboard")
             } footer: {
-                Text("These shortcuts work well on iPad and external keyboards even when the extra key bar is hidden.")
+                Text("These shortcuts also appear in the Terminal menu and work even when the extra key bar is hidden. Every action is also available from the terminal's toolbar and menus.")
             }
 
             Section {
