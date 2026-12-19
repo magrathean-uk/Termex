@@ -5,7 +5,6 @@ struct TransferRowView: View {
     let record: TransferRecord
     let onCancel: () -> Void
     let onRetry: () -> Void
-    let onReveal: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -25,6 +24,14 @@ struct TransferRowView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+
+            if let reason = failureExplanation {
+                Text(reason)
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if record.state == .running || record.state == .retrying {
                 ProgressView(value: Double(record.bytesTransferred), total: max(1, Double(record.bytesTotal)))
@@ -79,15 +86,15 @@ struct TransferRowView: View {
         case .retrying:
             statusChip("retrying", tint: .orange)
         case .completedVerified:
-            Button("verified", systemImage: "checkmark", action: onReveal)
-                .font(TermexDesign.Typography.badge)
-                .buttonStyle(.borderless)
-                .foregroundStyle(.green)
+            statusChip("verified", tint: .green, systemImage: "checkmark")
         case .completedUnverified:
-            statusChip("unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
+            HStack(spacing: 8) {
+                statusChip("unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
+                trailingAction("Retry", action: onRetry)
+            }
         case .failed:
             HStack(spacing: 8) {
-                statusChip(record.failureReason ?? "failed", tint: .red)
+                statusChip("failed", tint: .red)
                 trailingAction("Retry", action: onRetry)
             }
         case .cancelled:
@@ -96,6 +103,14 @@ struct TransferRowView: View {
                 trailingAction("Retry", action: onRetry)
             }
         }
+    }
+
+    /// Failure detail wraps on its own line so a long reason cannot push the
+    /// Retry button off-screen.
+    private var failureExplanation: String? {
+        guard record.state == .failed else { return nil }
+        let reason = record.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return reason.isEmpty ? nil : reason
     }
 
     private func statusChip(_ text: String, tint: Color, systemImage: String? = nil) -> some View {

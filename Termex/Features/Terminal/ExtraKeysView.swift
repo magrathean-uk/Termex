@@ -1,13 +1,67 @@
 import SwiftUI
 import UIKit
 
+/// What the accessory bar shows about Force Line Mode.
+struct ExtraKeyLineModeStatus: Equatable {
+    var isEnabled = false
+    /// True while text is held locally until Return.
+    var isHolding = false
+
+    var message: String? {
+        guard isEnabled else { return nil }
+        return isHolding
+            ? "Line mode: holding input, sent on Return"
+            : "Line mode: input sent on Return"
+    }
+}
+
+/// Pure rules for the tray, shared by the terminal and the Settings preview.
+enum ExtraKeyLayout {
+    /// Saved ids to keys: unknown and repeated ids are dropped, order kept. An empty list means no
+    /// extra keys; the defaults apply only when nothing has been saved (`AppSettings` seeds them).
+    static func resolve(ids: [String]) -> [ExtraKey] {
+        var seen = Set<ExtraKey>()
+        return ids.compactMap { ExtraKey(rawValue: $0) }.filter { seen.insert($0).inserted }
+    }
+
+    static func isArrow(_ key: ExtraKey) -> Bool {
+        [.up, .down, .left, .right].contains(key)
+    }
+
+    /// Only Ctrl and Alt lock; every other key must not wait for a second tap.
+    static func isLockable(_ key: ExtraKey) -> Bool {
+        key == .ctrl || key == .alt
+    }
+
+    /// Keys that repeat while held.
+    static func repeatsWhenHeld(_ key: ExtraKey) -> Bool {
+        isArrow(key) || key == .pageUp || key == .pageDown
+    }
+
+    /// Consecutive arrow keys form one group; every other key is a group of its own.
+    static func groups(_ keys: [ExtraKey]) -> [[ExtraKey]] {
+        var result: [[ExtraKey]] = []
+        for key in keys {
+            if isArrow(key), let last = result.last, let first = last.first, isArrow(first) {
+                result[result.count - 1].append(key)
+            } else {
+                result.append([key])
+            }
+        }
+        return result
+    }
+}
+
 /// Floating accessory bar with extra terminal keys.
 struct ExtraKeysView: View {
     let ctrlMode: TerminalModifierMode
     let altMode: TerminalModifierMode
+    let lineMode: ExtraKeyLineModeStatus
     let onHideKeyboard: (() -> Void)?
     let onKey: (ExtraKey, Bool) -> Void
     @ScaledMetric(relativeTo: .body) private var extraKeyHeight: CGFloat = 36
+    @State private var hasMoreToTheRight = false
+    @State private var repeatTask: Task<Void, Never>?
     private var settings = AppSettings.shared
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
@@ -16,44 +70,83 @@ struct ExtraKeysView: View {
     init(
         ctrlMode: TerminalModifierMode,
         altMode: TerminalModifierMode,
+        lineMode: ExtraKeyLineModeStatus = ExtraKeyLineModeStatus(),
         onHideKeyboard: (() -> Void)? = nil,
         onKey: @escaping (ExtraKey, Bool) -> Void
     ) {
         self.ctrlMode = ctrlMode
         self.altMode = altMode
+        self.lineMode = lineMode
         self.onHideKeyboard = onHideKeyboard
         self.onKey = onKey
     }
 
+    /// The saved keys in saved order. An empty saved set is shown as empty, as Settings shows it.
     var activeKeys: [ExtraKey] {
-        let ids = settings.extraKeyIDs
-        if ids.isEmpty { return ExtraKey.defaultKeys }
-        return ids.compactMap { ExtraKey(rawValue: $0) }
+        ExtraKeyLayout.resolve(ids: settings.extraKeyIDs)
     }
 
     var body: some View {
+        VStack(spacing: 4) {
+            if let message = lineMode.message {
+                Text(message)
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier("terminal.extraKeys.lineMode")
+            }
+            keyRow
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(uiColor: theme.backgroundColor))
+        .environment(\.colorScheme, theme.preferredChromeColorScheme)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Extra terminal keys")
+        .accessibilityIdentifier("terminal.extraKeys")
+        .onDisappear { stopRepeat() }
+    }
+
+    private var keyRow: some View {
         GeometryReader { proxy in
             let hasHideButton = onHideKeyboard != nil
             let gapWidth: CGFloat = hasHideButton ? 8 : 0
             let reservedWidth: CGFloat = hasHideButton ? hideKeyboardSlotWidth + gapWidth : 0
             let barWidth = max(0, proxy.size.width - reservedWidth)
+            let keys = activeKeys
 
             GlassEffectContainer(spacing: gapWidth) {
                 HStack(alignment: .center, spacing: gapWidth) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 2) {
-                            ForEach(activeKeys) { key in
-                                extraKeyButton(for: key)
+                    if !keys.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 2) {
+                                ForEach(Array(ExtraKeyLayout.groups(keys).enumerated()), id: \.offset) { _, group in
+                                    HStack(spacing: 0) {
+                                        ForEach(group) { key in
+                                            extraKeyButton(for: key)
+                                        }
+                                    }
+                                    .padding(.horizontal, group.count > 1 ? 4 : 0)
+                                }
                             }
+                            .padding(.horizontal, 6)
                         }
-                        .padding(.horizontal, 6)
+                        .scrollDismissesKeyboard(.never)
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .onScrollGeometryChange(for: Bool.self) { geometry in
+                            geometry.contentOffset.x + geometry.containerSize.width
+                                < geometry.contentSize.width - 1
+                        } action: { _, more in
+                            hasMoreToTheRight = more
+                        }
+                        .mask(extraKeyFadeMask)
+                        .frame(width: barWidth, height: barHeight)
+                        .glassEffect(.regular, in: .capsule)
+                        .contentShape(Rectangle())
+                    } else if hasHideButton {
+                        Spacer(minLength: 0)
                     }
-                    .scrollDismissesKeyboard(.never)
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .mask(extraKeyFadeMask)
-                    .frame(width: barWidth, height: barHeight)
-                    .glassEffect(.regular, in: .capsule)
-                    .contentShape(Rectangle())
 
                     if let onHideKeyboard {
                         hideKeyboardSlot(onHideKeyboard)
@@ -64,13 +157,6 @@ struct ExtraKeysView: View {
             }
         }
         .frame(height: barHeight)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(Color(uiColor: theme.backgroundColor))
-        .environment(\.colorScheme, theme.preferredChromeColorScheme)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Extra terminal keys")
-        .accessibilityIdentifier("terminal.extraKeys")
     }
 
     /// The glass bar is one key row plus a small inset, so the whole accessory
@@ -90,20 +176,52 @@ struct ExtraKeysView: View {
         }
     }
 
+    private func send(_ key: ExtraKey, lock: Bool) {
+        hapticGenerator.impactOccurred()
+        onKey(key, lock)
+    }
+
+    private func startRepeat(_ key: ExtraKey) {
+        stopRepeat()
+        repeatTask = Task { @MainActor in
+            while !Task.isCancelled {
+                send(key, lock: false)
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+        }
+    }
+
+    private func stopRepeat() {
+        repeatTask?.cancel()
+        repeatTask = nil
+    }
+
+    @ViewBuilder
+    private func gestureTarget(_ content: some View, for key: ExtraKey) -> some View {
+        if ExtraKeyLayout.isLockable(key) {
+            // Double tap locks Ctrl or Alt; only these keys wait to tell the taps apart.
+            content.gesture(
+                TapGesture(count: 2).onEnded { send(key, lock: true) }
+                    .exclusively(before: TapGesture().onEnded { send(key, lock: false) })
+            )
+        } else if ExtraKeyLayout.repeatsWhenHeld(key) {
+            // A tap is one event at once, so two rapid taps are two events; holding repeats.
+            content
+                .onTapGesture { send(key, lock: false) }
+                .onLongPressGesture(minimumDuration: 0.4, maximumDistance: 12) {
+                    startRepeat(key)
+                } onPressingChanged: { pressing in
+                    if !pressing { stopRepeat() }
+                }
+        } else {
+            content.onTapGesture { send(key, lock: false) }
+        }
+    }
+
     private func extraKeyButton(for key: ExtraKey) -> some View {
-        let doubleTap = TapGesture(count: 2)
-            .onEnded {
-                hapticGenerator.impactOccurred()
-                onKey(key, true)
-            }
-        let singleTap = TapGesture()
-            .onEnded {
-                hapticGenerator.impactOccurred()
-                onKey(key, false)
-            }
         let mode = modifierMode(for: key)
 
-        return HStack(spacing: 3) {
+        let label = HStack(spacing: 3) {
             Text(key.label)
                 .font(TermexDesign.Typography.body.monospaced())
             if mode == .locked {
@@ -113,19 +231,23 @@ struct ExtraKeysView: View {
         }
         .padding(.horizontal, 8)
         .frame(minWidth: 44, minHeight: extraKeyHeight)
-        .foregroundStyle(mode.isActive ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        // Locked is filled with a lock; armed (next key only) is outlined.
+        .foregroundStyle(mode == .locked ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
         .background {
-            if mode.isActive {
+            if mode == .locked {
                 Capsule().fill(Color.accentColor)
+            } else if mode == .armed {
+                Capsule().strokeBorder(Color.accentColor, lineWidth: 2)
             }
         }
         .contentShape(.capsule)
-        .gesture(doubleTap.exclusively(before: singleTap))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(key.accessibilityName)
-        .accessibilityHint(accessibilityHint(for: key))
-        .accessibilityValue(accessibilityValue(for: key))
-        .accessibilityIdentifier("terminal.extraKey.\(key.rawValue)")
+
+        return gestureTarget(label, for: key)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(key.accessibilityName)
+            .accessibilityHint(accessibilityHint(for: key))
+            .accessibilityValue(accessibilityValue(for: key))
+            .accessibilityIdentifier("terminal.extraKey.\(key.rawValue)")
     }
 
     private func hideKeyboardSlot(_ onHideKeyboard: @escaping () -> Void) -> some View {
@@ -151,12 +273,13 @@ struct ExtraKeysView: View {
         }
     }
 
+    /// Fades the trailing edge only while more keys lie beyond it; at the end the last key is fully opaque.
     private var extraKeyFadeMask: some View {
         LinearGradient(
             stops: [
                 .init(color: .black, location: 0),
-                .init(color: .black, location: 0.9),
-                .init(color: .black.opacity(0.2), location: 1),
+                .init(color: .black, location: hasMoreToTheRight ? 0.9 : 1),
+                .init(color: hasMoreToTheRight ? .black.opacity(0.2) : .black, location: 1),
             ],
             startPoint: .leading,
             endPoint: .trailing
@@ -170,11 +293,12 @@ struct ExtraKeysView: View {
         case .alt:
             return "Double tap to lock Alt. Single tap applies it to the next key."
         default:
-            return "Double tap to send \(key.accessibilityName) to terminal"
+            return "Sends \(key.accessibilityName) to the terminal"
         }
     }
 
     private func accessibilityValue(for key: ExtraKey) -> String {
+        guard ExtraKeyLayout.isLockable(key) else { return "" }
         switch modifierMode(for: key) {
         case .inactive:
             return "inactive"

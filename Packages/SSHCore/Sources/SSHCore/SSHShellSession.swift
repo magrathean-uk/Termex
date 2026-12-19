@@ -16,6 +16,8 @@ public final class SSHShellSession: @unchecked Sendable {
     /// Releases that lease on an explicit close(). The pool also releases it
     /// when `closeFuture` completes; the holder is one-shot, so only one counts.
     var onClose: (@Sendable () async -> Void)?
+    /// Awaited keepalive probe on the transport this shell runs over; set by SSHClient.
+    var livenessCheck: (@Sendable () async -> Bool)?
     /// Completes when the shell's channel closes for any reason: explicit
     /// close, remote exit/EOF, a channel error or the parent connection closing.
     var closeFuture: EventLoopFuture<Void> { channel.closeFuture }
@@ -55,6 +57,17 @@ public final class SSHShellSession: @unchecked Sendable {
         channel.eventLoop.execute {
             self.channel.triggerUserOutboundEvent(request, promise: nil)
         }
+    }
+
+    /// Checks that the transport still answers, without needing any terminal
+    /// output. True when an SSH keepalive request is answered within its
+    /// deadline. False when it is unanswered (the transport is then closed so
+    /// the normal disconnect path runs), when the shell is closed or when the
+    /// caller is cancelled.
+    public func checkConnectionLiveness() async -> Bool {
+        let closed = closeLock.withLock { isClosed }
+        guard !closed, channel.isActive, let check = livenessCheck else { return false }
+        return await check()
     }
 
     public func close() async {

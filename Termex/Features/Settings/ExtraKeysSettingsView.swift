@@ -15,7 +15,9 @@ struct ExtraKeysSettingsView: View {
                         .font(TermexDesign.Typography.helper)
                         .foregroundStyle(.secondary)
 
-                    ExtraKeysView(ctrlMode: .inactive, altMode: .inactive) { _, _ in }
+                    // The real tray, with the keyboard button's space, so order, empty selection and
+                    // width match the terminal.
+                    ExtraKeysView(ctrlMode: .inactive, altMode: .inactive, onHideKeyboard: {}) { _, _ in }
                         .allowsHitTesting(false)
                         .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
                 }
@@ -62,7 +64,7 @@ struct ExtraKeysSettingsView: View {
                     save()
                 }
             } footer: {
-                Text("Drag to reorder. Enabled keys appear in the terminal accessory bar.")
+                Text("Drag to reorder. Enabled keys appear in the terminal accessory bar. Turn every key off to show only the keyboard button.")
             }
 
             Section {
@@ -92,8 +94,8 @@ struct ExtraKeysSettingsView: View {
 
             Section {
                 Button("Reset to Defaults") {
-                    orderedKeys = ExtraKey.allCases
                     enabledIDs = Set(ExtraKey.defaultKeys.map(\.rawValue))
+                    orderedKeys = ExtraKey.defaultKeys + ExtraKey.allCases.filter { !enabledIDs.contains($0.rawValue) }
                     save()
                 }
                 .foregroundStyle(.red)
@@ -110,7 +112,10 @@ struct ExtraKeysSettingsView: View {
         let savedIDs = settings.extraKeyIDs
         enabledIDs = Set(savedIDs)
         // Build ordered list: saved enabled keys first (in saved order), then remaining keys
-        var ordered: [ExtraKey] = savedIDs.compactMap { ExtraKey(rawValue: $0) }
+        // Same resolution as the terminal tray: unknown and repeated ids are dropped. An empty saved
+        // list stays empty (no extra keys); it is not replaced by the defaults.
+        var ordered = ExtraKeyLayout.resolve(ids: savedIDs)
+        enabledIDs = Set(ordered.map(\.rawValue))
         let remaining = ExtraKey.allCases.filter { !enabledIDs.contains($0.rawValue) }
         ordered.append(contentsOf: remaining)
         orderedKeys = ordered

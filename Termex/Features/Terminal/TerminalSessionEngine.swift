@@ -19,19 +19,10 @@ func shouldAutoReconnectPersistentTmux(
     usePersistentTmux && !appInBackground && pendingTmuxFailure == nil
 }
 
-func disconnectBannerMessage(
-    appInBackground: Bool,
-    shouldAttemptPersistentTmuxReconnect: Bool
-) -> String? {
-    if shouldAttemptPersistentTmuxReconnect {
-        return nil
-    }
-
-    if appInBackground {
-        return "\r\n\u{1b}[33m[Connection paused while app was in background]\u{1b}[0m\r\n"
-    }
-
-    return "\r\n\u{1b}[31m[Connection closed]\u{1b}[0m\r\n"
+/// The explanation shown when the idle policy closes a quiet session.
+func idleDisconnectStatusMessage(after timeout: TimeInterval) -> String {
+    let minutes = max(1, Int((timeout / 60).rounded()))
+    return "Disconnected after \(minutes) minute\(minutes == 1 ? "" : "s") of inactivity (Settings)"
 }
 
 func isTerminalDeviceAttributeResponse(_ data: ArraySlice<UInt8>) -> Bool {
@@ -163,6 +154,11 @@ final class TerminalSessionEngine {
     private var shouldAutoReconnectOnResume = false
     private var autoResumeReconnectBudget = AutoResumeReconnectBudget()
     private var backgroundDisconnectMessagePending = false
+    /// The liveness probe that decides whether a returned-to session is still attached.
+    private var connectionCheckTask: Task<Void, Never>?
+    /// Set when the idle policy closes the session, so the close that follows is
+    /// reported as planned rather than as a transport failure and is not retried.
+    private var idleDisconnectMessage: String?
 
     private var session: (any TerminalTransportSession)?
     private var inputContinuation: AsyncStream<PendingInputWrite>.Continuation?
@@ -400,6 +396,9 @@ final class TerminalSessionEngine {
         }
 
         userInitiatedDisconnect = false
+        idleDisconnectMessage = nil
+        connectionCheckTask?.cancel()
+        connectionCheckTask = nil
         let reconnectingFromResume = shouldAutoReconnectOnResume
         shouldAutoReconnectOnResume = false
         backgroundDisconnectMessagePending = false
@@ -656,6 +655,9 @@ final class TerminalSessionEngine {
                             self.autoResumeReconnectBudget.clear()
                             self.backgroundDisconnectMessagePending = false
                         }
+                        if self.connectionPhase == .checkingConnection, !self.appInBackground, !chunk.isEmpty {
+                            self.confirmConnection(evidence: "The remote side sent output.")
+                        }
                         let attachResolvedChunk = self.resolvePendingTmuxAttachIfNeeded(from: chunk)
                         let displayChunk = self.consumeRuntimeTmuxMarkersIfNeeded(from: attachResolvedChunk)
                         if !displayChunk.isEmpty {
@@ -673,6 +675,8 @@ final class TerminalSessionEngine {
                     await MainActor.run {
                         guard self.connectionGeneration == generation else { return }
                         self.stopStallWatchdog()
+                        self.connectionCheckTask?.cancel()
+                        self.connectionCheckTask = nil
                         if !self.userInitiatedDisconnect {
                             self.pendingTmuxAttachTask?.cancel()
                             self.pendingTmuxAttachTask = nil
@@ -686,7 +690,9 @@ final class TerminalSessionEngine {
                             let userRetryPending = self.userReconnectPending
                             let shouldAttemptAutoResume = (self.appInBackground || hasQueuedReconnect)
                                 && self.autoResumeReconnectBudget.isArmed
+                            let plannedIdleMessage = self.idleDisconnectMessage
                             let shouldAttemptPersistentTmuxReconnect = !userRetryPending
+                                && plannedIdleMessage == nil
                                 && shouldAutoReconnectPersistentTmux(
                                     appInBackground: self.appInBackground,
                                     usePersistentTmux: self.server.usePersistentTmux,
@@ -708,7 +714,16 @@ final class TerminalSessionEngine {
                                     : "Connection closed unexpectedly."
                             )
                             self.markActiveForwardsInactive(reason: "connection closed")
-                            if self.appInBackground {
+                            if let plannedIdleMessage {
+                                // Planned: the idle policy closed it. Keep its explanation.
+                                self.lifecycleState = .idle
+                                self.connectionPhase = .idle
+                                self.sessionBadge = .paused
+                                self.statusText = plannedIdleMessage
+                                self.connectionReport.lastStatus = plannedIdleMessage
+                                self.connectionReport.lastError = nil
+                                self.showReconnectPrompt = true
+                            } else if self.appInBackground {
                                 self.lifecycleState = .suspended
                                 self.setConnectionPhase(.suspended)
                                 self.sessionBadge = .paused
@@ -723,14 +738,6 @@ final class TerminalSessionEngine {
                                 self.connectionReport.lastStatus = "Connection interrupted"
                                 self.connectionReport.lastError = "The connection closed unexpectedly."
                             }
-                            if let msg = disconnectBannerMessage(
-                                appInBackground: self.appInBackground,
-                                shouldAttemptPersistentTmuxReconnect: shouldAttemptPersistentTmuxReconnect
-                            ) {
-                                let bytes = Array(msg.utf8)
-                                self.terminalController.feed(bytes: bytes[bytes.startIndex...])
-                            }
-
                             if shouldAttemptPersistentTmuxReconnect {
                                 self.outputTask = nil
                                 self.lifecycleState = .reconnecting
@@ -809,6 +816,9 @@ final class TerminalSessionEngine {
         cancelPassphrase()
         tearDownInputWriter()
         reconnectTask?.cancel()
+        connectionCheckTask?.cancel()
+        connectionCheckTask = nil
+        idleDisconnectMessage = nil
         reconnectAttempt = 0
         stallWatchdogTask?.cancel()
         outputTask?.cancel()
@@ -959,7 +969,10 @@ final class TerminalSessionEngine {
         sessionBadge = .error
         showReconnectPrompt = !appInBackground
         connectionReport.lastStatus = "Failed"
-        connectionReport.lastError = diagnostic.summary
+        connectionReport.lastError = reconnectAttempt > 0
+            ? "\(diagnostic.summary) (after \(reconnectAttempt) reconnect attempt\(reconnectAttempt == 1 ? "" : "s"))"
+            : diagnostic.summary
+        recordEvent(kind: "connect.failed", message: connectionReport.lastError ?? diagnostic.summary)
         markActiveForwardsInactive(reason: "connection failed")
     }
 
@@ -1148,6 +1161,8 @@ final class TerminalSessionEngine {
             KeyUnlockCache.shared.clearAll()
         }
         guard !isDemoModeEnabled, isConnected || outputTask != nil else { return }
+        connectionCheckTask?.cancel()
+        connectionCheckTask = nil
         shouldAutoReconnectOnResume = true
         autoResumeReconnectBudget.arm()
         lifecycleState = .suspended
@@ -1160,25 +1175,22 @@ final class TerminalSessionEngine {
         guard !isDemoModeEnabled, !userInitiatedDisconnect else { return }
 
         if isConnected {
-            if shouldAutoReconnectOnResume, connectionPhase == .suspended {
+            if connectionPhase == .suspended {
+                // The connected flag survived the suspension, but nothing has
+                // proved the connection did. Keep the buffer and check first.
                 pendingReconnectContainer = modelContext.container
                 pendingReconnectWithoutPersistentTmux = false
-                statusText = nil
                 backgroundDisconnectMessagePending = false
-                lifecycleState = .connected
-                connectionPhase = .connected
-                noteTelemetryConnected()
-                sessionBadge = .connected
+                beginConnectionCheck(using: modelContext, reason: "The app became active")
                 return
             }
-            statusText = nil
-            shouldAutoReconnectOnResume = false
-            autoResumeReconnectBudget.clear()
-            backgroundDisconnectMessagePending = false
-            lifecycleState = .connected
-            connectionPhase = .connected
-            noteTelemetryConnected()
-            sessionBadge = .connected
+            if connectionPhase == .connected {
+                statusText = nil
+                shouldAutoReconnectOnResume = false
+                autoResumeReconnectBudget.clear()
+                backgroundDisconnectMessagePending = false
+            }
+            // Any other phase (a check or an attach in progress) keeps its own state.
             return
         }
 
@@ -1193,21 +1205,26 @@ final class TerminalSessionEngine {
             return
         }
 
+        // A local notice: status and the connection report, never terminal output.
+        let resumeStatus = backgroundDisconnectMessagePending ? "Attempting to resume SSH session" : "Reconnecting"
         if backgroundDisconnectMessagePending {
-            let resumeMsg = "\u{1b}[36m[Attempting to resume SSH session]\u{1b}[0m\r\n"
-            let bytes = Array(resumeMsg.utf8)
-            terminalController.feed(bytes: bytes[bytes.startIndex...])
+            recordEvent(kind: "resume.attempt", message: "Attempting to resume the SSH session.")
             backgroundDisconnectMessagePending = false
         }
         lifecycleState = .reconnecting
         connectionPhase = .reconnecting
-        scheduleReconnect(using: modelContext, status: "Reconnecting")
+        scheduleReconnect(using: modelContext, status: resumeStatus)
     }
 
     func networkDidRestore(using modelContext: ModelContext) {
         if appInBackground { return }
-        // If we are already connected, we're good
-        if isConnected { return }
+        // Connected: the path may have changed under the socket. Check, don't assume.
+        if isConnected {
+            if connectionPhase == .connected {
+                beginConnectionCheck(using: modelContext, reason: "The network was restored")
+            }
+            return
+        }
         // Don't auto connect if user explicitly disconnected
         if userInitiatedDisconnect { return }
         // Reconnect only when the session was already expected to survive interruptions.
@@ -1225,12 +1242,102 @@ final class TerminalSessionEngine {
         // Auto connect only if we were previously connected.
         // It relies on app backgrounding to set the backgroundDisconnectMessagePending or similar context,
         // but we can just attempt to connect if the view is in the foreground and not connected.
-        let msg = "\u{1b}[36m[Network restored. Attempting to reconnect]\u{1b}[0m\r\n"
-        let bytes = Array(msg.utf8)
-        terminalController.feed(bytes: bytes[bytes.startIndex...])
+        recordEvent(kind: "network.restored", message: "Network restored. Attempting to reconnect.")
         lifecycleState = .reconnecting
         connectionPhase = .reconnecting
-        scheduleReconnect(using: modelContext, status: "Network restored")
+        scheduleReconnect(using: modelContext, status: "Network restored. Attempting to reconnect")
+    }
+
+    /// Moves a connected-looking session to "Checking connection" and asks the
+    /// transport whether it still answers. The visible buffer is untouched. An
+    /// answer confirms the session; silence, an error or a missing session sends
+    /// it down the existing reconnect path. Any output also confirms it (see the
+    /// output loop), so a lively shell never waits for the probe.
+    private func beginConnectionCheck(using modelContext: ModelContext, reason: String) {
+        connectionCheckTask?.cancel()
+        let checkedSession = session
+        let generation = connectionGeneration
+        let container = modelContext.container
+        lifecycleState = .reconnecting
+        setConnectionPhase(.checkingConnection)
+        sessionBadge = .paused
+        connectionReport.lastStatus = "Checking connection"
+        connectionReport.lastError = nil
+        recordEvent(kind: "connection.check.started", message: "\(reason). Checking that the connection still responds.")
+
+        connectionCheckTask = Task { @MainActor [weak self] in
+            let answer: Bool?
+            if let checkedSession {
+                answer = await checkedSession.checkConnectionLiveness()
+            } else {
+                answer = false
+            }
+            guard let self, !Task.isCancelled,
+                  self.connectionGeneration == generation,
+                  self.isConnected,
+                  self.connectionPhase == .checkingConnection else { return }
+            self.connectionCheckTask = nil
+            switch answer {
+            case .some(true):
+                self.confirmConnection(evidence: "The connection answered a keepalive.")
+            case nil:
+                self.confirmConnection(evidence: "This transport has no probe of its own; relying on its own state.")
+            case .some(false):
+                self.failConnectionCheck(session: checkedSession, container: container)
+            }
+        }
+    }
+
+    /// Fresh evidence arrived: a probe answer or output from the remote side.
+    private func confirmConnection(evidence: String) {
+        guard isConnected, connectionPhase == .checkingConnection else { return }
+        connectionCheckTask?.cancel()
+        connectionCheckTask = nil
+        lifecycleState = .connected
+        connectionPhase = .connected
+        statusText = nil
+        sessionBadge = .connected
+        connectionReport.lastStatus = "Connected"
+        connectionReport.lastError = nil
+        recordActivity()
+        noteTelemetryConnected()
+        recordEvent(kind: "connection.check.confirmed", message: evidence)
+    }
+
+    private func failConnectionCheck(session failedSession: (any TerminalTransportSession)?, container: ModelContainer) {
+        recordEvent(
+            kind: "connection.check.failed",
+            message: "The connection did not respond. Reconnecting."
+        )
+        // The output loop sees the close and takes the existing path: a
+        // persistent tmux session schedules its own backoff reconnect; otherwise
+        // the queued resume runs, which needs its budget armed.
+        if server.usePersistentTmux {
+            pendingReconnectContainer = nil
+        } else {
+            pendingReconnectContainer = container
+        }
+        pendingReconnectWithoutPersistentTmux = false
+        shouldAutoReconnectOnResume = true
+        if !autoResumeReconnectBudget.isArmed { autoResumeReconnectBudget.arm() }
+        lifecycleState = .reconnecting
+        setConnectionPhase(.reconnecting, status: "Connection did not respond. Reconnecting")
+        connectionReport.lastError = "The connection did not respond to a check."
+        sessionBadge = .paused
+        guard let failedSession else {
+            isConnected = false
+            if server.usePersistentTmux {
+                scheduleReconnect(
+                    using: ModelContext(container),
+                    status: "Connection did not respond. Reconnecting",
+                    allowActiveOutputTask: true
+                )
+            } else {
+                resumePendingReconnectIfNeeded()
+            }
+            return
+        }
+        Task { await failedSession.close() }
     }
 
     func networkPathDidChange() {
@@ -1722,7 +1829,11 @@ final class TerminalSessionEngine {
             randomFraction: Double.random(in: -1...1)
         )
         lifecycleState = .reconnecting
-        setConnectionPhase(.reconnecting, status: attempt > 1 ? "Reconnecting (attempt \(attempt))" : status)
+        let delayNote = delaySeconds >= 1 ? " in \(Int(delaySeconds.rounded()))s" : ""
+        setConnectionPhase(
+            .reconnecting,
+            status: attempt > 1 ? "Reconnecting (attempt \(attempt))\(delayNote)" : status
+        )
         recordEvent(
             kind: "reconnect.scheduled",
             message: "Reconnect attempt \(attempt) scheduled in \(Int(delaySeconds))s."
@@ -1755,15 +1866,21 @@ final class TerminalSessionEngine {
                     guard let self,
                           self.isConnected,
                           self.outputTask != nil,
+                          self.connectionPhase == .connected,
                           !self.appInBackground else { return }
                     guard self.hasExceededIdleTimeout(idleTimeout, now: Date()) else { return }
 
-                    self.lifecycleState = .failed
-                    self.setConnectionPhase(.failed, status: "Session stalled")
-                    self.sessionBadge = .error
+                    // A planned disconnect under the user's idle policy. A quiet
+                    // terminal is not a failed one, so this is not an error.
+                    let message = idleDisconnectStatusMessage(after: idleTimeout)
+                    self.idleDisconnectMessage = message
+                    self.lifecycleState = .idle
+                    self.setConnectionPhase(.idle, status: message)
+                    self.sessionBadge = .paused
                     self.showReconnectPrompt = true
-                    self.connectionReport.lastStatus = "Stalled"
-                    self.connectionReport.lastError = "No terminal activity for \(Int(idleTimeout / 60)) minute(s)."
+                    self.connectionReport.lastStatus = message
+                    self.connectionReport.lastError = nil
+                    self.recordEvent(kind: "idle.disconnect", message: message + ".")
                     self.stopStallWatchdog()
                     let currentSession = self.session
                     Task {

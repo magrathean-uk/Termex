@@ -219,6 +219,19 @@ public enum TmuxSessionPlan {
         """
     }
 
+    /// Session decision, then the startup block, without attaching. Lets tests
+    /// check where startup keys go.
+    static func startupProbeScript(for config: TmuxSessionConfig, intent: TmuxAttachIntent) -> String {
+        """
+        \(remotePathBootstrap)
+        \(markerBootstrap)
+        \(workingDirectorySetup(for: config.workingDirectory))
+        \(sessionDecision(for: config, intent: intent))
+        \(startupCommandBlock(for: config))
+        printf '%s\\n' "$termex_attach_marker"
+        """
+    }
+
     public static func requirementsSummary(for config: TmuxSessionConfig) -> String {
         let workingDirectory = normalizedText(config.workingDirectory)
         let directorySummary = workingDirectory.isEmpty ? "~" : workingDirectory
@@ -269,14 +282,19 @@ public enum TmuxSessionPlan {
         """
     }
 
-    private static func startupCommandBlock(for config: TmuxSessionConfig) -> String {
+    /// Startup keys are typed into the session's pane, so they are only safe in
+    /// a session this very script created: its pane is a fresh shell at a
+    /// prompt. In an existing session the pane may be running a foreground
+    /// program that would receive them as input, so nothing is sent there,
+    /// whatever the stored marker says.
+    static func startupCommandBlock(for config: TmuxSessionConfig) -> String {
         let session = shellQuoted(sessionName(for: config))
         let startup = shellQuoted(normalizedText(config.startupCommand))
         return """
         startup_command=\(startup)
         startup_marker='@termexStartupCommand'
 
-        if [ -n \"$startup_command\" ]; then
+        if [ -n \"$startup_command\" ] && [ \"$termex_attach_marker\" = \"$termex_tmux_marker_created\" ]; then
             startup_already_ran=$(tmux show-options -t \(session) -v \"$startup_marker\" 2>/dev/null || true)
             if [ \"$startup_already_ran\" != \"$startup_command\" ]; then
                 tmux send-keys -t \(session) \"$startup_command\" C-m

@@ -780,3 +780,54 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(toolbar(.esc, &state, settings: plain), [0x1B])
     }
 }
+
+// MARK: - Extra keys tray (#67)
+
+final class ExtraKeyLayoutTests: XCTestCase {
+    func testEmptySavedSetResolvesToNoKeys() {
+        XCTAssertTrue(ExtraKeyLayout.resolve(ids: []).isEmpty)
+    }
+
+    func testResolveKeepsOrderAndDropsUnknownAndRepeatedIDs() {
+        let keys = ExtraKeyLayout.resolve(ids: ["tab", "bogus", "esc", "tab", "up"])
+        XCTAssertEqual(keys, [.tab, .esc, .up])
+    }
+
+    func testOnlyCtrlAndAltLock() {
+        for key in ExtraKey.allCases {
+            XCTAssertEqual(ExtraKeyLayout.isLockable(key), key == .ctrl || key == .alt, "\(key)")
+        }
+    }
+
+    func testArrowsRepeatAndGroupTogether() {
+        XCTAssertTrue(ExtraKeyLayout.repeatsWhenHeld(.left))
+        XCTAssertFalse(ExtraKeyLayout.repeatsWhenHeld(.esc))
+        let groups = ExtraKeyLayout.groups(ExtraKey.defaultKeys)
+        XCTAssertEqual(groups, [[.esc], [.tab], [.ctrl], [.alt], [.up, .down, .left, .right], [.pipe]])
+    }
+
+    func testTwoRapidArrowTapsDeliverTwoEvents() {
+        var state = TerminalInputModifierState()
+        for _ in 0..<2 {
+            let bytes = TerminalInputRouter.applyExtraKey(.up, lock: false, state: &state)
+            XCTAssertEqual(Array(bytes ?? []), [0x1B, 0x5B, 0x41])
+        }
+    }
+
+    func testLineModeStatusAndHeldLine() {
+        var state = TerminalInputModifierState()
+        XCTAssertFalse(state.isHoldingLine)
+        let lineMode = TerminalRuntimeSettings(forceLineMode: true)
+        _ = TerminalInputRouter.applyTypedInput(Array("ls".utf8)[...], state: &state, settings: lineMode)
+        XCTAssertTrue(state.isHoldingLine)
+        _ = TerminalInputRouter.applyExtraKey(.up, lock: false, state: &state, settings: lineMode)
+        XCTAssertTrue(state.isHoldingLine, "an arrow neither sends nor clears the held line")
+        _ = TerminalInputRouter.applyTypedInput([0x0D][...], state: &state, settings: lineMode)
+        XCTAssertFalse(state.isHoldingLine)
+
+        XCTAssertNil(ExtraKeyLineModeStatus(isEnabled: false, isHolding: true).message)
+        XCTAssertEqual(ExtraKeyLineModeStatus(isEnabled: true).message, "Line mode: input sent on Return")
+        XCTAssertEqual(ExtraKeyLineModeStatus(isEnabled: true, isHolding: true).message,
+                       "Line mode: holding input, sent on Return")
+    }
+}
