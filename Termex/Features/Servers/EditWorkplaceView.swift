@@ -11,6 +11,8 @@ struct EditWorkplaceView: View {
 
     @State private var name: String = ""
     @State private var selectedServerIDs: Set<UUID> = []
+    /// Saved member order, followed by servers ticked in this session in tap order.
+    @State private var orderedServerIDs: [UUID] = []
 
     init(workplace: Workplace? = nil) {
         self._workplace = State(initialValue: workplace)
@@ -76,18 +78,20 @@ struct EditWorkplaceView: View {
                 if let workplace {
                     name = workplace.name
                     selectedServerIDs = Set(workplace.serverIDs)
+                    orderedServerIDs = workplace.serverIDs
                 }
             }
         }
     }
 
     private func save() {
+        let members = WorkplaceMembers.ordered(existing: orderedServerIDs, selected: selectedServerIDs)
         if let workplace {
             workplace.name = name
-            workplace.serverIDs = Array(selectedServerIDs)
+            workplace.serverIDs = members
         } else {
             let newWorkplace = Workplace(name: name)
-            newWorkplace.serverIDs = Array(selectedServerIDs)
+            newWorkplace.serverIDs = members
             modelContext.insert(newWorkplace)
         }
         do {
@@ -104,6 +108,8 @@ struct EditWorkplaceView: View {
             selectedServerIDs.remove(server.id)
         } else {
             selectedServerIDs.insert(server.id)
+            orderedServerIDs.removeAll { $0 == server.id }
+            orderedServerIDs.append(server.id)
         }
     }
 }
