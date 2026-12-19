@@ -34,6 +34,21 @@ struct TerminalScreen: View {
         AppSettings.shared.terminalColorScheme
     }
 
+    /// Files target in the accessory row. Reading the engine here keeps its progress live in the row.
+    private var filesControl: ExtraKeysFilesControl {
+        ExtraKeysFilesControl(
+            transfersAvailable: transfersAvailable,
+            progress: TransferProgressSummary.fraction(engine: transferChromeEngine),
+            showsShellIntegrationOffer: viewModel.terminalController.remoteCWD == nil,
+            onUpload: { showingUploadImporter = true },
+            // Folder opens the remote browser at the current folder, the same browser Download uses.
+            onDownload: { showingRemoteFiles = true },
+            onFolder: { showingRemoteFiles = true },
+            onQueue: { showingTransfersSheet = true },
+            onEnableShellIntegration: { showingShellIntegrationOffer = true }
+        )
+    }
+
     private var transfersAvailable: Bool {
         viewModel.isConnected && viewModel.transferConnectionContext != nil
     }
@@ -167,17 +182,7 @@ struct TerminalScreen: View {
                     .accessibilityIdentifier("terminal.closing")
             } else {
                 VStack(spacing: 0) {
-                    TerminalSurfaceView(viewModel: viewModel)
-
-                    TerminalTransferChrome(
-                        engine: transferChromeEngine,
-                        transfersAvailable: transfersAvailable,
-                        remoteCWD: viewModel.terminalController.remoteCWD,
-                        onPlus: { showingUploadImporter = true },
-                        onDownload: { showingRemoteFiles = true },
-                        onCWDInfoTap: { showingShellIntegrationOffer = true },
-                        onProgressTap: { showingTransfersSheet = true }
-                    )
+                    TerminalSurfaceView(viewModel: viewModel, filesControl: filesControl)
                 }
             }
         }
@@ -622,6 +627,7 @@ enum TerminalActionsRoute: Hashable {
 
 private struct TerminalActionsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(ExtraKeyLayout.collapsedDefaultsKey) private var accessoryCollapsed = false
     let onSelect: (TerminalActionsRoute) -> Void
 
     var body: some View {
@@ -631,6 +637,14 @@ private struct TerminalActionsSheet: View {
                     actionButton("Command Palette", systemName: "command", route: .palette)
                     actionButton("Snippets", systemName: "text.badge.plus", route: .snippets)
                     actionButton("Remote Files", systemName: "folder", route: .files)
+                }
+                Section {
+                    Toggle("Hide Keys and Files Row", systemImage: "keyboard", isOn: $accessoryCollapsed)
+                        .accessibilityIdentifier("terminal.actions.collapseAccessory")
+                } header: {
+                    Text("Accessory Row")
+                } footer: {
+                    Text("Applies while a hardware keyboard is connected, to give the terminal more rows. Turn it off to restore the row. Remote Files above stay available.")
                 }
                 Section("Remote Changes") {
                     actionButton("Port Forwards", systemName: "arrow.triangle.branch", route: .forwards)

@@ -1,4 +1,5 @@
 import AudioToolbox
+import GameController
 import SSHCore
 import SwiftData
 import SwiftUI
@@ -34,6 +35,15 @@ struct TerminalSurfaceView: View {
     @State private var awakeToken = UUID()
     @Environment(\.scenePhase) private var scenePhase
     var showExtraKeys: Bool = true
+    var filesControl: ExtraKeysFilesControl?
+    @AppStorage(ExtraKeyLayout.collapsedDefaultsKey) private var accessoryCollapsed = false
+    @State private var hardwareKeyboardConnected = GCKeyboard.coalesced != nil
+    private var accessoryVisible: Bool {
+        showExtraKeys && ExtraKeyLayout.isAccessoryVisible(
+            collapsed: accessoryCollapsed,
+            hardwareKeyboardConnected: hardwareKeyboardConnected
+        )
+    }
     private var theme: TerminalColorScheme {
         settings.terminalColorScheme
     }
@@ -50,10 +60,82 @@ struct TerminalSurfaceView: View {
 
     init(
         viewModel: TerminalSessionViewModel,
-        showExtraKeys: Bool = true
+        showExtraKeys: Bool = true,
+        filesControl: ExtraKeysFilesControl? = nil
     ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
+        self.filesControl = filesControl
+    }
+
+    @ViewBuilder
+    private var statusInset: some View {
+        if let status = viewModel.viewState.statusText {
+            HStack(spacing: 8) {
+                if viewModel.viewState.showsProgress {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                if let badge = viewModel.viewState.sessionBadge {
+                    StatusBadge(text: badge.label, color: badge.color)
+                }
+                Text(status)
+                    .font(TermexDesign.Typography.helper)
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("terminal.connectionStatus")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .glassEffect(.regular, in: .capsule)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .environment(\.colorScheme, theme.preferredChromeColorScheme)
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var recoveryInset: some View {
+        if viewModel.showReconnectPrompt || viewModel.pendingTmuxFailure != nil {
+            GlassEffectContainer(spacing: 10) {
+                VStack(spacing: 10) {
+                    Button {
+                        viewModel.showReconnectPrompt = false
+                        recovery.reconnect()
+                    } label: {
+                        Label("Reconnect", systemImage: "arrow.clockwise")
+                    }
+                    .termexPrimaryAction()
+                    .accessibilityLabel("Reconnect to server")
+                    .accessibilityHint("Double tap to reconnect the SSH session")
+
+                    if viewModel.canStartNewTmuxSession {
+                        Button {
+                            recovery.startNewTmuxSession()
+                        } label: {
+                            Label("Start New tmux Session", systemImage: "plus.rectangle.on.rectangle")
+                        }
+                        .termexSecondaryAction()
+                        .accessibilityIdentifier("terminal.startNewTmuxSession")
+                        .accessibilityHint("The saved tmux session has ended. Starts a new one.")
+                    }
+
+                    if viewModel.canRetryWithoutTmux {
+                        Button {
+                            recovery.reconnectWithoutTmux()
+                        } label: {
+                            Label("Connect Without tmux", systemImage: "terminal")
+                        }
+                        .termexSecondaryAction()
+                        .accessibilityIdentifier("terminal.reconnectWithoutTmux")
+                    }
+                }
+            }
+            .environment(\.colorScheme, theme.preferredChromeColorScheme)
+            .frame(maxWidth: 280)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+        }
     }
 
     var body: some View {
@@ -100,85 +182,13 @@ struct TerminalSurfaceView: View {
                             }
                         }
                 )
-
-                if let status = viewModel.viewState.statusText {
-                    VStack {
-                        HStack(spacing: 8) {
-                            if viewModel.viewState.showsProgress {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                            if let badge = viewModel.viewState.sessionBadge {
-                                StatusBadge(text: badge.label, color: badge.color)
-                            }
-                            Text(status)
-                                .font(TermexDesign.Typography.helper)
-                                .foregroundStyle(.primary)
-                                .accessibilityIdentifier("terminal.connectionStatus")
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .glassEffect(.regular, in: .capsule)
-                        Spacer()
-                    }
-                    .padding()
-                    .environment(\.colorScheme, theme.preferredChromeColorScheme)
-                    .allowsHitTesting(false)
-                }
-
-                if viewModel.showReconnectPrompt || viewModel.pendingTmuxFailure != nil {
-                    VStack {
-                        Spacer()
-                        GlassEffectContainer(spacing: 10) {
-                            VStack(spacing: 10) {
-                                Button {
-                                    viewModel.showReconnectPrompt = false
-                                    recovery.reconnect()
-                                } label: {
-                                    Label("Reconnect", systemImage: "arrow.clockwise")
-                                }
-                                .termexPrimaryAction()
-                                .accessibilityLabel("Reconnect to server")
-                                .accessibilityHint("Double tap to reconnect the SSH session")
-
-                                if viewModel.canStartNewTmuxSession {
-                                    Button {
-                                        recovery.startNewTmuxSession()
-                                    } label: {
-                                        Label("Start New tmux Session", systemImage: "plus.rectangle.on.rectangle")
-                                    }
-                                    .termexSecondaryAction()
-                                    .accessibilityIdentifier("terminal.startNewTmuxSession")
-                                    .accessibilityHint("The saved tmux session has ended. Starts a new one.")
-                                }
-
-                                if viewModel.canRetryWithoutTmux {
-                                    Button {
-                                        recovery.reconnectWithoutTmux()
-                                    } label: {
-                                        Label("Connect Without tmux", systemImage: "terminal")
-                                    }
-                                    .termexSecondaryAction()
-                                    .accessibilityIdentifier("terminal.reconnectWithoutTmux")
-                                }
-                            }
-                        }
-                        .environment(\.colorScheme, theme.preferredChromeColorScheme)
-                        .frame(maxWidth: 280)
-                        .padding(.bottom, 40)
-                    }
-                }
-
-                VStack(spacing: 0) {
-                    Spacer()
-
-                    TerminalStatusBar(viewModel: viewModel)
-                        .allowsHitTesting(false)
-                }
             }
             .contentShape(Rectangle())
             .accessibilityIdentifier("terminal.screen")
             .accessibilityValue(viewModel.terminalController.isKeyboardFocused ? "focused" : "unfocused")
+            // Status and recovery take their own space instead of covering the first or last cells.
+            .safeAreaInset(edge: .top, spacing: 0) { statusInset }
+            .safeAreaInset(edge: .bottom, spacing: 0) { recoveryInset }
 
             ExtraKeysView(
                 ctrlMode: modifierState.ctrlMode,
@@ -187,13 +197,21 @@ struct TerminalSurfaceView: View {
                     isEnabled: runtimeSettings.forceLineMode,
                     isHolding: modifierState.isHoldingLine
                 ),
-                onHideKeyboard: { viewModel.terminalController.resignFirstResponder() }
+                onHideKeyboard: { viewModel.terminalController.resignFirstResponder() },
+                filesControl: filesControl
             ) { key, lock in
                 handleExtraKey(key, lock: lock)
             }
-            .opacity(showExtraKeys ? 1 : 0)
-            .frame(height: showExtraKeys ? nil : 0)
+            .opacity(accessoryVisible ? 1 : 0)
+            .frame(height: accessoryVisible ? nil : 0)
             .clipped()
+            .accessibilityHidden(!accessoryVisible)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
+            hardwareKeyboardConnected = GCKeyboard.coalesced != nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+            hardwareKeyboardConnected = GCKeyboard.coalesced != nil
         }
         .alert(
             "Open Link?",
@@ -406,64 +424,6 @@ struct TerminalAlertsModifier: ViewModifier {
     }
 }
 
-struct TerminalStatusBar: View {
-    var viewModel: TerminalSessionViewModel
-    private var theme: TerminalColorScheme {
-        AppSettings.shared.terminalColorScheme
-    }
-
-    var body: some View {
-        HStack {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(healthColor)
-                    .frame(width: 6, height: 6)
-                Text("\(viewModel.terminalController.terminalSize?.columns ?? 80)x\(viewModel.terminalController.terminalSize?.rows ?? 24)")
-                    .font(TermexDesign.Typography.caption.monospaced())
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(.thinMaterial, in: .capsule)
-
-            if viewModel.isConnected, let kind = viewModel.establishedSessionKind {
-                Text(kind.label)
-                    .font(TermexDesign.Typography.caption)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(.thinMaterial, in: .capsule)
-                    .accessibilityIdentifier("terminal.sessionKind")
-            }
-
-            Spacer()
-
-            if viewModel.confirmedForwardCount > 0 {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(TermexDesign.Typography.caption)
-                    Text("\(viewModel.confirmedForwardCount)")
-                        .accessibilityLabel("\(viewModel.confirmedForwardCount) active forwards")
-                        .font(TermexDesign.Typography.caption.monospaced())
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(.thinMaterial, in: .capsule)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .foregroundStyle(.secondary)
-        .environment(\.colorScheme, theme.preferredChromeColorScheme)
-    }
-
-    private var healthColor: Color {
-        switch viewModel.environmentalStatus {
-        case .good: return .green
-        case .moderate: return .yellow
-        case .poor: return .red
-        }
-    }
-}
-
 extension View {
     func terminalAlerts(_ viewModel: TerminalSessionViewModel) -> some View {
         modifier(TerminalAlertsModifier(viewModel: viewModel))
@@ -479,10 +439,22 @@ struct TerminalSessionToolbar: ToolbarContent {
     let onSearch: () -> Void
     let onActions: () -> Void
 
+    /// States the consequence: closing a dropped session leaves the server side alone; disconnecting ends this connection.
+    static func closeTitle(isConnected: Bool) -> String {
+        isConnected ? "Disconnect" : "Close (keeps session running)"
+    }
+
+    static func closeHint(isConnected: Bool) -> String {
+        isConnected
+            ? "Ends this connection and closes the terminal. A tmux session on the server keeps running."
+            : "Closes the terminal. A tmux session on the server keeps running."
+    }
+
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button(isConnected ? "Disconnect" : "Close", systemImage: "xmark", action: onClose)
+            Button(Self.closeTitle(isConnected: isConnected), systemImage: "xmark", action: onClose)
                 .tint(.red)
+                .accessibilityHint(Self.closeHint(isConnected: isConnected))
                 .accessibilityIdentifier("terminal.disconnect")
         }
 
