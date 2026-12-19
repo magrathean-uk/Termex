@@ -194,6 +194,14 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
         return DemoServer.sha256Hex(of: contents)
     }
 
+    func saveNewFile(path: String, contents: Data) async throws -> String {
+        let url = try DemoServer.localURL(forRemotePath: path)
+        guard !fileManager.fileExists(atPath: url.path) else {
+            throw RemoteFileAlreadyExistsError(path: path)
+        }
+        return try await saveFile(path: path, contents: contents)
+    }
+
     func createDirectory(path: String) async throws {
         try fileManager.createDirectory(at: try DemoServer.localURL(forRemotePath: path), withIntermediateDirectories: false)
     }

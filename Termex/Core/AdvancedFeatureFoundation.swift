@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Observation
+import SSHCore
 import SwiftData
 
 enum MoshReadiness {
@@ -949,7 +950,8 @@ struct RemoteEditDraft: Equatable, Sendable {
     }
 
     func hasConflict(currentHash: String?) -> Bool {
-        guard let originalHash, let currentHash else { return false }
+        // An unknown version on either side is never treated as "unchanged".
+        guard let originalHash, let currentHash else { return true }
         return originalHash != currentHash
     }
 }
@@ -957,17 +959,60 @@ struct RemoteEditDraft: Equatable, Sendable {
 protocol RemoteFileEditorBackend: AnyObject {
     func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile
     func saveFile(path: String, contents: Data) async throws -> String
+    /// Writes a new file and never replaces one. Throws `RemoteFileAlreadyExistsError`
+    /// when something is already at `path`, leaving it untouched.
+    func saveNewFile(path: String, contents: Data) async throws -> String
+}
+
+struct RemoteFileAlreadyExistsError: LocalizedError, Equatable, Sendable {
+    let path: String
+
+    var errorDescription: String? {
+        "\(path) already exists."
+    }
 }
 
 @MainActor @Observable
 final class RemoteFileEditorViewModel: Identifiable {
+    enum ConflictReason: Equatable, Sendable {
+        case changedRemotely
+        case missingRemotely
+        case unknownOriginal
+
+        var message: String {
+            switch self {
+            case .changedRemotely:
+                return "The remote file has changed since it was opened."
+            case .missingRemotely:
+                return "The remote file no longer exists."
+            case .unknownOriginal:
+                return "The original version of this file is not known."
+            }
+        }
+    }
+
+    enum State: Equatable, Sendable {
+        case loading
+        case loaded
+        case unsupported
+        case failed(String)
+        case saving
+        case conflict(ConflictReason)
+    }
+
     enum EditorError: LocalizedError {
         case nonUTF8
+        case unverifiableVersion
+        case noFreeCopyName
 
         var errorDescription: String? {
             switch self {
             case .nonUTF8:
-                return "This file is not UTF-8 text."
+                return "This file is not UTF-8 text, so it cannot be edited here."
+            case .unverifiableVersion:
+                return "The server did not report a version for this file, so it cannot be saved safely."
+            case .noFreeCopyName:
+                return "Could not find an unused name for a copy."
             }
         }
     }
@@ -975,61 +1020,206 @@ final class RemoteFileEditorViewModel: Identifiable {
     let id = UUID()
     private let backend: any RemoteFileEditorBackend
     private(set) var draft: RemoteEditDraft
-    private(set) var isLoading = false
-    private(set) var isSaving = false
-    var text: String
+    private(set) var state: State = .loading
+    /// Message from the last failed save or copy. The draft and baseline are untouched.
     var errorMessage: String?
+    /// Set after Keep a Copy succeeds.
+    private(set) var copyNotice: String?
+    var text: String = ""
+
+    private var generation = 0
+    private var copiedText: String?
+    private var stateBeforeSave: State = .loaded
 
     init(draft: RemoteEditDraft, backend: any RemoteFileEditorBackend) {
         self.draft = draft
         self.backend = backend
-        self.text = String(data: draft.contents, encoding: .utf8) ?? ""
     }
 
     var title: String {
         draft.displayName
     }
 
+    var isLoading: Bool { state == .loading }
+    var isSaving: Bool { state == .saving }
+
+    /// Editing is allowed only once a version of the file has been read.
+    var isEditable: Bool {
+        switch state {
+        case .loaded, .saving, .conflict: return true
+        case .loading, .unsupported, .failed: return false
+        }
+    }
+
+    var canSave: Bool {
+        state == .loaded && draft.originalHash != nil && hasUnsavedChanges
+    }
+
     var hasUnsavedChanges: Bool {
-        Data(text.utf8) != draft.contents
+        guard isEditable else { return false }
+        if let copiedText, copiedText == text { return false }
+        return Data(text.utf8) != draft.contents
+    }
+
+    /// Invalidates in-flight loads and saves. Call when the sheet goes away.
+    func invalidate() {
+        generation += 1
     }
 
     func load() async {
-        isLoading = true
+        if state == .saving { return }
+        generation += 1
+        let token = generation
+        state = .loading
         errorMessage = nil
-        defer { isLoading = false }
+        copyNotice = nil
 
         do {
             let loaded = try await backend.loadFile(path: draft.remotePath)
+            guard token == generation else { return }
             guard let decoded = String(data: loaded.contents, encoding: .utf8) else {
                 throw EditorError.nonUTF8
             }
+            guard let hash = loaded.hash, !hash.isEmpty else {
+                throw EditorError.unverifiableVersion
+            }
             draft.contents = loaded.contents
-            draft.originalHash = loaded.hash
+            draft.originalHash = hash
             text = decoded
+            copiedText = nil
+            state = .loaded
         } catch {
-            errorMessage = error.localizedDescription
+            guard token == generation else { return }
+            draft.originalHash = nil
+            if case EditorError.nonUTF8 = error {
+                state = .unsupported
+            } else {
+                state = .failed(error.localizedDescription)
+            }
         }
     }
 
-    func save() async {
-        isSaving = true
+    @discardableResult
+    func save() async -> Bool {
+        guard state == .loaded else { return false }
+        guard let original = draft.originalHash else {
+            state = .conflict(.unknownOriginal)
+            return false
+        }
+        generation += 1
+        let token = generation
+        stateBeforeSave = .loaded
+        state = .saving
         errorMessage = nil
-        defer { isSaving = false }
 
+        let current: RemoteEditDraft.LoadedFile
         do {
-            let contents = Data(text.utf8)
-            let current = try await backend.loadFile(path: draft.remotePath)
-            if draft.hasConflict(currentHash: current.hash) {
-                errorMessage = "Remote file changed since it was opened. Reload before saving."
-                return
-            }
+            current = try await backend.loadFile(path: draft.remotePath)
+        } catch SFTPError.noSuchFile {
+            guard token == generation else { return false }
+            state = .conflict(.missingRemotely)
+            return false
+        } catch DemoServerError.noSuchFile {
+            guard token == generation else { return false }
+            state = .conflict(.missingRemotely)
+            return false
+        } catch {
+            guard token == generation else { return false }
+            errorMessage = "Could not check the remote file before saving: \(error.localizedDescription)"
+            state = .loaded
+            return false
+        }
+        guard token == generation else { return false }
+        guard let currentHash = current.hash, currentHash == original else {
+            state = .conflict(current.hash == nil ? .unknownOriginal : .changedRemotely)
+            return false
+        }
+        return await write(token: token, failureState: .loaded)
+    }
+
+    /// Writes over the remote file without comparing versions. The caller must have confirmed.
+    @discardableResult
+    func overwriteAnyway() async -> Bool {
+        guard case .conflict = state else { return false }
+        let previous = state
+        generation += 1
+        let token = generation
+        state = .saving
+        errorMessage = nil
+        return await write(token: token, failureState: previous)
+    }
+
+    private func write(token: Int, failureState: State) async -> Bool {
+        let contents = Data(text.utf8)
+        do {
             let hash = try await backend.saveFile(path: draft.remotePath, contents: contents)
+            guard token == generation else { return false }
             draft.contents = contents
             draft.originalHash = hash
+            copiedText = nil
+            state = .loaded
+            return true
         } catch {
+            guard token == generation else { return false }
             errorMessage = error.localizedDescription
+            state = failureState
+            return false
         }
+    }
+
+    /// Saves the edited text next to the original under an unused name. Never overwrites.
+    @discardableResult
+    func keepACopy() async -> String? {
+        guard case .conflict = state else { return nil }
+        let previous = state
+        generation += 1
+        let token = generation
+        state = .saving
+        errorMessage = nil
+        let contents = Data(text.utf8)
+        let savedText = text
+        do {
+            var chosen: String?
+            for index in 1...100 {
+                let candidate = Self.copyPath(for: draft.remotePath, index: index)
+                do {
+                    // Create-only write: a name taken in the meantime is skipped, never replaced.
+                    _ = try await backend.saveNewFile(path: candidate, contents: contents)
+                    chosen = candidate
+                    break
+                } catch is RemoteFileAlreadyExistsError {
+                    continue
+                }
+            }
+            guard let path = chosen else { throw EditorError.noFreeCopyName }
+            guard token == generation else { return nil }
+            copiedText = savedText
+            copyNotice = "Saved a copy as \(path)."
+            state = previous
+            return path
+        } catch {
+            guard token == generation else { return nil }
+            errorMessage = error.localizedDescription
+            state = previous
+            return nil
+        }
+    }
+
+    func dismissCopyNotice() {
+        copyNotice = nil
+    }
+
+    /// `name.ext` becomes `name (Termex copy).ext`; later attempts use `name (Termex copy 2).ext`.
+    nonisolated static func copyPath(for path: String, index: Int) -> String {
+        let ns = path as NSString
+        let directory = ns.deletingLastPathComponent
+        let last = ns.lastPathComponent
+        let ext = (last as NSString).pathExtension
+        let stem = (last as NSString).deletingPathExtension
+        let suffix = index <= 1 ? " (Termex copy)" : " (Termex copy \(index))"
+        let name = ext.isEmpty ? stem + suffix : stem + suffix + "." + ext
+        if directory.isEmpty { return name }
+        return directory == "/" ? "/" + name : directory + "/" + name
     }
 }
 

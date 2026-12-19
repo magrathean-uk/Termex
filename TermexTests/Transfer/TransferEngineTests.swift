@@ -2042,5 +2042,6 @@ private final class FailingRemoteFileBrowserBackendForTransfers: RemoteFileBrows
     func chmod(path: String, permissions: UInt32) async throws {}
     func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile { .init(contents: Data(), hash: "") }
     func saveFile(path: String, contents: Data) async throws -> String { "" }
+    func saveNewFile(path: String, contents: Data) async throws -> String { "" }
     func close() async {}
 }

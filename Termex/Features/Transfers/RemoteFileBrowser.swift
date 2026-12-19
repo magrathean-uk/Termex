@@ -484,6 +484,14 @@ final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
         try await sftp().writeFile(path: path, contents: contents)
     }
 
+    func saveNewFile(path: String, contents: Data) async throws -> String {
+        do {
+            return try await sftp().writeFile(path: path, contents: contents, replacing: false)
+        } catch is SFTPTargetExistsError {
+            throw RemoteFileAlreadyExistsError(path: path)
+        }
+    }
+
     func createDirectory(path: String) async throws {
         try await sftp().createDirectory(path: path)
     }
@@ -862,6 +870,9 @@ struct RemoteFileBrowserSheet: View {
 private struct RemoteFileEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var viewModel: RemoteFileEditorViewModel
+    @State private var confirmingDiscard = false
+    @State private var confirmingReload = false
+    @State private var confirmingOverwrite = false
 
     init(viewModel: RemoteFileEditorViewModel) {
         _viewModel = State(initialValue: viewModel)
@@ -870,55 +881,143 @@ private struct RemoteFileEditorSheet: View {
     var body: some View {
         @Bindable var viewModel = viewModel
         NavigationStack {
-            Group {
-                if viewModel.isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    TextEditor(text: $viewModel.text)
-                        .font(TermexDesign.Typography.body.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .padding(.horizontal, 10)
-                }
-            }
-            .navigationTitle(viewModel.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task {
-                            await viewModel.save()
-                            if viewModel.errorMessage == nil {
+            content(viewModel: viewModel)
+                .navigationTitle(viewModel.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") {
+                            if viewModel.hasUnsavedChanges {
+                                confirmingDiscard = true
+                            } else {
                                 dismiss()
                             }
                         }
-                    } label: {
-                        if viewModel.isSaving {
-                            ProgressView()
-                        } else {
-                            Text("Save")
+                    }
+                    if viewModel.isEditable {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button {
+                                Task {
+                                    if await viewModel.save() {
+                                        dismiss()
+                                    }
+                                }
+                            } label: {
+                                if viewModel.isSaving {
+                                    ProgressView()
+                                } else {
+                                    Text("Save")
+                                }
+                            }
+                            .disabled(!viewModel.canSave)
                         }
                     }
-                    .disabled(viewModel.isLoading || viewModel.isSaving || !viewModel.hasUnsavedChanges)
+                }
+                .task {
+                    await viewModel.load()
+                }
+                .onDisappear {
+                    viewModel.invalidate()
+                }
+        }
+        .interactiveDismissDisabled(viewModel.hasUnsavedChanges)
+        .confirmationDialog("Discard your changes?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard Changes", role: .destructive) { dismiss() }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("Your edits to \(viewModel.title) have not been saved.")
+        }
+        .confirmationDialog("Reload and discard your edits?", isPresented: $confirmingReload, titleVisibility: .visible) {
+            Button("Reload and Discard Edits", role: .destructive) {
+                Task { await viewModel.load() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your edits will be replaced with the current remote file.")
+        }
+        .confirmationDialog("Overwrite the remote file?", isPresented: $confirmingOverwrite, titleVisibility: .visible) {
+            Button("Overwrite Anyway", role: .destructive) {
+                Task {
+                    if await viewModel.overwriteAnyway() {
+                        dismiss()
+                    }
                 }
             }
-            .task {
-                await viewModel.load()
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Whatever is on the server now will be replaced with your text.")
+        }
+        .alert("Remote Editor", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "")
+        }
+        .alert("Copy Saved", isPresented: Binding(
+            get: { viewModel.copyNotice != nil },
+            set: { if !$0 { viewModel.dismissCopyNotice() } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.copyNotice ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func content(viewModel: RemoteFileEditorViewModel) -> some View {
+        @Bindable var viewModel = viewModel
+        switch viewModel.state {
+        case .loading:
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .unsupported:
+            ContentUnavailableView {
+                Label("Cannot Edit This File", systemImage: "doc.badge.ellipsis")
+            } description: {
+                Text(RemoteFileEditorViewModel.EditorError.nonUTF8.localizedDescription)
+            } actions: {
+                Button("Retry") { Task { await viewModel.load() } }
             }
-            .alert("Remote Editor", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.errorMessage ?? "")
+        case .failed(let reason):
+            ContentUnavailableView {
+                Label("Could Not Open File", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(reason)
+            } actions: {
+                Button("Retry") { Task { await viewModel.load() } }
+            }
+        case .loaded, .saving, .conflict:
+            VStack(spacing: 0) {
+                if case .conflict(let reason) = viewModel.state {
+                    conflictBanner(reason: reason, viewModel: viewModel)
+                }
+                TextEditor(text: $viewModel.text)
+                    .font(TermexDesign.Typography.body.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .padding(.horizontal, 10)
+                    .disabled(viewModel.isSaving)
             }
         }
+    }
+
+    private func conflictBanner(reason: RemoteFileEditorViewModel.ConflictReason, viewModel: RemoteFileEditorViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(reason.message)
+                .font(.subheadline.weight(.semibold))
+            Text("Nothing has been written. Your text is still here.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Reload") { confirmingReload = true }
+                Button("Keep a Copy") { Task { await viewModel.keepACopy() } }
+                Button("Overwrite Anyway", role: .destructive) { confirmingOverwrite = true }
+            }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
     }
 }

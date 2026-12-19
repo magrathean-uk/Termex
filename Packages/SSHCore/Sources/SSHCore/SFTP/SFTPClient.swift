@@ -605,6 +605,7 @@ public struct SFTPClient: Sendable {
     public func writeFile(
         path: String,
         contents: Data,
+        replacing: Bool = true,
         chunkSize: Int = Self.defaultChunkSize
     ) async throws -> String {
         let tmpPath = temporaryRemotePath(for: path)
@@ -625,7 +626,9 @@ public struct SFTPClient: Sendable {
             try await session.close(handle: handle)
             closedHandle = true
             // Editor save of a file the user opened: replacing it is the intent.
-            try await session.replace(oldPath: tmpPath, newPath: path)
+            // A new file (replacing: false) refuses an existing target with
+            // SFTPTargetExistsError instead of overwriting it.
+            try await session.moveIntoPlace(oldPath: tmpPath, newPath: path, replacing: replacing)
             return hasher.finalize().hexString
         } catch {
             if !closedHandle {
