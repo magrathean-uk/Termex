@@ -432,11 +432,12 @@ struct TerminalStatusBar: View {
 
             Spacer()
 
-            if !viewModel.activeForwards.isEmpty {
+            if viewModel.confirmedForwardCount > 0 {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.triangle.branch")
                         .font(TermexDesign.Typography.caption)
-                    Text("\(viewModel.activeForwards.count)")
+                    Text("\(viewModel.confirmedForwardCount)")
+                        .accessibilityLabel("\(viewModel.confirmedForwardCount) active forwards")
                         .font(TermexDesign.Typography.caption.monospaced())
                 }
                 .padding(.horizontal, 8)

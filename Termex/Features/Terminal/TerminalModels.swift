@@ -146,6 +146,39 @@ struct ForwardSession: Identifiable {
         status == .active
     }
 
+    /// True only while the listener is confirmed; stopped and failed entries stay listed but do not count.
+    var hasConfirmedListener: Bool {
+        status == .active
+    }
+
+    static func confirmedListenerCount(in sessions: [ForwardSession]) -> Int {
+        sessions.filter(\.hasConfirmedListener).count
+    }
+
+    var directionTitle: String {
+        switch forward.kind {
+        case .local: "Local"
+        case .remote: "Remote"
+        case .dynamic: "Dynamic"
+        }
+    }
+
+    /// Where the listener lives: this device for local and dynamic, the server for remote.
+    var listeningDescription: String {
+        let side = forward.kind == .remote ? "Server" : "This device"
+        return "\(side) \(forward.bindAddress):\(forward.bindPort)"
+    }
+
+    var destinationDescription: String {
+        switch forward.kind {
+        case .dynamic:
+            return "SOCKS proxy"
+        case .local, .remote:
+            let side = forward.kind == .remote ? "this device" : "server side"
+            return "\(forward.targetHost ?? "?"):\(forward.targetPort ?? 0) (\(side))"
+        }
+    }
+
     var actionTitle: String {
         requiresRemoteStop ? "Stop" : "Dismiss"
     }
