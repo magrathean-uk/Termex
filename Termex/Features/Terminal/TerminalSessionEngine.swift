@@ -932,8 +932,28 @@ final class TerminalSessionEngine {
         server.startupExecutionScript
     }
 
+    /// Reports at or before this count no longer describe the shell's folder: a reconnect or a
+    /// Return (which may run `cd`) happened after them.
+    @ObservationIgnored private var staleRemoteFolderReportCount = 0
+
+    private func invalidateReportedRemoteFolder() {
+        staleRemoteFolderReportCount = terminalController.remoteCWDReportCount
+    }
+
+    /// Where an upload started now would land, classified for confirmation.
+    var uploadDestination: UploadDestination {
+        UploadDestination.resolve(
+            reportedPath: terminalController.remoteCWD,
+            reportCount: terminalController.remoteCWDReportCount,
+            staleThroughCount: staleRemoteFolderReportCount
+        )
+    }
+
     func send(_ data: ArraySlice<UInt8>) {
         guard !data.isEmpty else { return }
+        if data.contains(where: { $0 == 0x0D || $0 == 0x0A }) {
+            invalidateReportedRemoteFolder()
+        }
         recordActivity()
         guard let session else { return }
         // One FIFO writer keeps keystroke order — independent detached tasks
@@ -1582,6 +1602,7 @@ final class TerminalSessionEngine {
 
     private func beginConnectionGeneration() -> UInt64 {
         connectionGeneration &+= 1
+        invalidateReportedRemoteFolder()
         return connectionGeneration
     }
 

@@ -3,6 +3,15 @@ import XCTest
 @testable import TerminalKit
 
 final class OSC7ParserTests: XCTestCase {
+    func testCountsEveryReportIncludingRepeats() {
+        var parser = OSC7Parser()
+        XCTAssertEqual(parser.reportCount, 0)
+        parser.feed(Data("\u{1B}]7;file://h/srv\u{07}\u{1B}]7;file://h/srv\u{07}".utf8))
+        XCTAssertEqual(parser.reportCount, 2)
+        parser.feed(Data("\u{1B}]0;title\u{07}\u{1B}]7;not-a-file-url\u{07}".utf8))
+        XCTAssertEqual(parser.reportCount, 2)
+    }
+
     func testExtractsBELTerminatedPath() {
         var parser = OSC7Parser()
         parser.feed(Data("\u{1B}]7;file://host/usr/local/bin\u{07}".utf8))

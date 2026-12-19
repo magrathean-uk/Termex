@@ -176,6 +176,11 @@ public final class TerminalController {
     private var osc7Parser = OSC7Parser()
     public private(set) var isKeyboardFocused = false
     public private(set) var remoteCWD: String?
+    /// Counts OSC 7 reports (repeats included) and never goes backwards, even across `reset()`,
+    /// so callers can tell whether the folder was reported again after some event.
+    public var remoteCWDReportCount: Int { osc7ReportBase + osc7Parser.reportCount }
+    @ObservationIgnored
+    private var osc7ReportBase = 0
     @ObservationIgnored
     public private(set) var renderMetrics = TerminalRenderMetricsSnapshot()
 
@@ -419,6 +424,7 @@ public final class TerminalController {
         resetSearch()
         terminalView?.removeFromSuperview()
         terminalView = nil
+        osc7ReportBase += osc7Parser.reportCount
         osc7Parser = OSC7Parser()
         remoteCWD = nil
         lastAppliedConfiguration = nil
