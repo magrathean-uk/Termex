@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AgentKit
 import Crypto
 import SSHCore
@@ -211,6 +212,8 @@ final class TransferEngine {
     var isWorkerRunning: Bool { workerTask != nil }
 
     private let modelContext: ModelContext
+    /// Persists the context. A seam so tests can make a save fail.
+    private let saveContext: (ModelContext) throws -> Void
     private let backendFactory: TransferBackendFactory
     private let overwritePolicy: OverwritePolicy
     private let livenessGuard: LivenessGuard
@@ -270,7 +273,8 @@ final class TransferEngine {
         isNetworkAvailable: @escaping @MainActor () -> Bool = { true },
         notificationsEnabled: @escaping @MainActor () -> Bool = { false },
         notifyBackgroundRetry: @escaping @MainActor (Int) -> Void = { _ in },
-        downloadRoots: [URL] = TransferEngine.defaultDownloadRoots
+        downloadRoots: [URL] = TransferEngine.defaultDownloadRoots,
+        saveContext: @escaping (ModelContext) throws -> Void = { try $0.save() }
     ) {
         self.serverID = serverID
         self.host = host
@@ -280,6 +284,7 @@ final class TransferEngine {
         self.agentProvider = agentProvider
         self.keepAliveInterval = keepAliveInterval
         self.modelContext = modelContext
+        self.saveContext = saveContext
         self.backendFactory = backendFactory
         self.overwritePolicy = overwritePolicy
         self.livenessGuard = livenessGuard
@@ -692,10 +697,15 @@ final class TransferEngine {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 return
             }
-            finish(record, state: .failed, reason: String(describing: error))
+            finish(record, state: .failed, reason: Self.failureReason(for: error))
         }
 
-        save()
+        // A transfer that finished but whose record could not be saved must not
+        // be reported as completed: after a relaunch the record would still be
+        // running. Show it as failed, so the user can retry; one attempt only.
+        if !save(), record.state == .completedVerified || record.state == .completedUnverified {
+            finish(record, state: .failed, reason: "recordNotSaved")
+        }
         moveToRecentIfFinal(record)
         updateLivenessCount()
     }
@@ -715,6 +725,15 @@ final class TransferEngine {
         if record.state == .cancelled {
             throw CancellationError()
         }
+    }
+
+    /// The row shows this text. A short remote file reads as plain English; the
+    /// record stays resumable, so Retry continues from the saved partial.
+    nonisolated private static func failureReason(for error: Error) -> String {
+        if let sftpError = error as? SFTPError, case .unexpectedEndOfFile = sftpError {
+            return sftpError.localizedDescription
+        }
+        return String(describing: error)
     }
 
     nonisolated private static func isConnectionError(_ error: Error) -> Bool {
@@ -1052,8 +1071,17 @@ final class TransferEngine {
         livenessGuard.activeTransferCount = active.filter { $0.state == .queued || $0.state == .running || $0.state == .retrying }.count
     }
 
-    private func save() {
-        try? modelContext.save()
+    /// Saves once, without retrying. A failure is logged and returned so
+    /// callers that persist a final state can avoid reporting it as stored.
+    @discardableResult
+    private func save() -> Bool {
+        do {
+            try saveContext(modelContext)
+            return true
+        } catch {
+            Log.general.error("Failed to save transfer records: \(error.localizedDescription, privacy: .private)")
+            return false
+        }
     }
 
     func testTearDown() {

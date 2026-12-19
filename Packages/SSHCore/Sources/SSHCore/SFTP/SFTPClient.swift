@@ -106,9 +106,17 @@ public struct SFTPClient: Sendable {
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let tmpPath = temporaryRemotePath(for: remotePath)
-        let handle = try await session.openHandle(path: tmpPath, flags: [.write, .create, .truncate])
+        // Local file first: a failure here must not leave a remote handle open.
         let file = try FileHandle(forReadingFrom: localURL)
-        let total = try localByteCount(localURL)
+        let total: UInt64
+        let handle: SFTPHandle
+        do {
+            total = try localByteCount(localURL)
+            handle = try await session.openHandle(path: tmpPath, flags: [.write, .create, .truncate])
+        } catch {
+            try? file.close()
+            throw error
+        }
         var hasher = SHA256()
         var offset: UInt64 = 0
         var closedHandle = false
@@ -175,9 +183,17 @@ public struct SFTPClient: Sendable {
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .create] : [.write, .create, .truncate]
-        let handle = try await session.openHandle(path: temporaryRemotePath, flags: flags)
+        // Local file first: a failure here must not leave a remote handle open.
         let file = try FileHandle(forReadingFrom: localURL)
-        let total = try localByteCount(localURL)
+        let total: UInt64
+        let handle: SFTPHandle
+        do {
+            total = try localByteCount(localURL)
+            handle = try await session.openHandle(path: temporaryRemotePath, flags: flags)
+        } catch {
+            try? file.close()
+            throw error
+        }
         var closedHandle = false
 
         do {
@@ -268,11 +284,26 @@ public struct SFTPClient: Sendable {
     ) async throws -> String {
         let attrs = try await session.stat(path: remotePath)
         let total = attrs.size ?? 0
-        let handle = try await session.openHandle(path: remotePath, flags: [.read])
         let tmpURL = localURL.deletingLastPathComponent()
             .appendingPathComponent(".termex-tmp-\(UUID().uuidString)-\(localURL.lastPathComponent)")
+        // Local temp file first: a failure to open it must not leave a remote
+        // handle open. The temp file is not resumable, so any failure removes it.
         FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
-        let file = try FileHandle(forWritingTo: tmpURL)
+        let file: FileHandle
+        do {
+            file = try FileHandle(forWritingTo: tmpURL)
+        } catch {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw error
+        }
+        let handle: SFTPHandle
+        do {
+            handle = try await session.openHandle(path: remotePath, flags: [.read])
+        } catch {
+            try? file.close()
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw error
+        }
         var hasher = SHA256()
         var closedHandle = false
 
@@ -351,7 +382,9 @@ public struct SFTPClient: Sendable {
     /// multiplex, so out-of-order replies are safe. Chunks are delivered to
     /// `onChunk` strictly in offset order (hashing and sequential writes need
     /// it); short reads requeue their remainder so the range stays contiguous,
-    /// and a server EOF before `total` ends the loop cleanly. On a high-RTT
+    /// and a server EOF before `total` throws `SFTPError.unexpectedEndOfFile`
+    /// (the size is known, so a short file is a truncated download, not a
+    /// complete one). On a high-RTT
     /// link this is the difference between chunkSize/RTT and full bandwidth.
     private func pipelinedRead(
         handle: SFTPHandle,
@@ -424,6 +457,10 @@ public struct SFTPClient: Sendable {
                     progress(.init(bytesTransferred: nextDeliverOffset, bytesTotal: total))
                 }
             }
+
+            if nextDeliverOffset < total {
+                throw SFTPError.unexpectedEndOfFile(expected: total, received: nextDeliverOffset)
+            }
         }
     }
 
@@ -470,11 +507,28 @@ public struct SFTPClient: Sendable {
         progress: @Sendable (Progress) -> Void = { _ in },
         onOpened: (SFTPFileAttributes) -> Void = { _ in }
     ) async throws -> StagedDownload {
-        let handle = try await session.openHandle(path: remotePath, flags: [.read])
-        if !FileManager.default.fileExists(atPath: temporaryLocalURL.path) {
+        // Local partial first: a failure to open it must not leave a remote
+        // handle open. An existing partial is kept (it is what a resume needs);
+        // one created just now is empty and removed again on failure.
+        let createdPartial = !FileManager.default.fileExists(atPath: temporaryLocalURL.path)
+        if createdPartial {
             FileManager.default.createFile(atPath: temporaryLocalURL.path, contents: nil)
         }
-        let file = try FileHandle(forWritingTo: temporaryLocalURL)
+        let file: FileHandle
+        do {
+            file = try FileHandle(forWritingTo: temporaryLocalURL)
+        } catch {
+            if createdPartial { try? FileManager.default.removeItem(at: temporaryLocalURL) }
+            throw error
+        }
+        let handle: SFTPHandle
+        do {
+            handle = try await session.openHandle(path: remotePath, flags: [.read])
+        } catch {
+            try? file.close()
+            if createdPartial { try? FileManager.default.removeItem(at: temporaryLocalURL) }
+            throw error
+        }
         var closedHandle = false
 
         do {
@@ -587,6 +641,11 @@ public struct SFTPClient: Sendable {
                 } catch SFTPError.endOfFile {
                     break
                 }
+            }
+            // EOF before the size STAT reported means a truncated read; an
+            // editor must not be handed (and later save back) a short file.
+            if let size = attrs.size, UInt64(contents.count) < size {
+                throw SFTPError.unexpectedEndOfFile(expected: size, received: UInt64(contents.count))
             }
             try await session.close(handle: handle)
             closedHandle = true

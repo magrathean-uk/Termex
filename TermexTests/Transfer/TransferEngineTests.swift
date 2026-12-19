@@ -289,6 +289,24 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(harness.backend.verifyCalls, 0)
     }
 
+    func testFailedRecordSaveDoesNotReportTransferAsCompleted() async throws {
+        let harness = try makeHarness()
+        harness.saveSwitch.fails = true
+        harness.backend.exists = false
+        harness.backend.uploadHash = "abc123"
+        harness.backend.verifyOutcome = .verified
+        let local = try harness.makeLocalFile(named: "a.txt", contents: "hello")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .failed)
+        XCTAssertEqual(record.failureReason, "recordNotSaved")
+        XCTAssertGreaterThan(harness.saveSwitch.attempts, 0)
+    }
+
     func testBackendFailureMarksFailed() async throws {
         let harness = try makeHarness()
         harness.backend.uploadError = TestTransferError.boom
@@ -1665,8 +1683,27 @@ private enum TestTransferError: Error, CustomStringConvertible {
     var description: String { "boom" }
 }
 
+private final class SaveSwitch: @unchecked Sendable {
+    struct Failure: Error {}
+    private let lock = NSLock()
+    private var failing = false
+    private var count = 0
+    var fails: Bool {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+    var attempts: Int { lock.withLock { count } }
+    func check() throws {
+        try lock.withLock {
+            count += 1
+            if failing { throw Failure() }
+        }
+    }
+}
+
 @MainActor
 private final class EngineHarness {
+    let saveSwitch = SaveSwitch()
     let container: ModelContainer
     let backend = MockTransferBackend()
     let policy = OverwritePolicy()
@@ -1696,6 +1733,7 @@ private final class EngineHarness {
             .appendingPathComponent("termex-transfer-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let testBackend = backend
+        let saveSwitch = self.saveSwitch
         engine = TransferEngine(
             serverID: "server-1",
             host: SSHHost(hostname: "example.com", username: "user"),
@@ -1711,7 +1749,11 @@ private final class EngineHarness {
             notifyBackgroundRetry: { [backgroundRetryNotifications] count in
                 backgroundRetryNotifications.value += count
             },
-            downloadRoots: [directory, directory.appendingPathComponent("downloads", isDirectory: true)]
+            downloadRoots: [directory, directory.appendingPathComponent("downloads", isDirectory: true)],
+            saveContext: { context in
+                try saveSwitch.check()
+                try context.save()
+            }
         )
     }
 

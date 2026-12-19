@@ -36,6 +36,8 @@ struct AppDataWipePolicy {
     var resetSettings: () -> Void
     var setAppLockEnabled: (Bool) -> Void
     var setDemoModeEnabled: (Bool) -> Void
+    var save: (ModelContext) throws -> Void = { try $0.save() }
+
     static func live(appModeManager: AppModeManager) -> Self {
         Self(
             secureStore: .live,
@@ -65,18 +67,25 @@ struct AppDataWipePolicy {
 
         let secureIDs = SecretInventory.catalog(servers: servers, keys: keys).ownedSecretIDs
 
-        for id in secureIDs {
-            secureStore.delete(id)
-        }
-        deleteAllSecureItems()
-
         for item in servers { modelContext.delete(item) }
         for item in keys { modelContext.delete(item) }
         for item in certificates { modelContext.delete(item) }
         for item in knownHosts { modelContext.delete(item) }
         for item in workplaces { modelContext.delete(item) }
         for item in snippets { modelContext.delete(item) }
-        try modelContext.save()
+        // Secrets go only after the records that own them are gone: a failed
+        // save must not leave records pointing at deleted secrets.
+        do {
+            try save(modelContext)
+        } catch {
+            modelContext.rollback()
+            throw error
+        }
+
+        for id in secureIDs {
+            secureStore.delete(id)
+        }
+        deleteAllSecureItems()
 
         clearConfigBookmark()
 

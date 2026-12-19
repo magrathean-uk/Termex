@@ -581,9 +581,57 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.passwordKeychainID, firstID)
         XCTAssertEqual(store.savedPayloads[firstID], Data("updated".utf8))
 
-        CredentialRepair.clearPassword(for: server, secureStore: store.adapter)
+        let context = ModelContext(try makeContainer())
+        context.insert(server)
+        try CredentialRepair.clearPassword(for: server, in: context, secureStore: store.adapter)
         XCTAssertNil(server.passwordKeychainID)
         XCTAssertEqual(store.deletedIDs, [firstID])
+    }
+
+    func testFailedSaveKeepsPasswordAndPassphraseSecrets() throws {
+        let store = RecordingSecureStore()
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Prod", hostname: "prod", username: "root", passwordKeychainID: "pw-id")
+        let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id", passphraseKeychainID: "phrase-id")
+        context.insert(server)
+        context.insert(key)
+        store.seed(id: "pw-id", value: "secret")
+        store.seed(id: "phrase-id", value: "phrase")
+
+        XCTAssertThrowsError(try CredentialRepair.clearPassword(
+            for: server, in: context, secureStore: store.adapter, save: { _ in throw CommitFailure() }
+        ))
+        XCTAssertThrowsError(try CredentialRepair.clearPassphrase(
+            for: key, in: context, secureStore: store.adapter, save: { _ in throw CommitFailure() }
+        ))
+        XCTAssertEqual(server.passwordKeychainID, "pw-id")
+        XCTAssertEqual(key.passphraseKeychainID, "phrase-id")
+        XCTAssertTrue(store.deletedIDs.isEmpty)
+        XCTAssertNotNil(store.savedPayloads["pw-id"])
+        XCTAssertNotNil(store.savedPayloads["phrase-id"])
+    }
+
+    func testDeleteKeysRemovesSecretsOnlyAfterSuccessfulSave() throws {
+        let store = RecordingSecureStore()
+        let context = ModelContext(try makeContainer())
+        let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id", passphraseKeychainID: "phrase-id")
+        context.insert(key)
+        try context.save()
+        store.seed(id: "key-id", value: "private")
+        store.seed(id: "phrase-id", value: "phrase")
+
+        XCTAssertThrowsError(try CredentialRepair.deleteKeys(
+            [key], servers: [], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache(),
+            save: { _ in throw CommitFailure() }
+        ))
+        XCTAssertTrue(store.deletedIDs.isEmpty, "A failed save must leave the secrets in place")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 1)
+
+        try CredentialRepair.deleteKeys(
+            [key], servers: [], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache()
+        )
+        XCTAssertEqual(Set(store.deletedIDs), ["key-id", "phrase-id"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 0)
     }
 
     func testCredentialRepairRetriesSavesUpdatesAndClearsKeyPassphrase() throws {
@@ -598,7 +646,9 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(key.passphraseKeychainID, firstID)
         XCTAssertEqual(store.savedPayloads[firstID], Data("phrase2".utf8))
 
-        CredentialRepair.clearPassphrase(for: key, secureStore: store.adapter)
+        let context = ModelContext(try makeContainer())
+        context.insert(key)
+        try CredentialRepair.clearPassphrase(for: key, in: context, secureStore: store.adapter)
         XCTAssertNil(key.passphraseKeychainID)
         XCTAssertEqual(store.deletedIDs, [firstID])
     }
