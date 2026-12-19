@@ -16,6 +16,9 @@ struct TerminalScreen: View {
     @State private var showingSearch = false
     @State private var showingActions = false
     @State private var showingPalette = false
+    @State private var pendingActionsRoute: TerminalActionsRoute?
+    @State private var pendingPaletteRoute: CommandPaletteRoute?
+    @State private var paletteDestination: CommandPaletteRoute?
     @State private var showingTransfersSheet = false
     @State private var showingUploadImporter = false
     @State private var showingDownloadPrompt = false
@@ -109,6 +112,35 @@ struct TerminalScreen: View {
         guard let snippet = pendingSnippet else { return }
         pendingSnippet = nil
         runSnippet(snippet)
+    }
+
+    private func runPendingActionsRoute() {
+        guard let route = pendingActionsRoute else { return }
+        pendingActionsRoute = nil
+        switch route {
+        case .palette: showingPalette = true
+        case .connectionReport: showingConnectionReport = true
+        case .forwards: showingForwards = true
+        case .files: showingRemoteFiles = true
+        case .snippets: showingSnippets = true
+        case .installKey: showingKeyDeployment = true
+        case .shareDiagnostics: prepareDiagnosticsExport()
+        case .exportTranscript: prepareTranscriptExport()
+        }
+    }
+
+    /// Acts on a palette choice once the palette has gone, so only one sheet is up.
+    private func runPendingPaletteRoute() {
+        guard let route = pendingPaletteRoute else { return }
+        pendingPaletteRoute = nil
+        switch route {
+        case .reconnect:
+            if !viewModel.isConnected {
+                viewModel.connect(using: modelContext)
+            }
+        default:
+            paletteDestination = route
+        }
     }
 
     private func requireTransferEngine(action: String) -> TransferEngine? {
@@ -318,54 +350,35 @@ struct TerminalScreen: View {
                 }
             }
         }
-        .sheet(isPresented: $showingActions) {
-            TerminalActionsSheet(
-                onPalette: {
-                    showingActions = false
-                    showingPalette = true
-                },
-                onConnectionReport: {
-                    showingActions = false
-                    showingConnectionReport = true
-                },
-                onForwards: {
-                    showingActions = false
-                    showingForwards = true
-                },
-                onFiles: {
-                    showingActions = false
-                    showingRemoteFiles = true
-                },
-                onSnippets: {
-                    showingActions = false
-                    showingSnippets = true
-                },
-                onInstallKey: {
-                    showingActions = false
-                    showingKeyDeployment = true
-                },
-                onShareDiagnostics: {
-                    showingActions = false
-                    prepareDiagnosticsExport()
-                },
-                onExportTranscript: {
-                    showingActions = false
-                    prepareTranscriptExport()
-                }
-            )
+        .sheet(isPresented: $showingActions, onDismiss: runPendingActionsRoute) {
+            TerminalActionsSheet { route in
+                // Present the follow-up only after this sheet has gone.
+                pendingActionsRoute = route
+                showingActions = false
+            }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showingPalette, onDismiss: runPendingSnippet) {
+        .sheet(isPresented: $showingPalette, onDismiss: {
+            runPendingSnippet()
+            runPendingPaletteRoute()
+        }) {
             CommandPaletteSheet(
                 transferEngine: transferChromeEngine,
                 server: viewModel.server,
+                isConnected: viewModel.isConnected,
                 onSnippet: { snippet in
                     pendingSnippet = snippet
                 },
-                onFiles: { showingRemoteFiles = true },
-                onForwards: { showingForwards = true },
-                onTransfers: { showingTransfersSheet = true }
+                onRoute: { route in
+                    pendingPaletteRoute = route
+                }
+            )
+        }
+        .sheet(item: $paletteDestination) { route in
+            CommandPaletteDestinationSheet(
+                route: route,
+                server: viewModel.server
             )
         }
         .sheet(
@@ -634,31 +647,37 @@ private struct WebPreviewRequest: Identifiable {
     let url: URL
 }
 
+enum TerminalActionsRoute: Hashable {
+    case palette
+    case connectionReport
+    case forwards
+    case files
+    case snippets
+    case installKey
+    case shareDiagnostics
+    case exportTranscript
+}
+
 private struct TerminalActionsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let onPalette: () -> Void
-    let onConnectionReport: () -> Void
-    let onForwards: () -> Void
-    let onFiles: () -> Void
-    let onSnippets: () -> Void
-    let onInstallKey: () -> Void
-    let onShareDiagnostics: () -> Void
-    let onExportTranscript: () -> Void
+    let onSelect: (TerminalActionsRoute) -> Void
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    actionButton("Command Palette", systemName: "command", action: onPalette)
-                    actionButton("Connection Report", systemName: "waveform.path.ecg", action: onConnectionReport)
-                    actionButton("Port Forwards", systemName: "arrow.triangle.branch", action: onForwards)
-                    actionButton("Remote Files", systemName: "folder", action: onFiles)
-                    actionButton("Snippets", systemName: "text.badge.plus", action: onSnippets)
-                    actionButton("Install Public Key", systemName: "key", action: onInstallKey)
+                Section("Terminal Tools") {
+                    actionButton("Command Palette", systemName: "command", route: .palette)
+                    actionButton("Snippets", systemName: "text.badge.plus", route: .snippets)
+                    actionButton("Remote Files", systemName: "folder", route: .files)
                 }
-                Section {
-                    actionButton("Share Diagnostics", systemName: "square.and.arrow.up", action: onShareDiagnostics)
-                    actionButton("Export Transcript", systemName: "doc.text", action: onExportTranscript)
+                Section("Remote Changes") {
+                    actionButton("Port Forwards", systemName: "arrow.triangle.branch", route: .forwards)
+                    actionButton("Install Public Key", systemName: "key", route: .installKey)
+                }
+                Section("Support") {
+                    actionButton("Connection Report", systemName: "waveform.path.ecg", route: .connectionReport)
+                    actionButton("Share Diagnostics", systemName: "square.and.arrow.up", route: .shareDiagnostics)
+                    actionButton("Export Transcript", systemName: "doc.text", route: .exportTranscript)
                 }
             }
             .tint(.primary)
@@ -674,8 +693,132 @@ private struct TerminalActionsSheet: View {
         }
     }
 
-    private func actionButton(_ title: String, systemName: String, action: @escaping () -> Void) -> some View {
-        Button(title, systemImage: systemName, action: action)
+    private func actionButton(_ title: String, systemName: String, route: TerminalActionsRoute) -> some View {
+        Button(title, systemImage: systemName) { onSelect(route) }
+    }
+}
+
+enum CommandPaletteSetting: String, Hashable {
+    case colourScheme
+    case keys
+    case knownHosts
+
+    init?(itemID: String) {
+        switch itemID {
+        case "setting:theme": self = .colourScheme
+        case "setting:keys": self = .keys
+        case "setting:known-hosts": self = .knownHosts
+        default: return nil
+        }
+    }
+}
+
+enum CommandPaletteRoute: Identifiable, Hashable {
+    case reconnect
+    case setting(CommandPaletteSetting)
+    case transfer(UUID)
+    case forward(UUID)
+    case event(UUID)
+
+    var id: String {
+        switch self {
+        case .reconnect: return "reconnect"
+        case let .setting(setting): return "setting:\(setting.rawValue)"
+        case let .transfer(id): return "transfer:\(id.uuidString)"
+        case let .forward(id): return "forward:\(id.uuidString)"
+        case let .event(id): return "event:\(id.uuidString)"
+        }
+    }
+}
+
+private struct CommandPaletteDestinationSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let route: CommandPaletteRoute
+    let server: ServerProfile
+
+    var body: some View {
+        NavigationStack {
+            content
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch route {
+        case let .setting(setting):
+            switch setting {
+            case .colourScheme: ColorSchemePickerView()
+            case .keys: KeysView()
+            case .knownHosts: KnownHostsView().navigationTitle("Known Hosts")
+            }
+        case let .transfer(id):
+            if let record = transferRecord(id) {
+                List {
+                    TransferRowView(
+                        registry: .shared,
+                        record: record,
+                        onCancel: { engine(for: record)?.cancel(recordID: record.id) },
+                        onRetry: { engine(for: record)?.retry(record) },
+                        onReveal: { engine(for: record)?.reveal(record) }
+                    )
+                }
+                .navigationTitle("Transfer")
+            } else {
+                unavailable("Transfer Unavailable", "This transfer is no longer available.", "arrow.up.arrow.down")
+            }
+        case let .forward(id):
+            if let forward = server.portForwards.first(where: { $0.id == id }) {
+                List {
+                    LabeledContent("Type", value: forward.type.label)
+                    LabeledContent("Bind", value: "\(forward.bindAddress):\(forward.bindPort)")
+                    LabeledContent("Target", value: "\(forward.targetAddress):\(forward.targetPort)")
+                }
+                .navigationTitle(forward.summary)
+                .navigationBarTitleDisplayMode(.inline)
+            } else {
+                unavailable("Forward Unavailable", "This port forward is no longer available.", "arrow.triangle.branch")
+            }
+        case let .event(id):
+            if let event = SessionEventStore.shared.recentEvents(for: server.id, limit: 500).first(where: { $0.id == id }) {
+                List {
+                    LabeledContent("Event", value: event.message)
+                    LabeledContent("State", value: event.state)
+                    LabeledContent("Source", value: event.subsystem)
+                    LabeledContent("Time", value: event.timestamp.formatted(date: .abbreviated, time: .standard))
+                    if let code = event.errorCode {
+                        LabeledContent("Error code", value: code)
+                    }
+                }
+                .navigationTitle("Session Event")
+                .navigationBarTitleDisplayMode(.inline)
+            } else {
+                unavailable("Event Unavailable", "This session event is no longer available.", "clock")
+            }
+        case .reconnect:
+            EmptyView()
+        }
+    }
+
+    private func unavailable(_ title: String, _ message: String, _ icon: String) -> some View {
+        ContentUnavailableView(title, systemImage: icon, description: Text(message))
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func transferRecord(_ id: UUID) -> TransferRecord? {
+        let registry = TransferEngineRegistry.shared
+        return (registry.activeAcrossAllServers + registry.recentAcrossAllServers).first {
+            $0.id == id && $0.serverID == server.id.uuidString
+        }
+    }
+
+    private func engine(for record: TransferRecord) -> TransferEngine? {
+        TransferEngineRegistry.shared.engineList.first { $0.serverID == record.serverID }
     }
 }
 
@@ -686,16 +829,19 @@ private struct CommandPaletteSheet: View {
     private var snippets: [Snippet]
     var transferEngine: TransferEngine
     let server: ServerProfile
+    let isConnected: Bool
     let onSnippet: (Snippet) -> Void
-    let onFiles: () -> Void
-    let onForwards: () -> Void
-    let onTransfers: () -> Void
+    let onRoute: (CommandPaletteRoute) -> Void
     @State private var query = ""
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(rankedItems) { item in
+                let items = rankedItems
+                if items.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                }
+                ForEach(items) { item in
                     Button {
                         run(item)
                     } label: {
@@ -734,39 +880,49 @@ private struct CommandPaletteSheet: View {
             items: CommandPaletteIndex.build(
                 servers: servers,
                 snippets: snippets,
-                recentCommands: SessionEventStore.shared.recentEvents(for: server.id, limit: 12),
-                transfers: transferEngine.active + transferEngine.recent,
-                forwards: server.portForwards
+                sessionEvents: SessionEventStore.shared.recentEvents(for: server.id, limit: 12),
+                transfers: (transferEngine.active + transferEngine.recent).filter { $0.serverID == server.id.uuidString },
+                forwards: server.portForwards,
+                currentServerID: server.id,
+                currentServerConnected: isConnected
             )
         )
     }
 
     private func run(_ item: CommandPaletteItem) {
-        if item.id.hasPrefix("snippet:"),
-           let id = UUID(uuidString: String(item.id.dropFirst("snippet:".count))),
-           let snippet = snippets.first(where: { $0.id == id }) {
-            onSnippet(snippet)
-            dismiss()
-            return
-        }
+        let route: CommandPaletteRoute?
         switch item.category {
+        case .snippet:
+            if let id = uuid(item, prefix: "snippet:"),
+               let snippet = snippets.first(where: { $0.id == id }) {
+                onSnippet(snippet)
+            }
+            route = nil
+        case .server:
+            route = .reconnect
+        case .setting:
+            route = CommandPaletteSetting(itemID: item.id).map(CommandPaletteRoute.setting)
         case .transfer:
-            onTransfers()
+            route = uuid(item, prefix: "transfer:").map(CommandPaletteRoute.transfer)
         case .forward:
-            onForwards()
-        case .setting where item.id == "setting:known-hosts":
-            onFiles()
-        default:
-            break
+            route = uuid(item, prefix: "forward:").map(CommandPaletteRoute.forward)
+        case .sessionEvent:
+            route = uuid(item, prefix: "event:").map(CommandPaletteRoute.event)
         }
+        if let route { onRoute(route) }
         dismiss()
+    }
+
+    private func uuid(_ item: CommandPaletteItem, prefix: String) -> UUID? {
+        guard item.id.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(item.id.dropFirst(prefix.count)))
     }
 
     private func icon(for category: CommandPaletteCategory) -> String {
         switch category {
         case .server: return "server.rack"
         case .snippet: return "text.badge.plus"
-        case .recentCommand: return "clock"
+        case .sessionEvent: return "clock"
         case .transfer: return "arrow.up.arrow.down"
         case .forward: return "arrow.triangle.branch"
         case .setting: return "gearshape"

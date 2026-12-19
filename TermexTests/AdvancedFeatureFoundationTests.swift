@@ -497,7 +497,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let items = CommandPaletteIndex.build(
             servers: [server],
             snippets: [Snippet(name: "Deploy", command: "make deploy")],
-            recentCommands: [],
+            sessionEvents: [],
             transfers: [],
             forwards: []
         )
@@ -506,6 +506,44 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         XCTAssertEqual(ranked.first?.category, .server)
         XCTAssertEqual(ranked.first?.title, "Prod")
+    }
+
+    func testCommandPaletteExcludesItemsThatDoNotMatchQuery() {
+        let server = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        let items = CommandPaletteIndex.build(
+            servers: [server],
+            snippets: [Snippet(name: "Deploy", command: "make deploy")],
+            sessionEvents: [],
+            transfers: [],
+            forwards: []
+        )
+
+        XCTAssertTrue(CommandPaletteRanker.rankedItems(query: "zzzqx", items: items).isEmpty)
+        XCTAssertFalse(CommandPaletteRanker.rankedItems(query: "", items: items).isEmpty)
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "KNÖWN", items: items).map(\.id), ["setting:known-hosts"])
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "Known Hosts", items: items).map(\.id), ["setting:known-hosts"])
+    }
+
+    func testCommandPaletteLabelsSessionEventsAndOnlyOffersCurrentServer() {
+        let current = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        let other = ServerProfile(name: "Prod Two", hostname: "two.example.com", username: "deploy")
+        let event = DiagnosticsEvent(timestamp: Date(), subsystem: "ssh", state: "connected", serverID: current.id, message: "Connected")
+        let items = CommandPaletteIndex.build(
+            servers: [current, other],
+            snippets: [],
+            sessionEvents: [event],
+            transfers: [],
+            forwards: [],
+            currentServerID: current.id
+        )
+
+        XCTAssertEqual(items.filter { $0.category == .server }.map(\.title), ["Prod"])
+        XCTAssertEqual(items.first { $0.category == .sessionEvent }?.subtitle, "Session event · connected")
+    }
+
+    func testCommandPaletteDropsDuplicateIDs() {
+        let item = CommandPaletteItem(id: "x", title: "Same", subtitle: "", category: .setting, keywords: [])
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "same", items: [item, item]).count, 1)
     }
 
     func testStartupCommandPlanEscapesEnvironmentAndOrdersSnippets() {
