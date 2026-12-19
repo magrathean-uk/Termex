@@ -45,6 +45,13 @@ struct TmuxResumeCoordinator {
         switch result {
         case .attached:
             return TmuxResumePresentation(title: "tmux attached", message: "Resumed the saved tmux session.")
+        case .created:
+            return TmuxResumePresentation(title: "New tmux session", message: "Started a new tmux session.")
+        case .sessionGone:
+            return TmuxResumePresentation(
+                title: "tmux session not found",
+                message: "The saved tmux session has ended. Start a new one or close this terminal."
+            )
         case .tmuxMissing:
             return TmuxResumePresentation(title: "tmux unavailable", message: "Install tmux on this server, then reconnect.")
         case .workingDirectoryMissing:

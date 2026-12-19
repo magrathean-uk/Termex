@@ -218,6 +218,10 @@ final class TerminalSessionEngine {
     private var bypassPersistentTmuxForNextConnect = false
     private var pendingTmuxRecoveryResult: TmuxAttachResult?
     private var hasConfirmedPersistentTmux = false
+    /// Set by the user's "Start New tmux Session" choice; consumed by the next connect.
+    private var startNewTmuxForNextConnect = false
+    /// Keeps "Started a new tmux session." on screen briefly instead of clearing it on the next output chunk.
+    private var holdsNewTmuxSessionNotice = false
     private var suppressTerminalDeviceAttributesUntil: Date = .distantPast
     var transferConnectionContext: TransferConnectionContext? {
         guard let cachedHost, let cachedAuth else { return nil }
@@ -334,6 +338,11 @@ final class TerminalSessionEngine {
 
     var canRetryWithoutTmux: Bool {
         pendingTmuxRecoveryResult == .tmuxMissing
+    }
+
+    /// The saved tmux session is gone; the user can explicitly start a fresh one.
+    var canStartNewTmuxSession: Bool {
+        pendingTmuxRecoveryResult == .sessionGone
     }
 
     // MARK: - Connection
@@ -579,9 +588,21 @@ final class TerminalSessionEngine {
                             status: resumedConnection ? "Checking tmux session" : "Checking tmux"
                         )
                         self.beginPendingTmuxAttach(resumedConnection: resumedConnection)
-                        self.sendSnippet(TmuxSessionPlan.attachCommand(for: tmuxConfig))
+                        // A session the app already attached to must never be replaced silently,
+                        // even when this reconnect was started by hand rather than by resume.
+                        let intent: TmuxAttachIntent
+                        if self.startNewTmuxForNextConnect {
+                            intent = .startNew
+                        } else if resumedConnection || self.hasConfirmedPersistentTmux {
+                            intent = .restore
+                        } else {
+                            intent = .initial
+                        }
+                        self.startNewTmuxForNextConnect = false
+                        self.sendSnippet(TmuxSessionPlan.attachCommand(for: tmuxConfig, intent: intent))
                     } else {
                         self.bypassPersistentTmuxForNextConnect = false
+                        self.startNewTmuxForNextConnect = false
                         self.finishTransportConnection(resumedConnection: resumedConnection)
                         if let startup = self.startupCommand {
                             self.sendSnippet(startup)
@@ -620,7 +641,7 @@ final class TerminalSessionEngine {
                         if !displayChunk.isEmpty {
                             self.terminalController.feed(bytes: displayChunk[displayChunk.startIndex...])
                         }
-                        if self.statusText != nil, self.pendingTmuxAttachMode == .none {
+                        if self.statusText != nil, self.pendingTmuxAttachMode == .none, !self.holdsNewTmuxSessionNotice {
                             self.statusText = nil
                         }
                     }
@@ -651,7 +672,10 @@ final class TerminalSessionEngine {
                                 && !shouldAttemptPersistentTmuxReconnect
                             self.backgroundDisconnectMessagePending = self.appInBackground
                             self.shouldAutoReconnectOnResume = shouldAttemptAutoResume
-                            self.pendingTmuxRecoveryResult = nil
+                            // The "session gone" choice must outlive the closing transport.
+                            if self.pendingTmuxRecoveryResult != .sessionGone {
+                                self.pendingTmuxRecoveryResult = nil
+                            }
                             self.recordEvent(
                                 kind: "network.lost",
                                 message: self.appInBackground
@@ -729,7 +753,9 @@ final class TerminalSessionEngine {
         pendingTmuxStartupCommandFailure = false
         didPresentTmuxStartupCommandFailure = false
         bypassPersistentTmuxForNextConnect = false
+        startNewTmuxForNextConnect = false
         pendingTmuxRecoveryResult = nil
+        holdsNewTmuxSessionNotice = false
         pendingReconnectContainer = nil
         pendingReconnectWithoutPersistentTmux = false
         connectionReport.lastStatus = "Disconnected"
@@ -1720,7 +1746,7 @@ final class TerminalSessionEngine {
         }
     }
 
-    private func finishTransportConnection(resumedConnection: Bool) {
+    private func finishTransportConnection(resumedConnection: Bool, createdNewTmuxSession: Bool = false) {
         if server.usePersistentTmux {
             hasConfirmedPersistentTmux = true
             suppressTerminalDeviceAttributesUntil = Date().addingTimeInterval(3)
@@ -1734,16 +1760,23 @@ final class TerminalSessionEngine {
         connectionReport.lastStatus = "Connected"
         connectionReport.lastError = nil
         pendingTmuxRecoveryResult = nil
-        statusText = resumedConnection ? "Reconnected." : nil
+        statusText = createdNewTmuxSession
+            ? "Started a new tmux session."
+            : resumedConnection ? "Reconnected." : nil
+        holdsNewTmuxSessionNotice = createdNewTmuxSession
         if server.usePersistentTmux {
             recordEvent(
-                kind: "tmux.attach.success",
-                message: resumedConnection
-                    ? "Reattached to the persistent tmux session."
-                    : "Attached to the persistent tmux session."
+                kind: createdNewTmuxSession ? "tmux.session.created" : "tmux.attach.success",
+                message: createdNewTmuxSession
+                    ? "Created a new persistent tmux session."
+                    : resumedConnection
+                        ? "Reattached to the persistent tmux session."
+                        : "Attached to the persistent tmux session."
             )
         }
-        if resumedConnection {
+        if createdNewTmuxSession {
+            clearNewTmuxSessionNotice(after: 3)
+        } else if resumedConnection {
             clearTransientStatus(after: 2.5)
         }
     }
@@ -1761,18 +1794,22 @@ final class TerminalSessionEngine {
             pendingTmuxStartupCommandFailure = true
         }
 
-        if result.attachResult == .attached {
+        if result.attachResult == .attached || result.attachResult == .created {
             pendingTmuxAttachTask?.cancel()
             pendingTmuxAttachTask = nil
-            let resumedConnection = pendingTmuxAttachMode == .resumed
+            // Only a confirmed reattach to the existing session counts as resumed.
+            let createdNew = result.attachResult == .created
+            let resumedConnection = pendingTmuxAttachMode == .resumed && !createdNew
             let attachedOutput = result.cleanedOutput
             pendingTmuxAttachMode = .none
             pendingTmuxAttachOutputBuffer = []
             tmuxResumeCoordinator = nil
-            finishTransportConnection(resumedConnection: resumedConnection)
-            connectionReport.lastStatus = resumedConnection
-                ? "Reattached to persistent tmux session"
-                : "Attached to persistent tmux session"
+            finishTransportConnection(resumedConnection: resumedConnection, createdNewTmuxSession: createdNew)
+            connectionReport.lastStatus = createdNew
+                ? "Started a new tmux session"
+                : resumedConnection
+                    ? "Reattached to persistent tmux session"
+                    : "Attached to persistent tmux session"
             presentStartupCommandFailureIfNeeded()
             return attachedOutput
         }
@@ -1810,6 +1847,13 @@ final class TerminalSessionEngine {
     }
 
     func requestReconnect(using modelContext: ModelContext) {
+        requestReconnect(using: modelContext, withoutPersistentTmux: false)
+    }
+
+    /// The user's explicit choice after "session gone": reconnect and create a new tmux session.
+    func requestStartNewTmuxSession(using modelContext: ModelContext) {
+        guard pendingTmuxRecoveryResult == .sessionGone else { return }
+        startNewTmuxForNextConnect = true
         requestReconnect(using: modelContext, withoutPersistentTmux: false)
     }
 
@@ -1977,6 +2021,17 @@ final class TerminalSessionEngine {
 
     // MARK: - Status
 
+    private func clearNewTmuxSessionNotice(after delay: TimeInterval) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, self.holdsNewTmuxSessionNotice else { return }
+            self.holdsNewTmuxSessionNotice = false
+            if self.statusText == "Started a new tmux session." {
+                self.statusText = nil
+            }
+        }
+    }
+
     private func clearTransientStatus(after delay: TimeInterval) {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -2016,6 +2071,22 @@ final class TerminalSessionEngine {
         eventMessage: String
     ) {
         switch result {
+        case .created:
+            return (
+                "Started a new tmux session.",
+                "tmux session created",
+                "",
+                "tmux.session.created",
+                "Created a new persistent tmux session."
+            )
+        case .sessionGone:
+            return (
+                "The saved tmux session has ended.",
+                "tmux session gone",
+                "The saved tmux session is no longer running on the remote host. Nothing was created.",
+                "tmux.session.gone",
+                "Persistent tmux session was missing or finished on restore; no new session was started."
+            )
         case .attached:
             return (
                 "Attached to tmux session.",

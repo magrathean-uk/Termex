@@ -120,6 +120,8 @@ struct TerminalScreen: View {
                         viewModel.requestReconnect(using: modelContext)
                     }, onReconnectWithoutTmux: {
                         viewModel.requestReconnectWithoutTmux(using: modelContext)
+                    }, onStartNewTmuxSession: {
+                        viewModel.requestStartNewTmuxSession(using: modelContext)
                     })
 
                     TerminalTransferChrome(

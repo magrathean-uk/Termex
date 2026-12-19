@@ -80,16 +80,16 @@ struct TmuxAttachMonitor {
             cleaned = cleaned.replacingOccurrences(of: TmuxAttachResult.startupCommandFailed.marker, with: "")
         }
 
-        if cleaned.contains(TmuxAttachResult.attached.marker) {
-            cleaned = cleaned.replacingOccurrences(of: TmuxAttachResult.attached.marker, with: "")
+        for result in [TmuxAttachResult.attached, .created] where cleaned.contains(result.marker) {
+            cleaned = cleaned.replacingOccurrences(of: result.marker, with: "")
             return Resolution(
-                attachResult: .attached,
+                attachResult: result,
                 cleanedBuffer: Array(cleaned.utf8),
                 startupCommandFailed: startupCommandFailed
             )
         }
 
-        for result in [TmuxAttachResult.tmuxMissing, .workingDirectoryMissing, .attachFailed] {
+        for result in [TmuxAttachResult.sessionGone, .tmuxMissing, .workingDirectoryMissing, .attachFailed] {
             if cleaned.contains(result.marker) {
                 cleaned = cleaned.replacingOccurrences(of: result.marker, with: "")
                 return Resolution(

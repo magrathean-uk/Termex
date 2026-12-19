@@ -26,6 +26,7 @@ final class TerminalSessionViewModel {
     var isDemoSession: Bool { engine.isDemoSession }
     var pendingTmuxFailure: TmuxAttachResult? { engine.pendingTmuxFailure }
     var canRetryWithoutTmux: Bool { engine.canRetryWithoutTmux }
+    var canStartNewTmuxSession: Bool { engine.canStartNewTmuxSession }
 
     var statusText: String? { engine.statusText }
     var lifecycleState: SessionLifecycleState { engine.lifecycleState }
@@ -150,6 +151,10 @@ final class TerminalSessionViewModel {
 
     func requestReconnect(using modelContext: ModelContext) {
         engine.requestReconnect(using: modelContext)
+    }
+
+    func requestStartNewTmuxSession(using modelContext: ModelContext) {
+        engine.requestStartNewTmuxSession(using: modelContext)
     }
 
     func requestReconnectWithoutTmux(using modelContext: ModelContext) {

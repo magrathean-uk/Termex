@@ -50,6 +50,8 @@ struct TerminalPaneView: View {
 
             TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, onReconnect: {
                 viewModel.connect(using: modelContext)
+            }, onStartNewTmuxSession: {
+                viewModel.requestStartNewTmuxSession(using: modelContext)
             })
         }
         .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))

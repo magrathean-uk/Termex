@@ -273,6 +273,78 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    // MARK: - tmux restore safety (#57)
+
+    private func connectTmuxEngine() async throws -> (TerminalSessionEngine, LifecycleDriverState, ModelContext) {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        XCTAssertTrue(attaching)
+        return (engine, driver, context)
+    }
+
+    func testFirstConnectionReportsNewSessionPlainlyNotResumed() async throws {
+        let (engine, driver, _) = try await connectTmuxEngine()
+        let sent = try XCTUnwrap(driver.session(attempt: 0)).sentText
+        XCTAssertFalse(sent.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "first connection must not use the restore path")
+
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.created.marker + "\r\n")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(engine.statusText, "Started a new tmux session.")
+        XCTAssertNotEqual(engine.sessionBadge, .reconnected)
+        engine.disconnect()
+    }
+
+    func testRestoreThatFindsNoSessionDoesNotConnectAndOffersStartNew() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+
+        // The connection drops; the engine reconnects to restore the saved session.
+        driver.session(attempt: 0)?.endOutput()
+        let restoring = await eventually(timeout: 8) { driver.session(attempt: 1)?.sentText.contains("tmux attach-session") == true }
+        XCTAssertTrue(restoring)
+        let restoreScript = try XCTUnwrap(driver.session(attempt: 1)).sentText
+        XCTAssertTrue(restoreScript.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a reconnect must use the restore script")
+
+        driver.session(attempt: 1)?.emit(TmuxAttachResult.sessionGone.marker + "\r\n")
+        let gone = await eventually { engine.pendingTmuxFailure == .sessionGone }
+        XCTAssertTrue(gone)
+        // Let the closing transport finish; the choice must survive it.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertFalse(engine.isConnected)
+        XCTAssertNotEqual(engine.lifecycleState, .connected)
+        XCTAssertNotEqual(engine.sessionBadge, .reconnected)
+        XCTAssertNotEqual(engine.statusText, "Reconnected.")
+        XCTAssertEqual(engine.pendingTmuxFailure, .sessionGone, "the Start-new choice vanished when the transport closed")
+        XCTAssertTrue(engine.canStartNewTmuxSession)
+        XCTAssertEqual(driver.openCount(), 2, "restore must not retry on its own")
+
+        engine.requestStartNewTmuxSession(using: context)
+        let starting = await eventually(timeout: 5) { driver.session(attempt: 2)?.sentText.contains("tmux attach-session") == true }
+        XCTAssertTrue(starting)
+        let startNewScript = try XCTUnwrap(driver.session(attempt: 2)).sentText
+        XCTAssertFalse(startNewScript.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#))
+
+        driver.session(attempt: 2)?.emit(TmuxAttachResult.created.marker + "\r\n")
+        let recovered = await eventually { engine.isConnected }
+        XCTAssertTrue(recovered)
+        XCTAssertNotEqual(engine.sessionBadge, .reconnected)
+        XCTAssertEqual(engine.statusText, "Started a new tmux session.")
+        XCTAssertFalse(engine.canStartNewTmuxSession)
+        engine.disconnect()
+    }
+
+    func testStartNewIsIgnoredUnlessSessionWasReportedGone() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        engine.requestStartNewTmuxSession(using: context)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(driver.openCount(), 1)
+        engine.disconnect()
+    }
+
     func testReconnectRequestCancelledByDisconnectNeverStartsAttempt() async throws {
         let (engine, _, driver, context) = try await connectedSSHEngine()
 

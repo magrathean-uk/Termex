@@ -13,6 +13,30 @@ final class TmuxAttachMonitorTests: XCTestCase {
         XCTAssertFalse(String(decoding: resolution.cleanedBuffer, as: UTF8.self).contains(TmuxAttachResult.attached.marker))
     }
 
+    func testResolveReportsCreatedAndSessionGoneDistinctlyFromAttached() {
+        let created = TmuxAttachMonitor.resolve(buffer: Array("x \(TmuxAttachResult.created.marker) y".utf8))
+        XCTAssertEqual(created.attachResult, .created)
+        XCTAssertFalse(String(decoding: created.cleanedBuffer, as: UTF8.self).contains(TmuxAttachResult.created.marker))
+
+        let gone = TmuxAttachMonitor.resolve(buffer: Array(TmuxAttachResult.sessionGone.marker.utf8))
+        XCTAssertEqual(gone.attachResult, .sessionGone)
+        XCTAssertEqual(
+            TmuxAttachMonitor.resolve(buffer: Array(TmuxAttachResult.attached.marker.utf8)).attachResult,
+            .attached
+        )
+    }
+
+    func testResumeCoordinatorSurfacesSessionGoneAndCreatedOnReconnect() {
+        var coordinator = TmuxResumeCoordinator(mode: .reconnect)
+        XCTAssertEqual(coordinator.consume(Array(TmuxAttachResult.sessionGone.marker.utf8)).attachResult, .sessionGone)
+        XCTAssertNotEqual(
+            TmuxResumeCoordinator.presentation(for: .created).message,
+            TmuxResumeCoordinator.presentation(for: .attached).message
+        )
+        XCTAssertFalse(TmuxResumeCoordinator.presentation(for: .created).message.contains("Resumed"))
+        XCTAssertTrue(TmuxResumeCoordinator.presentation(for: .sessionGone).message.contains("Start a new one"))
+    }
+
     func testResolveReportsSpecificAttachFailures() {
         let tmuxMissing = TmuxAttachMonitor.resolve(
             buffer: Array(TmuxAttachResult.tmuxMissing.marker.utf8)

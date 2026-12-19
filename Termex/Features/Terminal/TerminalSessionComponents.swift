@@ -15,6 +15,7 @@ struct TerminalSurfaceView: View {
     var showExtraKeys: Bool = true
     var onReconnect: (() -> Void)?
     var onReconnectWithoutTmux: (() -> Void)?
+    var onStartNewTmuxSession: (() -> Void)?
     private var theme: TerminalColorScheme {
         settings.terminalColorScheme
     }
@@ -30,12 +31,14 @@ struct TerminalSurfaceView: View {
         viewModel: TerminalSessionViewModel,
         showExtraKeys: Bool = true,
         onReconnect: (() -> Void)? = nil,
-        onReconnectWithoutTmux: (() -> Void)? = nil
+        onReconnectWithoutTmux: (() -> Void)? = nil,
+        onStartNewTmuxSession: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
         self.onReconnect = onReconnect
         self.onReconnectWithoutTmux = onReconnectWithoutTmux
+        self.onStartNewTmuxSession = onStartNewTmuxSession
     }
 
     var body: some View {
@@ -122,6 +125,17 @@ struct TerminalSurfaceView: View {
                                 .termexPrimaryAction()
                                 .accessibilityLabel("Reconnect to server")
                                 .accessibilityHint("Double tap to reconnect the SSH session")
+
+                                if viewModel.canStartNewTmuxSession {
+                                    Button {
+                                        onStartNewTmuxSession?()
+                                    } label: {
+                                        Label("Start New tmux Session", systemImage: "plus.rectangle.on.rectangle")
+                                    }
+                                    .termexSecondaryAction()
+                                    .accessibilityIdentifier("terminal.startNewTmuxSession")
+                                    .accessibilityHint("The saved tmux session has ended. Starts a new one.")
+                                }
 
                                 if viewModel.canRetryWithoutTmux {
                                     Button {

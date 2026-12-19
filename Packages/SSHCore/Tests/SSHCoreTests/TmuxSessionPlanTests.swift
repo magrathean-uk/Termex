@@ -165,7 +165,7 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertTrue(script.contains(#"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#))
         XCTAssertTrue(script.contains("termex_tmux_marker_attached=\"${termex_tmux_marker_prefix}ATTACHED__\""))
         XCTAssertTrue(script.contains("tmux set-hook -t"))
-        XCTAssertTrue(script.contains(#"attach_hook="run-shell \"printf %s $termex_tmux_marker_attached > #{client_tty}; tmux set-hook -u -t bolyki-example-com-tmux-cccccccc client-attached >/dev/null 2>&1 || true\"""#))
+        XCTAssertTrue(script.contains(#"attach_hook="run-shell \"printf %s $termex_attach_marker > #{client_tty}; tmux set-hook -u -t bolyki-example-com-tmux-cccccccc client-attached >/dev/null 2>&1 || true\"""#))
         XCTAssertFalse(script.contains("client-attached \"run-shell \"printf"))
         XCTAssertTrue(script.contains("client-attached"))
         XCTAssertFalse(script.contains(TmuxSessionPlan.attachSuccessMarker))
@@ -246,6 +246,8 @@ final class TmuxSessionPlanTests: XCTestCase {
         let script = TmuxSessionPlan.attachCommand(for: config)
         let markers = [
             TmuxAttachResult.attached.marker,
+            TmuxAttachResult.created.marker,
+            TmuxAttachResult.sessionGone.marker,
             TmuxAttachResult.tmuxMissing.marker,
             TmuxAttachResult.attachFailed.marker,
             TmuxAttachResult.workingDirectoryMissing.marker,
@@ -263,5 +265,241 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.workingDirectoryMissing.marker), .workingDirectoryMissing)
         XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.startupCommandFailed.marker), .startupCommandFailed)
         XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.attachFailed.marker), .attachFailed)
+    }
+
+    // MARK: - Restore safety (#57)
+
+    private func decisionConfig() -> TmuxSessionConfig {
+        TmuxSessionConfig(
+            id: UUID(uuidString: "57575757-0000-1111-2222-333333333333")!,
+            name: "Workspace",
+            username: "bolyki",
+            hostname: "example.com"
+        )
+    }
+
+    func testNewMarkersRoundTrip() {
+        XCTAssertEqual(TmuxAttachResult.fromMarker("__TERMEX_TMUX_CREATED__"), .created)
+        XCTAssertEqual(TmuxAttachResult.fromMarker("__TERMEX_TMUX_SESSION_GONE__"), .sessionGone)
+        XCTAssertEqual(TmuxAttachResult.created.marker, "__TERMEX_TMUX_CREATED__")
+        XCTAssertEqual(TmuxAttachResult.sessionGone.marker, "__TERMEX_TMUX_SESSION_GONE__")
+        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.attached.marker), .attached)
+    }
+
+    func testScriptNeverInspectsOnlyTheFirstPane() {
+        for intent in [TmuxAttachIntent.initial, .restore, .startNew] {
+            let script = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: intent)
+            XCTAssertTrue(script.contains("list-panes -s -t"), "must list every pane of the session")
+            XCTAssertFalse(script.contains("head -n 1"))
+        }
+        XCTAssertFalse(TmuxSessionPlan.prepareScript(for: decisionConfig()).contains("head -n 1"))
+    }
+
+    func testRestoreScriptReportsSessionGoneAndInitialDoesNot() {
+        let restore = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: .restore)
+        let initial = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: .initial)
+        XCTAssertTrue(restore.contains(#""$termex_tmux_marker_session_gone""#))
+        XCTAssertFalse(initial.contains(#""$termex_tmux_marker_session_gone""#))
+        XCTAssertFalse(restore.contains("tmux kill-session"), "restore must never kill a session")
+        XCTAssertTrue(initial.contains("tmux kill-session"))
+    }
+
+    // MARK: Real tmux
+
+    private final class TmuxSandbox: @unchecked Sendable {
+        let dir: String
+        let tmux: String
+
+        init?() {
+            guard let path = ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":").map(String.init),
+                  let found = (path + ["/opt/homebrew/bin", "/usr/local/bin"])
+                    .map({ $0 + "/tmux" })
+                    .first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+            else { return nil }
+            tmux = found
+            // Short path: unix socket paths are limited to ~104 bytes.
+            dir = "/tmp/tmx-" + String(UUID().uuidString.prefix(8))
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+
+        var environment: [String: String] {
+            var env = ProcessInfo.processInfo.environment
+            env["TMUX_TMPDIR"] = dir
+            env["PATH"] = (URL(fileURLWithPath: tmux).deletingLastPathComponent().path) + ":/usr/bin:/bin"
+            env["SHELL"] = "/bin/sh"
+            env["HOME"] = dir
+            env.removeValue(forKey: "TMUX")
+            return env
+        }
+
+        @discardableResult
+        func run(_ executable: String, _ args: [String]) -> (status: Int32, out: String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = args
+            process.environment = environment
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            process.standardInput = FileHandle.nullDevice
+            do { try process.run() } catch { return (-1, "\(error)") }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        }
+
+        @discardableResult
+        func tmuxRun(_ args: String...) -> (status: Int32, out: String) { run(tmux, args) }
+
+        func script(_ body: String) -> (status: Int32, out: String) { run("/bin/sh", ["-c", body]) }
+
+        func hasSession(_ name: String) -> Bool { tmuxRun("has-session", "-t", name).status == 0 }
+
+        func paneDeadFlags(_ name: String) -> [String] {
+            tmuxRun("list-panes", "-s", "-t", name, "-F", "#{pane_dead}").out
+                .split(separator: "\n").map(String.init)
+        }
+
+        func waitUntil(_ condition: () -> Bool) -> Bool {
+            for _ in 0..<100 {
+                if condition() { return true }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return false
+        }
+
+        /// Kills the shell of each listed pane id; with remain-on-exit the pane stays, dead.
+        func killPaneProcess(session: String, paneIndexes: [Int], window: String? = nil) {
+            let target = window.map { "\(session):\($0)" } ?? session
+            let pids = tmuxRun("list-panes", "-t", target, "-F", "#{pane_index} #{pane_pid}").out
+                .split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
+            for row in pids where row.count == 2 {
+                if let index = Int(row[0]), paneIndexes.contains(index) {
+                    run("/bin/kill", [row[1]])
+                }
+            }
+        }
+
+        func tearDown() {
+            tmuxRun("kill-server")
+            try? FileManager.default.removeItem(atPath: dir)
+        }
+    }
+
+    private func makeSandbox() throws -> TmuxSandbox {
+        guard let sandbox = TmuxSandbox() else { throw XCTSkip("tmux is not installed") }
+        addTeardownBlock { sandbox.tearDown() }
+        return sandbox
+    }
+
+    /// Session with two panes in one window; pane 0 dead, pane 1 live.
+    private func makeSplitSession(_ sandbox: TmuxSandbox, name: String) throws {
+        XCTAssertEqual(sandbox.tmuxRun("new-session", "-d", "-s", name, "-x", "80", "-y", "24", "sleep 600").status, 0)
+        sandbox.tmuxRun("set-option", "-t", name, "remain-on-exit", "on")
+        XCTAssertEqual(sandbox.tmuxRun("split-window", "-t", name, "sleep 600").status, 0)
+        sandbox.killPaneProcess(session: name, paneIndexes: [0])
+        XCTAssertTrue(sandbox.waitUntil { sandbox.paneDeadFlags(name).first == "1" })
+        XCTAssertEqual(sandbox.paneDeadFlags(name), ["1", "0"])
+    }
+
+    private func probe(_ sandbox: TmuxSandbox, _ intent: TmuxAttachIntent) -> (status: Int32, out: String) {
+        sandbox.script(TmuxSessionPlan.decisionProbeScript(for: decisionConfig(), intent: intent))
+    }
+
+    func testRealTmuxKeepsSessionWhenFirstPaneDeadButAnotherLiveOnRestoreAndInitial() throws {
+        let sandbox = try makeSandbox()
+        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
+        try makeSplitSession(sandbox, name: name)
+
+        for intent in [TmuxAttachIntent.restore, .initial, .startNew] {
+            let result = probe(sandbox, intent)
+            XCTAssertEqual(result.status, 0, result.out)
+            XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), "\(intent): \(result.out)")
+            XCTAssertFalse(result.out.contains(TmuxAttachResult.created.marker))
+            XCTAssertEqual(sandbox.paneDeadFlags(name), ["1", "0"], "live pane was lost for \(intent)")
+        }
+    }
+
+    func testRealTmuxKeepsSessionWhenLivePaneIsInAnotherWindow() throws {
+        let sandbox = try makeSandbox()
+        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
+        XCTAssertEqual(sandbox.tmuxRun("new-session", "-d", "-s", name, "-x", "80", "-y", "24", "sleep 600").status, 0)
+        sandbox.tmuxRun("set-option", "-t", name, "remain-on-exit", "on")
+        XCTAssertEqual(sandbox.tmuxRun("new-window", "-t", name, "sleep 600").status, 0)
+        // Make window 0 (and its only pane) dead, then select it so it is the current window.
+        sandbox.killPaneProcess(session: name, paneIndexes: [0], window: "0")
+        XCTAssertTrue(sandbox.waitUntil { sandbox.paneDeadFlags(name).sorted() == ["0", "1"] })
+        sandbox.tmuxRun("select-window", "-t", "\(name):0")
+
+        let result = probe(sandbox, .initial)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
+        XCTAssertEqual(sandbox.paneDeadFlags(name).sorted(), ["0", "1"])
+    }
+
+    func testRealTmuxRestoreWithEveryPaneDeadReportsGoneAndKeepsSession() throws {
+        let sandbox = try makeSandbox()
+        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
+        try makeSplitSession(sandbox, name: name)
+        sandbox.killPaneProcess(session: name, paneIndexes: [1])
+        XCTAssertTrue(sandbox.waitUntil { sandbox.paneDeadFlags(name) == ["1", "1"] })
+
+        let result = probe(sandbox, .restore)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.sessionGone.marker), result.out)
+        XCTAssertFalse(result.out.contains(TmuxAttachResult.created.marker))
+        XCTAssertTrue(sandbox.hasSession(name), "restore must not kill or replace the session")
+        XCTAssertEqual(sandbox.paneDeadFlags(name), ["1", "1"])
+    }
+
+    func testRealTmuxRestoreWithMissingSessionReportsGoneAndCreatesNothing() throws {
+        let sandbox = try makeSandbox()
+        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
+
+        let result = probe(sandbox, .restore)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.sessionGone.marker), result.out)
+        XCTAssertFalse(sandbox.hasSession(name))
+
+        // Same with another session present on the server.
+        sandbox.tmuxRun("new-session", "-d", "-s", "unrelated", "sleep 600")
+        let again = probe(sandbox, .restore)
+        XCTAssertTrue(again.out.contains(TmuxAttachResult.sessionGone.marker), again.out)
+        XCTAssertFalse(sandbox.hasSession(name))
+    }
+
+    func testRealTmuxInitialConnectCreatesMissingSessionAndReportsCreated() throws {
+        let sandbox = try makeSandbox()
+        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
+
+        let result = probe(sandbox, .initial)
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
+        XCTAssertFalse(result.out.contains(TmuxAttachResult.attached.marker))
+        XCTAssertTrue(sandbox.hasSession(name))
+
+        // A second initial decision now finds a live session.
+        let second = probe(sandbox, .initial)
+        XCTAssertTrue(second.out.contains(TmuxAttachResult.attached.marker), second.out)
+    }
+
+    func testRealTmuxInitialConnectReplacesAllDeadSessionAndReportsCreated() throws {
+        let sandbox = try makeSandbox()
+        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
+        try makeSplitSession(sandbox, name: name)
+        sandbox.killPaneProcess(session: name, paneIndexes: [1])
+        XCTAssertTrue(sandbox.waitUntil { sandbox.paneDeadFlags(name) == ["1", "1"] })
+
+        let result = probe(sandbox, .initial)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
+        XCTAssertEqual(sandbox.paneDeadFlags(name), ["0"])
+    }
+
+    func testRealTmuxStartNewAfterGoneCreatesSession() throws {
+        let sandbox = try makeSandbox()
+        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
+        XCTAssertTrue(probe(sandbox, .restore).out.contains(TmuxAttachResult.sessionGone.marker))
+        let result = probe(sandbox, .startNew)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
+        XCTAssertTrue(sandbox.hasSession(name))
     }
 }

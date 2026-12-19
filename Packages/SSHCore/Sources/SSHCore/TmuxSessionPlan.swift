@@ -29,13 +29,20 @@ public struct TmuxSessionConfig: Hashable, Sendable {
 }
 
 public enum TmuxAttachResult: String, Sendable, Equatable {
+    /// Reattached to an existing session that still has live work.
     case attached
+    /// A new session was created (first connection, or the user chose to start afresh).
+    case created
+    /// Restoring, but the session is missing or every pane has exited. Nothing was created.
+    case sessionGone
     case tmuxMissing
     case attachFailed
     case workingDirectoryMissing
     case startupCommandFailed
 
     public static let attachedMarker = "__TERMEX_TMUX_ATTACHED__"
+    public static let createdMarker = "__TERMEX_TMUX_CREATED__"
+    public static let sessionGoneMarker = "__TERMEX_TMUX_SESSION_GONE__"
     public static let tmuxMissingMarker = "__TERMEX_TMUX_TMUX_MISSING__"
     public static let attachFailedMarker = "__TERMEX_TMUX_ATTACH_FAILED__"
     public static let workingDirectoryMissingMarker = "__TERMEX_TMUX_WORKING_DIRECTORY_MISSING__"
@@ -45,6 +52,10 @@ public enum TmuxAttachResult: String, Sendable, Equatable {
         switch self {
         case .attached:
             return Self.attachedMarker
+        case .created:
+            return Self.createdMarker
+        case .sessionGone:
+            return Self.sessionGoneMarker
         case .tmuxMissing:
             return Self.tmuxMissingMarker
         case .attachFailed:
@@ -60,6 +71,10 @@ public enum TmuxAttachResult: String, Sendable, Equatable {
         switch marker {
         case Self.attachedMarker:
             self = .attached
+        case Self.createdMarker:
+            self = .created
+        case Self.sessionGoneMarker:
+            self = .sessionGone
         case Self.tmuxMissingMarker:
             self = .tmuxMissing
         case Self.attachFailedMarker:
@@ -78,6 +93,16 @@ public enum TmuxAttachResult: String, Sendable, Equatable {
     }
 }
 
+/// Why the app is attaching. Decides what happens when the saved session is not there.
+public enum TmuxAttachIntent: Sendable, Equatable {
+    /// First connection: attach, or create when missing (or when every pane is dead).
+    case initial
+    /// Restoring a session the app already confirmed: never create one silently.
+    case restore
+    /// The user explicitly asked for a fresh session after a restore found none.
+    case startNew
+}
+
 public enum TmuxSessionPlan {
     public static let remotePathBootstrap = #"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#
     public static let attachSuccessMarker = TmuxAttachResult.attachedMarker
@@ -86,6 +111,8 @@ public enum TmuxSessionPlan {
     private static let markerBootstrap = """
     termex_tmux_marker_prefix='__TERMEX_TMUX_'
     termex_tmux_marker_attached="${termex_tmux_marker_prefix}ATTACHED__"
+    termex_tmux_marker_created="${termex_tmux_marker_prefix}CREATED__"
+    termex_tmux_marker_session_gone="${termex_tmux_marker_prefix}SESSION_GONE__"
     termex_tmux_marker_missing="${termex_tmux_marker_prefix}TMUX_MISSING__"
     termex_tmux_marker_attach_failed="${termex_tmux_marker_prefix}ATTACH_FAILED__"
     termex_tmux_marker_working_directory_missing="${termex_tmux_marker_prefix}WORKING_DIRECTORY_MISSING__"
@@ -101,10 +128,9 @@ public enum TmuxSessionPlan {
     }
 
     public static func prepareScript(for config: TmuxSessionConfig) -> String {
-        let session = shellQuoted(sessionName(for: config))
-
         return """
         \(remotePathBootstrap)
+        \(markerBootstrap)
         \(environmentExports(for: config.environment))
         \(workingDirectorySetup(for: config.workingDirectory))
         \(tmuxAvailabilityCheck)
@@ -112,23 +138,16 @@ public enum TmuxSessionPlan {
             exit 1
         fi
 
-        if tmux has-session -t \(session) 2>/dev/null; then
-            pane_dead=$(tmux list-panes -t \(session) -F '#{pane_dead}' 2>/dev/null | head -n 1 || true)
-            if [ \"$pane_dead\" = \"1\" ]; then
-                tmux kill-session -t \(session) >/dev/null 2>&1 || true
-            fi
-        fi
-
-        if ! tmux has-session -t \(session) 2>/dev/null; then
-            tmux new-session -d -s \(session) -c \"$session_dir\" "${SHELL}"
-            tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
-        fi
+        \(sessionDecision(for: config, intent: .initial))
 
         echo READY:\(sessionName(for: config))
         """
     }
 
-    public static func attachCommand(for config: TmuxSessionConfig) -> String {
+    public static func attachCommand(
+        for config: TmuxSessionConfig,
+        intent: TmuxAttachIntent = .initial
+    ) -> String {
         let rawSessionName = sessionName(for: config)
         let session = shellQuoted(rawSessionName)
         let startupBlock = startupCommandBlock(for: config)
@@ -143,18 +162,9 @@ public enum TmuxSessionPlan {
             printf '\\n%s\\n' "$termex_tmux_marker_missing"
             exit 1
         fi
-        if tmux has-session -t \(session) 2>/dev/null; then
-            pane_dead=$(tmux list-panes -t \(session) -F '#{pane_dead}' 2>/dev/null | head -n 1 || true)
-            if [ \"$pane_dead\" = \"1\" ]; then
-                tmux kill-session -t \(session) >/dev/null 2>&1 || true
-            fi
-        fi
-        if ! tmux has-session -t \(session) 2>/dev/null; then
-            tmux new-session -d -s \(session) -c \"$session_dir\" "${SHELL}"
-            tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
-        fi
+        \(sessionDecision(for: config, intent: intent))
         \(startupBlock)
-        attach_hook="run-shell \\"printf %s $termex_tmux_marker_attached > #{client_tty}; tmux set-hook -u -t \(rawSessionName) client-attached >/dev/null 2>&1 || true\\""
+        attach_hook="run-shell \\"printf %s $termex_attach_marker > #{client_tty}; tmux set-hook -u -t \(rawSessionName) client-attached >/dev/null 2>&1 || true\\""
         tmux set-hook -t \(session) client-attached "$attach_hook" >/dev/null 2>&1 || true
         tmux attach-session -t \(session)
         tmux_status=$?
@@ -162,6 +172,50 @@ public enum TmuxSessionPlan {
             printf '\\n%s\\n' "$termex_tmux_marker_attach_failed"
         fi
         exit "$tmux_status"
+        """
+    }
+
+    /// Decides, without attaching, what happens to the session. Sets
+    /// `termex_attach_marker` to the attached marker (live session reused) or the
+    /// created marker (new session). On a restore that finds nothing alive it prints
+    /// the session-gone marker and exits without creating anything. A session with a
+    /// live pane in any window is never killed; an unreadable pane list counts as
+    /// "live" so an unclear answer leaves the session alone.
+    static func sessionDecision(for config: TmuxSessionConfig, intent: TmuxAttachIntent) -> String {
+        let session = shellQuoted(sessionName(for: config))
+        let gone = """
+        printf '\\n%s\\n' "$termex_tmux_marker_session_gone"
+        exit 1
+        """
+        let allDeadAction = intent == .restore ? gone : "tmux kill-session -t \(session) >/dev/null 2>&1 || true"
+        let missingAction = intent == .restore ? gone : ":"
+        return """
+        termex_attach_marker="$termex_tmux_marker_attached"
+        if tmux has-session -t \(session) 2>/dev/null; then
+            termex_panes=$(tmux list-panes -s -t \(session) -F '#{pane_dead}' 2>/dev/null) || termex_panes=""
+            if [ -n "$termex_panes" ] && ! printf '%s\\n' "$termex_panes" | grep -qx '0'; then
+                \(allDeadAction)
+            fi
+        else
+            \(missingAction)
+        fi
+        if ! tmux has-session -t \(session) 2>/dev/null; then
+            tmux new-session -d -s \(session) -c "$session_dir" "${SHELL}" || exit 1
+            tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
+            termex_attach_marker="$termex_tmux_marker_created"
+        fi
+        """
+    }
+
+    /// The working-directory setup plus the session decision, ending by printing the
+    /// chosen marker. Lets tests exercise the decision without `attach-session`.
+    static func decisionProbeScript(for config: TmuxSessionConfig, intent: TmuxAttachIntent) -> String {
+        """
+        \(remotePathBootstrap)
+        \(markerBootstrap)
+        \(workingDirectorySetup(for: config.workingDirectory))
+        \(sessionDecision(for: config, intent: intent))
+        printf '%s\\n' "$termex_attach_marker"
         """
     }
 
@@ -256,6 +310,10 @@ public enum TmuxSessionPlan {
         switch result {
         case .attached:
             return "termex_tmux_marker_attached"
+        case .created:
+            return "termex_tmux_marker_created"
+        case .sessionGone:
+            return "termex_tmux_marker_session_gone"
         case .tmuxMissing:
             return "termex_tmux_marker_missing"
         case .attachFailed:
