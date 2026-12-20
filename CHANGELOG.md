@@ -5,6 +5,9 @@ release metadata, not here.
 
 ## 2027.1.1 (build 33), in App Review
 
+- Launch no longer freezes on device. Re-registering a window with the same scene session wrote an unchanged
+  value that still notified observers, so the root view re-rendered in an endless layout loop and iOS killed the
+  app. App Review rejected build 33 for this on 20 December 2026.
 - Restoring a terminal never replaces a tmux session that still has a live pane in any window. If the saved
   session has ended, Termex says so and offers to start a new one instead of starting one silently, and only a
   real reattach is reported as resumed (#57).

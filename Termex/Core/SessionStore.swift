@@ -165,6 +165,9 @@ final class SessionStore {
 
     /// Records the system session behind a scene so it can be brought forward later.
     func registerScene(id sceneID: String, sessionIdentifier: String) {
+        // An unchanged write still notifies observers, and RootView re-reports from
+        // updateUIView, so writing the same value spins the layout loop forever.
+        guard sceneSessionIDs[sceneID] != sessionIdentifier else { return }
         sceneSessionIDs[sceneID] = sessionIdentifier
     }
 
