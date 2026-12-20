@@ -3,7 +3,7 @@
 Termex uses calendar versions from 2026.12.0. App Store "What's New" copy is approved separately and kept with the
 release metadata, not here.
 
-## 2027.1.1 (build 33), in App Review
+## 2027.1.1 (build 34), in App Review
 
 - Launch no longer freezes on device. Re-registering a window with the same scene session wrote an unchanged
   value that still notified observers, so the root view re-rendered in an endless layout loop and iOS killed the
