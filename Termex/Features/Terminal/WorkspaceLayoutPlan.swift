@@ -113,4 +113,35 @@ enum WorkspaceFocusTarget {
         if let lastFocused, members.contains(lastFocused) { return lastFocused }
         return members.first
     }
+
+    /// The members this window may send keys to. A terminal that another window owns shows only a notice
+    /// here; one that no window owns yet is about to be claimed and counts.
+    static func reachable(_ members: [UUID], scene: String, owner: (UUID) -> String?) -> [UUID] {
+        members.filter { (owner($0) ?? scene) == scene }
+    }
+
+    /// True when the pane in use cannot receive a snippet and the only pane that can is another one, which
+    /// the confirmation sheet would select by itself.
+    static func snippetWouldChangeTarget(focused: UUID?, recipients: [UUID]) -> Bool {
+        guard let focused else { return false }
+        return recipients.count == 1 && recipients[0] != focused
+    }
+}
+
+/// Which members get a pane when a workspace has more of them than the device shows.
+enum WorkspacePaneLimit {
+    /// The first members, in order. A `preferred` member beyond the limit takes the last place.
+    static func shown(members: [UUID], preferred: UUID?, limit: Int) -> [UUID] {
+        let first = Array(members.prefix(limit))
+        guard let preferred, members.contains(preferred), !first.contains(preferred) else { return first }
+        return Array(first.dropLast()) + [preferred]
+    }
+
+    /// The count under the title, for example "2 of 4 sessions" or "2 of 3 sessions shown".
+    static func summary(members: Int, unavailable: Int, limit: Int) -> String {
+        let count = members > limit
+            ? "\(limit) of \(members) sessions shown"
+            : "\(members) of \(limit) sessions"
+        return unavailable > 0 ? "\(count), \(unavailable) unavailable" : count
+    }
 }
