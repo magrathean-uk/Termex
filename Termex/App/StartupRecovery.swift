@@ -14,7 +14,7 @@ enum StartupRecoveryContent {
     static let supportTitle = "Share Diagnostics"
 
     static let supportGuidance =
-        "If trying again doesn't help, share diagnostics with support. They contain logs only, not your servers or keys."
+        "If trying again doesn't help, share diagnostics with support. They contain logs, which can include server names and addresses, but not your passwords or keys."
 
     static let lastResortNote =
         "Last resort: deleting and reinstalling Termex removes all local data, including servers and keys that are not synced. Contact support before doing this."

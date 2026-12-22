@@ -136,6 +136,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
             "stripe": "sk" + "_live_" + String(repeating: "P4r", count: 6),
             "stripe restricted": "rk" + "_test_" + String(repeating: "R5s", count: 6),
             "google": "AI" + "za" + String(repeating: "Gh7", count: 11) + "ab",
+            "tailscale": "ts" + "key-" + "auth-" + String(repeating: "k3Xy", count: 6),
             "jwt": "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0" + ".sigPart_0123456789abc",
         ]
         for (name, token) in tokens.sorted(by: { $0.key < $1.key }) {
@@ -342,6 +343,56 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertEqual(DiagnosticsRedactor.redact(text), text)
     }
 
+    // MARK: - Terminal output
+
+    func testEscapeSequencesDoNotHideSecrets() {
+        let r = DiagnosticsRedactor.generic
+        let token = "gh" + "p_" + String(repeating: "a1B2", count: 9)
+        let cases: [(input: String, expected: String)] = [
+            // Coloured JSON: codes between the key, the colon and the value.
+            ("  \u{1B}[34;1m\"password\"\u{1B}[0m\u{1B}[1;39m:\u{1B}[0m \u{1B}[0;32m\"Hn7tr2\"\u{1B}[0m,",
+             "  \"password\": \"\(r)\","),
+            // A search tool that highlights the match.
+            ("\u{1B}[01;31m\u{1B}[Kpassword\u{1B}[m\u{1B}[K=Hn7tr2 next", "password=\(r) next"),
+            ("password\u{1B}]0;title\u{07}=Hn7tr2 next", "password=\(r) next"),
+            ("using \(token.prefix(20))\u{1B}[0m\(token.dropFirst(20)) now", "using \(r) now"),
+            ("https://alice:\u{1B}[1mHn7tr2\u{1B}[0m@example.com/x", "https://alice:\(r)@example.com/x"),
+            // A name corrected with Backspace while it was typed.
+            ("export TOKEX\u{08}N=Hn7tr2 next", "export TOKEN=\(r) next"),
+        ]
+        for (input, expected) in cases {
+            let output = DiagnosticsRedactor.redact(input)
+            XCTAssertEqual(output, expected)
+            XCTAssertEqual(DiagnosticsRedactor.redact(output), output)
+        }
+    }
+
+    func testSecretWrappedOntoTheNextRowIsRedactedOnBothRows() {
+        let r = DiagnosticsRedactor.generic
+        let token = "gh" + "p_" + String(repeating: "a1B2", count: 9)
+        // A shell wraps with a space and a carriage return, tmux by moving the cursor.
+        for wrap in [" \r", "\u{1B}[7;1H"] {
+            XCTAssertEqual(DiagnosticsRedactor.redact("using \(token.prefix(20))\(wrap)\(token.dropFirst(20)) now"),
+                           "using \(r) now")
+            XCTAssertEqual(DiagnosticsRedactor.redact("token=Hn7tr2\(wrap)Kb4nP7 next"), "token=\(r) next")
+        }
+    }
+
+    func testTerminalOutputWithoutSecretsKeepsItsTextAndLines() {
+        XCTAssertEqual(DiagnosticsRedactor.redact("\u{1B}[32mok\u{1B}[0m done\r\nnext\t1\u{1B}[?2004h\r\n"),
+                       "ok done\r\nnext\t1\r\n")
+        XCTAssertEqual(DiagnosticsRedactor.redact("10%\r20%\r\n"), "10%\n20%\r\n")
+        let prompt = "root@host's password: \r\nLast login: Fri Nov 27"
+        XCTAssertEqual(DiagnosticsRedactor.redact(prompt), prompt)
+    }
+
+    func testLongDashRulerStaysLinear() {
+        let ruler = String(repeating: "-", count: 60_000) + " end"
+        let started = Date()
+        XCTAssertEqual(DiagnosticsRedactor.redact(ruler), ruler)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
     // MARK: - Archive
 
     /// MetricKit blobs may be pretty-printed; a line like `"reason" : "Cookie: x",` is not
@@ -396,5 +447,21 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertFalse(written.contains("hunter2"))
         XCTAssertFalse(written.contains(keyBody))
         XCTAssertTrue(written.contains("$ cat config.json"))
+    }
+
+    @MainActor
+    func testArchiveBuiltInBackgroundIsRedacted() async throws {
+        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
+        let archiveURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+            for: DiagnosticsArchiveRequest(
+                scopeName: "background",
+                serverID: nil,
+                connectionReport: nil,
+                transcript: Data("$ env\r\npassword=hunter2\r\n".utf8)
+            )
+        )
+        let written = try String(contentsOf: archiveURL.appendingPathComponent("transcript.txt"), encoding: .utf8)
+
+        XCTAssertEqual(written, "$ env\r\npassword=<redacted>\r\n")
     }
 }
