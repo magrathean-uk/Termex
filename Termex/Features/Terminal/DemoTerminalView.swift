@@ -23,6 +23,7 @@ struct DemoTerminalView: View {
                 backgroundColor: settings.terminalColorScheme.backgroundColor,
                 palette: settings.terminalColorScheme.terminalPalette,
                 rendererBackend: settings.terminalRenderingBackend,
+                onPaste: handleTerminalPaste,
                 onInput: handleTerminalInput,
                 onResize: { _, _ in }
             )
@@ -95,6 +96,12 @@ struct DemoTerminalView: View {
     private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
         let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState)
         send(transformed)
+    }
+
+    /// A paste is not a key: an armed or locked Ctrl or Alt neither changes it nor is used up by it.
+    private func handleTerminalPaste(_ paste: TerminalPaste) -> Bool {
+        send(paste.encoded[...])
+        return true
     }
 
     private func send(_ data: ArraySlice<UInt8>) {

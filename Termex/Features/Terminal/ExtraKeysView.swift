@@ -158,8 +158,8 @@ struct ExtraKeysView: View {
     @ScaledMetric(relativeTo: .body) private var extraKeyHeight: CGFloat = ExtraKeyLayout.nominalKeyHeight
     @State private var hasMoreToTheRight = false
     @State private var repeatTask: Task<Void, Never>?
-    /// System uptime of the latest repeated key, until the button action that ends the hold.
-    @State private var lastRepeat: TimeInterval?
+    /// The latest repeated key and its system uptime, until the button action that ends the hold.
+    @State private var lastRepeat: (key: ExtraKey, time: TimeInterval)?
     @State private var modifierTaps = ModifierTapTracker()
     @Environment(\.scenePhase) private var scenePhase
     private var settings = AppSettings.shared
@@ -304,11 +304,13 @@ struct ExtraKeysView: View {
     }
 
     /// Lifting the finger after a hold also runs the button's action. The hold has sent its keys already,
-    /// so that action sends nothing, whether it runs before or after the press state changes.
+    /// so that action sends nothing, whether it runs before or after the press state changes. A tap on
+    /// another key just after a repeat is a key of its own and is sent.
     private func tapRepeatingKey(_ key: ExtraKey) {
-        let endsHold = lastRepeat.map { ProcessInfo.processInfo.systemUptime - $0 < 0.25 } ?? false
-        lastRepeat = nil
-        guard !endsHold else { return }
+        if let last = lastRepeat, last.key == key {
+            lastRepeat = nil
+            if ProcessInfo.processInfo.systemUptime - last.time < 0.25 { return }
+        }
         send(key, lock: false)
     }
 
@@ -317,7 +319,7 @@ struct ExtraKeysView: View {
         repeatTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
             while !Task.isCancelled {
-                lastRepeat = ProcessInfo.processInfo.systemUptime
+                lastRepeat = (key: key, time: ProcessInfo.processInfo.systemUptime)
                 send(key, lock: false)
                 try? await Task.sleep(for: .milliseconds(80))
             }
