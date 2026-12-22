@@ -29,6 +29,25 @@ final class GlueHandlerTests: XCTestCase {
         XCTAssertFalse(sink.isActive)
     }
 
+    /// The limit is for a receiver that stalls, not for a slow one that still takes data.
+    func testSlowReceiverGetsEverythingWhenEachWriteFinishesWithinTheLimit() throws {
+        let (source, sink, writes) = try gluedPair()
+        try source.writeInbound(ByteBuffer(string: "first"))
+        try source.writeInbound(ByteBuffer(string: "second"))
+        try source.close().wait()
+
+        sink.embeddedEventLoop.advanceTime(by: .seconds(119))
+        writes.finish(1)
+        sink.embeddedEventLoop.advanceTime(by: .seconds(119))
+        XCTAssertTrue(sink.isActive, "a finished write starts the limit again")
+
+        writes.finish()
+        XCTAssertFalse(sink.isActive)
+        XCTAssertEqual(try sink.readOutbound(as: ByteBuffer.self), ByteBuffer(string: "first"))
+        XCTAssertEqual(try sink.readOutbound(as: ByteBuffer.self), ByteBuffer(string: "second"))
+        sink.embeddedEventLoop.run()
+    }
+
     /// A client that ends its side after the request still gets the whole
     /// reply, over real sockets because the testing channels cannot half-close.
     func testReplyArrivesAfterTheClientEndedItsInput() async throws {
@@ -127,9 +146,10 @@ private final class HeldWrites: ChannelOutboundHandler {
         held.append((data, promise))
     }
 
-    func finish() {
-        let writes = held
-        held = []
+    /// Lets the oldest `count` writes through, or all of them.
+    func finish(_ count: Int = .max) {
+        let writes = held.prefix(count)
+        held.removeFirst(writes.count)
         for write in writes {
             context?.write(write.data, promise: write.promise)
         }
