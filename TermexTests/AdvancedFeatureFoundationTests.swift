@@ -1,5 +1,6 @@
 import XCTest
 import CryptoKit
+import Darwin
 import SwiftData
 import SSHCore
 @testable import Termex
@@ -582,6 +583,12 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         )
     }
 
+    func testEnvironmentLinesWithWindowsLineEndingsStaySeparate() {
+        let variables = StartupCommandPlan.parseEnvironmentLines("A_MODE=prod\r\nB_MODE=test\r\n")
+
+        XCTAssertEqual(variables.map { "\($0.key)=\($0.value)" }, ["A_MODE=prod", "B_MODE=test"])
+    }
+
     @MainActor
     func testKnownHostsImportMergesAndExportsOpenSSHLines() throws {
         let container = try ModelContainer(
@@ -604,6 +611,29 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(second, KnownHostsImportExport.Summary(imported: 0, unchanged: 2, skipped: 0))
         XCTAssertTrue(exported.contains("prod.example.com ssh-ed25519 \(publicBlob) prod"))
         XCTAssertTrue(exported.contains("[jump.example.com]:2200 ssh-ed25519 \(publicBlob)"))
+    }
+
+    @MainActor
+    func testKnownHostsImportReadsEveryLineOfAFileWithWindowsLineEndings() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        let key = Data("public-key".utf8).base64EncodedString()
+        let text = [
+            "# lab hosts",
+            "a.example.com ssh-ed25519 \(key)",
+            "b.example.com ssh-ed25519 \(key)",
+            "c.example.com ssh-ed25519 \(key)",
+        ].joined(separator: "\r\n")
+
+        let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+        let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+
+        XCTAssertEqual(summary, KnownHostsImportExport.Summary(imported: 3, unchanged: 0, skipped: 0))
+        XCTAssertEqual(Set(records.map(\.hostname)), ["a.example.com", "b.example.com", "c.example.com"])
+        XCTAssertEqual(Set(records.map(\.publicKeyLine)), ["ssh-ed25519 \(key)"])
     }
 
     /// Issue #25: a pasted known_hosts file never replaces a trusted key. The endpoint match is
@@ -668,7 +698,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
     /// Two pasted lines for one new endpoint with different keys of one type: the first is trusted,
     /// the second is a conflict, never a silent overwrite. Another key type for a pinned endpoint is
-    /// a conflict too (review F7). Patterns and markers are skipped.
+    /// a conflict too (review F7). Patterns and certificate authorities are skipped.
     @MainActor
     func testKnownHostsImportTreatsSecondDifferentKeyInPasteAsConflict() throws {
         let container = try ModelContainer(
@@ -685,7 +715,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         fresh.example.com ssh-rsa \(Data("rsa".utf8).base64EncodedString())
         old.example.com ssh-rsa \(Data("old-rsa".utf8).base64EncodedString())
         *.example.com ssh-ed25519 \(first.base64EncodedString())
-        @revoked fresh.example.com ssh-ed25519 \(first.base64EncodedString())
+        @cert-authority *.example.com ssh-ed25519 \(first.base64EncodedString())
         """
 
         let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
@@ -705,6 +735,50 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(
             Set(records.map(\.keyFingerprint)),
             ["SHA256:old", "SHA256:\(Data(SHA256.hash(data: first)).base64EncodedString())"]
+        )
+    }
+
+    /// A key that the file marks as revoked is not imported for any host, wherever the marker
+    /// stands, and a pin that already holds it (here in the legacy unpadded form) is reported, not removed.
+    @MainActor
+    func testKnownHostsImportRefusesAndReportsRevokedKeys() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        let revoked = Data("revoked-key".utf8)
+        let good = Data("good-key".utf8)
+        func fingerprint(_ blob: Data) -> String {
+            "SHA256:\(Data(SHA256.hash(data: blob)).base64EncodedString())"
+        }
+        let legacyPin = fingerprint(revoked).trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        context.insert(KnownHostRecord(hostname: "old.example.com", port: 22, keyFingerprint: legacyPin, keyType: "ssh-ed25519"))
+        try context.save()
+        let text = """
+        fresh.example.com ssh-ed25519 \(revoked.base64EncodedString())
+        fresh.example.com ssh-ed25519 \(good.base64EncodedString())
+        @revoked * ssh-ed25519 \(revoked.base64EncodedString()) replaced
+        """
+
+        let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+        let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+
+        XCTAssertEqual(
+            summary,
+            KnownHostsImportExport.Summary(
+                imported: 1,
+                unchanged: 0,
+                skipped: 1,
+                revoked: ["fresh.example.com:22"],
+                trustedRevoked: ["old.example.com:22"]
+            )
+        )
+        XCTAssertTrue(summary.message.contains("1 line refused, the file marks the key as revoked: fresh.example.com:22."))
+        XCTAssertTrue(summary.message.contains("The file marks a key you already trust as revoked: old.example.com:22."))
+        XCTAssertEqual(
+            Dictionary(uniqueKeysWithValues: records.map { ($0.hostname, $0.keyFingerprint) }),
+            ["fresh.example.com": fingerprint(good), "old.example.com": legacyPin]
         )
     }
 
@@ -823,7 +897,33 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             remotePath: "/var/log/app/current.log"
         )
 
-        XCTAssertEqual(key.relativePath, "22222222-2222-2222-2222-222222222222/var_log_app_current.log")
+        XCTAssertEqual(
+            key.relativePath,
+            "22222222-2222-2222-2222-222222222222/fa0d6f50cf06499389b582dd1997f9e400c0a5c05a5bcedc6da18ee7b6415e46"
+        )
+    }
+
+    func testOfflineRemoteFileCacheKeepsFoldersWithSimilarPathsApart() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TermexOfflineCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = OfflineRemoteFileCache(rootURL: root)
+        let serverID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        func snapshot(_ path: String) -> OfflineRemoteDirectorySnapshot {
+            OfflineRemoteDirectorySnapshot(
+                serverID: serverID, remotePath: path, capturedAt: Date(timeIntervalSince1970: 10), entries: []
+            )
+        }
+
+        try cache.save(snapshot("/srv/app/data"))
+        XCTAssertNil(try cache.loadDirectory(serverID: serverID, remotePath: "/srv/app_data"))
+
+        let longPath = "/srv" + String(repeating: "/folder", count: 60)
+        try cache.save(snapshot("/srv/app_data"))
+        try cache.save(snapshot(longPath))
+        for path in ["/srv/app/data", "/srv/app_data", longPath] {
+            XCTAssertEqual(try cache.loadDirectory(serverID: serverID, remotePath: path), snapshot(path))
+        }
     }
 
     func testOfflineRemoteFileCacheRoundTripsDirectorySnapshot() throws {
@@ -1109,6 +1209,52 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(command.contains("grep -qxF"))
         XCTAssertTrue(command.contains("'ssh-ed25519 AAAA'\"'\"'test user@example'"))
         XCTAssertTrue(command.contains("chmod 600 ~/.ssh/authorized_keys"))
+    }
+
+    /// Runs the command against real files: a last line without a line end stays apart from the
+    /// new key, a second run adds nothing, and a new file starts with the key itself.
+    func testAuthorizedKeysInstallCommandWritesTheKeyOnItsOwnLine() throws {
+        let command = AuthorizedKeysInstallPlan.command(publicKey: "ssh-ed25519 AAAAnew it's mine")
+        for (existing, expected) in [
+            ("ssh-ed25519 AAAAold", "ssh-ed25519 AAAAold\nssh-ed25519 AAAAnew it's mine\n"),
+            ("ssh-ed25519 AAAAold\n", "ssh-ed25519 AAAAold\nssh-ed25519 AAAAnew it's mine\n"),
+            (nil, "ssh-ed25519 AAAAnew it's mine\n"),
+        ] as [(String?, String)] {
+            let home = FileManager.default.temporaryDirectory
+                .appendingPathComponent("authorized-keys-\(UUID().uuidString)", isDirectory: true)
+            let folder = home.appendingPathComponent(".ssh", isDirectory: true)
+            let file = folder.appendingPathComponent("authorized_keys")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: home) }
+            if let existing {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try existing.write(to: file, atomically: true, encoding: .utf8)
+            }
+
+            for _ in 0..<2 {
+                let status = try runShell(command, home: home)
+                XCTAssertEqual(status, 0)
+                XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), expected)
+            }
+        }
+    }
+
+    /// Runs `command` under `/bin/sh` with its own `HOME`. Skips when the platform cannot spawn a shell.
+    private func runShell(_ command: String, home: URL) throws -> Int32 {
+        var argv = ["/bin/sh", "-c", command].map { strdup($0) } + [nil]
+        var envp = ["HOME=\(home.path)", "PATH=/usr/bin:/bin"].map { strdup($0) } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, "/bin/sh", nil, nil, &argv, &envp)
+        guard spawned == 0 else {
+            throw XCTSkip("Cannot spawn /bin/sh here (errno \(spawned))")
+        }
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+        return (status >> 8) & 0xff
     }
 
     func testAuthorizedKeysInstallerRunsPlanAndReportsFailure() async throws {

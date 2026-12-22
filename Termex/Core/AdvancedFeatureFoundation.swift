@@ -218,7 +218,7 @@ enum StartupCommandPlan {
 
     static func parseEnvironmentLines(_ text: String) -> [ServerEnvironmentVariable] {
         text
-            .split(separator: "\n", omittingEmptySubsequences: false)
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .compactMap { rawLine -> ServerEnvironmentVariable? in
                 let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !line.isEmpty, !line.hasPrefix("#"),
@@ -493,6 +493,10 @@ enum KnownHostsImportExport {
         var conflicts: [String] = []
         /// The host field of each line refused for a malformed host or port; never guessed.
         var refused: [String] = []
+        /// One "host:port" label per line whose key the same file marks as revoked; never applied.
+        var revoked: [String] = []
+        /// "host:port" of each trusted key that the file marks as revoked; reported, never removed.
+        var trustedRevoked: [String] = []
 
         var message: String {
             var text = "Imported \(imported), unchanged \(unchanged), skipped \(skipped)."
@@ -503,6 +507,13 @@ enum KnownHostsImportExport {
             if !refused.isEmpty {
                 let noun = refused.count == 1 ? "line" : "lines"
                 text += " \(refused.count) \(noun) refused, malformed host or port: \(Self.uniqueHosts(refused))."
+            }
+            if !revoked.isEmpty {
+                let noun = revoked.count == 1 ? "line" : "lines"
+                text += " \(revoked.count) \(noun) refused, the file marks the key as revoked: \(Self.uniqueHosts(revoked))."
+            }
+            if !trustedRevoked.isEmpty {
+                text += " The file marks a key you already trust as revoked: \(Self.uniqueHosts(trustedRevoked)). Delete the host here if you no longer trust its key."
             }
             return text
         }
@@ -534,6 +545,7 @@ enum KnownHostsImportExport {
     /// Applies the archive restore rule (`TermexArchiveRestorePolicy.resolveKnownHost`): a trusted
     /// key is never replaced. The same key for a trusted endpoint (any hostname case) is a no-op,
     /// a different key or key type is reported as a conflict and skipped, and a new endpoint is added.
+    /// A key that an `@revoked` line of the same text names is not added for any host.
     /// `save` is injectable so tests can force a failed save; on failure nothing stays pending.
     static func importKnownHosts(
         text: String,
@@ -547,7 +559,15 @@ enum KnownHostsImportExport {
         var inserted: [KnownHostRecord] = []
         var migrated: [(record: KnownHostRecord, fingerprint: String)] = []
         var summary = Summary()
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        let revokedFingerprints = Set(lines.compactMap(revokedFingerprint).map(ImportPlan.canonicalFingerprint))
+        func isRevoked(_ fingerprint: String) -> Bool {
+            revokedFingerprints.contains(ImportPlan.canonicalFingerprint(fingerprint))
+        }
+        summary.trustedRevoked = Set(
+            stored.filter { isRevoked($0.keyFingerprint) }.map { "\($0.hostname):\($0.port)" }
+        ).sorted()
+        for line in lines {
             let parsed: ParsedEntry
             switch parseKnownHostLine(line) {
             case .ignored:
@@ -570,6 +590,10 @@ enum KnownHostsImportExport {
                 createdAt: Date()
             )
             let label = "\(parsed.hostname):\(parsed.port)"
+            if isRevoked(parsed.fingerprint) {
+                summary.revoked.append(label)
+                continue
+            }
             switch policy.resolveKnownHost(incoming, state: trusted) {
             case .insert:
                 let record = KnownHostRecord(
@@ -648,16 +672,31 @@ enum KnownHostsImportExport {
         guard let publicBlob = Data(base64Encoded: parts[2]) else {
             return .unsupported
         }
-        // Same format as KnownHostsStore (padded base64), so the trust check matches imported keys.
-        let fingerprint = "SHA256:\(Data(SHA256.hash(data: publicBlob)).base64EncodedString())"
         let keyLine = "\(parts[1]) \(parts[2])" + (parts.count > 3 ? " \(parts.dropFirst(3).joined(separator: " "))" : "")
         return .entry(ParsedEntry(
             hostname: endpoint.hostname,
             port: endpoint.port,
             keyType: parts[1],
-            fingerprint: fingerprint,
+            fingerprint: fingerprint(of: publicBlob),
             publicKeyLine: keyLine
         ))
+    }
+
+    /// The key that an `@revoked` line names. Its host field is not read: it is mostly `*`, another
+    /// pattern or a hashed host, and a compromised key is not safe to add for any host.
+    private static func revokedFingerprint(_ line: String) -> String? {
+        let parts = line.split(whereSeparator: \.isWhitespace)
+        guard parts.count >= 4, parts[0] == "@revoked",
+              let publicBlob = Data(base64Encoded: String(parts[3]))
+        else {
+            return nil
+        }
+        return fingerprint(of: publicBlob)
+    }
+
+    /// Same format as KnownHostsStore (padded base64), so the trust check matches imported keys.
+    private static func fingerprint(of publicBlob: Data) -> String {
+        "SHA256:\(Data(SHA256.hash(data: publicBlob)).base64EncodedString())"
     }
 
     /// The first host of the field. `[host]:port` must carry a decimal port from 1 to 65535;
@@ -1251,22 +1290,12 @@ struct OfflineRemoteFileCacheKey: Equatable, Sendable {
     var remotePath: String
 
     var relativePath: String {
-        "\(serverID.uuidString)/\(safeRemotePath)"
+        "\(serverID.uuidString)/\(remotePathDigest)"
     }
 
-    private var safeRemotePath: String {
-        let trimmed = remotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let scalars = trimmed.unicodeScalars.map { scalar -> Character in
-            if CharacterSet.alphanumerics.contains(scalar)
-                || scalar == "."
-                || scalar == "-"
-            {
-                return Character(scalar)
-            }
-            return "_"
-        }
-        let value = String(scalars)
-        return value.isEmpty ? "root" : value
+    /// A digest names every path uniquely and stays below the file name limit for long paths.
+    private var remotePathDigest: String {
+        SHA256.hash(data: Data(remotePath.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -1306,7 +1335,11 @@ struct OfflineRemoteFileCache {
             return nil
         }
         let data = try Data(contentsOf: url)
-        return try JSONDecoder().decode(OfflineRemoteDirectorySnapshot.self, from: data)
+        let snapshot = try JSONDecoder().decode(OfflineRemoteDirectorySnapshot.self, from: data)
+        guard snapshot.serverID == serverID, snapshot.remotePath == remotePath else {
+            return nil
+        }
+        return snapshot
     }
 
     private func directorySnapshotURL(serverID: UUID, remotePath: String) -> URL {
@@ -1316,15 +1349,23 @@ struct OfflineRemoteFileCache {
 }
 
 enum AuthorizedKeysInstallPlan {
+    /// Runs under `sh` whatever the login shell is. The key is the script's first argument, so it
+    /// is quoted once and never read as shell code.
     static func command(publicKey: String) -> String {
         let key = shellSingleQuote(publicKey.trimmingCharacters(in: .whitespacesAndNewlines))
-        return [
+        // The substitution is empty when the file is empty or its last byte is a line end.
+        let endLastLine = "{ [ -z \"$(tail -c 1 ~/.ssh/authorized_keys)\" ] || echo >> ~/.ssh/authorized_keys; }"
+        let append = "printf \"%s\\n\" \"$1\" >> ~/.ssh/authorized_keys"
+        let isInstalled = "grep -qxF \"$1\" ~/.ssh/authorized_keys"
+        let script = [
             "mkdir -p ~/.ssh",
             "chmod 700 ~/.ssh",
             "touch ~/.ssh/authorized_keys",
-            "(grep -qxF \(key) ~/.ssh/authorized_keys || printf '%s\\n' \(key) >> ~/.ssh/authorized_keys)",
+            "{ \(isInstalled) || { \(endLastLine) && \(append); }; }",
             "chmod 600 ~/.ssh/authorized_keys",
+            isInstalled,
         ].joined(separator: " && ")
+        return "sh -c \(shellSingleQuote(script)) sh \(key)"
     }
 
     private static func shellSingleQuote(_ value: String) -> String {

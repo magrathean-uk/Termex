@@ -12,7 +12,7 @@ final class SSHFPResolverTests: XCTestCase {
         StubDNSProtocol.requestHandler = { _ in
             let response = HTTPURLResponse(url: URL(string: "https://resolver.test")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             let body = """
-            {"AD":false,"Answer":[{"type":44,"data":"4 2 aabb"}]}
+            {"Status":0,"AD":false,"Answer":[{"type":44,"data":"4 2 aabb"}]}
             """
             return (response, Data(body.utf8))
         }
@@ -30,7 +30,7 @@ final class SSHFPResolverTests: XCTestCase {
         StubDNSProtocol.requestHandler = { _ in
             let response = HTTPURLResponse(url: URL(string: "https://resolver.test")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             let body = """
-            {"AD":false,"Answer":[]}
+            {"Status":0,"AD":false,"Answer":[]}
             """
             return (response, Data(body.utf8))
         }
@@ -38,6 +38,35 @@ final class SSHFPResolverTests: XCTestCase {
         let resolver = makeResolver()
         let records = try await resolver.records(hostname: "example.com")
         XCTAssertTrue(records.isEmpty)
+    }
+
+    /// SERVFAIL is what a validating resolver answers when the records fail DNSSEC.
+    func testFailedDNSStatusIsNotReportedAsNoRecord() async throws {
+        stubResponse(#"{"Status":2,"AD":false}"#)
+
+        do {
+            _ = try await makeResolver().records(hostname: "example.com")
+            XCTFail("Expected dnsStatus")
+        } catch let error as SSHFPResolverError {
+            XCTAssertEqual(error, .dnsStatus(hostname: "example.com", status: 2))
+        }
+    }
+
+    func testUnknownNameReturnsEmpty() async throws {
+        stubResponse(#"{"Status":3,"AD":false}"#)
+
+        let records = try await makeResolver().records(hostname: "example.com")
+        XCTAssertTrue(records.isEmpty)
+    }
+
+    func testAuthenticatedAnswerReturnsTheRecordOfTheRequestedName() async throws {
+        stubResponse(
+            #"{"Status":0,"AD":true,"Answer":[{"type":44,"data":"4 2 AABB CCDD"}]}"#,
+            expectedQuery: "name=example.com&type=SSHFP"
+        )
+
+        let records = try await makeResolver().records(hostname: "example.com")
+        XCTAssertEqual(records, [SSHFPRecord(algorithm: 4, fingerprintType: 2, fingerprintHex: "aabbccdd")])
     }
 
     func testTimeoutThrowsTimedOutError() async throws {
@@ -56,7 +85,7 @@ final class SSHFPResolverTests: XCTestCase {
         StubDNSProtocol.requestHandler = { _ in
             let response = HTTPURLResponse(url: URL(string: "https://resolver.test")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             let body = """
-            {"AD":true,"Answer":[{"type":44,"data":"broken"}]}
+            {"Status":0,"AD":true,"Answer":[{"type":44,"data":"broken"}]}
             """
             return (response, Data(body.utf8))
         }
@@ -67,6 +96,16 @@ final class SSHFPResolverTests: XCTestCase {
             XCTFail("Expected malformedResponse")
         } catch let error as SSHFPResolverError {
             XCTAssertEqual(error, .malformedResponse(hostname: "example.com"))
+        }
+    }
+
+    private func stubResponse(_ body: String, expectedQuery: String? = nil) {
+        StubDNSProtocol.requestHandler = { request in
+            if let expectedQuery {
+                XCTAssertEqual(request.url?.query(), expectedQuery)
+            }
+            let response = HTTPURLResponse(url: URL(string: "https://resolver.test")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(body.utf8))
         }
     }
 
