@@ -192,7 +192,9 @@ public final class BufferLine: CustomDebugStringConvertible {
     public func insertCells (pos: Int, n: Int, rightMargin: Int, fillData: CharData)
     {
         let len = rightMargin + 1
-        let pos = pos % len
+        // Termex patch: as in deleteCells. After a full line the cursor is one past the last cell,
+        // and wrapping that position to column 0 moved the whole line.
+        guard pos >= 0 && pos < len else { return }
         if n < len - pos {
             for i in (0..<len-pos-n).reversed() {
                 data [pos+n+i] = data [pos+i]

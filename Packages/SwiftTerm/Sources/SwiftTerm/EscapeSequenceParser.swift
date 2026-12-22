@@ -853,6 +853,9 @@ public class EscapeSequenceParser {
                 dcs = -1
                 printStateReset()
             case .dcsHook:
+                // Termex patch: a cancelled string leaves its handler behind, and that one must not
+                // receive the data of this string.
+                dcsHandler = nil
                 if !parameterLimitExceeded,
                    let handler = dispatchDcs(collect: collect, code: code, pars: pars) {
                     dcsHandler = handler
@@ -864,9 +867,11 @@ public class EscapeSequenceParser {
                 if let d = dcsHandler {
                     if ~dcs != 0 {
                         d.put (data: data[dcs..<i])
-                        d.unhook ()
-                        dcsHandler = nil
                     }
+                    // Termex patch: also when the terminator is the first byte of a chunk. All data
+                    // was put before, and without this the image is lost and its bytes are kept.
+                    d.unhook ()
+                    dcsHandler = nil
                 }
                 if code == 0x1b {
                     transition |= ParserState.escape.rawValue

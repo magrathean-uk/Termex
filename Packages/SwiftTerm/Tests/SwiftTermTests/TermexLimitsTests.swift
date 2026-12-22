@@ -132,6 +132,17 @@ final class TermexLimitsTests {
         #expect(terminal.kittyGraphicsState.placementsByKey.count == 1)
     }
 
+    @Test func kittyImageNumberDoesNotTakeAnIdInUse() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,p=1,U=1")
+        sendKitty(terminal, "a=t,f=24,s=1,v=1,I=7")
+        let state = terminal.kittyGraphicsState
+        #expect(state.placementsByKey[KittyPlacementKey(imageId: 1, placementId: 1)] != nil)
+        #expect(state.imagesById.count == 2)
+        #expect(state.imageNumbers[7] != nil)
+        #expect(state.imageNumbers[7] != 1)
+    }
+
     @Test func kittyCompressedDataMayHaveAZlibHeader() {
         // One stored block with the bytes 1, 2, 3.
         let raw: [UInt8] = [0x01, 0x03, 0x00, 0xfc, 0xff, 1, 2, 3]
@@ -174,6 +185,27 @@ final class TermexLimitsTests {
         #expect(h.images.count == 1)
         #expect(h.images.first?.1 == 10)
         #expect(h.images.first?.2 == 6)
+    }
+
+    @Test func sixelImageIsDrawnWhenItsTerminatorArrivesLater() {
+        let h = HeadlessTerminal(queue: SwiftTermTests.queue, options: TerminalOptions(cols: 10, rows: 5)) { _ in }
+        let t = h.terminal!
+        t.feed(text: "\(esc)Pq#1!10~-")
+        #expect(h.images.isEmpty)
+        t.feed(text: "\(esc)\\")
+        #expect(h.images.count == 1)
+        #expect(h.images.first?.1 == 10)
+        #expect(h.images.first?.2 == 6)
+    }
+
+    @Test func cancelledSixelImageIsNotDrawnByTheNextControlString() {
+        let h = HeadlessTerminal(queue: SwiftTermTests.queue, options: TerminalOptions(cols: 10, rows: 5)) { _ in }
+        let t = h.terminal!
+        t.feed(text: "\(esc)Pq#1!10~-")
+        t.feed(text: "\u{1a}")
+        // No handler exists for this request.
+        t.feed(text: "\(esc)P+q5443\(esc)\\")
+        #expect(h.images.isEmpty)
     }
 
     // MARK: - Control strings and numbers
@@ -251,6 +283,12 @@ final class TermexLimitsTests {
         line.fill(with: mark, atCol: 3, len: 10)
         line.copyFrom(BufferLine(cols: 2, fillData: mark), srcCol: 0, dstCol: 0, len: 5)
         #expect((0..<5).map { line[$0].code } == [120, 120, 0, 120, 120])
+    }
+
+    @Test func insertingAfterAFullLineLeavesTheLineAlone() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 5, rows: 3)
+        terminal.feed(text: "abcde\(esc)[@")
+        #expect(screen(terminal).first == "abcde")
     }
 
     // tmux leaves margin mode on, with margins that span the full width.

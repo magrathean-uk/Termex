@@ -483,8 +483,14 @@ extension Terminal {
 
     private func resolveKittyImageId(control: KittyGraphicsControl) -> (imageId: UInt32?, imageNumber: UInt32?, shouldReply: Bool, errorMessage: String?) {
         if let number = control.imageNumber {
-            let newId = kittyGraphicsState.nextImageId
-            kittyGraphicsState.nextImageId &+= 1
+            // Termex patch: programs also choose ids themselves. Skip the ones in use, or this image
+            // would replace an unrelated one together with its placements.
+            let used = collectUsedKittyImageIds()
+            var newId = kittyGraphicsState.nextImageId
+            while newId == 0 || used.contains(newId) || kittyGraphicsState.imagesById[newId] != nil {
+                newId &+= 1
+            }
+            kittyGraphicsState.nextImageId = newId &+ 1
             return (newId, number, control.suppressResponses == 0, nil)
         }
 
