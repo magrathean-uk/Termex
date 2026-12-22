@@ -29,9 +29,9 @@ swift test --package-path Packages/SSHHybridKEX
 swift test --package-path Packages/swift-nio-ssh
 ```
 
-`--force-resolved-versions` keeps the committed dependency versions. Use it wherever the package has a `Package.resolved`. SSHCore needs macOS. A live test that is skipped has not passed.
+`--force-resolved-versions` keeps the committed dependency versions. The last two packages have no `Package.resolved`, so they run without it. SSHCore needs macOS; ConfigKit, AgentKit, TerminalKit and swift-nio-ssh also run on Linux. The live tests in SSHCore skip themselves without a server: report them as skipped, not as passed.
 
-Build the app with the shared `Termex (Dev)` scheme, and keep the build output outside the checkout:
+Build the app with the shared `Termex (Dev)` scheme. Set `DERIVED_DATA` to a folder outside the checkout first:
 
 ```bash
 xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
@@ -46,7 +46,7 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
   -parallel-testing-enabled NO -only-testing:TermexTests/QuickConnectParserTests test
 ```
 
-To run all of `TermexTests`, use `-only-testing:TermexTests -skip-testing:TermexTests/SavedSSHOpenSSHPeerTests`, because that class needs two local OpenSSH servers. An unfiltered `test` also starts the live and screenshot tests.
+To run all of `TermexTests`, use `-only-testing:TermexTests -skip-testing:TermexTests/SavedSSHOpenSSHPeerTests`, because that class needs two OpenSSH servers on your own machine. Do not run `test` without a filter: it also starts the live and screenshot tests.
 
 There is no linter or formatter. The compiler, with strict concurrency on, is the static check. Hosted CI is switched off, so nothing checks a change unless you run it.
 
@@ -55,7 +55,7 @@ There is no linter or formatter. The compiler, with strict concurrency on, is th
 Sessions:
 
 - The connection, the tmux session on the server and the state the app restores are three separate things. Never treat one as proof of another. A dropped connection does not mean that the session ended.
-- Restarting or restoring the app never silently ends or replaces a tmux session that still exists. The user may have work running there.
+- Restarting or restoring the app never ends or replaces a tmux session that still exists, unless the user agrees. They may have work running there.
 - A late result from an old connection attempt must not change a newer one. Cancelling, timing out and finishing late all need handling, on every path that does the same job.
 
 Security:
@@ -65,7 +65,7 @@ Security:
 - Jump hosts never receive agent forwarding, and a session forwards only an agent that its own caller supplied.
 - When input is ambiguous, refuse it or ask. This applies to host lines, `ssh_config` blocks, archive contents and escape sequences.
 - Diagnostics redact first and stay readable second. They leave the device only when the user shares them. Do not add another crash or analytics service.
-- Anonymous usage counts are always on, without a setting. They never carry an identifier, host name, command or key.
+- Anonymous usage counts are separate from diagnostics and always on, without a setting. They never carry an identifier, host name, command or key.
 
 Data:
 
@@ -83,7 +83,7 @@ Demo mode never connects to a server. App Review uses it to reach every feature,
 
 - Keep the two vendored forks and their notices separate from app changes, and change them only when the task needs it. A fork that drifts for other reasons is hard to update.
 - Do not edit `Packages/magrathean-stats` here. The next copy would overwrite the change.
-- Use made-up hosts, accounts, keys and output in tests, screenshots and issues. Never commit a real endpoint, terminal content, a transfer or a local path.
+- Use made-up hosts, accounts, keys and output in tests, screenshots and issues. Never commit a real endpoint, terminal content, a transfer or a path from your own machine.
 - A fix needs a test that fails without it. Search for the other places that do the same job, because a fix often reaches only one of them.
 - New user-visible behaviour goes into `CHANGELOG.md`. Changed commands or setup go into the runbook.
 
@@ -91,12 +91,12 @@ Demo mode never connects to a server. App Review uses it to reach every feature,
 
 Get the owner's approval for each of these before you start. They reach other machines, the store or users:
 
-- Running against a live server: `scripts/run_live_ui_tests.sh`, `scripts/run_vm_matrix_ui_tests.sh`, `scripts/prepare_live_ssh_ui_fixture.sh` and `scripts/run_full_feature_gate.sh`. The runbook lists what each one needs and changes.
-- Signing, uploading, submitting or releasing a build, and any change in App Store Connect. `scripts/release_to_asc.sh` changes the store listing even with `--skip-upload`, unless `--skip-metadata-sync` is given too.
+- Any run against a server that is not on your own machine. `scripts/run_live_ui_tests.sh`, `scripts/run_vm_matrix_ui_tests.sh`, `scripts/prepare_live_ssh_ui_fixture.sh` and `scripts/run_full_feature_gate.sh` always need approval. The runbook lists what each one needs and changes.
+- Signing, uploading, submitting or releasing a build, and any change in App Store Connect. `scripts/release_to_asc.sh` needs approval with any flags: `--skip-upload` alone still changes the store listing.
 - Changing the SwiftData schema, the archive format or `LICENSE`, `NOTICE` and `docs/legal/`.
 - Switching hosted CI on.
 
-Do not put another company's trademark in the app name, subtitle or promotional text.
+Never put another company's trademark in the app name, subtitle or promotional text.
 
 ## Where things are recorded
 
@@ -108,4 +108,4 @@ Do not put another company's trademark in the app name, subtitle or promotional 
 
 ## Done
 
-A change is done when the smallest check that covers it has passed and you can say which one it was. Transport, SFTP, host key, tmux and forwarding changes need both the SSHCore and TerminalKit tests. A screen or restoration change needs a look at that screen or path in a simulator. If a check could not run, name it and say what is missing.
+A change is done when the smallest check that covers it has passed and you can say which one it was. App code needs an app build and the test classes for what you changed. Transport, SFTP, host key, tmux and forwarding changes need the SSHCore and TerminalKit tests as well. A screen or restoration change also needs a look at that screen or path in a simulator. If a check could not run, name it and say what is missing.
