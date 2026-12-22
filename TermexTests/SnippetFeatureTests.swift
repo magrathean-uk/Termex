@@ -1,3 +1,4 @@
+import TerminalKit
 import XCTest
 @testable import Termex
 
@@ -34,11 +35,37 @@ final class SnippetFeatureTests: XCTestCase {
         )
         XCTAssertEqual(
             snippetPayload(command: "ls", insertMode: .send, sendMode: .enter),
-            "ls\n"
+            "ls\r",
+            "Enter is the carriage return the Return key sends"
         )
         XCTAssertEqual(
             snippetPayload(command: "printf hi", insertMode: .send, sendMode: .controlM),
             "printf hi\r"
+        )
+    }
+
+    func testTypedSnippetWithALineBreakGoesInsideAPasteBracket() {
+        let typedModes: [(SnippetInsertMode, SnippetSendMode)] = [(.insert, .enter), (.send, .none)]
+        for (insertMode, sendMode) in typedModes {
+            let payload = snippetPayload(command: "one\r\ntwo", insertMode: insertMode, sendMode: sendMode)
+            XCTAssertEqual(
+                snippetBytes(for: payload, bracketedPaste: true),
+                BracketedPaste.startSequence + Array("one\rtwo".utf8) + BracketedPaste.endSequence
+            )
+            XCTAssertEqual(snippetBytes(for: payload, bracketedPaste: false), Array("one\rtwo".utf8))
+        }
+    }
+
+    func testSnippetWithoutALineBreakOrWithEnterIsSentAsItIs() {
+        XCTAssertEqual(snippetBytes(for: "ls", bracketedPaste: true), Array("ls".utf8))
+        let run = snippetPayload(command: "one\ntwo", insertMode: .send, sendMode: .enter)
+        XCTAssertEqual(snippetBytes(for: run, bracketedPaste: true), Array("one\ntwo\r".utf8))
+    }
+
+    func testTypedSnippetCarriesNoControlCharacters() {
+        XCTAssertEqual(
+            snippetPayload(command: "a\u{03}b\u{1B}[Ac\td\r", insertMode: .insert, sendMode: .enter),
+            "abc\td\n"
         )
     }
 

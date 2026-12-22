@@ -103,8 +103,12 @@ struct DemoTerminalView: View {
     }
 
     private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
-        guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState),
-              !bytes.isEmpty else { return }
+        guard let bytes = TerminalInputRouter.applyExtraKey(
+            key,
+            lock: lock,
+            state: &modifierState,
+            applicationCursor: terminalController.usesApplicationCursorKeys
+        ), !bytes.isEmpty else { return }
         send(bytes)
     }
 }

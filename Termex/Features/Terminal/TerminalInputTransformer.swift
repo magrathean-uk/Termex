@@ -22,10 +22,14 @@ struct TerminalInputModifierState: Equatable {
     private var pendingLine = PendingLine()
     private var encodedEnterSubmitted = false
     private var droppedKeyWhileHolding = false
+    private var keptUnsentLine = false
 
     /// True when the latest line-mode input dropped an arrow, editing or function key because text is
     /// pending. Cleared by the next input, and never set while the line is empty (keys then pass through).
     var droppedKeyWhileHoldingLine: Bool { droppedKeyWhileHolding && isHoldingLine }
+
+    /// True when the latest Return found no connection, so the line was kept. Cleared by the next input.
+    var keptLineWhileDisconnected: Bool { keptUnsentLine && isHoldingLine }
 
     /// True while Force Line Mode is holding typed or pasted text locally until Return.
     var isHoldingLine: Bool { !pendingLine.isEmpty }
@@ -62,7 +66,8 @@ struct TerminalInputModifierState: Equatable {
     ///   sent as a sequence (keypad Enter `SS3 M`, kitty `CSI 13 u` with any modifiers, kitty keypad
     ///   Enter): the pending line goes first, then the key's own bytes, so the remote still sees the key
     ///   it asked for. Only a press counts: a kitty Enter release (event 3) is forwarded unchanged
-    ///   without touching the line, and a repeat (event 2) is dropped.
+    ///   without touching the line, and a repeat (event 2) is dropped. While `canSubmit` is false (no
+    ///   connection) every form of Enter keeps the pending line and sends nothing.
     /// - An Alt key (decision D43): an ESC followed, in the same chunk, by one printable character (ASCII
     ///   0x20-0x7E or one whole UTF-8 character) that does not start a complete escape sequence is one
     ///   key and joins the pending line, from a hardware keyboard or the toolbar Alt alike. Backspace
@@ -72,9 +77,11 @@ struct TerminalInputModifierState: Equatable {
     ///   repeated ESC prefixes collapse to one (ESC ESC - is Alt+Hyphen); ESC DEL and ESC BS act as
     ///   Backspace; ESC plus another control byte (Alt+Tab, Alt+Ctrl+C, Alt+Esc) joins the line as one
     ///   key while text is pending and is sent at once on an empty line. None sends anything before
-    ///   Enter or clears the line.
-    /// - DEL or BS deletes the last pending character; any other control byte (including a lone ESC with
-    ///   nothing after it in the chunk, the Esc key) clears the pending line and is sent at once.
+    ///   Enter or clears the line while text is pending.
+    /// - DEL or BS deletes the last pending character; on an empty line it is sent at once, like the
+    ///   arrow keys, so a command recalled from history can be corrected. Any other control byte
+    ///   (including a lone ESC with nothing after it in the chunk, the Esc key) clears the pending line
+    ///   and is sent at once.
     /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
     ///   leading ESC from the armed toolbar Alt key, in 7-bit or 8-bit (C1) form. A byte 0x80-0x9F that
     ///   continues a UTF-8 character in the same chunk is text, never C1. Cursor, editing and function keys are dropped and
@@ -85,11 +92,12 @@ struct TerminalInputModifierState: Equatable {
     ///   and the pending line is kept. `ESC [ 200 ~` ... `ESC [ 201 ~` in the bytes (a paste delivered
     ///   as input by a view without a paste handler) is treated like `appendLineModePaste`.
     /// - Anything else joins the pending line.
-    mutating func appendLineMode(_ bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+    mutating func appendLineMode(_ bytes: ArraySlice<UInt8>, canSubmit: Bool = true) -> ArraySlice<UInt8> {
         var output: [UInt8] = []
         var i = bytes.startIndex
         let end = bytes.endIndex
         droppedKeyWhileHolding = false
+        keptUnsentLine = false
         while i < end {
             let byte = bytes[i]
             if LineModeEscape.isIntroducer(byte), let unit = LineModeEscape.parse(bytes, at: i) {
@@ -104,9 +112,13 @@ struct TerminalInputModifierState: Equatable {
                 case .pasteEnd:
                     i = unit.end
                 case .enter:
-                    output.append(contentsOf: pendingLine.take())
-                    output.append(contentsOf: bytes[i..<unit.end])
-                    encodedEnterSubmitted = true
+                    if canSubmit || pendingLine.isEmpty {
+                        output.append(contentsOf: pendingLine.take())
+                        output.append(contentsOf: bytes[i..<unit.end])
+                        encodedEnterSubmitted = true
+                    } else {
+                        keepUnsentLine(at: bytes[i..<unit.end], moreFollows: unit.end < end)
+                    }
                     i = unit.end
                 case .reply:
                     output.append(contentsOf: bytes[i..<unit.end])
@@ -132,8 +144,12 @@ struct TerminalInputModifierState: Equatable {
                 continue
             }
             if byte == 0x1B, i + 1 < end, bytes[i + 1] == 0x0D || bytes[i + 1] == 0x0A {
-                output.append(contentsOf: pendingLine.take())
-                output.append(contentsOf: bytes[i...(i + 1)])
+                if canSubmit || pendingLine.isEmpty {
+                    output.append(contentsOf: pendingLine.take())
+                    output.append(contentsOf: bytes[i...(i + 1)])
+                } else {
+                    keepUnsentLine(at: bytes[i...(i + 1)], moreFollows: i + 2 < end)
+                }
                 i += 2
                 continue
             }
@@ -142,7 +158,11 @@ struct TerminalInputModifierState: Equatable {
                 switch next {
                 case 0x7F, 0x08:
                     // Alt+Backspace (ESC DEL, ESC BS) is Backspace on the pending line.
-                    pendingLine.deleteLast()
+                    if pendingLine.isEmpty {
+                        output.append(contentsOf: bytes[i...(i + 1)])
+                    } else {
+                        pendingLine.deleteLast()
+                    }
                     i += 2
                 case 0x00 ... 0x1F:
                     // Alt plus a control key (Alt+Tab, Alt+Ctrl+C, Alt+Esc): sent at once on an empty
@@ -168,10 +188,18 @@ struct TerminalInputModifierState: Equatable {
             i += 1
             switch byte {
             case 0x0D, 0x0A:
-                output.append(contentsOf: pendingLine.take())
-                output.append(byte)
+                if canSubmit || pendingLine.isEmpty {
+                    output.append(contentsOf: pendingLine.take())
+                    output.append(byte)
+                } else {
+                    keepUnsentLine(at: [byte], moreFollows: i < end)
+                }
             case 0x7F, 0x08:
-                pendingLine.deleteLast()
+                if pendingLine.isEmpty {
+                    output.append(byte)
+                } else {
+                    pendingLine.deleteLast()
+                }
             case 0x00 ... 0x1F:
                 pendingLine.clear()
                 output.append(byte)
@@ -188,6 +216,15 @@ struct TerminalInputModifierState: Equatable {
             }
         }
         return output[output.startIndex...]
+    }
+
+    /// Enter without a connection: the line stays. When more input follows in the same chunk, the Enter
+    /// joins the line, so that two lines never become one command.
+    private mutating func keepUnsentLine(at enter: ArraySlice<UInt8>, moreFollows: Bool) {
+        keptUnsentLine = true
+        if moreFollows {
+            pendingLine.appendTyped(enter)
+        }
     }
 
     /// The end of the Alt key starting at the ESC at `start` (ESC plus one printable ASCII byte or one
@@ -360,6 +397,13 @@ enum LineModeEscape {
         return true
     }
 
+    /// True when `bytes` is exactly one cursor, editing or function key.
+    static func isSingleKey(_ bytes: ArraySlice<UInt8>) -> Bool {
+        guard let first = bytes.first, isIntroducer(first),
+              let unit = parse(bytes, at: bytes.startIndex) else { return false }
+        return unit.kind == .key && unit.end == bytes.endIndex
+    }
+
     private static func sequence(in bytes: ArraySlice<UInt8>, at start: Int) -> (end: Int, kind: Kind)? {
         let end = bytes.endIndex
         let introducer: UInt8
@@ -510,28 +554,42 @@ enum TerminalInputTransformer {
         // not keys: an armed toolbar modifier neither changes them nor is used up by them.
         guard !LineModeEscape.isReplyOnly(input) else { return input }
 
-        var transformed = input
-        var didConsumeCtrl = false
+        let ctrl = state.ctrlMode.isActive
+        let alt = state.altMode.isActive
+        guard ctrl || alt else { return input }
+        // An armed modifier is for the next key only, also when that key has no Ctrl form.
+        if state.ctrlMode == .armed { state.activate(.ctrl) }
+        if state.altMode == .armed { state.activate(.alt) }
 
-        if state.ctrlMode.isActive {
-            if let ctrlByte = ctrlModifiedByte(for: input) {
-                transformed = [ctrlByte][0...]
-                didConsumeCtrl = true
-            }
-            if didConsumeCtrl, state.ctrlMode == .armed {
-                state.activate(.ctrl)
-            }
+        if let key = modifiedKey(input, ctrl: ctrl, alt: alt) {
+            return key[...]
         }
-
-        if state.altMode.isActive {
-            let payload = [UInt8(0x1B)] + Array(transformed)
-            transformed = payload[payload.startIndex...]
-            if state.altMode == .armed {
-                state.activate(.alt)
-            }
+        var transformed = Array(input)
+        if ctrl, let ctrlByte = ctrlModifiedByte(for: input) {
+            transformed = [ctrlByte]
         }
+        if alt {
+            transformed.insert(0x1B, at: 0)
+        }
+        return transformed[...]
+    }
 
-        return transformed
+    /// A cursor, editing or function key with Ctrl and Alt in the xterm modifier parameter
+    /// (`CSI 1 ; m A`, `CSI n ; m ~`), as a hardware keyboard sends it; nil for any other input.
+    /// Shift+Tab (`CSI Z`) and kitty reports (`CSI ... u`) have no such form.
+    private static func modifiedKey(_ input: ArraySlice<UInt8>, ctrl: Bool, alt: Bool) -> [UInt8]? {
+        guard LineModeEscape.isSingleKey(input), input.first == 0x1B, input.count >= 3,
+              let final = input.last, final != 0x5A, final != 0x75 else { return nil }
+        let introducer = input[input.startIndex + 1]
+        guard introducer == 0x5B || introducer == 0x4F else { return nil }
+        let fields = input.dropFirst(2).dropLast()
+            .split(separator: 0x3B, omittingEmptySubsequences: false)
+            .map { String(decoding: $0, as: UTF8.self) }
+        guard fields.count <= 2,
+              let held = fields.count == 2 ? Int(fields[1]) : 1, (1...256).contains(held) else { return nil }
+        let code = fields[0].isEmpty ? "1" : fields[0]
+        let modifier = ((held - 1) | (alt ? 2 : 0) | (ctrl ? 4 : 0)) + 1
+        return Array("\u{1B}[\(code);\(modifier)".utf8) + [final]
     }
 
     private static func ctrlModifiedByte(for input: ArraySlice<UInt8>) -> UInt8? {
@@ -542,7 +600,11 @@ enum TerminalInputTransformer {
             return 0x00
         case 0x09, 0x1B:
             return byte
-        case 0x41 ... 0x5A:
+        case 0x2F: // Ctrl+/ is Ctrl+_
+            return 0x1F
+        case 0x3F: // Ctrl+?
+            return 0x7F
+        case 0x40 ... 0x5A:
             return byte - 0x40
         case 0x61 ... 0x7A:
             return byte - 0x60
@@ -562,10 +624,12 @@ enum TerminalInputRouter {
         TerminalInputTransformer.transform(input, state: &state)
     }
 
+    /// `canSubmit` is false while there is no connection; Force Line Mode then keeps its line on Enter.
     static func applyTypedInput(
         _ input: ArraySlice<UInt8>,
         state: inout TerminalInputModifierState,
-        settings: TerminalRuntimeSettings
+        settings: TerminalRuntimeSettings,
+        canSubmit: Bool = true
     ) -> ArraySlice<UInt8> {
         var bytes = Array(input)
         if settings.deleteSendsBackspace {
@@ -574,7 +638,12 @@ enum TerminalInputRouter {
         let slice = bytes[bytes.startIndex...]
         let transformed = TerminalInputTransformer.transform(slice, state: &state)
         guard settings.forceLineMode else { return transformed }
-        return state.appendLineMode(transformed)
+        // Ctrl or Alt turns F3 into CSI 1;m R, which the line rules take for a cursor report (decision
+        // D17), so here the plain key decides: dropped while text is pending, sent on an empty line.
+        if LineModeEscape.isSingleKey(slice), LineModeEscape.isReplyOnly(transformed) {
+            return state.appendLineMode(slice).isEmpty ? [] : transformed
+        }
+        return state.appendLineMode(transformed, canSubmit: canSubmit)
     }
 
     /// A clipboard paste from the terminal view (see `TerminalPaste`).
@@ -584,9 +653,9 @@ enum TerminalInputRouter {
         settings: TerminalRuntimeSettings
     ) -> ArraySlice<UInt8> {
         guard settings.forceLineMode else {
-            // Unchanged from typed input: sent at once, through the same modifiers and Delete mapping.
-            let encoded = paste.encoded
-            return applyTypedInput(encoded[...], state: &state, settings: settings)
+            // Sent at once. A paste is not a key, so Ctrl and Alt stay as they are for the next one: an Alt
+            // prefix would break the start marker of the bracket.
+            return paste.encoded[...]
         }
         state.appendLineModePaste(paste)
         return []
@@ -595,11 +664,13 @@ enum TerminalInputRouter {
     /// A toolbar extra key. Its bytes take the same route as typed input (`applyTypedInput`), so in
     /// Force Line Mode printable keys join the pending line, cursor and function keys are dropped with the
     /// line kept, and Esc and Tab act as their hardware keys do. Ctrl and Alt only arm or lock.
+    /// `applicationCursor` is the terminal's cursor key mode at the moment of the key press.
     static func applyExtraKey(
         _ key: ExtraKey,
         lock: Bool,
         state: inout TerminalInputModifierState,
-        settings: TerminalRuntimeSettings = TerminalRuntimeSettings()
+        settings: TerminalRuntimeSettings = TerminalRuntimeSettings(),
+        applicationCursor: Bool = false
     ) -> ArraySlice<UInt8>? {
         switch key {
         case .ctrl:
@@ -609,7 +680,7 @@ enum TerminalInputRouter {
             state.activate(.alt, lock: lock)
             return nil
         default:
-            let bytes = key.escapeSequence
+            let bytes = key.sequence(applicationCursor: applicationCursor)
             return applyTypedInput(bytes[bytes.startIndex...], state: &state, settings: settings)
         }
     }

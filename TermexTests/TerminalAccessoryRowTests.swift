@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftData
 import XCTest
 @testable import Termex
 
@@ -71,5 +72,43 @@ final class TerminalAccessoryRowTests: XCTestCase {
     func testCloseAndDisconnectStateConsequences() {
         XCTAssertEqual(TerminalSessionToolbar.closeTitle(isConnected: true), "Disconnect")
         XCTAssertEqual(TerminalSessionToolbar.closeTitle(isConnected: false), "Close Session")
+    }
+
+    // MARK: Update Key & Reconnect
+
+    func testUpdatingAHostKeyTrustsOnlyTheKeyThatWasShown() async throws {
+        let schema = Schema([KnownHostRecord.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
+        let context = ModelContext(container)
+        context.insert(KnownHostRecord(hostname: "Example.COM", port: 22, keyFingerprint: "SHA256:old", keyType: "ssh-rsa"))
+        context.insert(KnownHostRecord(hostname: "example.com", port: 22, keyFingerprint: "SHA256:older", keyType: "ssh-rsa"))
+        context.insert(KnownHostRecord(hostname: "example.com", port: 2222, keyFingerprint: "SHA256:other", keyType: "ssh-rsa"))
+        try context.save()
+
+        let store = KnownHostsStore.shared
+        try await store.replaceKey(with: "SHA256:shown", hostname: "example.com", port: 22, container: container)
+
+        let stored = try ModelContext(container).fetch(FetchDescriptor<KnownHostRecord>())
+        XCTAssertEqual(stored.map(\.keyFingerprint).sorted(), ["SHA256:other", "SHA256:shown"])
+
+        // A third key is a changed key again, not a first contact that asks for trust.
+        do {
+            try await store.validate(
+                KnownHostTrustRequest(hostname: "example.com", port: 22, fingerprint: "SHA256:third", keyType: "ssh-ed25519"),
+                container: container
+            )
+            XCTFail("A key that was never shown must be reported as changed")
+        } catch KnownHostsError.keyMismatch {
+        }
+
+        try await store.validate(
+            KnownHostTrustRequest(hostname: "example.com", port: 22, fingerprint: "SHA256:shown", keyType: "ssh-ed25519"),
+            container: container
+        )
+        let reconnected = try ModelContext(container).fetch(FetchDescriptor<KnownHostRecord>())
+        XCTAssertEqual(reconnected.first { $0.port == 22 }?.keyType, "ssh-ed25519")
     }
 }

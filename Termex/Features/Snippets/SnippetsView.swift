@@ -1,23 +1,33 @@
 import os
 import SwiftData
 import SwiftUI
+import TerminalKit
 
+/// The text to send. It ends with a carriage return, the terminal's Return key, only when the snippet
+/// presses Enter; otherwise it is only typed and no character in it is one.
 func snippetPayload(
     command: String,
     insertMode: SnippetInsertMode,
     sendMode: SnippetSendMode
 ) -> String {
-    var payload = command
-    guard insertMode == .send else { return payload }
-    switch sendMode {
-    case .none:
-        return payload
-    case .enter:
-        payload += "\n"
-    case .controlM:
-        payload += "\r"
-    }
-    return payload
+    snippetSendsEnter(insertMode: insertMode, sendMode: sendMode) ? command + "\r" : snippetTypedText(command)
+}
+
+/// Text that is only typed at the prompt: escape sequences and control characters are dropped, because
+/// they would act as keys. Tabs and line breaks stay, each break as a line feed.
+func snippetTypedText(_ text: String) -> String {
+    let lines = String(text.map { (character: Character) -> Character in
+        character == "\r\n" || character == "\r" ? "\n" : character
+    })
+    return String(decoding: PasteSanitizer.sanitize(Array(lines.utf8)[...]), as: UTF8.self)
+}
+
+/// The bytes of a payload for one session. Typed text with a line break goes as a paste: when the program
+/// there takes bracketed pastes, the break does not act as Enter.
+func snippetBytes(for payload: String, bracketedPaste: Bool) -> [UInt8] {
+    let bytes = Array(payload.utf8)
+    guard bytes.contains(0x0A), bytes.last != 0x0D else { return bytes }
+    return BracketedPaste.encodePaste(payload, bracketed: bracketedPaste)
 }
 
 func reorderedSnippets(_ snippets: [Snippet], from source: IndexSet, to destination: Int) -> [Snippet] {
@@ -202,31 +212,15 @@ struct SnippetsView: View {
 
     private var snippetList: some View {
         List {
-            if let onSelect {
-                ForEach(filteredSnippets) { snippet in
-                    Button {
-                        onSelect(snippet)
-                        dismiss()
-                    } label: {
-                        snippetRow(for: snippet)
-                    }
-                }
-                .onDelete(perform: deleteSnippets)
-                .onMove(perform: moveSnippets)
-            } else {
-                ForEach(filteredSnippets) { snippet in
-                    snippetRow(for: snippet)
-                }
-                .onDelete(perform: deleteSnippets)
-                .onMove(perform: moveSnippets)
+            ForEach(filteredSnippets) { snippet in
+                snippetRow(for: snippet)
             }
+            .onMove(perform: moveSnippets)
         }
     }
 
-    private func deleteSnippets(at offsets: IndexSet) {
-        for index in offsets {
-            modelContext.delete(filteredSnippets[index])
-        }
+    private func delete(_ snippet: Snippet) {
+        modelContext.delete(snippet)
         do {
             try modelContext.save()
         } catch {
@@ -244,11 +238,22 @@ struct SnippetsView: View {
         }
     }
 
+    /// A tap picks the snippet for the terminal that asked for one; in the library it opens the editor.
     private func snippetRow(for snippet: Snippet) -> some View {
-        TermexRowLabel(
-            snippet.name.isEmpty ? "Untitled" : snippet.name,
-            subtitle: "\(snippet.insertMode.label) · \(snippet.sendMode.label) · \(snippet.command)"
-        )
+        Button {
+            if let onSelect {
+                onSelect(snippet)
+                dismiss()
+            } else {
+                editingSnippet = snippet
+            }
+        } label: {
+            TermexRowLabel(
+                snippet.name.isEmpty ? "Untitled" : snippet.name,
+                subtitle: "\(snippet.insertMode.label) · \(snippet.sendMode.label) · \(snippet.command)"
+            )
+        }
+            .foregroundStyle(.primary)
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                 Button {
                     duplicate(snippet)
@@ -258,6 +263,11 @@ struct SnippetsView: View {
                 .tint(.blue)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                    delete(snippet)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
                 Button {
                     editingSnippet = snippet
                 } label: {
@@ -276,6 +286,12 @@ struct SnippetsView: View {
                     duplicate(snippet)
                 } label: {
                     Label("Duplicate", systemImage: "plus.square.on.square")
+                }
+
+                Button(role: .destructive) {
+                    delete(snippet)
+                } label: {
+                    Label("Delete", systemImage: "trash")
                 }
             }
     }

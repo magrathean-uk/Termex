@@ -8,9 +8,14 @@ struct ExtraKeyLineModeStatus: Equatable {
     var isHolding = false
     /// True when the latest arrow, editing or function key was ignored because text is held.
     var droppedKeyHint = false
+    /// True when the latest Return found no connection and the text is still held.
+    var notSentHint = false
 
     var message: String? {
         guard isEnabled else { return nil }
+        if isHolding && notSentHint {
+            return "Line mode: not connected, so the held text was not sent"
+        }
         if isHolding && droppedKeyHint {
             return "Arrow keys are ignored while line mode holds text"
         }
@@ -71,7 +76,7 @@ enum ExtraKeyLayout {
         [.up, .down, .left, .right].contains(key)
     }
 
-    /// Only Ctrl and Alt lock; every other key must not wait for a second tap.
+    /// Only Ctrl and Alt lock.
     static func isLockable(_ key: ExtraKey) -> Bool {
         key == .ctrl || key == .alt
     }
@@ -95,6 +100,53 @@ enum ExtraKeyLayout {
     }
 }
 
+/// Tells the second tap of a double tap on Ctrl or Alt from a first tap. The first tap acts at once: a
+/// key typed straight after it must already find the modifier armed.
+struct ModifierTapTracker {
+    enum Action {
+        case toggle
+        case lock
+        case ignore
+    }
+
+    /// Longest pause between the two taps of a double tap.
+    static let doubleTapInterval: TimeInterval = 0.4
+
+    private var firstTap: (key: ExtraKey, mode: TerminalModifierMode, time: TimeInterval)?
+
+    /// `mode` is the mode of `key` just before this tap.
+    mutating func tap(_ key: ExtraKey, mode: TerminalModifierMode, at time: TimeInterval) -> Action {
+        if let first = firstTap, first.key == key, time - first.time <= Self.doubleTapInterval {
+            switch (first.mode, mode) {
+            case (.inactive, .armed), (.armed, .inactive):
+                firstTap = nil
+                return .lock
+            case (.locked, .inactive):
+                // The first tap has unlocked the key; the second does not arm it again.
+                firstTap = nil
+                return .ignore
+            default:
+                // A typed key has used the modifier in between, so this is a new first tap.
+                break
+            }
+        }
+        firstTap = (key: key, mode: mode, time: time)
+        return .toggle
+    }
+}
+
+/// Reports when a key goes down and up again, without changing how it looks.
+private struct RepeatingKeyStyle: ButtonStyle {
+    let onPress: (Bool) -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, isPressed in
+                onPress(isPressed)
+            }
+    }
+}
+
 /// Floating accessory bar with extra terminal keys.
 struct ExtraKeysView: View {
     let ctrlMode: TerminalModifierMode
@@ -106,6 +158,10 @@ struct ExtraKeysView: View {
     @ScaledMetric(relativeTo: .body) private var extraKeyHeight: CGFloat = ExtraKeyLayout.nominalKeyHeight
     @State private var hasMoreToTheRight = false
     @State private var repeatTask: Task<Void, Never>?
+    /// System uptime of the latest repeated key, until the button action that ends the hold.
+    @State private var lastRepeat: TimeInterval?
+    @State private var modifierTaps = ModifierTapTracker()
+    @Environment(\.scenePhase) private var scenePhase
     private var settings = AppSettings.shared
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
 
@@ -152,6 +208,9 @@ struct ExtraKeysView: View {
         .accessibilityLabel("Extra terminal keys")
         .accessibilityIdentifier("terminal.extraKeys")
         .onDisappear { stopRepeat() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { stopRepeat() }
+        }
     }
 
     private var keyRow: some View {
@@ -233,10 +292,32 @@ struct ExtraKeysView: View {
         onKey(key, lock)
     }
 
+    private func tapModifier(_ key: ExtraKey) {
+        switch modifierTaps.tap(key, mode: modifierMode(for: key), at: ProcessInfo.processInfo.systemUptime) {
+        case .toggle:
+            send(key, lock: false)
+        case .lock:
+            send(key, lock: true)
+        case .ignore:
+            break
+        }
+    }
+
+    /// Lifting the finger after a hold also runs the button's action. The hold has sent its keys already,
+    /// so that action sends nothing, whether it runs before or after the press state changes.
+    private func tapRepeatingKey(_ key: ExtraKey) {
+        let endsHold = lastRepeat.map { ProcessInfo.processInfo.systemUptime - $0 < 0.25 } ?? false
+        lastRepeat = nil
+        guard !endsHold else { return }
+        send(key, lock: false)
+    }
+
     private func startRepeat(_ key: ExtraKey) {
         stopRepeat()
         repeatTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
             while !Task.isCancelled {
+                lastRepeat = ProcessInfo.processInfo.systemUptime
                 send(key, lock: false)
                 try? await Task.sleep(for: .milliseconds(80))
             }
@@ -251,20 +332,22 @@ struct ExtraKeysView: View {
     @ViewBuilder
     private func gestureTarget(_ content: some View, for key: ExtraKey) -> some View {
         if ExtraKeyLayout.isLockable(key) {
-            // Double tap locks Ctrl or Alt; only these keys wait to tell the taps apart.
-            content.gesture(
-                TapGesture(count: 2).onEnded { send(key, lock: true) }
-                    .exclusively(before: TapGesture().onEnded { send(key, lock: false) })
-            )
+            content.onTapGesture { tapModifier(key) }
         } else if ExtraKeyLayout.repeatsWhenHeld(key) {
-            // A tap is one event at once, so two rapid taps are two events; holding repeats.
-            content
-                .onTapGesture { send(key, lock: false) }
-                .onLongPressGesture(minimumDuration: 0.4, maximumDistance: 12) {
+            // A tap is one event at once, so two rapid taps are two events; holding repeats. The press
+            // state of a button ends when the finger lifts, and also when the tray scrolls.
+            Button {
+                tapRepeatingKey(key)
+            } label: {
+                content
+            }
+            .buttonStyle(RepeatingKeyStyle { isPressed in
+                if isPressed {
                     startRepeat(key)
-                } onPressingChanged: { pressing in
-                    if !pressing { stopRepeat() }
+                } else {
+                    stopRepeat()
                 }
+            })
         } else {
             content.onTapGesture { send(key, lock: false) }
         }
@@ -507,6 +590,17 @@ enum ExtraKey: String, CaseIterable, Identifiable {
         case .f10: return [0x1B, 0x5B, 0x32, 0x31, 0x7E]
         case .f11: return [0x1B, 0x5B, 0x32, 0x33, 0x7E]
         case .f12: return [0x1B, 0x5B, 0x32, 0x34, 0x7E]
+        }
+    }
+
+    /// The key's bytes in the terminal's current cursor key mode: with application cursor keys on, arrows,
+    /// Home and End are `ESC O` sequences.
+    func sequence(applicationCursor: Bool) -> [UInt8] {
+        switch self {
+        case .up, .down, .left, .right, .home, .end:
+            return applicationCursor ? [0x1B, 0x4F, escapeSequence[2]] : escapeSequence
+        default:
+            return escapeSequence
         }
     }
 

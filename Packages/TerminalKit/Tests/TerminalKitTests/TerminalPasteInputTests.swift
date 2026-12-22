@@ -37,12 +37,29 @@ final class TerminalPasteInputTests: XCTestCase {
     func testBracketedPasteKeepsOrdinaryTextNewlinesAndUnicode() {
         let text = "echo héllo\n\ttab 日本語\n"
         let out = BracketedPaste.encodePaste(text, bracketed: true)
-        XCTAssertEqual(Array(out.dropFirst(6).dropLast(6)), Array(text.utf8))
+        XCTAssertEqual(Array(out.dropFirst(6).dropLast(6)), Array("echo héllo\r\ttab 日本語\r".utf8))
     }
 
     func testUnbracketedPasteIsSanitisedWithoutMarkers() {
         let out = BracketedPaste.encodePaste("ls\u{1B}[201~\n", bracketed: false)
-        XCTAssertEqual(out, Array("ls\n".utf8))
+        XCTAssertEqual(out, Array("ls\r".utf8))
+    }
+
+    func testEveryLineEndIsSentAsOneCarriageReturn() {
+        let text = "a\r\nb\nc\rd\n\ne"
+        let expected = Array("a\rb\rc\rd\r\re".utf8)
+        XCTAssertEqual(BracketedPaste.encodePaste(text, bracketed: false), expected)
+        XCTAssertEqual(
+            BracketedPaste.encodePaste(text, bracketed: true),
+            BracketedPaste.startSequence + expected + BracketedPaste.endSequence
+        )
+        XCTAssertEqual(TerminalPaste(text: text, bracketed: true).sanitizedBytes, expected)
+    }
+
+    func testPastedInterruptCannotLeaveTheBracket() {
+        let out = BracketedPaste.encodePaste("one\u{03}two", bracketed: true)
+        XCTAssertEqual(out, BracketedPaste.startSequence + Array("onetwo".utf8) + BracketedPaste.endSequence)
+        XCTAssertEqual(BracketedPaste.encodePaste("one\u{03}two", bracketed: false), Array("onetwo".utf8))
     }
 
     func testWrapSanitisesByDefault() {
@@ -179,7 +196,7 @@ final class TerminalPasteInputTests: XCTestCase {
 
     func testPasteSanitisedBytesCarryNoEscape() {
         let paste = TerminalPaste(text: "a\u{1B}[201~\nb\u{1B}OA", bracketed: true)
-        XCTAssertEqual(paste.sanitizedBytes, Array("a\nb".utf8))
+        XCTAssertEqual(paste.sanitizedBytes, Array("a\rb".utf8))
     }
 
     private func occurrences(of needle: [UInt8], in haystack: [UInt8]) -> Int {

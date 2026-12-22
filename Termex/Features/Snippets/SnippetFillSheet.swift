@@ -57,7 +57,18 @@ struct SnippetFillSheet: View {
     }
 
     private var preview: String {
-        SnippetPlaceholders.substitute(command, values: values)
+        let filled = SnippetPlaceholders.substitute(command, values: values)
+        return sendsEnter ? filled : snippetTypedText(filled)
+    }
+
+    private var enterNote: String {
+        if sendsEnter {
+            return "Enter will be sent after the text."
+        }
+        if preview.contains(where: \.isNewline) {
+            return "The text has line breaks. A shell without bracketed paste treats each one as Enter and runs the line before it."
+        }
+        return "Enter will not be sent. The text is only typed at the prompt."
     }
 
     private var canConfirm: Bool {
@@ -95,7 +106,7 @@ struct SnippetFillSheet: View {
                 } header: {
                     Text("Text to send")
                 } footer: {
-                    Text(sendsEnter ? "Enter will be sent after the text." : "Enter will not be sent. The text is only typed at the prompt.")
+                    Text(enterNote)
                 }
 
                 recipientSection
