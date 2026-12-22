@@ -167,7 +167,7 @@ struct TerminalSurfaceView: View {
                     optionAsMetaKey: runtimeSettings.optionAsMeta,
                     allowClipboardWriting: runtimeSettings.allowClipboardWriting,
                     onBell: handleBell,
-                    onOpenLink: handleOpenLink,
+                    onOpenLink: settings.linkHandlingMode == .off ? nil : handleOpenLink,
                     onScroll: { _ in },
                     shouldForwardInput: viewModel.shouldForwardTerminalInput,
                     onPaste: handleTerminalPaste,

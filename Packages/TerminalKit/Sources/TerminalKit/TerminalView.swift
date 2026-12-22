@@ -1093,6 +1093,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: TerminalView, context: Context) {
+        // Without a handler a tap on an address belongs to the program in the terminal.
+        uiView.linkReporting = onOpenLink == nil ? .none : .implicit
         context.coordinator.updateCallbacks(
             onBell: onBell,
             onOpenLink: onOpenLink,
