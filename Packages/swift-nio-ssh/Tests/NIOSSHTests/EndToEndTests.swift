@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: adjusted the oversized request to exceed the fork’s encrypted packet limit.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: adjusted the oversized request to exceed the fork’s encrypted packet limit and
+// added tests for key re-exchange, transport errors, AES-CTR with SHA-512 and custom keys that share a blob format.
 
 import Crypto
 import NIOCore
@@ -224,6 +225,40 @@ struct CustomPublicKey: NIOSSHPublicKeyProtocol {
 
         wasUsed = true
         return CustomPublicKey()
+    }
+}
+
+/// Uses the blob format of `CustomPublicKey` under another algorithm name, as RSA with SHA-2 does with ssh-rsa.
+private struct SharedFormatPrivateKey: NIOSSHPrivateKeyProtocol {
+    static let keyPrefix = "custom-algorithm"
+
+    var publicKey: NIOSSHPublicKeyProtocol {
+        SharedFormatPublicKey()
+    }
+
+    func signature<D>(for data: D) throws -> NIOSSHSignatureProtocol where D : DataProtocol {
+        try CustomPrivateKey().signature(for: data)
+    }
+}
+
+private struct SharedFormatPublicKey: NIOSSHPublicKeyProtocol {
+    static let publicKeyPrefix = "custom-algorithm"
+    static let publicKeyBlobPrefix = "custom-prefix"
+
+    var rawRepresentation: Data {
+        testKey
+    }
+
+    func isValidSignature<D>(_ signature: NIOSSHSignatureProtocol, for data: D) -> Bool where D : DataProtocol {
+        CustomPublicKey().isValidSignature(signature, for: data)
+    }
+
+    func write(to buffer: inout ByteBuffer) -> Int {
+        CustomPublicKey().write(to: &buffer)
+    }
+
+    static func read(from buffer: inout ByteBuffer) throws -> SharedFormatPublicKey {
+        SharedFormatPublicKey()
     }
 }
 
@@ -548,6 +583,21 @@ final class ExpectPublicKeyAuth: NIOSSHServerUserAuthenticationDelegate {
     }
 }
 
+/// Accepts every host key, but keeps its answer back while `holdsAnswer` is set.
+private final class HoldingHostKeyDelegate: NIOSSHClientServerAuthenticationDelegate {
+    var holdsAnswer = false
+
+    private(set) var heldAnswer: EventLoopPromise<Void>?
+
+    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+        if self.holdsAnswer {
+            self.heldAnswer = validationCompletePromise
+        } else {
+            validationCompletePromise.succeed(())
+        }
+    }
+}
+
 class EndToEndTests: XCTestCase {
     var channel: BackToBackEmbeddedChannel!
 
@@ -663,6 +713,11 @@ class EndToEndTests: XCTestCase {
         let hugeCommand = String(repeating: "a", count: 35000)
         try clientChannel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: hugeCommand, wantReply: true)).wait()
         XCTAssertThrowsError(try self.channel.interactInMemory())
+
+        // The server closes the connection and tells the client.
+        XCTAssertFalse(self.channel.server.isActive)
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertFalse(self.channel.client.isActive)
     }
 
     func testGlobalRequestWithDefaultDelegate() throws {
@@ -921,6 +976,38 @@ class EndToEndTests: XCTestCase {
         XCTAssertTrue(CustomPublicKey.wasUsed)
     }
 
+    func testUserKeyThatSharesTheBlobFormatOfAnotherAlgorithm() throws {
+        NIOSSHAlgorithms.unregisterAlgorithms()
+        NIOSSHAlgorithms.register(publicKey: CustomPublicKey.self, signature: CustomSignature.self)
+        NIOSSHAlgorithms.register(publicKey: SharedFormatPublicKey.self, signature: CustomSignature.self)
+
+        let clientAuthKey = NIOSSHPrivateKey(custom: SharedFormatPrivateKey())
+
+        // The message names the algorithm, the key blob inside it names the format.
+        let message = SSHMessage.userAuthPKOK(.init(key: clientAuthKey.publicKey))
+        var buffer = ByteBufferAllocator().buffer(capacity: 256)
+        buffer.writeSSHMessage(message)
+        var bytes = buffer
+        XCTAssertEqual(bytes.readInteger(as: UInt8.self), SSHMessage.UserAuthPKOKMessage.id)
+        XCTAssertEqual(bytes.readSSHStringAsString(), "custom-algorithm")
+        var blob = try XCTUnwrap(bytes.readSSHString())
+        XCTAssertEqual(blob.readSSHStringAsString(), "custom-prefix")
+        XCTAssertEqual(try buffer.readSSHMessage(), message)
+
+        // A server has to find the algorithm again to check the signature.
+        var harness = TestHarness()
+        harness.clientAuthDelegate = PrivateKeyClientAuth(clientAuthKey)
+        harness.serverAuthDelegate = ExpectPublicKeyAuth(clientAuthKey.publicKey)
+
+        XCTAssertNoThrow(try self.channel.configureWithHarness(harness))
+        XCTAssertNoThrow(try self.channel.activate())
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+
+        _ = try self.channel.createNewChannel()
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertEqual(self.channel.activeServerChannels.count, 1)
+    }
+
     func testCustomHostKeyAlgorithms() throws {
         NIOSSHAlgorithms.unregisterAlgorithms()
         CustomPublicKey.wasUsed = false
@@ -1002,6 +1089,32 @@ class EndToEndTests: XCTestCase {
         XCTAssertTrue(CustomKeyExchange.wasUsed)
     }
 
+    func testAES256CTRWithSHA512WorksWithEveryClassicalKeyExchange() throws {
+        // The MAC key of this scheme is longer than the hash of the first three key exchanges.
+        let keyExchangeAlgorithms: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
+            EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
+            EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
+            EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
+            EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
+        ]
+
+        for algorithm in keyExchangeAlgorithms {
+            let channel = BackToBackEmbeddedChannel()
+            var harness = TestHarness()
+            harness.keyExchangeAlgorithms = [algorithm]
+            harness.transportProtectionAlgoritms = [AES256CTRSHA512TransportProtection.self]
+
+            XCTAssertNoThrow(try channel.configureWithHarness(harness))
+            XCTAssertNoThrow(try channel.activate())
+            XCTAssertNoThrow(try channel.interactInMemory())
+
+            _ = try channel.createNewChannel()
+            XCTAssertNoThrow(try channel.interactInMemory())
+            XCTAssertEqual(channel.activeServerChannels.count, 1, "\(algorithm)")
+            XCTAssertNoThrow(try channel.finish())
+        }
+    }
+
     func testSupportClientInitiatedRekeying() throws {
         XCTAssertNoThrow(try self.channel.configureWithHarness(TestHarness()))
         XCTAssertNoThrow(try self.channel.activate())
@@ -1032,6 +1145,152 @@ class EndToEndTests: XCTestCase {
         self.channel.clientSSHHandler?.createChannel(nil, nil)
         XCTAssertNoThrow(try self.channel.interactInMemory())
         XCTAssertEqual(self.channel.activeServerChannels.count, 1)
+    }
+
+    /// Logs in, opens a channel and lets the server start a key re-exchange that waits for the client's host key check.
+    private func startHeldKeyReExchange() throws -> (clientChannel: Channel, serverChannel: Channel, hostKeyAnswer: EventLoopPromise<Void>) {
+        let delegate = HoldingHostKeyDelegate()
+        var harness = TestHarness()
+        harness.clientServerAuthDelegate = delegate
+
+        XCTAssertNoThrow(try self.channel.configureWithHarness(harness))
+        XCTAssertNoThrow(try self.channel.activate())
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+
+        let clientChannel = try self.channel.createNewChannel()
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        let serverChannel = try XCTUnwrap(self.channel.activeServerChannels.first)
+
+        delegate.holdsAnswer = true
+        XCTAssertNoThrow(try self.channel.serverSSHHandler!._rekey())
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        return (clientChannel, serverChannel, try XCTUnwrap(delegate.heldAnswer))
+    }
+
+    func testChannelMessagesWaitForKeyReExchange() throws {
+        let (clientChannel, serverChannel, hostKeyAnswer) = try self.startHeldKeyReExchange()
+        let recorder = ReadRecordingHandler()
+        XCTAssertNoThrow(try serverChannel.pipeline.addHandler(recorder).wait())
+
+        // Neither data nor a new channel may go out before our newKeys message.
+        let messages = ["first", "second", "third"].map { SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: $0))) }
+        var completedWrites: [Int] = []
+        for (index, message) in messages.enumerated() {
+            clientChannel.writeAndFlush(message).whenSuccess { completedWrites.append(index) }
+        }
+        _ = try self.channel.createNewChannel()
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertEqual(completedWrites, [])
+        XCTAssertEqual(recorder.reads, [])
+        XCTAssertEqual(self.channel.activeServerChannels.count, 1)
+
+        // With the new keys everything goes out, in order.
+        hostKeyAnswer.succeed(())
+        XCTAssertEqual(completedWrites, [0, 1, 2])
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertEqual(recorder.reads, messages)
+        XCTAssertEqual(self.channel.activeServerChannels.count, 2)
+    }
+
+    func testWaitingChannelMessagesFailWhenTheConnectionCloses() throws {
+        let (clientChannel, _, hostKeyAnswer) = try self.startHeldKeyReExchange()
+
+        var writeError: Error?
+        clientChannel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: "lost")))).whenFailure { writeError = $0 }
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertNil(writeError)
+
+        self.channel.client.close(promise: nil)
+        self.channel.run()
+        XCTAssertEqual(writeError as? ChannelError, .eof)
+
+        // An answer that comes too late changes nothing.
+        hostKeyAnswer.fail(ChannelError.eof)
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+    }
+
+    func testHostKeyRejectionDuringKeyReExchangeClosesTheConnection() throws {
+        enum TestError: Error {
+            case bang
+        }
+
+        let (clientChannel, _, hostKeyAnswer) = try self.startHeldKeyReExchange()
+
+        var writeError: Error?
+        clientChannel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: "lost")))).whenFailure { writeError = $0 }
+
+        hostKeyAnswer.fail(TestError.bang)
+        XCTAssertThrowsError(try self.channel.client.throwIfErrorCaught()) { error in
+            XCTAssertEqual(error as? TestError, .bang)
+        }
+        XCTAssertFalse(self.channel.client.isActive)
+        XCTAssertEqual(writeError as? ChannelError, .eof)
+
+        // The server hears about it and closes as well.
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertFalse(self.channel.server.isActive)
+    }
+
+    func testGlobalRequestDuringKeyReExchangeIsAnswered() throws {
+        XCTAssertNoThrow(try self.channel.configureWithHarness(TestHarness()))
+        XCTAssertNoThrow(try self.channel.activate())
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+
+        // The request arrives after the client has sent its key exchange message, so the reply has to wait.
+        XCTAssertNoThrow(try self.channel.clientSSHHandler!._rekey())
+        var replyError: Error?
+        let reply = self.channel.server.eventLoop.makePromise(of: ByteBuffer?.self)
+        reply.futureResult.whenFailure { replyError = $0 }
+        self.channel.serverSSHHandler!.sendGlobalRequestMessage(.init(wantReply: true, type: .unknown("test", ByteBuffer())), promise: reply)
+
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertEqual((replyError as? NIOSSHError)?.type, .globalRequestRefused)
+    }
+
+    func testDamagedPacketClosesTheConnection() throws {
+        let errorCatcher = ErrorLoggingHandler()
+        XCTAssertNoThrow(try self.channel.configureWithHarness(TestHarness()))
+        XCTAssertNoThrow(try self.channel.client.pipeline.addHandler(errorCatcher).wait())
+        XCTAssertNoThrow(try self.channel.activate())
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+
+        let clientChannel = try self.channel.createNewChannel()
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        let serverChannel = try XCTUnwrap(self.channel.activeServerChannels.first)
+        var clientChannelClosed = false
+        clientChannel.closeFuture.whenComplete { _ in clientChannelClosed = true }
+
+        // Change the last byte of a packet, which belongs to its authentication tag.
+        serverChannel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: "data"))), promise: nil)
+        guard case .some(.byteBuffer(var packet)) = try self.channel.server.readOutbound(as: IOData.self) else {
+            return XCTFail("Expected a packet")
+        }
+        let lastByte = try XCTUnwrap(packet.getInteger(at: packet.writerIndex - 1, as: UInt8.self))
+        packet.setInteger(lastByte ^ 1, at: packet.writerIndex - 1)
+
+        XCTAssertThrowsError(try self.channel.client.writeInbound(packet))
+        XCTAssertEqual(errorCatcher.errors.count, 1)
+        XCTAssertFalse(self.channel.client.isActive)
+        self.channel.run()
+        XCTAssertTrue(clientChannelClosed)
+
+        // The server hears about it and closes as well.
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertFalse(self.channel.server.isActive)
+    }
+
+    func testUnsupportedVersionClosesWithoutADisconnectMessage() throws {
+        XCTAssertNoThrow(try self.channel.configureWithHarness(TestHarness()))
+        XCTAssertNoThrow(try self.channel.activate())
+        XCTAssertNotNil(try self.channel.client.readOutbound(as: IOData.self))
+        XCTAssertNotNil(try self.channel.server.readOutbound(as: IOData.self))
+
+        // Without the version of the peer there is no protocol yet to send a message in.
+        XCTAssertThrowsError(try self.channel.client.writeInbound(ByteBuffer(string: "SSH-1.5-old\r\n"))) { error in
+            XCTAssertEqual((error as? NIOSSHError)?.type, .unsupportedVersion)
+        }
+        XCTAssertFalse(self.channel.client.isActive)
+        XCTAssertNil(try self.channel.client.readOutbound(as: IOData.self))
     }
 
     func testDelayedHostKeyValidation() throws {
@@ -1094,6 +1353,11 @@ class EndToEndTests: XCTestCase {
 
         XCTAssertEqual(errorCatcher.errors.count, 1)
         XCTAssertEqual(errorCatcher.errors.first as? TestError, .bang)
+
+        // The client closes the connection and tells the server.
+        XCTAssertFalse(self.channel.client.isActive)
+        XCTAssertNoThrow(try self.channel.interactInMemory())
+        XCTAssertFalse(self.channel.server.isActive)
     }
 
     func testCreateChannelBeforeIncompleteHandshakeFails() throws {

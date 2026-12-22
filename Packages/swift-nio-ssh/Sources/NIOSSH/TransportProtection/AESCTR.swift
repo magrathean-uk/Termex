@@ -66,7 +66,9 @@ internal class AESCTRTransportProtection {
     required init(initialKeys: NIOSSHSessionKeys, mac: String?) throws {
         let sizes = try Self.keySizes(forMac: mac)
         guard initialKeys.outboundEncryptionKey.bitCount == sizes.encryptionKeySize * 8,
-              initialKeys.inboundEncryptionKey.bitCount == sizes.encryptionKeySize * 8 else {
+              initialKeys.inboundEncryptionKey.bitCount == sizes.encryptionKeySize * 8,
+              initialKeys.outboundMACKey.bitCount == sizes.macKeySize * 8,
+              initialKeys.inboundMACKey.bitCount == sizes.macKeySize * 8 else {
             throw NIOSSHError.invalidKeySize
         }
         self.keySizes = sizes
@@ -86,7 +88,9 @@ extension AESCTRTransportProtection: NIOSSHTransportProtection {
 
     func updateKeys(_ newKeys: NIOSSHSessionKeys) throws {
         guard newKeys.outboundEncryptionKey.bitCount == keySizes.encryptionKeySize * 8,
-              newKeys.inboundEncryptionKey.bitCount == keySizes.encryptionKeySize * 8 else {
+              newKeys.inboundEncryptionKey.bitCount == keySizes.encryptionKeySize * 8,
+              newKeys.outboundMACKey.bitCount == keySizes.macKeySize * 8,
+              newKeys.inboundMACKey.bitCount == keySizes.macKeySize * 8 else {
             throw NIOSSHError.invalidKeySize
         }
         self.outboundKey = newKeys.outboundEncryptionKey

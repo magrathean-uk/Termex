@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: keeps the name of the key format apart from the algorithm name (RFC 8332).
 
 import Crypto
 import Foundation
@@ -197,6 +198,12 @@ extension NIOSSHPublicKey {
         case .certified(let base):
             return base.keyPrefix
         }
+    }
+
+    /// The name of the key format, which is the first string inside the key blob.
+    var blobPrefix: String.UTF8View {
+        guard case .custom(let publicKey) = self.backingKey else { return self.keyPrefix }
+        return publicKey.publicKeyBlobPrefix.utf8
     }
 
     private static let bundledAlgorithms: [String.UTF8View] = [
@@ -398,7 +405,7 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHString(NIOSSHPublicKey.ecdsaP521PublicKeyPrefix)
             writtenBytes += self.writeECDSAP521PublicKey(baseKey: key)
         case .custom(let key):
-            writtenBytes += writeSSHString(key.publicKeyPrefix.utf8)
+            writtenBytes += writeSSHString(key.publicKeyBlobPrefix.utf8)
             writtenBytes += key.write(to: &self)
         case .certified(let key):
             return self.writeCertifiedKey(key)
@@ -422,7 +429,7 @@ extension ByteBuffer {
         case .ecdsaP521(let key):
             return self.writeECDSAP521PublicKey(baseKey: key)
         case .custom(let key):
-            var writtenBytes = writeSSHString(key.publicKeyPrefix.utf8)
+            var writtenBytes = writeSSHString(key.publicKeyBlobPrefix.utf8)
             writtenBytes += key.write(to: &self)
             return writtenBytes
         case .certified:
@@ -439,6 +446,26 @@ extension ByteBuffer {
 
             // Now we need to check if they match our supported key algorithms.
             return try buffer.readPublicKeyWithoutPrefixForIdentifier(keyIdentifierBytes.readableBytesView)
+        }
+    }
+
+    /// Reads the key blob that follows an algorithm name.
+    ///
+    /// Several algorithms can share one blob format, so the name decides the type of the key.
+    mutating func readSSHHostKey<Bytes: Collection>(forAlgorithm algorithmName: Bytes) throws -> NIOSSHPublicKey? where Bytes.Element == UInt8 {
+        try self.rewindOnNilOrError { buffer in
+            guard let blobPrefixBytes = buffer.readSSHString() else {
+                return nil
+            }
+
+            for type in NIOSSHPublicKey.customPublicKeyAlgorithms {
+                if algorithmName.elementsEqual(type.publicKeyPrefix.utf8), blobPrefixBytes.readableBytesView.elementsEqual(type.publicKeyBlobPrefix.utf8) {
+                    let publicKey = try type.read(from: &buffer)
+                    return NIOSSHPublicKey(backingKey: .custom(publicKey))
+                }
+            }
+
+            return try buffer.readPublicKeyWithoutPrefixForIdentifier(blobPrefixBytes.readableBytesView)
         }
     }
 
@@ -608,7 +635,7 @@ extension String {
         var buffer = ByteBuffer()
         buffer.writeSSHHostKey(openSSHPublicKey)
         let next = Data(buffer.readableBytesView).base64EncodedString()
-        let publicKeyString = String(openSSHPublicKey.keyPrefix) + " " + next
+        let publicKeyString = String(openSSHPublicKey.blobPrefix) + " " + next
         self = publicKeyString
     }
 }

@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added tests for hybrid key exchange and for the MAC negotiation.
 
 import Crypto
 import NIOCore
@@ -658,6 +659,77 @@ final class SSHKeyExchangeStateMachineTests: XCTestCase {
         }
 
         // The same happens when the client receives the server's.
+        XCTAssertThrowsError(try client.handle(keyExchange: serverMessage)) { error in
+            XCTAssertEqual((error as? NIOSSHError)?.type, .keyExchangeNegotiationFailure)
+        }
+    }
+
+    func testCipherWithItsOwnAuthenticationIgnoresTheMACNames() throws {
+        let allocator = ByteBufferAllocator()
+        let loop = EmbeddedEventLoop()
+
+        var client = SSHKeyExchangeStateMachine(
+            allocator: allocator,
+            loop: loop,
+            role: .client(.init(userAuthDelegate: ExplodingAuthDelegate(), serverAuthDelegate: AcceptAllHostKeysDelegate())),
+            remoteVersion: Constants.version,
+            keyExchangeAlgorithms: SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations,
+            transportProtectionSchemes: [AES256GCMOpenSSHTransportProtection.self, AES256CTRSHA256TransportProtection.self],
+            previousSessionIdentifier: nil
+        )
+        var server = SSHKeyExchangeStateMachine(
+            allocator: allocator,
+            loop: loop,
+            role: .server(.init(hostKeys: [.init(ed25519Key: .init())], userAuthDelegate: DenyAllServerAuthDelegate())),
+            remoteVersion: Constants.version,
+            keyExchangeAlgorithms: SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations,
+            transportProtectionSchemes: [AES256GCMOpenSSHTransportProtection.self],
+            previousSessionIdentifier: nil
+        )
+
+        // The server offers AES-GCM together with a MAC that the client doesn't have.
+        var serverMessage = server.createKeyExchangeMessage()
+        serverMessage.macAlgorithmsClientToServer = ["hmac-sha2-256"]
+        serverMessage.macAlgorithmsServerToClient = ["hmac-sha2-256"]
+        let clientMessage = client.createKeyExchangeMessage()
+        server.send(keyExchange: serverMessage)
+        client.send(keyExchange: clientMessage)
+
+        try self.assertGeneratesNoMessage(server.handle(keyExchange: clientMessage))
+        let ecdhInit = try assertGeneratesECDHKeyExchangeInit(client.handle(keyExchange: serverMessage))
+        client.send(keyExchangeInit: ecdhInit)
+
+        let ecdhReply = try assertGeneratesECDHKeyExchangeReplyAndNewKeys(server.handle(keyExchangeInit: ecdhInit))
+        XCTAssertNoThrow(try server.send(keyExchangeReply: ecdhReply))
+        _ = server.sendNewKeys()
+        try self.assertGeneratesNewKeysSynchronously(client.handle(keyExchangeReply: ecdhReply))
+        _ = client.sendNewKeys()
+
+        let clientProtection = try assertNoThrowWithValue(client.handleNewKeys())
+        let serverProtection = try assertNoThrowWithValue(server.handleNewKeys())
+        XCTAssertTrue(clientProtection is AES256GCMOpenSSHTransportProtection)
+        self.assertCompatibleProtection(client: clientProtection, server: serverProtection)
+    }
+
+    func testCipherWithoutItsOwnAuthenticationNeedsACommonMAC() throws {
+        let role = SSHConnectionRole.client(.init(userAuthDelegate: ExplodingAuthDelegate(), serverAuthDelegate: AcceptAllHostKeysDelegate()))
+        var client = SSHKeyExchangeStateMachine(
+            allocator: ByteBufferAllocator(),
+            loop: EmbeddedEventLoop(),
+            role: role,
+            remoteVersion: Constants.version,
+            keyExchangeAlgorithms: SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations,
+            transportProtectionSchemes: [AES256CTRSHA256TransportProtection.self],
+            previousSessionIdentifier: nil
+        )
+
+        let clientMessage = client.createKeyExchangeMessage()
+        client.send(keyExchange: clientMessage)
+
+        // The server agrees to everything except the MAC.
+        var serverMessage = clientMessage
+        serverMessage.macAlgorithmsClientToServer = ["hmac-sha2-256"]
+        serverMessage.macAlgorithmsServerToClient = ["hmac-sha2-256"]
         XCTAssertThrowsError(try client.handle(keyExchange: serverMessage)) { error in
             XCTAssertEqual((error as? NIOSSHError)?.type, .keyExchangeNegotiationFailure)
         }
