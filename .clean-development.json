@@ -10,24 +10,24 @@
   "depDirs": [],
   "lanes": {
     "sshcore-test": {
-      "host": "linux",
-      "cmd": "cd Packages/SSHCore && swift test",
-      "reason": "SwiftPM on NIO/swift-crypto; verify on Hostman, Darwin and os imports may need canImport guards"
+      "host": "mac",
+      "cmd": "swift test --package-path Packages/SSHCore --force-resolved-versions",
+      "reason": "imports os and Darwin; does not compile on Linux"
     },
     "configkit-test": {
       "host": "linux",
-      "cmd": "cd Packages/ConfigKit && swift test",
-      "reason": "no Apple-only imports found; verify on Hostman"
+      "cmd": "swift test --package-path Packages/ConfigKit --force-resolved-versions",
+      "reason": "passes on Linux"
     },
     "agentkit-test": {
       "host": "linux",
-      "cmd": "cd Packages/AgentKit && swift test",
-      "reason": "no Apple-only imports found; verify on Hostman"
+      "cmd": "swift test --package-path Packages/AgentKit --force-resolved-versions",
+      "reason": "passes on Linux"
     },
     "terminalkit-test": {
-      "host": "mac",
-      "cmd": "cd Packages/TerminalKit && swift test",
-      "reason": "imports UIKit and SwiftUI"
+      "host": "linux",
+      "cmd": "swift test --package-path Packages/TerminalKit --force-resolved-versions",
+      "reason": "passes on Linux; the UIKit parts are compiled by the app build"
     },
     "app-build": {
       "host": "mac",
@@ -36,8 +36,8 @@
     },
     "release-scripts": {
       "host": "mac",
-      "cmd": "export TERMEX_BUILD_ENV=~/dev/machine/bin/build-env.sh; ./scripts/test_release_dispatch.sh && ./scripts/test_release_paths.sh",
-      "reason": "zsh scripts wrap xcodebuild and ASC signing flow"
+      "cmd": "./scripts/test_release_dispatch.sh && ./scripts/test_release_paths.sh",
+      "reason": "zsh scripts wrap xcodebuild and the signing flow; need build-env.sh"
     }
   }
 }

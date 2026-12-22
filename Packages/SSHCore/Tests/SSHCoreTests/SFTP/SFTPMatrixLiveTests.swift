@@ -295,8 +295,7 @@ private enum SFTPTestVMMatrix {
             return ([direct], sizesMiB)
         }
 
-        let loginPath = env["TERMEX_VM_LOGIN_JSON"] ?? "/Users/bolyki/dev/test/termex-vms/login.json"
-        guard FileManager.default.fileExists(atPath: loginPath) else {
+        guard let loginPath = env["TERMEX_VM_LOGIN_JSON"], FileManager.default.fileExists(atPath: loginPath) else {
             throw XCTSkip("Set TERMEX_VM_LOGIN_JSON or TERMEX_UI_TEST_LIVE_* for SFTP live matrix.")
         }
 

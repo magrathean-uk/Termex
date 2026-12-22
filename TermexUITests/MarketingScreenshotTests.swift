@@ -19,8 +19,8 @@ final class MarketingScreenshotTests: XCTestCase {
 
     @MainActor
     func testMarketingScreenshots() throws {
-        let app = configuredApp()
         let outputDirectory = try screenshotDirectory()
+        let app = configuredApp()
         try resetOutputDirectory(outputDirectory)
 
         XCUIDevice.shared.orientation = .portrait
@@ -422,8 +422,10 @@ final class MarketingScreenshotTests: XCTestCase {
 
     private func screenshotDirectory() throws -> URL {
         let family = UIDevice.current.userInterfaceIdiom == .pad ? "iPad13" : "iPhone17ProMax"
-        let outputPath = ProcessInfo.processInfo.environment["TERMEX_SCREENSHOT_DIR"]
-            ?? "/Users/bolyki/dev/source/Termex/artifacts/appstore-screens-v4/raw"
+        // The folder is emptied before the first picture, so it must be named explicitly.
+        guard let outputPath = ProcessInfo.processInfo.environment["TERMEX_SCREENSHOT_DIR"], !outputPath.isEmpty else {
+            throw XCTSkip("Set TEST_RUNNER_TERMEX_SCREENSHOT_DIR to a folder that may be emptied.")
+        }
         let artifactRoot = URL(fileURLWithPath: outputPath, isDirectory: true)
         return artifactRoot.appendingPathComponent(family, isDirectory: true)
     }
