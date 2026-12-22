@@ -167,7 +167,7 @@ struct TerminalSurfaceView: View {
                     optionAsMetaKey: runtimeSettings.optionAsMeta,
                     allowClipboardWriting: runtimeSettings.allowClipboardWriting,
                     onBell: handleBell,
-                    onOpenLink: settings.linkHandlingMode == .off ? nil : handleOpenLink,
+                    onOpenLink: openLinkHandler,
                     onScroll: { _ in },
                     shouldForwardInput: viewModel.shouldForwardTerminalInput,
                     onPaste: handleTerminalPaste,
@@ -312,6 +312,12 @@ struct TerminalSurfaceView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             AudioServicesPlaySystemSound(1013)
         }
+    }
+
+    /// Nil when Links is off, so that a tap on an address goes to the program in the terminal.
+    private var openLinkHandler: ((String) -> Void)? {
+        guard settings.linkHandlingMode != .off else { return nil }
+        return { handleOpenLink($0) }
     }
 
     private func handleOpenLink(_ link: String) {
