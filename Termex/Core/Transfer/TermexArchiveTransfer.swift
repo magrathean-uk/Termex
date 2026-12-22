@@ -2,6 +2,7 @@ import CommonCrypto
 import ConfigKit
 import Crypto
 import Foundation
+import SSHCore
 import SwiftData
 
 struct TermexImportSummary {
@@ -19,6 +20,9 @@ struct TermexImportSummary {
     /// Servers whose login target (see `LoginTargets`) changed without a password in the archive; their
     /// password binding was cleared (the Keychain item is kept) and the password is asked for on next connect.
     var unboundServerPasswords = 0
+    /// Servers whose own destination changed while agent forwarding was on. It was switched off,
+    /// because the user allowed it for the old destination.
+    var disabledAgentForwarding = 0
     /// The plan this import applied; conflicts in it were left unapplied.
     var plan = ImportPlan()
 
@@ -39,6 +43,9 @@ struct TermexImportSummary {
         if unboundServerPasswords > 0 {
             text += " Cleared the saved password binding for \(countText(unboundServerPasswords, noun: "server")) whose route (host, port, username, jump host chain or ssh_config) changed; add the password again in the server's settings before connecting."
         }
+        if disabledAgentForwarding > 0 {
+            text += " Switched off agent forwarding for \(countText(disabledAgentForwarding, noun: "server")) whose destination (host, port, username, jump host or ssh_config) changed; switch it on again in the server's settings if you trust the new destination."
+        }
         let skippedKeys = plan.duplicates.filter { $0.kind == .key }.flatMap(\.skipped)
         if !skippedKeys.isEmpty {
             let list = skippedKeys
@@ -46,6 +53,18 @@ struct TermexImportSummary {
                 .joined(separator: ", ")
             let verb = skippedKeys.count == 1 ? "shares its" : "share their"
             text += " Skipped \(countText(skippedKeys.count, noun: "key")) that \(verb) id with another key copy: \(list)."
+        }
+        let differentKeys = plan.rejectedLabels(.differentPrivateKey)
+        if !differentKeys.isEmpty {
+            text += " Skipped \(countText(differentKeys.count, noun: "key")) whose private key does not match this device's copy, which was kept: \(differentKeys.joined(separator: ", "))."
+        }
+        let invalidServers = plan.rejectedLabels(.serverPort)
+        if !invalidServers.isEmpty {
+            text += " Skipped \(countText(invalidServers.count, noun: "server")) with a port outside 1 to 65535: \(invalidServers.joined(separator: ", "))."
+        }
+        let invalidForwards = plan.rejectedLabels(.forwardPort)
+        if !invalidForwards.isEmpty {
+            text += " Left out \(countText(invalidForwards.count, noun: "port forward")) with a port outside 1 to 65535: \(invalidForwards.joined(separator: ", "))."
         }
         let repeated = plan.duplicates.filter { $0.source == .incoming }.reduce(0) { $0 + $1.count - 1 }
         if repeated > 0 {
@@ -168,6 +187,7 @@ private struct ArchivedServer: Codable {
 
 private extension ArchivedServer {
     var secretCount: Int { passwordData == nil ? 0 : 1 }
+    var displayName: String { name.isEmpty ? hostname : name }
 }
 
 private struct ArchivedKey: Codable {
@@ -180,6 +200,16 @@ private struct ArchivedKey: Codable {
     var certificateIDs: [UUID]
     var privateKeyData: Data?
     var passphraseData: Data?
+}
+
+/// How an archived private key relates to the stored copies of its id.
+private enum PrivateKeyFit {
+    /// No stored copy holds a private key with other bytes, so the archived one is written.
+    case writable
+    /// A stored copy holds the same key in other bytes, such as another passphrase; it is kept.
+    case sameKey
+    /// It is another key than a stored copy, or cannot be told to be the same.
+    case different
 }
 
 private extension ArchivedKey {
@@ -224,6 +254,34 @@ private extension ArchivedKey {
             }
         }
         return compatible
+    }
+
+    /// Compares the private key itself with what this device stores, because the fingerprint and
+    /// public key in the archive are only claims. The public part of the file is a claim too, so
+    /// a stored private key is never overwritten by other bytes, even when that part agrees.
+    func privateKeyFit(to stored: [KeyRecord], secureStore: SecureStoreAdapter) throws -> PrivateKeyFit {
+        guard let privateKeyData else { return .writable }
+        let publicKey = try? OpenSSHPrivateKeyParser.publicKeyInfo(privateKeyData).data
+        var fit = PrivateKeyFit.writable
+        for record in stored {
+            guard let held = try secureStore.secret(
+                for: record.keychainID, label: "the private key \(record.displayName)"
+            ) else {
+                // Nothing to overwrite, but the key must still be the one the record names.
+                guard let publicKey else { continue }
+                let isRecordsKey = record.publicKeyData.map { $0 == publicKey }
+                    ?? record.fingerprint.map { $0 == OpenSSHPublicKeyParser.fingerprint(for: publicKey) }
+                    ?? true
+                guard isRecordsKey else { return .different }
+                continue
+            }
+            guard held != privateKeyData else { continue }
+            guard let heldKey = try? OpenSSHPrivateKeyParser.publicKeyInfo(held), heldKey.data == publicKey else {
+                return .different
+            }
+            fit = .sameKey
+        }
+        return fit
     }
 
     /// This copy with the identifying fields another copy of the same key carries.
@@ -464,6 +522,23 @@ struct TermexArchiveRestorePolicy {
 
 typealias TermexArchiveSecureStore = SecureStoreAdapter
 
+private extension SecureStoreAdapter {
+    /// The stored secret, or nil when this device holds none. Throws when it cannot be read now.
+    func secret(for keychainID: String?, label: String) throws -> Data? {
+        guard let keychainID else { return nil }
+        if let data = read(keychainID) {
+            return data
+        }
+
+        switch presenceStatus(keychainID) {
+        case .missing:
+            return nil
+        case .present, .unavailable:
+            throw TermexArchiveTransferError.inaccessibleSecret(label)
+        }
+    }
+}
+
 private struct SecureStoreTransaction {
     /// Imports only ever write secrets. An archive without a secret leaves the device's own
     /// secret in place, and unbinding a password from a changed route clears the record's
@@ -589,7 +664,7 @@ private struct TermexArchivePayloadBuilder {
                 environmentVariables: server.environmentVariables,
                 preferredKeyRecordIDs: server.preferredKeyIDs.compactMap { keyByKeychainID[$0]?.id },
                 preferredCertificateIDs: server.preferredCertificateIDs,
-                passwordData: try secureData(for: server.passwordKeychainID, label: "the password for \(server.displayName)")
+                passwordData: try secureStore.secret(for: server.passwordKeychainID, label: "the password for \(server.displayName)")
             )
         }
 
@@ -602,8 +677,8 @@ private struct TermexArchivePayloadBuilder {
                 fingerprint: key.fingerprint,
                 comment: key.comment,
                 certificateIDs: key.certificateIDs,
-                privateKeyData: try secureData(for: key.keychainID, label: "the private key \(key.displayName)"),
-                passphraseData: try secureData(for: key.passphraseKeychainID, label: "the saved passphrase for \(key.displayName)")
+                privateKeyData: try secureStore.secret(for: key.keychainID, label: "the private key \(key.displayName)"),
+                passphraseData: try secureStore.secret(for: key.passphraseKeychainID, label: "the saved passphrase for \(key.displayName)")
             )
         }
 
@@ -650,20 +725,6 @@ private struct TermexArchivePayloadBuilder {
             knownHosts: archivedKnownHosts,
             workplaces: archivedWorkplaces
         )
-    }
-
-    private func secureData(for keychainID: String?, label: String) throws -> Data? {
-        guard let keychainID else { return nil }
-        if let data = secureStore.read(keychainID) {
-            return data
-        }
-
-        switch secureStore.presenceStatus(keychainID) {
-        case .missing:
-            return nil
-        case .present, .unavailable:
-            throw TermexArchiveTransferError.inaccessibleSecret(label)
-        }
     }
 }
 
@@ -746,6 +807,13 @@ private final class LoginTargets {
     }
 
     func isSame(_ record: ServerProfile, as server: ArchivedServer) -> Bool {
+        guard keepsDestination(record, as: server) else { return false }
+        return route(Profile(record), in: before, visited: []) == route(Profile(server), in: after, visited: [])
+    }
+
+    /// Whether the server itself still connects to the same host, login and jump host. An edit to
+    /// the jump host's own profile does not count here, unlike in `isSame`.
+    func keepsDestination(_ record: ServerProfile, as server: ArchivedServer) -> Bool {
         // The profile's own destination fields must match exactly (stricter than the resolver);
         // the name matters only through ssh_config.
         guard record.hostname == server.hostname,
@@ -754,7 +822,8 @@ private final class LoginTargets {
               record.jumpHostID == server.jumpHostID else {
             return false
         }
-        return route(Profile(record), in: before, visited: []) == route(Profile(server), in: after, visited: [])
+        return route(Profile(record), in: before, visited: []).destination
+            == route(Profile(server), in: after, visited: []).destination
     }
 
     /// For a stored server the archive does not carry: whether the archive changes its route
@@ -831,6 +900,32 @@ enum TermexArchiveTransfer {
     private static let minimumPBKDF2Iterations = 50_000
     private static let maximumPBKDF2Iterations = 500_000
     private static let maximumArchiveBytes = 8 * 1024 * 1024
+    private static let validPorts = 1...65_535
+
+    /// Names the secrets that an archive exported now could not restore, or nil when there are none:
+    /// secrets this device does not hold, and Secure Enclave keys, which cannot leave their device.
+    static func exportWarning(
+        from context: ModelContext,
+        secureStore: SecureStoreAdapter = .live
+    ) throws -> String? {
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        let missing = SecretInventory.catalog(servers: servers, keys: keys).missingEntries(secureStore: secureStore)
+        func missingNames(_ kind: SecretInventory.SecretKind) -> [String] {
+            missing.filter { $0.kind == kind }.map(\.recordName)
+        }
+        let enclaveKeys = keys.filter { key in
+            secureStore.read(key.keychainID).map { SecureEnclaveKeyStore.isStoredReference($0) } ?? false
+        }
+        let groups: [(title: String, names: [String])] = [
+            ("Private keys not on this device", missingNames(.privateKey)),
+            ("Saved passphrases not on this device", missingNames(.keyPassphrase)),
+            ("Passwords not on this device", missingNames(.serverPassword)),
+            ("Secure Enclave keys, which work only on the device that made them", enclaveKeys.map(\.displayName))
+        ]
+        let lines = groups.filter { !$0.names.isEmpty }.map { "\($0.title): \($0.names.joined(separator: ", "))." }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
 
     static func exportArchive(from context: ModelContext, password: String) throws -> URL {
         try exportArchive(from: context, password: password, secureStore: .live)
@@ -891,7 +986,7 @@ enum TermexArchiveTransfer {
         options: TermexArchiveImportOptions = TermexArchiveImportOptions()
     ) throws -> TermexImportSummary {
         let payload = try readPayload(from: url, password: password)
-        let prepared = try makePlan(for: payload, in: context, options: options)
+        let prepared = try makePlan(for: payload, in: context, secureStore: secureStore, options: options)
         return try apply(prepared.plan, payload: prepared.payload, into: context, secureStore: secureStore, options: options)
     }
 
@@ -900,9 +995,12 @@ enum TermexArchiveTransfer {
         from url: URL,
         password: String,
         into context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
         options: TermexArchiveImportOptions = TermexArchiveImportOptions()
     ) throws -> ImportPlan {
-        try makePlan(for: readPayload(from: url, password: password), in: context, options: options).plan
+        try makePlan(
+            for: readPayload(from: url, password: password), in: context, secureStore: secureStore, options: options
+        ).plan
     }
 
     private static func readPayload(from url: URL, password: String) throws -> TermexArchivePayload {
@@ -942,10 +1040,12 @@ enum TermexArchiveTransfer {
     /// Builds the import plan and the payload it describes. Repeated ids are reduced to one
     /// copy each (the one carrying secrets, else the first). For keys with different material
     /// under one id, the copy matching this device's copy is kept (else most secrets, else the
-    /// first) and the others are skipped and reported.
+    /// first) and the others are skipped and reported. Servers and port forwards with an impossible
+    /// port, and private keys that are not the key this device holds, are left out and reported.
     private static func makePlan(
         for payload: TermexArchivePayload,
         in context: ModelContext,
+        secureStore: SecureStoreAdapter,
         options: TermexArchiveImportOptions
     ) throws -> (plan: ImportPlan, payload: TermexArchivePayload) {
         var plan = ImportPlan()
@@ -961,7 +1061,42 @@ enum TermexArchiveTransfer {
             identified: \.isIdentified,
             describe: \.skippedCopy
         )
+        payload.keys = try payload.keys.compactMap { key -> ArchivedKey? in
+            let stored = key.storedTargets(in: storedKeysByID[key.id] ?? [])
+            switch try key.privateKeyFit(to: stored, secureStore: secureStore) {
+            case .writable:
+                return key
+            case .sameKey:
+                // The archived passphrase belongs to the archived bytes, so both stay out.
+                var withoutSecrets = key
+                withoutSecrets.privateKeyData = nil
+                withoutSecrets.passphraseData = nil
+                return withoutSecrets
+            case .different:
+                plan.rejections.append(ImportPlan.Rejection(
+                    reason: .differentPrivateKey, label: key.name.isEmpty ? key.keyType : key.name
+                ))
+                return nil
+            }
+        }
+        payload.servers = payload.servers.filter { server in
+            guard !validPorts.contains(server.port) else { return true }
+            plan.rejections.append(ImportPlan.Rejection(reason: .serverPort, label: server.displayName))
+            return false
+        }
         payload.servers = plan.uniqueIncoming(payload.servers, kind: .server, id: \.id, secretCount: \.secretCount)
+        for index in payload.servers.indices {
+            let server = payload.servers[index]
+            payload.servers[index].portForwards = server.portForwards.filter { forward in
+                // A dynamic forward has no target.
+                guard !validPorts.contains(forward.bindPort)
+                    || (forward.type != .dynamic && !validPorts.contains(forward.targetPort)) else { return true }
+                plan.rejections.append(ImportPlan.Rejection(
+                    reason: .forwardPort, label: "\(server.displayName) (\(forward.summary))"
+                ))
+                return false
+            }
+        }
         payload.knownHosts = plan.uniqueIncoming(payload.knownHosts, kind: .knownHost, id: \.id)
         payload.workplaces = plan.uniqueIncoming(payload.workplaces, kind: .workplace, id: \.id)
 
@@ -1179,8 +1314,10 @@ enum TermexArchiveTransfer {
                     )
                 }
                 var unboundThisServer = false
+                var disabledForwardingForThisServer = false
                 for record in records {
                     let loginTargetChanged = !loginTargets.isSame(record, as: server)
+                    let destinationChanged = !loginTargets.keepsDestination(record, as: server)
                     record.name = server.name
                     record.hostname = server.hostname
                     record.port = server.port
@@ -1192,9 +1329,16 @@ enum TermexArchiveTransfer {
                     record.usePersistentTmux = server.usePersistentTmux
                     record.tmuxWorkingDirectory = server.tmuxWorkingDirectory
                     record.startupCommand = server.startupCommand
-                    record.startupSnippetIDs = server.startupSnippetIDs ?? []
-                    record.startupSnippetCommands = server.startupSnippetCommands ?? []
-                    record.environmentVariables = server.environmentVariables ?? []
+                    // Archives made before 3.1 do not know these fields; keep what the device has.
+                    if let startupSnippetIDs = server.startupSnippetIDs {
+                        record.startupSnippetIDs = startupSnippetIDs
+                    }
+                    if let startupSnippetCommands = server.startupSnippetCommands {
+                        record.startupSnippetCommands = startupSnippetCommands
+                    }
+                    if let environmentVariables = server.environmentVariables {
+                        record.environmentVariables = environmentVariables
+                    }
                     record.preferredKeyIDs = server.preferredKeyRecordIDs.compactMap { keychainIDsByKeyRecordID[$0] }
                     record.preferredCertificateIDs = server.preferredCertificateIDs
 
@@ -1208,9 +1352,17 @@ enum TermexArchiveTransfer {
                         record.passwordKeychainID = nil
                         unboundThisServer = true
                     }
+                    if destinationChanged, record.agentForwardingOverride == true {
+                        // Off rather than unset: unset falls back to ssh_config and the app default.
+                        record.agentForwardingOverride = false
+                        disabledForwardingForThisServer = true
+                    }
                 }
                 if unboundThisServer {
                     summary.unboundServerPasswords += 1
+                }
+                if disabledForwardingForThisServer {
+                    summary.disabledAgentForwarding += 1
                 }
             }
             let incomingServerIDs = Set(payload.servers.map(\.id))

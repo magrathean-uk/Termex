@@ -19,7 +19,8 @@ enum ArchiveImportFixture {
         jumpHostID: UUID? = nil,
         startupCommand: String? = nil,
         passwordData: Data? = nil,
-        preferredKeyRecordIDs: [UUID] = []
+        preferredKeyRecordIDs: [UUID] = [],
+        portForwards: [[String: Any]] = []
     ) -> [String: Any] {
         var server: [String: Any] = [
             "id": id.uuidString,
@@ -29,7 +30,7 @@ enum ArchiveImportFixture {
             "username": username,
             "authModeRaw": AuthMode.password.rawValue,
             "identitiesOnly": false,
-            "portForwards": [Any](),
+            "portForwards": portForwards,
             "usePersistentTmux": false,
             "preferredKeyRecordIDs": preferredKeyRecordIDs.map(\.uuidString),
             "preferredCertificateIDs": [Any]()
@@ -44,6 +45,17 @@ enum ArchiveImportFixture {
             server["passwordData"] = passwordData.base64EncodedString()
         }
         return server
+    }
+
+    static func portForward(type: PortForwardType, bindPort: Int, targetPort: Int) -> [String: Any] {
+        [
+            "id": UUID().uuidString,
+            "type": type.rawValue,
+            "bindAddress": "127.0.0.1",
+            "bindPort": bindPort,
+            "targetAddress": "db.example",
+            "targetPort": targetPort
+        ]
     }
 
     static func key(

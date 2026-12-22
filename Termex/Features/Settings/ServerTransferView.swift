@@ -12,6 +12,7 @@ struct ServerTransferView: View {
     @State private var importErrorMessage: String?
     @State private var importSuccessMessage: String?
     @State private var exportURL: URL?
+    @State private var exportWarning: String?
     @State private var showingImporter = false
 
     var body: some View {
@@ -79,6 +80,20 @@ struct ServerTransferView: View {
                 importErrorMessage = error.localizedDescription
             }
         }
+        .alert(
+            "Archive Will Be Incomplete",
+            isPresented: Binding(
+                get: { exportWarning != nil },
+                set: { if !$0 { exportWarning = nil } }
+            )
+        ) {
+            Button("Export Anyway") {
+                writeArchive()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(exportWarning ?? "")
+        }
         .sheet(
             isPresented: Binding(
                 get: { exportURL != nil },
@@ -106,6 +121,17 @@ struct ServerTransferView: View {
                 throw TermexArchiveTransferError.passwordMismatch
             }
 
+            exportWarning = try TermexArchiveTransfer.exportWarning(from: modelContext)
+            if exportWarning == nil {
+                writeArchive()
+            }
+        } catch {
+            exportErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func writeArchive() {
+        do {
             exportURL = try TermexArchiveTransfer.exportArchive(from: modelContext, password: exportPassword)
         } catch {
             exportErrorMessage = error.localizedDescription
