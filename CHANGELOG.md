@@ -52,7 +52,8 @@ release metadata, not here.
 ## 2027.1.0 (build 32), released 19 December 2026
 
 - Anonymous usage counts (opens per day, setup size in buckets, auth mix, connection success, session length
-  buckets, SFTP, tmux, port forwards and snippets used) go to Magrathean's own statistics server (Umami), with no
+  buckets, SFTP, tmux, port forwards and snippets used, the first launch and the number of failed connections),
+  with the app and system version, device class, language and region, go to Magrathean's own statistics server (Umami), with no
   user, install or device identifier, no IP address and never hostnames, commands or keys. They are always on
   and anonymous, with no setting; only Magrathean's remote switch can stop all uploads. Crash reports stay on the device (MetricKit) and leave
   only in a diagnostics bundle you share.
@@ -65,7 +66,7 @@ release metadata, not here.
 - Icons use Dynamic Type text styles; status dots use the system pulse symbol effect.
 - New App Store screenshots for iPhone 6.9-inch and iPad 13-inch, on demo data only, are in
   `marketing/app-store/2027.1.0/screenshots/`, with `scripts/capture_asc_screenshots.sh` to regenerate them.
-- No feature or behaviour changes. Details, and the custom looks kept with their reasons, are in
+- No other feature or behaviour changes. Details, and the custom looks kept with their reasons, are in
   `docs/design-ios27.md`.
 
 ## 2026.12.0 (build 31)
