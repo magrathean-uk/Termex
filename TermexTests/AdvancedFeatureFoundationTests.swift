@@ -1241,8 +1241,10 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
     /// Runs `command` under `/bin/sh` with its own `HOME`. Skips when the platform cannot spawn a shell.
     private func runShell(_ command: String, home: URL) throws -> Int32 {
-        var argv = ["/bin/sh", "-c", command].map { strdup($0) } + [nil]
-        var envp = ["HOME=\(home.path)", "PATH=/usr/bin:/bin"].map { strdup($0) } + [nil]
+        let arguments: [String] = ["/bin/sh", "-c", command]
+        let environment: [String] = ["HOME=\(home.path)", "PATH=/usr/bin:/bin"]
+        var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup($0) } + [nil]
         defer {
             argv.forEach { free($0) }
             envp.forEach { free($0) }
