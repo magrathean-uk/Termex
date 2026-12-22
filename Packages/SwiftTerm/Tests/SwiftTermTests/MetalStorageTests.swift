@@ -114,5 +114,53 @@ struct MetalStorageTests {
         atlas.frozen = false
         #expect(atlas.ensureRegion(width: 60, height: 60) != nil)
     }
+
+    @Test func kittyPixelsAreStoredBottomUpAndAShortBufferIsRefused() throws {
+        let (renderer, _, _) = try makeRenderer()
+        let top: [UInt8] = [1, 2, 3, 255]
+        let bottom: [UInt8] = [4, 5, 6, 255]
+        let texture = try #require(renderer.textureFromRGBA(bytes: top + bottom, width: 1, height: 2))
+        var stored = [UInt8](repeating: 0, count: 8)
+        texture.getBytes(&stored, bytesPerRow: 4, from: MTLRegionMake2D(0, 0, 1, 2), mipmapLevel: 0)
+        #expect(stored == bottom + top)
+
+        let refused = renderer.textureFromRGBA(bytes: top, width: 1, height: 2) == nil
+        #expect(refused)
+    }
+
+    // Output keeps the selection, so a change from the host that puts other text on the selected
+    // rows has to drop it.
+    @Test func hostChangesThatMoveRowsDropTheSelection() {
+        let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        func dropsSelection(_ change: () -> Void) -> Bool {
+            view.feed(text: String(repeating: "line\r\n", count: 200))
+            view.selectAll()
+            let wasActive = view.selectionActive
+            change()
+            return wasActive && !view.selectionActive
+        }
+
+        let afterClear = dropsSelection { view.clearScrollback() }
+        #expect(afterClear)
+        let afterTrim = dropsSelection { view.changeScrollback(5) }
+        #expect(afterTrim)
+        let afterLineSpacing = dropsSelection { view.lineSpacing = 2 }
+        #expect(afterLineSpacing)
+        let afterResize = dropsSelection {
+            view.resize(cols: view.getTerminal().cols - 10, rows: view.getTerminal().rows)
+        }
+        #expect(afterResize)
+    }
+
+    @Test func scrollbackChangesThatMoveNoRowsKeepTheSelection() {
+        let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        view.feed(text: "first\r\nsecond")
+        view.selection.setSelection(start: Position(col: 0, row: 0), end: Position(col: 5, row: 0))
+        #expect(view.selectionActive)
+
+        view.clearScrollback()
+        view.changeScrollback(1000)
+        #expect(view.selectionActive)
+    }
 }
 #endif

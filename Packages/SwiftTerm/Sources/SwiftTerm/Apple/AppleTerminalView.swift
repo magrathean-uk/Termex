@@ -334,6 +334,10 @@ extension TerminalView {
             // so zooming the font in and back out would drift the column count.
             let newCols = Int(getEffectiveWidth(size: frame.size) / cellDimension.width)
             let newRows = Int(frame.height / cellDimension.height)
+            if newCols != terminal.cols || newRows != terminal.rows {
+                // Termex: as in processSizeChange. Output no longer drops a selection left on moved rows.
+                selection?.active = false
+            }
             // Termex: not `resize(cols:rows:)`, whose soft reset clears the modes of the running program.
             terminal.resize(cols: newCols, rows: newRows)
             sizeChanged(source: terminal)
@@ -2958,6 +2962,9 @@ extension TerminalView {
      */
     public func resize (cols: Int, rows: Int)
     {
+        if cols != terminal.cols || rows != terminal.rows {
+            selection?.active = false // Termex: as in processSizeChange
+        }
         terminal.resize (cols: cols, rows: rows)
         sizeChanged (source: terminal)
         terminal.softReset()
@@ -2970,7 +2977,9 @@ extension TerminalView {
      */
     public func changeScrollback (_ newScrollback: Int?)
     {
+        let selected = selectedContent() // Termex: trimming moves the rows under the selection
         terminal.changeScrollback(newScrollback)
+        clearSelectionIfRewritten(since: selected)
         updateScroller()
         terminalDelegate?.scrolled(source: self, position: scrollPosition)
         queuePendingDisplay()
@@ -2982,7 +2991,9 @@ extension TerminalView {
      */
     public func clearScrollback ()
     {
+        let selected = selectedContent() // Termex: trimming moves the rows under the selection
         terminal.clearScrollback()
+        clearSelectionIfRewritten(since: selected)
         updateScroller()
         terminalDelegate?.scrolled(source: self, position: scrollPosition)
         queuePendingDisplay()
