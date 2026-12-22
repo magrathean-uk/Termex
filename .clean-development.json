@@ -26,8 +26,8 @@
     },
     "terminalkit-test": {
       "host": "linux",
-      "cmd": "swift test --package-path Packages/TerminalKit --force-resolved-versions",
-      "reason": "passes on Linux; the UIKit parts are compiled by the app build"
+      "cmd": "swift test --package-path Packages/TerminalKit",
+      "reason": "passes on Linux, where the package has no dependencies; the UIKit parts are compiled by the app build"
     },
     "app-build": {
       "host": "mac",
