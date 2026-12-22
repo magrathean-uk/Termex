@@ -73,6 +73,24 @@ final class TmuxAttachMonitorTests: XCTestCase {
         XCTAssertTrue(resolution.startupCommandFailed)
     }
 
+    /// A packet can end in the middle of a character, both while the attach is
+    /// pending and in the chunk that carries the marker.
+    func testCharactersSplitBetweenChunksSurvive() {
+        let screen = Array("\(TmuxAttachResult.attached.marker)├── é".utf8)
+        let first = Array("é".utf8.prefix(1))
+        let second = Array("é".utf8.dropFirst()) + screen.dropLast()
+        var coordinator = TmuxResumeCoordinator(mode: .initial)
+
+        XCTAssertNil(coordinator.consume(first).attachResult)
+        let result = coordinator.consume(second)
+
+        XCTAssertEqual(result.attachResult, .attached)
+        XCTAssertEqual(
+            String(decoding: result.cleanedOutput + screen.suffix(1), as: UTF8.self),
+            "é├── é"
+        )
+    }
+
     func testResolveDoesNotInferAttachSuccessFromGenericTerminalOutput() {
         let cases = [
             "\u{1b}[?1049h$ ",

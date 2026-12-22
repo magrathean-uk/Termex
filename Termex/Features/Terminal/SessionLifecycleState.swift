@@ -63,50 +63,40 @@ struct TmuxAttachMonitor {
         var startupCommandFailed: Bool
     }
 
-    /// All tmux markers share this prefix. `resolve` round-trips the whole
-    /// chunk through String — far too expensive to run on every output chunk
-    /// of a busy session, so callers prefilter with this cheap byte scan.
-    /// (Markers split across chunk boundaries were never detectable by the
-    /// per-chunk scan, so the prefilter loses nothing.)
+    /// All tmux markers share this prefix. `resolve` searches a chunk once for
+    /// each marker, so callers prefilter the output of a busy session with this
+    /// single scan. (Markers split across chunk boundaries were never detectable
+    /// by the per-chunk scan, so the prefilter loses nothing.)
     private static let markerSentinel = Array("__TERMEX_TMUX_".utf8)
 
     static func mayContainMarker(_ buffer: [UInt8]) -> Bool {
         buffer.count >= markerSentinel.count && buffer.firstRange(of: markerSentinel) != nil
     }
 
+    /// Works on bytes: a chunk can end inside a character, and turning it into
+    /// text would destroy that character.
     static func resolve(buffer: [UInt8]) -> Resolution {
-        var cleaned = String(decoding: buffer, as: UTF8.self)
-        var startupCommandFailed = false
-
-        if cleaned.contains(TmuxAttachResult.startupCommandFailed.marker) {
-            startupCommandFailed = true
-            cleaned = cleaned.replacingOccurrences(of: TmuxAttachResult.startupCommandFailed.marker, with: "")
-        }
-
-        for result in [TmuxAttachResult.attached, .created] where cleaned.contains(result.marker) {
-            cleaned = cleaned.replacingOccurrences(of: result.marker, with: "")
-            return Resolution(
-                attachResult: result,
-                cleanedBuffer: Array(cleaned.utf8),
-                startupCommandFailed: startupCommandFailed
-            )
-        }
-
-        for result in [TmuxAttachResult.sessionGone, .tmuxMissing, .workingDirectoryMissing, .attachFailed] {
-            if cleaned.contains(result.marker) {
-                cleaned = cleaned.replacingOccurrences(of: result.marker, with: "")
-                return Resolution(
-                    attachResult: result,
-                    cleanedBuffer: Array(cleaned.utf8),
-                    startupCommandFailed: startupCommandFailed
-                )
-            }
-        }
+        var cleaned = buffer
+        let startupCommandFailed = removeMarker(of: .startupCommandFailed, from: &cleaned)
+        let attachResults: [TmuxAttachResult] = [
+            .attached, .created, .sessionGone, .tmuxMissing, .workingDirectoryMissing, .attachFailed
+        ]
+        let attachResult = attachResults.first { removeMarker(of: $0, from: &cleaned) }
 
         return Resolution(
-            attachResult: nil,
-            cleanedBuffer: Array(cleaned.utf8),
+            attachResult: attachResult,
+            cleanedBuffer: cleaned,
             startupCommandFailed: startupCommandFailed
         )
+    }
+
+    private static func removeMarker(of result: TmuxAttachResult, from buffer: inout [UInt8]) -> Bool {
+        let marker = Array(result.marker.utf8)
+        var found = false
+        while let range = buffer.firstRange(of: marker) {
+            buffer.removeSubrange(range)
+            found = true
+        }
+        return found
     }
 }

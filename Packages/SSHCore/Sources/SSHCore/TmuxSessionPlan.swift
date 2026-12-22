@@ -152,7 +152,9 @@ public enum TmuxSessionPlan {
         let session = shellQuoted(rawSessionName)
         let startupBlock = startupCommandBlock(for: config)
 
+        // The script is typed at a prompt, so this shell must not save it, or the exported values, as history.
         return """
+        unset HISTFILE
         \(remotePathBootstrap)
         \(markerBootstrap)
         \(environmentExports(for: config.environment))
@@ -180,14 +182,19 @@ public enum TmuxSessionPlan {
     /// created marker (new session). On a restore that finds nothing alive it prints
     /// the session-gone marker and exits without creating anything. A session with a
     /// live pane in any window is never killed; an unreadable pane list counts as
-    /// "live" so an unclear answer leaves the session alone.
+    /// "live" so an unclear answer leaves the session alone. The start directory
+    /// matters only when a session is created, so it is checked just before that.
     static func sessionDecision(for config: TmuxSessionConfig, intent: TmuxAttachIntent) -> String {
         let session = shellQuoted(sessionName(for: config))
         let gone = """
         printf '\\n%s\\n' "$termex_tmux_marker_session_gone"
         exit 1
         """
-        let allDeadAction = intent == .restore ? gone : "tmux kill-session -t \(session) >/dev/null 2>&1 || true"
+        let clearDead = """
+        termex_require_session_dir
+        tmux kill-session -t \(session) >/dev/null 2>&1 || true
+        """
+        let allDeadAction = intent == .restore ? gone : clearDead
         let missingAction = intent == .restore ? gone : ":"
         return """
         termex_attach_marker="$termex_tmux_marker_attached"
@@ -200,9 +207,14 @@ public enum TmuxSessionPlan {
             \(missingAction)
         fi
         if ! tmux has-session -t \(session) 2>/dev/null; then
-            tmux new-session -d -s \(session) -c "$session_dir" "${SHELL}" || exit 1
-            tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
-            termex_attach_marker="$termex_tmux_marker_created"
+            termex_require_session_dir
+            if tmux new-session -d -s \(session) -c "$session_dir" "${SHELL}"; then
+                tmux set-option -t \(session) remain-on-exit on >/dev/null 2>&1 || true
+                termex_attach_marker="$termex_tmux_marker_created"
+            elif ! tmux has-session -t \(session) 2>/dev/null; then
+                printf '\\n%s\\n' "$termex_tmux_marker_attach_failed"
+                exit 1
+            fi
         fi
         """
     }
@@ -241,6 +253,8 @@ public enum TmuxSessionPlan {
         return "Remote prerequisites: tmux. New sessions start in \(directorySummary).\(startupSummary)"
     }
 
+    /// Works out `session_dir` and defines `termex_require_session_dir`, which
+    /// reports a missing directory and exits.
     static func workingDirectorySetup(
         for requestedWorkingDirectory: String?,
         failureResult: TmuxAttachResult? = nil
@@ -276,9 +290,11 @@ public enum TmuxSessionPlan {
             esac
         fi
 
-        if [ ! -d \"$session_dir\" ]; then
-            \(missingDirectoryHandling)
-        fi
+        termex_require_session_dir() {
+            if [ ! -d \"$session_dir\" ]; then
+                \(missingDirectoryHandling)
+            fi
+        }
         """
     }
 
@@ -287,9 +303,17 @@ public enum TmuxSessionPlan {
     /// prompt. In an existing session the pane may be running a foreground
     /// program that would receive them as input, so nothing is sent there,
     /// whatever the stored marker says.
+    ///
+    /// The command and the check of its result are one typed line, because a
+    /// second line would go into a program that the command starts. The marker is
+    /// typed in two parts, so the echo of the line never looks like a failure.
     static func startupCommandBlock(for config: TmuxSessionConfig) -> String {
         let session = shellQuoted(sessionName(for: config))
-        let startup = shellQuoted(normalizedText(config.startupCommand))
+        let command = normalizedText(config.startupCommand)
+        let startup = shellQuoted(command)
+        let typedLine = shellQuoted(
+            "eval \(shellQuoted(command)) || printf '\\n%s%s\\n' __TERMEX_TMUX_ STARTUP_COMMAND_FAILED__"
+        )
         return """
         startup_command=\(startup)
         startup_marker='@termexStartupCommand'
@@ -297,8 +321,7 @@ public enum TmuxSessionPlan {
         if [ -n \"$startup_command\" ] && [ \"$termex_attach_marker\" = \"$termex_tmux_marker_created\" ]; then
             startup_already_ran=$(tmux show-options -t \(session) -v \"$startup_marker\" 2>/dev/null || true)
             if [ \"$startup_already_ran\" != \"$startup_command\" ]; then
-                tmux send-keys -t \(session) \"$startup_command\" C-m
-                tmux send-keys -t \(session) \"if [ \\$? -ne 0 ]; then printf '\\n%s\\n' '$termex_tmux_marker_startup_failed'; fi\" C-m
+                tmux send-keys -t \(session) \(typedLine) C-m
                 tmux set-option -t \(session) \"$startup_marker\" \"$startup_command\" >/dev/null 2>&1 || true
             fi
         fi
