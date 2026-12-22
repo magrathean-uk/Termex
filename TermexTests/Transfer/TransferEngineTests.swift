@@ -1701,6 +1701,10 @@ final class TransferEngineTests: XCTestCase {
         try await harness.waitForActiveRecord { $0.state == .running && $0.bytesTransferred > 0 }
 
         XCTAssertEqual(harness.engine.active.first?.retryCount, 1)
+
+        // The stalled upload has to end before the store of this test goes away.
+        harness.engine.cancelAll()
+        try await harness.waitForWorkerToStop()
     }
 
     func testPausesDoNotUseUpTheReconnectAttempts() async throws {
