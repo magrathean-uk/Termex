@@ -226,6 +226,54 @@ public final class Buffer {
         if !hadImages {
             _linesWithImagesCount += 1
         }
+        // Termex patch: a full count walks the scrollback, so do it once per eighth of the limit.
+        attachedImageBytesSinceCount += Buffer.estimatedBytes(of: image)
+        if attachedImageBytesSinceCount > Buffer.maximumAttachedImageBytes / 8 {
+            attachedImageBytesSinceCount = 0
+            trimAttachedImages()
+        }
+    }
+
+    // Termex patch: a program that redraws a picture in place adds one more bitmap to every line
+    // that it covers, and only an erase or a scroll removes them. This keeps about 18 full screens
+    // of an iPhone or 5 of the largest iPad, as counted by `estimatedBytes`.
+    static let maximumAttachedImageBytes = 256 * 1024 * 1024
+    private var attachedImageBytesSinceCount = 0
+
+    /// The view reports sizes in points and draws at up to three pixels per point.
+    static func estimatedBytes(of image: TerminalImage) -> Int {
+        return image.pixelWidth * image.pixelHeight * 4 * 9
+    }
+
+    /// Drops the oldest images until the rest fits: first the older ones on lines that hold
+    /// several, then whole lines from the top.
+    private func trimAttachedImages() {
+        var total = 0
+        var keep = 0
+        for i in 0..<lines.count {
+            guard let images = lines[i].images else { continue }
+            total += images.reduce(0) { $0 + Buffer.estimatedBytes(of: $1) }
+            keep = max(keep, images.count)
+        }
+        while total > Buffer.maximumAttachedImageBytes && keep > 0 {
+            keep /= 2
+            for i in 0..<lines.count where total > Buffer.maximumAttachedImageBytes {
+                guard let images = lines[i].images, images.count > keep else { continue }
+                let dropped = images.dropLast(keep)
+                total -= dropped.reduce(0) { $0 + Buffer.estimatedBytes(of: $1) }
+                setImages(Array(images.suffix(keep)), onLineAt: i)
+            }
+        }
+    }
+
+    /// Termex patch: replaces the images of a line, tracking the count of lines with images
+    func setImages(_ images: [TerminalImage], onLineAt index: Int) {
+        let line = lines[index]
+        let hadImages = line.images != nil
+        line.images = images.isEmpty ? nil : images
+        if hadImages != !images.isEmpty {
+            _linesWithImagesCount += hadImages ? -1 : 1
+        }
     }
 
     /// Clears images from the line at the given index, tracking the count of lines with images
@@ -802,7 +850,9 @@ public final class Buffer {
             // Resize rows in both directions as needed
             var addToY = 0
             if rows < newRows {
-                for y in rows..<newRows {
+                // Termex patch: `y` below is the cursor row. A loop variable of that name hid it,
+                // which pulled scrollback in although there was room below the cursor.
+                for _ in rows..<newRows {
                     if lines.count < newRows + yBase {
                         if yBase > 0 && lines.count <= yBase + y + addToY + 1 {
                             // There is room above the buffer and there are no empty elements below the line,
@@ -1142,7 +1192,8 @@ public final class Buffer {
 
             // Copy buffer data to new locations
             var destLineIndex = 0
-            var destCol = getWrappedLineTrimmedLength (lines, destLineIndex, oldCols)
+            // Termex patch: measure the first row of this group, not of the whole buffer.
+            var destCol = getWrappedLineTrimmedLength (wrappedLines, destLineIndex, oldCols)
             var srcLineIndex = 1
             var srcCol = 0
             while srcLineIndex < wrappedLines.count {

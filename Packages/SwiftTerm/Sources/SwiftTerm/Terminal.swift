@@ -496,6 +496,11 @@ open class Terminal {
     private var charToIndexMap: [Character:Int32] = [:]
     private var indexToCharMap: [Int32: Character] = [:]
     private var lastCharIndex: Int32 = Int32(CharData.maxRune + 1)
+    // Termex patch: every step of building a cluster adds an entry to the maps above, and entries
+    // stay for the life of the terminal. The longest emoji have about 10 scalars.
+    static let maximumScalarsPerCell = 32
+    // More than all emoji and all assigned characters outside the basic plane together.
+    static let maximumMappedCharacters = 200_000
     var gLevel: UInt8 = 0
     var cursorBlink: Bool = false
     
@@ -1085,6 +1090,8 @@ open class Terminal {
     //   Request Status String (DECRQSS), VT420 and up.
     // Response: DECRPSS (https://vt100.net/docs/vt510-rm/DECRPSS.html)
     class DECRQSS : DcsHandler {
+        // Termex patch: the known requests have one or two characters, so the rest is not kept.
+        static let maximumRequestLength = 16
         var data: [UInt8]
         unowned var terminal: Terminal
 
@@ -1101,9 +1108,7 @@ open class Terminal {
         
         func put (data : ArraySlice<UInt8>)
         {
-            for x in data {
-                self.data.append(x)
-            }
+            self.data.append(contentsOf: data.prefix(max(0, Self.maximumRequestLength - self.data.count)))
         }
         
         func unhook ()
@@ -1495,7 +1500,8 @@ open class Terminal {
                     let newStr = String ([getCharacter (for: cd), ch])
 
                     // If the resulting string is 1 grapheme cluster, then it combined properly
-                    if newStr.count == 1 {
+                    // Termex patch: marks beyond the limit are ignored.
+                    if newStr.unicodeScalars.count <= Terminal.maximumScalarsPerCell && newStr.count == 1 {
                         if let newCh = newStr.first {
                             let oldSize = cd.width
                             let isVs16 = firstScalar.value == 0xFE0F
@@ -1577,6 +1583,9 @@ open class Terminal {
         }
         if let existingIdx = charToIndexMap [char] {
             return existingIdx
+        }
+        guard charToIndexMap.count < Terminal.maximumMappedCharacters else { // Termex patch
+            return 0xFFFD
         }
         let newIndex = lastCharIndex
         charToIndexMap [char] = newIndex
@@ -1707,6 +1716,12 @@ open class Terminal {
 //        }
 //    }
 
+    // Termex patch: while the user edits a marked prompt, the shell moves between the rows of one
+    // wrapped command with line feeds, so those rows stay joined.
+    private var isEditingMarkedPrompt: Bool {
+        return buffer.semanticInput == .prompt || buffer.semanticInput == .armed
+    }
+
     func cmdLineFeed ()
     {
         cmdLineFeedBasic ()
@@ -1729,6 +1744,11 @@ open class Terminal {
             buffer.y = by + 1
             movedToNextLine = true
             let line = buffer.lines[buffer.yBase + buffer.y]
+            // Termex patch: a line feed starts a new line, also on a row that older text wrapped
+            // into. Without this the next resize joins repainted lines.
+            if !isEditingMarkedPrompt {
+                line.isWrapped = false
+            }
             if !line.isWrapped {
                 line.bidiState = currentBidiState
             }
@@ -2566,7 +2586,8 @@ open class Terminal {
     
     func resetColor (_ number: Int)
     {
-        if number > 255 {
+        // Termex patch: a negative number reached the arrays below.
+        guard (0...255).contains(number) else {
             return
         }
         ansiColors [number] = defaultAnsiColors [number]
@@ -2578,10 +2599,10 @@ open class Terminal {
         if data == [] {
             resetAllColors()
         } else {
-            if let param = String (bytes: data, encoding: .ascii) {
-                let colors = param.split(separator: ";")
-                for color in colors {
-                    resetColor (Int (color) ?? 0)
+            // Termex patch: a part that is not a number names no colour, so skip it.
+            for part in data.split(separator: UInt8(ascii: ";")) {
+                if let color = EscapeSequenceParser.parseDecimal(part) {
+                    resetColor (color)
                 }
             }
         }
@@ -3242,7 +3263,8 @@ open class Terminal {
         let buffer = self.buffer
         let param = max (pars.count > 0 ? pars [0] : 1, 1)
 
-        buffer.x = (usingMargins() ? buffer.marginLeft : 0) + min (param - 1, cols - 1)
+        // Termex patch: the left margin counts towards the limit too.
+        buffer.x = min ((usingMargins() ? buffer.marginLeft : 0) + param - 1, cols - 1)
     }
 
     //
@@ -3260,13 +3282,14 @@ open class Terminal {
     {
         let p = pars.count == 0 ? 0 : pars [0]
         
+        // Termex patch: a row that is erased from its first column no longer continues the row above.
         switch p {
         case 0:
-            eraseInBufferLine (y: buffer.y, start: buffer.x, end: cols)
+            eraseInBufferLine (y: buffer.y, start: buffer.x, end: cols, clearWrap: buffer.x == 0 && !isEditingMarkedPrompt)
         case 1:
             eraseInBufferLine (y: buffer.y, start: 0, end: buffer.x + 1)
         case 2:
-            eraseInBufferLine (y: buffer.y, start: 0, end: cols)
+            eraseInBufferLine (y: buffer.y, start: 0, end: cols, clearWrap: !isEditingMarkedPrompt)
         default:
             break
         }
@@ -3294,9 +3317,13 @@ open class Terminal {
             j = buffer.y
             updateRange (j)
             eraseInBufferLine (y: j, start: buffer.x, end: cols, clearWrap: buffer.x == 0)
+            if buffer.x == 0 {
+                clearCellImages (y: j)
+            }
             j += 1
             while j < rows {
                 resetBufferLine (y: j, bidiState: currentBidiState)
+                clearCellImages (y: j)
                 j += 1
             }
             updateRange (j - 1)
@@ -3362,6 +3389,17 @@ open class Terminal {
         }
     }
 
+    // Termex patch: sixel and iTerm2 images belong to the cells of an erased row. Kitty images
+    // stay, because their protocol lets only a full clear remove them.
+    private func clearCellImages (y: Int)
+    {
+        let row = buffer.yBase + y
+        guard let images = buffer.lines [row].images else {
+            return
+        }
+        buffer.setImages (images.filter { ($0 as? KittyPlacementImage)?.kittyIsKitty == true }, onLineAt: row)
+    }
+
     //
     // CSI Ps L
     // Insert Ps Line(s) (default = 1) (IL).
@@ -3381,11 +3419,14 @@ open class Terminal {
         let scrollBottomAbsolute = rows - 1 + buffer.yBase - scrollBottomRowsOffset + 1
         
         let ea = eraseAttr ()
-        if marginMode {
+        // Termex patch: tmux leaves margin mode on with margins that span the full width. Whole
+        // lines then move in the branch below, with their wrap flag, direction and images.
+        if marginMode && (buffer.marginLeft > 0 || buffer.marginRight < cols - 1) {
             if buffer.x >= buffer.marginLeft && buffer.x <= buffer.marginRight {
                 let columnCount = buffer.marginRight-buffer.marginLeft+1
-                let rowCount = buffer.scrollBottom-buffer.scrollTop
-                for _ in 0..<p {
+                // Termex patch: only the rows from the cursor to the end of the region move.
+                let rowCount = buffer.scrollBottom-buffer.y
+                for _ in 0..<min (p, rowCount + 1) {
                     for i in (0..<rowCount).reversed() {
                         let src = buffer.lines [row+i]
                         let dst = buffer.lines [row+i+1]
@@ -3647,6 +3688,12 @@ open class Terminal {
                             }
                             line [colTarget+col] = lr [col]
                         }
+                        // Termex patch: a wide character may be cut at either edge of the copy.
+                        if cright > left {
+                            let blank = CharData (attribute: eraseAttr ())
+                            line.clearCutWideCell (at: colTarget-1, fillData: blank)
+                            line.clearCutWideCell (at: colTarget+cright-left-1, fillData: blank)
+                        }
                     }
                 }
             }
@@ -3729,12 +3776,13 @@ open class Terminal {
                         let ch = cd.code == 0 ? " " : getCharacter (for: cd)
                         
                         for scalar in ch.unicodeScalars {
-                            checksum += scalar.value
+                            checksum &+= scalar.value
                         }
                     }
                 }
             }
-            result = String(format: "%04x", checksum)
+            // Termex patch: the reply has 16 bits, and a large screen can overflow 32.
+            result = String(format: "%04x", checksum & 0xffff)
         }
         sendResponse (cc.DCS, "\(rid)!~\(result)", cc.ST)
     }
@@ -5999,7 +6047,7 @@ open class Terminal {
             }
         }
         // buffer.x = buffer.cols is a special case on the edge, we do not delete columns in that boundary
-        if buffer.x == buffer.cols {
+        if buffer.x >= buffer.cols {
             return
         }
         buffer.lines [buffer.y + buffer.yBase].deleteCells (
@@ -6024,11 +6072,13 @@ open class Terminal {
         j = rows - 1 + buffer.yBase - j
         let ea = eraseAttr ()
         
-        if marginMode {
-            if buffer.x >= buffer.marginLeft && buffer.x <= buffer.marginRight {
+        // Termex patch: the same choice of branch and the same rows as in cmdInsertLines.
+        if marginMode && (buffer.marginLeft > 0 || buffer.marginRight < cols - 1) {
+            if buffer.x >= buffer.marginLeft && buffer.x <= buffer.marginRight &&
+                buffer.y >= buffer.scrollTop && buffer.y <= buffer.scrollBottom {
                 let columnCount = buffer.marginRight-buffer.marginLeft+1
-                let rowCount = buffer.scrollBottom-buffer.scrollTop
-                for _ in 0..<p {
+                let rowCount = buffer.scrollBottom-buffer.y
+                for _ in 0..<min (p, rowCount + 1) {
                     for i in 0..<(rowCount) {
                         let src = buffer.lines [row+i+1]
                         let dst = buffer.lines [row+i]
@@ -6086,7 +6136,7 @@ open class Terminal {
             return
         }
         // buffer.x = buffer.cols is a special case on the edge, we do not delete columns in that boundary
-        if buffer.x == buffer.cols {
+        if buffer.x >= buffer.cols {
             return
         }
         if marginMode {

@@ -116,6 +116,8 @@ struct KittyGraphicsControl {
     let rows: Int
     let cursorPolicy: Int
     let deleteMode: Character?
+    // Termex patch: false when a number is outside the range that its key allows.
+    let isInRange: Bool
 }
 
 enum KittyGraphicsPayload {
@@ -140,15 +142,28 @@ final class KittyGraphicsState {
     var nextImageId: UInt32 = 1
     var nextPlacementId: UInt32 = 1
     var pending: KittyGraphicsPending?
+    // Termex patch: true while the remaining chunks of a refused image are still arriving.
+    var discardsChunks = false
     var placementsByKey: [KittyPlacementKey: KittyPlacementRecord] = [:]
     var totalImageBytes: Int = 0
     var nextImageAccessTick: UInt64 = 1
 }
 
 extension Terminal {
-    private static let kittyMaxImageBytes = 400 * 1024 * 1024
+    // Termex patch: the numbers and the image data come from the remote side, so each has a limit.
+    // About three times the pixels of the largest iPad screen. The view refuses larger bitmaps too.
+    static let kittyMaxImagePixels = 16 * 1024 * 1024
+    static let kittyMaxImageBytes = kittyMaxImagePixels * 4
     private static let kittyMaxImageDimension = 10000
     private static let kittyMaxImageCacheBytes = 4 * 1024 * 1024 * 1024
+    // Cells per side of a placement, several times the largest grid that fits on a screen.
+    static let kittyMaxPlacementCells = 1000
+    // Offsets in cells or pixels, far outside any screen but safe to add up along a parent chain.
+    static let kittyMaxPlacementOffset = 10000
+    // Placements that hang on each other. The protocol asks for at least 8.
+    static let kittyMaxParentDepth = 16
+    // Placement records kept at once, and every one is checked whenever the screen scrolls.
+    static let kittyMaxPlacements = 4096
 
     func handleKittyGraphics(_ data: ArraySlice<UInt8>) {
         guard let (control, payload) = parseKittyGraphicsControl(data) else {
@@ -157,6 +172,27 @@ extension Terminal {
 
         if control.action == "d" || control.action == "D" {
             kittyGraphicsState.pending = nil
+            kittyGraphicsState.discardsChunks = false
+        }
+
+        if kittyGraphicsState.discardsChunks {
+            kittyGraphicsState.discardsChunks = control.more == 1
+            return
+        }
+
+        guard control.isInRange else {
+            kittyGraphicsState.pending = nil
+            kittyGraphicsState.discardsChunks = control.more == 1
+            sendKittyError(control: control, message: "EINVAL: value out of range")
+            return
+        }
+
+        if let pending = kittyGraphicsState.pending,
+           pending.base64Payload.count + payload.count > EscapeSequenceParser.maximumImageStringLength {
+            kittyGraphicsState.pending = nil
+            kittyGraphicsState.discardsChunks = control.more == 1
+            sendKittyError(control: pending.control, message: "EINVAL: image too large")
+            return
         }
 
         if control.more == 1 {
@@ -206,12 +242,22 @@ extension Terminal {
             start = end == controlBytes.endIndex ? end : end + 1
         }
 
-        func intValue(_ key: String, default value: Int = 0) -> Int {
+        var isInRange = true
+
+        func intValue(_ key: String, default value: Int = 0, in range: ClosedRange<Int>? = nil) -> Int {
             guard let raw = values[key], let val = Int(raw) else {
                 return value
             }
+            if let range, !range.contains(val) {
+                isInRange = false
+            }
             return val
         }
+
+        // Unsigned 32-bit in the protocol. x and y also carry the image ids of a delete by range.
+        let unsignedRange = 0...Int(UInt32.max)
+        let cellRange = 0...Terminal.kittyMaxPlacementCells
+        let offsetRange = -Terminal.kittyMaxPlacementOffset...Terminal.kittyMaxPlacementOffset
 
         func uintValue(_ key: String) -> UInt32? {
             guard let raw = values[key], let val = UInt32(raw), val > 0 else {
@@ -233,29 +279,29 @@ extension Terminal {
         let transmission = charValue("t", default: "d")
         let width = intValue("s", default: 0)
         let height = intValue("v", default: 0)
-        let cropX = intValue("x", default: 0)
-        let cropY = intValue("y", default: 0)
-        let cropWidth = intValue("w", default: 0)
-        let cropHeight = intValue("h", default: 0)
+        let cropX = intValue("x", default: 0, in: unsignedRange)
+        let cropY = intValue("y", default: 0, in: unsignedRange)
+        let cropWidth = intValue("w", default: 0, in: unsignedRange)
+        let cropHeight = intValue("h", default: 0, in: unsignedRange)
         let imageId = uintValue("i")
         let imageNumber = uintValue("I")
         let placementId = uintValue("p")
         let parentImageId = uintValue("P")
         let parentPlacementId = uintValue("Q")
-        let offsetH = intValue("H", default: 0)
-        let offsetV = intValue("V", default: 0)
-        let pixelOffsetX = intValue("X", default: 0)
-        let pixelOffsetY = intValue("Y", default: 0)
+        let offsetH = intValue("H", default: 0, in: offsetRange)
+        let offsetV = intValue("V", default: 0, in: offsetRange)
+        let pixelOffsetX = intValue("X", default: 0, in: offsetRange)
+        let pixelOffsetY = intValue("Y", default: 0, in: offsetRange)
         let unicodePlaceholder = intValue("U", default: 0)
-        let zIndex = intValue("z", default: 0)
+        let zIndex = intValue("z", default: 0, in: Int(Int32.min)...Int(Int32.max))
         var more = intValue("m", default: 0)
         let compression = values["o"]?.first
-        let columns = intValue("c", default: 0)
-        let rows = intValue("r", default: 0)
+        let columns = intValue("c", default: 0, in: cellRange)
+        let rows = intValue("r", default: 0, in: cellRange)
         let cursorPolicy = intValue("C", default: 0)
         let deleteMode = values["d"]?.first
-        let dataSize = intValue("S", default: 0)
-        let dataOffset = intValue("O", default: 0)
+        let dataSize = intValue("S", default: 0, in: unsignedRange)
+        let dataOffset = intValue("O", default: 0, in: unsignedRange)
 
         if transmission != "d" {
             more = 0
@@ -289,7 +335,8 @@ extension Terminal {
                                            columns: columns,
                                            rows: rows,
                                            cursorPolicy: cursorPolicy,
-                                           deleteMode: deleteMode)
+                                           deleteMode: deleteMode,
+                                           isInRange: isInRange)
         return (control, payload)
     }
 
@@ -342,6 +389,9 @@ extension Terminal {
         }
 
         if let id = resolved.imageId {
+            // Termex patch: a new image under a known id replaces the old one with its placements.
+            // Without this, every frame of an animation stays attached to its lines.
+            deletePlacementsByImageId(imageId: id, placementId: nil)
             storeKittyImage(payload: payload, imageId: id, imageNumber: resolved.imageNumber)
         }
 
@@ -463,7 +513,7 @@ extension Terminal {
             return nil
         }
 
-        guard let rawData = decompressKittyData(decoded, compression: control.compression),
+        guard let rawData = decompressKittyData(decoded, control: control),
               rawData.count <= Terminal.kittyMaxImageBytes else {
             return nil
         }
@@ -634,12 +684,16 @@ extension Terminal {
                 return (nil, "EINVAL: bad payload")
             }
             return (payload, nil)
+        // Termex patch: these read (and "t" and "s" also delete) a file or shared memory of this
+        // device. Over SSH the remote side has no files here, so it must not be able to ask.
+        #if !os(iOS) && !os(visionOS)
         case "f":
             return loadKittyFilePayload(control: control, base64Payload: base64Payload, temporary: false)
         case "t":
             return loadKittyFilePayload(control: control, base64Payload: base64Payload, temporary: true)
         case "s":
             return loadKittySharedMemoryPayload(control: control, base64Payload: base64Payload)
+        #endif
         default:
             return (nil, "ENOTSUP: unsupported transmission")
         }
@@ -696,17 +750,16 @@ extension Terminal {
         Data(base64Encoded: Data(payload), options: .ignoreUnknownCharacters)
     }
 
-    private func decompressKittyData(_ data: Data, compression: Character?) -> Data? {
-        guard let compression else {
+    private func decompressKittyData(_ data: Data, control: KittyGraphicsControl) -> Data? {
+        guard let compression = control.compression else {
             return data
         }
         guard compression == "z" else {
             return nil
         }
-        guard let inflated = decompressZlib(data), inflated.count <= Terminal.kittyMaxImageBytes else {
-            return nil
-        }
-        return inflated
+        // Termex patch: a PNG has no size known in advance, so it only has the fixed limit.
+        let limit = kittyExpectedDataSize(control: control) ?? Terminal.kittyMaxImageBytes
+        return decompressZlib(data, limit: limit)
     }
 
     private func validateKittyDimensions(width: Int, height: Int) -> Bool {
@@ -714,6 +767,7 @@ extension Terminal {
             return false
         }
         return width <= Terminal.kittyMaxImageDimension && height <= Terminal.kittyMaxImageDimension
+            && width * height <= Terminal.kittyMaxImagePixels
     }
 
     private func validateKittyRawDimensions(width: Int, height: Int, bytesPerPixel: Int) -> Bool {
@@ -772,7 +826,7 @@ extension Terminal {
             return (nil, "EINVAL: bad payload")
         }
 
-        guard let rawData = decompressKittyData(data, compression: control.compression),
+        guard let rawData = decompressKittyData(data, control: control),
               rawData.count <= Terminal.kittyMaxImageBytes else {
             return (nil, "EINVAL: bad payload")
         }
@@ -808,7 +862,7 @@ extension Terminal {
                                                size: control.dataSize) else {
             return (nil, "EINVAL: bad payload")
         }
-        guard let rawData = decompressKittyData(data, compression: control.compression),
+        guard let rawData = decompressKittyData(data, control: control),
               rawData.count <= Terminal.kittyMaxImageBytes else {
             return (nil, "EINVAL: bad payload")
         }
@@ -1136,7 +1190,8 @@ extension Terminal {
 
         if let col = origin.col, let row = origin.row {
             let targetRow = row - buffer.yBase
-            if targetRow >= 0 && targetRow < buffer.lines.count {
+            // Termex patch: a row of the screen, because it becomes the cursor row.
+            if targetRow >= 0 && targetRow < rows {
                 buffer.y = targetRow
                 buffer.x = max(0, min(col, cols - 1))
             } else {
@@ -1250,7 +1305,8 @@ extension Terminal {
               record.isAlternateBuffer == isCurrentBufferAlternate else {
             return nil
         }
-        if visiting.contains(key) {
+        // Termex patch: also limits the depth of this recursion.
+        if visiting.contains(key) || visiting.count >= Terminal.kittyMaxParentDepth {
             return nil
         }
         visiting.insert(key)
@@ -1310,7 +1366,7 @@ extension Terminal {
                 }
             }
             if !moved.isEmpty {
-                line.images = kept.isEmpty ? nil : kept
+                buffer.setImages(kept, onLineAt: rowIndex)
                 let targetRow = rowIndex + deltaRow
                 for image in moved {
                     moves.append((image: image, targetRow: targetRow))
@@ -1399,6 +1455,9 @@ extension Terminal {
                                 zIndex: Int,
                                 isVirtual: Bool) {
         let key = KittyPlacementKey(imageId: imageId, placementId: placementId)
+        guard kittyGraphicsState.placementsByKey[key] != nil || makeRoomForKittyPlacement() else {
+            return
+        }
         let record = KittyPlacementRecord(imageId: imageId,
                                           placementId: placementId,
                                           parentImageId: parentImageId,
@@ -1415,6 +1474,24 @@ extension Terminal {
                                           isVirtual: isVirtual,
                                           isAlternateBuffer: isCurrentBufferAlternate)
         kittyGraphicsState.placementsByKey[key] = record
+    }
+
+    // Termex patch: a record outlives the lines that its image was drawn on. At the limit, drop the
+    // records that nothing on screen or in the scrollback refers to any more.
+    private func makeRoomForKittyPlacement() -> Bool {
+        guard kittyGraphicsState.placementsByKey.count >= Terminal.kittyMaxPlacements else {
+            return true
+        }
+        let attached = Set(collectKittyPlacementPositions(in: normalBuffer).keys)
+            .union(collectKittyPlacementPositions(in: altBuffer).keys)
+        let images = kittyGraphicsState.imagesById
+        _ = removePlacementRecords { record in
+            if record.isVirtual {
+                return images[record.imageId] == nil
+            }
+            return !attached.contains(KittyPlacementKey(imageId: record.imageId, placementId: record.placementId))
+        }
+        return kittyGraphicsState.placementsByKey.count < Terminal.kittyMaxPlacements
     }
 
     private func removeKittyPlacement(imageId: UInt32, placementId: UInt32) {
@@ -1648,7 +1725,7 @@ extension Terminal {
                 }
             }
             if lineRemoved {
-                line.images = kept.isEmpty ? nil : kept
+                buffer.setImages(kept, onLineAt: idx)
                 minLine = min(minLine, idx)
                 maxLine = max(maxLine, idx)
             }
@@ -1877,8 +1954,13 @@ extension Terminal {
         return col >= left && col <= right
     }
 
-    private func decompressZlib(_ data: Data) -> Data? {
+    // Termex patch: a few kilobytes can inflate to gigabytes, so this stops as soon as the output
+    // passes `limit`. It also gives up on a stream that ends early.
+    func decompressZlib(_ data: Data, limit: Int) -> Data? {
 #if canImport(Compression)
+        // Kitty clients send a zlib stream, while COMPRESSION_ZLIB reads only the raw deflate data
+        // in it. The checksum after that data is ignored.
+        let source = hasZlibHeader(data) ? data.dropFirst(2) : data
         let dummyDst = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
         let dummySrc = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
         var stream = compression_stream(dst_ptr: dummyDst,
@@ -1902,23 +1984,27 @@ extension Terminal {
         let dstSize = 64 * 1024
         var dstBuffer = [UInt8](repeating: 0, count: dstSize)
 
-        return data.withUnsafeBytes { srcPtr -> Data? in
+        return source.withUnsafeBytes { srcPtr -> Data? in
             guard let srcBase = srcPtr.bindMemory(to: UInt8.self).baseAddress else {
                 return nil
             }
             stream.src_ptr = srcBase
-            stream.src_size = data.count
+            stream.src_size = srcPtr.count
 
             while true {
+                let sourceLeft = stream.src_size
                 let status = dstBuffer.withUnsafeMutableBytes { dstPtr -> compression_status in
                     guard let dstBase = dstPtr.bindMemory(to: UInt8.self).baseAddress else {
                         return COMPRESSION_STATUS_ERROR
                     }
                     stream.dst_ptr = dstBase
                     stream.dst_size = dstSize
-                    return compression_stream_process(&stream, 0)
+                    return compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                 }
                 let produced = dstSize - stream.dst_size
+                guard output.count + produced <= limit else {
+                    return nil
+                }
                 if produced > 0 {
                     output.append(dstBuffer, count: produced)
                 }
@@ -1927,6 +2013,10 @@ extension Terminal {
                 case COMPRESSION_STATUS_END:
                     return output
                 case COMPRESSION_STATUS_OK:
+                    // The library also reports OK while it waits for input that never comes.
+                    guard produced > 0 || stream.src_size < sourceLeft else {
+                        return nil
+                    }
                     continue
                 default:
                     return nil
@@ -1936,5 +2026,15 @@ extension Terminal {
 #else
         return nil
 #endif
+    }
+
+    // RFC 1950: method 8, a window of at most 32 KB, and both bytes together a multiple of 31.
+    private func hasZlibHeader(_ data: Data) -> Bool {
+        guard data.count > 2 else {
+            return false
+        }
+        let method = Int(data[data.startIndex])
+        let flags = Int(data[data.startIndex + 1])
+        return method & 0x0f == 8 && method >> 4 <= 7 && (method * 256 + flags) % 31 == 0
     }
 }

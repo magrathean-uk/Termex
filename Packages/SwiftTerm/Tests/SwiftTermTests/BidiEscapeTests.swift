@@ -194,7 +194,7 @@ final class BidiEscapeTests: TerminalDelegate {
         #expect(terminal.buffer.lines[1].bidiState == oldState)
     }
 
-    @Test func eraseInLinePreservesWrappedParagraphBoundaries() {
+    @Test func eraseInLineSplitsTheParagraphOnlyWhenTheRowStartIsErased() {
         let eraseRight = Terminal(delegate: self, options: TerminalOptions(cols: 5, rows: 3))
         eraseRight.feed(text: "abcdef")
         eraseRight.feed(text: "\u{1b}[1;3H\u{1b}[K")
@@ -208,7 +208,7 @@ final class BidiEscapeTests: TerminalDelegate {
         let eraseAll = Terminal(delegate: self, options: TerminalOptions(cols: 5, rows: 3))
         eraseAll.feed(text: "abcdefghijk")
         eraseAll.feed(text: "\u{1b}[2;1H\u{1b}[2K")
-        #expect(eraseAll.buffer.lines[1].isWrapped)
+        #expect(!eraseAll.buffer.lines[1].isWrapped)
         #expect(eraseAll.buffer.lines[2].isWrapped)
     }
 

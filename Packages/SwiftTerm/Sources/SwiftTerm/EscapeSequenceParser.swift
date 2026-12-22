@@ -346,6 +346,7 @@ public class EscapeSequenceParser {
     var _parsTxt: [UInt8]
     var _collect: cstring
     var _parameterLimitExceeded: Bool
+    var _stringLimitExceeded = false
     var printHandler: PrintHandler = { (slice : ArraySlice<UInt8>) -> () in }
     var printStateReset: () -> () = {  }
     
@@ -356,6 +357,16 @@ public class EscapeSequenceParser {
 
     /// Sequences beyond this limit are dropped instead of growing parser state without bound.
     static let maximumParameterCount = 24
+
+    // Termex patch: a control string has no length of its own, so an unfinished one would grow
+    // until the app is killed. A string that passes its limit is read to its end and ignored.
+    /// Titles, links, colours and notifications. All 256 colours in one string need about 7 KB.
+    static let maximumOscLength = 64 * 1024
+    /// Images and the clipboard, as base64 text. An uncompressed picture that fills the largest
+    /// iPad screen takes 30 MB, and a photo is smaller than that.
+    static let maximumImageStringLength = 32 * 1024 * 1024
+    /// Intermediate characters. No known sequence has more than two.
+    static let maximumIntermediateCount = 16
     let table: TransitionTable
     
     init (terminal: Terminal? = nil)
@@ -377,6 +388,15 @@ public class EscapeSequenceParser {
             return maximumParameterValue
         }
         return currentValue * 10 + digit
+    }
+
+    // Termex patch: OSC 52 (clipboard) and OSC 1337 (iTerm2 images) carry a whole file in one string.
+    private static func isOscTooLong(_ osc: cstring) -> Bool {
+        guard osc.count > maximumOscLength else {
+            return false
+        }
+        let code = parseDecimal(osc.prefix(while: { $0 != UInt8(ascii: ";") }))
+        return osc.count > maximumImageStringLength || (code != 52 && code != 1337)
     }
 
     // MARK: - Dispatch Methods
@@ -646,6 +666,7 @@ public class EscapeSequenceParser {
         _parsTxt = []
         _collect = []
         _parameterLimitExceeded = false
+        _stringLimitExceeded = false
         activeDcsHandler = nil
         printStateReset()
     }
@@ -684,8 +705,13 @@ public class EscapeSequenceParser {
         var currentState = self.currentState
         var print = -1
         var dcs = -1
+        // Termex patch: move both strings out of `self`. While the property holds the same array,
+        // the first append of every chunk copies all that was collected before.
         var osc = self._osc
+        self._osc = []
         var apc = self._apc
+        self._apc = []
+        var stringLimitExceeded = self._stringLimitExceeded
         var collect = self._collect
         var pars = self._pars
         var parsTxt = self._parsTxt
@@ -783,6 +809,8 @@ public class EscapeSequenceParser {
                     state.collect = collect
                     let inject = errorHandler (state)
                     if inject.abort {
+                        _osc = osc
+                        _apc = apc
                         return;
                     }
                     error = false;
@@ -808,7 +836,9 @@ public class EscapeSequenceParser {
             case .escDispatch:
                 dispatchEsc(collect: collect, code: code)
             case .collect:
-                collect.append (code)
+                if collect.count < EscapeSequenceParser.maximumIntermediateCount { // Termex patch
+                    collect.append (code)
+                }
             case .clear:
                 if ~print != 0 {
                     printHandler (data [print..<i])
@@ -860,13 +890,14 @@ public class EscapeSequenceParser {
                 } else {
                     osc = []
                 }
+                stringLimitExceeded = false
             case .oscPut:
                 var j = i
                 while j < end {
                     let c = data [j]
                     if c == ControlCodes.BEL || c == ControlCodes.CAN || c == ControlCodes.ESC {
                         break
-                    } else if c >= 0x20 {
+                    } else if c >= 0x20 && !stringLimitExceeded {
                         if currentState == .apcString {
                             apc.append (c)
                         } else {
@@ -874,6 +905,11 @@ public class EscapeSequenceParser {
                         }
                     }
                     j += 1
+                }
+                if apc.count > EscapeSequenceParser.maximumImageStringLength || EscapeSequenceParser.isOscTooLong(osc) {
+                    osc = []
+                    apc = []
+                    stringLimitExceeded = true
                 }
                 i = j - 1
             case .oscEnd:
@@ -929,6 +965,7 @@ public class EscapeSequenceParser {
         _pars = pars
         _parsTxt = parsTxt
         _parameterLimitExceeded = parameterLimitExceeded
+        _stringLimitExceeded = stringLimitExceeded
         
         // save active dcs handler reference
         activeDcsHandler = dcsHandler
