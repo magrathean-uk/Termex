@@ -1,9 +1,111 @@
 # Termex
 
-Termex is an iOS terminal client. The app may disconnect while the user's tmux session continues. Distinguish transient connection state, the persistent server session and restored app state. A UI restart must never silently discard an existing session.
+Termex is a free, MIT-licensed SSH client for iPhone and iPad, written in Swift 6 and SwiftUI. Terminal sessions run in tmux on the server, so they outlive a dropped connection or an app restart. This repository is public: everything committed here can be read by anyone.
 
-Use the affected local package under `Packages/` for the smallest check. For configuration changes use `swift test --package-path Packages/ConfigKit --force-resolved-versions`. Keep the committed dependency revisions. Offline runs need those revisions in the SwiftPM cache. Keep vendored dependencies and their notices separate from application edits.
+## Layout
 
-Use the shared `Termex (Dev)` scheme for local app checks. Choose a simulator available on the Mac, route build output outside the checkout and check the exact screen or restoration path affected. Keep user sessions, real endpoints, terminal contents and private transfer data out of fixtures.
+- `Termex/App/` starts the app and wires scenes, `Termex/Core/` holds SSH, security, storage, sync, diagnostics and transfers, `Termex/Features/` holds the screens, `Termex/UI/` and `Termex/Shared/` hold shared interface code.
+- `Packages/` holds the local Swift packages:
+  - `SSHCore`: connections, authentication, host keys, SFTP, forwarding.
+  - `SSHHybridKEX`: the post-quantum key exchange.
+  - `TerminalKit`: terminal input and output without the app.
+  - `ConfigKit`: `ssh_config` parsing. `AgentKit`: SSH agent. `MoshCore`: the wrapper around the prebuilt Mosh binary.
+  - `SwiftTerm` and `swift-nio-ssh`: vendored forks with Termex changes. `magrathean-stats`: a vendored copy whose source of truth is another repository.
+- `TermexTests/` holds unit and integration tests, `TermexUITests/` the interface and screenshot tests, `TermexWidgets/` the Live Activity and widgets.
+- `fuzz/` holds parser fuzzing for Linux, `scripts/` the live-test, gate and release scripts, `marketing/app-store/` the store text and images.
 
-The feature suite, live UI tests, VM matrix and release scripts have different side effects. Inspect their prerequisites in `docs/development/runbook.md` before using one. Obtain separate authority for a live target, signing or a store change.
+`docs/architecture.md` describes how these parts work together at run time.
+
+## Build and test
+
+Run commands from the repository root. Start with the package you changed, because a package test takes far less time than an app build:
+
+```bash
+swift test --package-path Packages/ConfigKit --force-resolved-versions
+swift test --package-path Packages/SSHCore --force-resolved-versions
+swift test --package-path Packages/TerminalKit --force-resolved-versions
+swift test --package-path Packages/AgentKit --force-resolved-versions
+swift test --package-path Packages/SSHHybridKEX
+swift test --package-path Packages/swift-nio-ssh
+```
+
+`--force-resolved-versions` keeps the committed dependency versions. Use it wherever the package has a `Package.resolved`. SSHCore needs macOS. A live test that is skipped has not passed.
+
+Build the app with the shared `Termex (Dev)` scheme, and keep the build output outside the checkout:
+
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath "$DERIVED_DATA" build
+```
+
+For app tests, choose a simulator that is installed and name the test classes you need:
+
+```bash
+xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
+  -destination 'platform=iOS Simulator,id=SIMULATOR_UDID' -derivedDataPath "$DERIVED_DATA" \
+  -parallel-testing-enabled NO -only-testing:TermexTests/QuickConnectParserTests test
+```
+
+To run all of `TermexTests`, use `-only-testing:TermexTests -skip-testing:TermexTests/SavedSSHOpenSSHPeerTests`, because that class needs two local OpenSSH servers. An unfiltered `test` also starts the live and screenshot tests.
+
+There is no linter or formatter. The compiler, with strict concurrency on, is the static check. Hosted CI is switched off, so nothing checks a change unless you run it.
+
+## What must stay true
+
+Sessions:
+
+- The connection, the tmux session on the server and the state the app restores are three separate things. Never treat one as proof of another. A dropped connection does not mean that the session ended.
+- Restarting or restoring the app never silently ends or replaces a tmux session that still exists. The user may have work running there.
+- A late result from an old connection attempt must not change a newer one. Cancelling, timing out and finishing late all need handling, on every path that does the same job.
+
+Security:
+
+- Every connection checks the host key. A new key needs the user's consent and a changed key is never accepted silently. Jump hosts, SFTP, forwarding and agent forwarding use the same check.
+- Passwords, passphrases and private keys live in the Keychain only: not in SwiftData, CloudKit, logs, diagnostics or test fixtures.
+- Jump hosts never receive agent forwarding, and a session forwards only an agent that its own caller supplied.
+- When input is ambiguous, refuse it or ask. This applies to host lines, `ssh_config` blocks, archive contents and escape sequences.
+- Diagnostics redact first and stay readable second. They leave the device only when the user shares them. Do not add another crash or analytics service.
+- Anonymous usage counts are always on, without a setting. They never carry an identifier, host name, command or key.
+
+Data:
+
+- A failed or partial operation leaves the user's existing file, key or record as it was. Check a download before it replaces a file.
+- Removing a saved record deletes its secret only after the change has been saved.
+- With iCloud sync on, keep a reference that looks broken until an import has finished. A wrong removal reaches every device.
+
+Terminal input:
+
+- In Force Line Mode nothing reaches the server before Enter, except replies the terminal must send by itself.
+
+Demo mode never connects to a server. App Review uses it to reach every feature, so extend it when a new feature needs a server.
+
+## Working rules
+
+- Keep the two vendored forks and their notices separate from app changes, and change them only when the task needs it. A fork that drifts for other reasons is hard to update.
+- Do not edit `Packages/magrathean-stats` here. The next copy would overwrite the change.
+- Use made-up hosts, accounts, keys and output in tests, screenshots and issues. Never commit a real endpoint, terminal content, a transfer or a local path.
+- A fix needs a test that fails without it. Search for the other places that do the same job, because a fix often reaches only one of them.
+- New user-visible behaviour goes into `CHANGELOG.md`. Changed commands or setup go into the runbook.
+
+## What needs separate approval
+
+Get the owner's approval for each of these before you start. They reach other machines, the store or users:
+
+- Running against a live server: `scripts/run_live_ui_tests.sh`, `scripts/run_vm_matrix_ui_tests.sh`, `scripts/prepare_live_ssh_ui_fixture.sh` and `scripts/run_full_feature_gate.sh`. The runbook lists what each one needs and changes.
+- Signing, uploading, submitting or releasing a build, and any change in App Store Connect. `scripts/release_to_asc.sh` changes the store listing even with `--skip-upload`, unless `--skip-metadata-sync` is given too.
+- Changing the SwiftData schema, the archive format or `LICENSE`, `NOTICE` and `docs/legal/`.
+- Switching hosted CI on.
+
+Do not put another company's trademark in the app name, subtitle or promotional text.
+
+## Where things are recorded
+
+- `docs/development/runbook.md`: setup, live tests, release steps.
+- `docs/DECISIONS.md`: rulings that still apply. Read it before you change terminal input, archive import, diagnostics or usage counts.
+- `docs/PASSOVER.md`: open work and known problems.
+- `CHANGELOG.md`: what each version changed.
+- The version and build number are in the Xcode project.
+
+## Done
+
+A change is done when the smallest check that covers it has passed and you can say which one it was. Transport, SFTP, host key, tmux and forwarding changes need both the SSHCore and TerminalKit tests. A screen or restoration change needs a look at that screen or path in a simulator. If a check could not run, name it and say what is missing.
