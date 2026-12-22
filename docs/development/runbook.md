@@ -13,7 +13,7 @@ export XCODE_DERIVED_DATA_PATH="$HOME/Library/Caches/termex/DerivedData"
 export SWIFTPM_SHARED_CACHE="$HOME/Library/Caches/termex/SourcePackages"
 ```
 
-To keep the file somewhere else, export `TERMEX_BUILD_ENV=/absolute/path/to/build-env.sh`. `TERMEX_BUILD_ENV_PATH` is an accepted alias. The scripts stop when either path is missing. `TERMEX_XCODE_DERIVED_DATA_PATH` overrides the DerivedData path for one run.
+To keep the file somewhere else, export `TERMEX_BUILD_ENV=/absolute/path/to/build-env.sh`. `TERMEX_BUILD_ENV_PATH` is an accepted alias. The scripts stop when either path is missing. `TERMEX_XCODE_DERIVED_DATA_PATH` overrides the DerivedData path for one run. `scripts/check_ssh_peer.sh` is an exception: it does not look for the file in the checkout or read the alias. See [Live SSH tests](#live-ssh-tests) for its setup.
 
 For the commands on this page, load the file and choose the simulator once per shell:
 
@@ -76,6 +76,14 @@ Termex has no in-app purchase, subscription or purchase screen. `TermexTests/Unl
 These tests connect to real servers. Use machines that you own and can throw away.
 
 `scripts/check_ssh_peer.sh` tests SSHCore against two local OpenSSH servers, and `--app` tests the saved-server route in the app. Both stop with an error when a server or a named result is missing.
+
+Both need the `hostload` command on `PATH`; it is not part of this repository, and the script stops without it. They also need `TERMEX_BUILD_ENV`, because the default is a workstation file outside the checkout, and `CLEAN_DEV_BUILDS`, a folder for build output that the `build-env.sh` above does not set. From the repository root:
+
+```bash
+export CLEAN_DEV_BUILDS="$HOME/Library/Caches/termex/builds"
+TERMEX_BUILD_ENV="$PWD/build-env.sh" scripts/check_ssh_peer.sh
+TERMEX_BUILD_ENV="$PWD/build-env.sh" scripts/check_ssh_peer.sh --app
+```
 
 `scripts/run_isolated_tmux_fixture.py` starts Debian and Fedora containers with tmux on a local Docker engine. Give each a free port on the loopback address:
 
