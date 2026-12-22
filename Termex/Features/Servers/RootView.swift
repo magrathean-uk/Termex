@@ -58,7 +58,7 @@ struct RootView: View {
     #endif
     /// Profiles of one-off sessions, shared by every window because a session outlives the
     /// window that opened it.
-    private static var oneOffServers: [UUID: ServerProfile] = [:]
+    private static var oneOffServers = OneOffServers()
     @AppStorage("termex.serverSort") private var serverSortRaw = ServerListSortKey.name.rawValue
     private let transferRegistry = TransferEngineRegistry.shared
     private let incomingURLRouter = IncomingURLRouter.shared
@@ -442,6 +442,11 @@ struct RootView: View {
             schedulePendingAutoOpen()
             // Keep Siri's recognized server names current after adds/removes.
             TermexShortcuts.updateAppShortcutParameters()
+        }
+        .onChange(of: path.isEmpty) { _, isEmpty in
+            // Only an open route needs the cache; kept longer, it would hold one-off profiles
+            // after their session has ended.
+            if isEmpty { routeServerCache.removeAll() }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -993,7 +998,7 @@ struct RootView: View {
             username: target.username,
             authModeRaw: AuthMode.auto.rawValue
         )
-        Self.oneOffServers[server.id] = server
+        Self.oneOffServers.insert(server)
         openOneOffSession(server)
     }
 
@@ -1329,6 +1334,26 @@ struct RootView: View {
             serversByID[server.id] = server
         }
         return ids.compactMap { serversByID[$0] }
+    }
+}
+
+/// Finds the profile of a one-off session by its ID. The session, or the route that opens it,
+/// owns the profile; the references here are weak, so it goes when they do, however they end.
+struct OneOffServers {
+    private struct Entry {
+        weak var server: ServerProfile?
+    }
+
+    private var entries: [UUID: Entry] = [:]
+
+    var count: Int { entries.count }
+
+    subscript(id: UUID) -> ServerProfile? { entries[id]?.server }
+
+    /// Also drops the entries whose profile is gone.
+    mutating func insert(_ server: ServerProfile) {
+        entries = entries.filter { $0.value.server != nil }
+        entries[server.id] = Entry(server: server)
     }
 }
 

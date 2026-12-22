@@ -1082,6 +1082,32 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(key.fingerprint, OpenSSHPublicKeyParser.fingerprint(for: expectedPublic.data))
     }
 
+    func testOneOffServersAreReleasedWithTheirSession() {
+        var oneOffs = OneOffServers()
+        // As in SessionStore, the session is what keeps a profile that was never saved.
+        var sessions: [UUID: TerminalSessionViewModel] = [:]
+        func connectOnce(to host: String) -> UUID {
+            let server = ServerProfile(name: host, hostname: host, username: "deploy")
+            oneOffs.insert(server)
+            sessions[server.id] = TerminalSessionViewModel(server: server)
+            return server.id
+        }
+
+        let openID = connectOnce(to: "open.example")
+        for index in 0 ..< 5 {
+            let id = connectOnce(to: "host\(index).example")
+            XCTAssertEqual(oneOffs[id]?.hostname, "host\(index).example")
+            XCTAssertEqual(oneOffs.count, 2, "Ended sessions must not add up")
+            sessions[id] = nil
+            XCTAssertNil(oneOffs[id], "Disconnect must release the profile")
+        }
+        XCTAssertEqual(oneOffs[openID]?.hostname, "open.example")
+
+        // Wiping app data ends every session at once.
+        sessions.removeAll()
+        XCTAssertNil(oneOffs[openID])
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema([
             ServerProfile.self,
