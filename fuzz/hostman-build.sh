@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds every Termex fuzz target with -sanitize=fuzzer,address and copies the binaries to $FZ/bin/<target>.
-# Run from anywhere inside the synced source tree: on hm-build-2 through hostman-run (x86_64), or inside the
+# Run from anywhere inside the source tree: on a Linux x86_64 machine, or inside the
 # swift:6.4-noble container on AIRR (aarch64; see fuzz/Containerfile and fuzz/README.md). Idempotent.
 #
 #   FZ                 output root        (default /work/fuzz-termex)
