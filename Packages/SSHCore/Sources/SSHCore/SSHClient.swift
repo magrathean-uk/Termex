@@ -2480,7 +2480,8 @@ private func authLogLabel(_ auth: SSHAuthentication) -> String {
 }
 
 /// Tracks auth promises for every connection attempt NIO may start.
-private final class AuthPromiseBox: @unchecked Sendable {
+/// Internal (not private) so @testable can reach it from AuthPromiseBoxTests.
+final class AuthPromiseBox: @unchecked Sendable {
     private let lock = NSLock()
     private var promises: [ObjectIdentifier: EventLoopPromise<Void>] = [:]
     private var rejected: Set<ObjectIdentifier> = []
@@ -2494,6 +2495,8 @@ private final class AuthPromiseBox: @unchecked Sendable {
 
     func register(_ promise: EventLoopPromise<Void>, for channelID: ObjectIdentifier) {
         lock.lock()
+        // A new channel can get the identifier of one that is gone, but not its rejection.
+        rejected.remove(channelID)
         let oldPromise = promises.updateValue(promise, forKey: channelID)
         lock.unlock()
         oldPromise?.fail(SSHCoreError.connectionLost)

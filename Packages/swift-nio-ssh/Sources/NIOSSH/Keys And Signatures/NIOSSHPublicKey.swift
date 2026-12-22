@@ -50,10 +50,12 @@ public struct NIOSSHPublicKey: Hashable {
 
         var buffer = ByteBufferAllocator().buffer(capacity: rawBytes.count)
         buffer.writeContiguousBytes(rawBytes)
+        // The text repeats the name of the key format from the blob, which can differ from the algorithm name of the key.
+        let blobIdentifier = buffer.getSSHString(at: buffer.readerIndex)
         guard let key = try buffer.readSSHHostKey() else {
             throw NIOSSHError.invalidOpenSSHPublicKey(reason: "incomplete key data")
         }
-        guard key.keyPrefix.elementsEqual(keyIdentifier.utf8) else {
+        guard blobIdentifier?.readableBytesView.elementsEqual(keyIdentifier.utf8) == true else {
             throw NIOSSHError.invalidOpenSSHPublicKey(reason: "inconsistent key type within openssh key format")
         }
         self = key
@@ -480,11 +482,13 @@ extension ByteBuffer {
             } else if keyIdentifierBytes.elementsEqual(NIOSSHPublicKey.ecdsaP521PublicKeyPrefix) {
                 return try buffer.readECDSAP521PublicKey()
             } else {
-                for type in NIOSSHPublicKey.customPublicKeyAlgorithms {
-                    if keyIdentifierBytes.elementsEqual(type.publicKeyPrefix.utf8) {
-                        let publicKey = try type.read(from: &buffer)
-                        return NIOSSHPublicKey(backingKey: .custom(publicKey))
-                    }
+                // The algorithm that has the name of the format comes first. Without one, any algorithm that uses the format will do.
+                let customAlgorithms = NIOSSHPublicKey.customPublicKeyAlgorithms
+                let matchingType = customAlgorithms.first(where: { keyIdentifierBytes.elementsEqual($0.publicKeyPrefix.utf8) })
+                    ?? customAlgorithms.first(where: { keyIdentifierBytes.elementsEqual($0.publicKeyBlobPrefix.utf8) })
+                if let type = matchingType {
+                    let publicKey = try type.read(from: &buffer)
+                    return NIOSSHPublicKey(backingKey: .custom(publicKey))
                 }
 
                 // We don't know this public key type. Maybe the certified keys do.

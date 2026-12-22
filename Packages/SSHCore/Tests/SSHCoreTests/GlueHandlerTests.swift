@@ -89,6 +89,24 @@ final class GlueHandlerTests: XCTestCase {
     }
 }
 
+final class AuthPromiseBoxTests: XCTestCase {
+    /// The identifier of a channel is its address, which a later channel can get again.
+    func testReusedChannelIdentifierStartsWithoutARejection() {
+        let loop = EmbeddedEventLoop()
+        let box = AuthPromiseBox()
+        let channelID = ObjectIdentifier(loop)
+
+        box.register(loop.makePromise(of: Void.self), for: channelID)
+        box.noteRejection(for: channelID)
+        XCTAssertTrue(box.wasRejected(channelID))
+        box.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
+
+        box.register(loop.makePromise(of: Void.self), for: channelID)
+        XCTAssertFalse(box.wasRejected(channelID))
+        box.failIfNeeded(channelID: channelID, SSHCoreError.connectionLost)
+    }
+}
+
 /// A receiver that does not take the data yet.
 private final class HeldWrites: ChannelOutboundHandler {
     typealias OutboundIn = ByteBuffer

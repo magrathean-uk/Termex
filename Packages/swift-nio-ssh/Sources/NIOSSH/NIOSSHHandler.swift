@@ -61,8 +61,15 @@ public final class NIOSSHHandler {
 
     private var pendingGlobalRequestResponses: CircularBuffer<PendingGlobalRequestResponse?>
 
-    // Connection messages written during a key re-exchange, in order. The channel windows bound the data in here.
+    // Connection messages written during a key re-exchange, in order. The channel windows bound the data in here, and
+    // `maximumHeldReplies` bounds the replies to the peer, whose requests no window limits.
     private var heldMessages: CircularBuffer<(message: SSHMessage, promise: EventLoopPromise<Void>?)>
+
+    // How many of the held messages are replies to the peer.
+    private var heldReplyCount = 0
+
+    /// How many replies to the peer may wait for a key re-exchange before the connection is closed.
+    static let maximumHeldReplies = 1024
 
     // The authenticated username, if there was one.
     public var username: String? { stateMachine.username }
@@ -176,6 +183,11 @@ extension NIOSSHHandler: ChannelDuplexHandler {
             while !self.connectionFailed,
                   let result = try self.stateMachine.processInboundMessage(allocator: context.channel.allocator, loop: context.eventLoop) {
                 try self.processInboundMessageResult(result, context: context)
+
+                // Leaving replies out would break their order, so a peer that asks for too many loses the connection.
+                guard self.heldReplyCount <= Self.maximumHeldReplies else {
+                    throw NIOSSHError.protocolViolation(protocolName: "connection", violation: "Too many requests during a key re-exchange")
+                }
             }
         } catch let failure as KeyExchangeFailure {
             self.failConnection(failure.underlying, reason: 3, description: "Key exchange failed", context: context)
@@ -235,6 +247,9 @@ extension NIOSSHHandler: ChannelDuplexHandler {
     private func writeConnectionMessage(_ message: SSHMessage, context: ChannelHandlerContext, promise: EventLoopPromise<Void>? = nil) throws {
         guard self.heldMessages.isEmpty, !self.stateMachine.mustHoldConnectionMessages else {
             self.heldMessages.append((message: message, promise: promise))
+            if message.isReplyToPeer {
+                self.heldReplyCount += 1
+            }
             return
         }
 
@@ -243,6 +258,9 @@ extension NIOSSHHandler: ChannelDuplexHandler {
 
     private func writeHeldMessagesIfPossible(context: ChannelHandlerContext) {
         while !self.stateMachine.mustHoldConnectionMessages, let next = self.heldMessages.popFirst() {
+            if next.message.isReplyToPeer {
+                self.heldReplyCount -= 1
+            }
             do {
                 try self.writeMessage(SSHMultiMessage(next.message), context: context, promise: next.promise)
             } catch {
@@ -255,6 +273,7 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         // A failed promise can lead to another write, so empty the queue first.
         let messages = self.heldMessages
         self.heldMessages = CircularBuffer(initialCapacity: 4)
+        self.heldReplyCount = 0
         for next in messages {
             next.promise?.fail(error)
         }
@@ -583,6 +602,18 @@ extension NIOSSHHandler: SSHMultiplexerDelegate {
         // we can just wait.
         if !self.expectingChannelReadComplete {
             self.context?.flush()
+        }
+    }
+}
+
+private extension SSHMessage {
+    /// Whether this message answers a request of the peer, so that the peer decides how many of them there are.
+    var isReplyToPeer: Bool {
+        switch self {
+        case .requestSuccess, .requestFailure, .channelSuccess, .channelFailure, .channelOpenConfirmation, .channelOpenFailure:
+            return true
+        default:
+            return false
         }
     }
 }

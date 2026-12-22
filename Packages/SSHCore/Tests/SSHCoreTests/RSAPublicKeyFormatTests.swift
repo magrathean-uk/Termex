@@ -3,7 +3,7 @@ import CryptoExtras
 import Foundation
 import NIOCore
 import NIOEmbedded
-@preconcurrency import NIOSSH
+@preconcurrency @testable import NIOSSH
 import SSHCore
 import XCTest
 
@@ -37,46 +37,28 @@ final class RSAPublicKeyFormatTests: XCTestCase {
         }
     }
 
+    /// The text form only names the format, so that name has to be enough to find the algorithm.
+    func testKeySurvivesTheTextFormWhenNoAlgorithmHasTheNameOfItsFormat() throws {
+        NIOSSHAlgorithms.register(publicKey: OtherFormatPublicKey.self, signature: OtherFormatSignature.self)
+        let key = NIOSSHPublicKey(backingKey: .custom(OtherFormatPublicKey(rawRepresentation: Data([1, 2, 3]))))
+
+        let line = String(openSSHPublicKey: key)
+        XCTAssertTrue(line.hasPrefix("test-format@example.com "), line)
+        XCTAssertEqual(try NIOSSHPublicKey(openSSHPublicKey: line), key)
+
+        // The text still has to agree with the blob.
+        let mislabelled = line.replacingOccurrences(of: "test-format@example.com", with: "test-algorithm@example.com")
+        XCTAssertThrowsError(try NIOSSHPublicKey(openSSHPublicKey: mislabelled)) { error in
+            XCTAssertEqual((error as? NIOSSHError)?.type, .invalidOpenSSHPublicKey)
+        }
+    }
+
     // MARK: Helpers
 
-    /// Runs a client and a server against each other in memory until neither has anything left to say.
     private func logIn(with key: NIOSSHPrivateKey) throws -> Bool {
-        let loop = EmbeddedEventLoop()
-        let client = EmbeddedChannel(loop: loop)
-        let server = EmbeddedChannel(loop: loop)
-        let recorder = LoginRecorder()
-
-        try client.pipeline.syncOperations.addHandler(NIOSSHHandler(
-            role: .client(SSHClientConfiguration(userAuthDelegate: OfferKeyOnce(key), serverAuthDelegate: AcceptAnyHostKey())),
-            allocator: client.allocator,
-            inboundChildChannelInitializer: nil
-        ))
-        try client.pipeline.syncOperations.addHandler(recorder)
-
-        let hostKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey())
-        try server.pipeline.syncOperations.addHandler(NIOSSHHandler(
-            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: AcceptSignedKeys())),
-            allocator: server.allocator,
-            inboundChildChannelInitializer: nil
-        ))
-
-        let address = try SocketAddress(ipAddress: "127.0.0.1", port: 22)
-        try client.connect(to: address).wait()
-        try server.connect(to: address).wait()
-
-        var isTalking = true
-        while isTalking {
-            loop.run()
-            let fromClient = try client.readOutbound(as: IOData.self)
-            let fromServer = try server.readOutbound(as: IOData.self)
-            if let fromClient { try server.writeInbound(fromClient) }
-            if let fromServer { try client.writeInbound(fromServer) }
-            isTalking = fromClient != nil || fromServer != nil
-        }
-
-        _ = try client.finish(acceptAlreadyClosed: true)
-        _ = try server.finish(acceptAlreadyClosed: true)
-        return recorder.loggedIn
+        let connection = try InMemoryConnection(key: key)
+        try connection.finish()
+        return connection.recorder.loggedIn
     }
 
     /// Makes a key for one test run. PKCS #1 stores its numbers in the order version, n, e, d, p, q.
@@ -105,6 +87,175 @@ final class RSAPublicKeyFormatTests: XCTestCase {
         guard first >= 0x80 else { return first }
         let lengthBytes = try XCTUnwrap(der.readBytes(length: first - 0x80))
         return lengthBytes.reduce(0) { $0 << 8 | Int($1) }
+    }
+}
+
+/// Replies wait for a running key re-exchange, and no window limits the requests that cause them.
+final class HeldReplyLimitTests: XCTestCase {
+    private let limit = NIOSSHHandler.maximumHeldReplies
+
+    func testRepliesUpToTheLimitGoOutAfterTheKeyReExchange() throws {
+        let connection = try makeConnection()
+
+        // The second round only works if the first one left nothing counted.
+        for _ in 0 ..< 2 {
+            let answers = AnswerCounter()
+            try connection.clientHandler._rekey()
+            for _ in 0 ..< limit {
+                connection.serverHandler.sendKeepAlive().whenSuccess { answers.count += 1 }
+            }
+            try connection.exchange()
+            XCTAssertEqual(answers.count, limit)
+        }
+
+        XCTAssertTrue(connection.client.isActive)
+        try connection.finish()
+    }
+
+    func testTooManyGlobalRequestsDuringAKeyReExchangeCloseTheConnection() throws {
+        let connection = try makeConnection()
+
+        try connection.clientHandler._rekey()
+        for _ in 0 ... limit {
+            connection.serverHandler.sendKeepAlive()
+        }
+
+        assertTheClientGivesUp(connection)
+        try connection.finish()
+    }
+
+    func testTooManyChannelRequestsDuringAKeyReExchangeCloseTheConnection() throws {
+        let connection = try makeConnection()
+        connection.clientHandler.createChannel(nil, nil)
+        try connection.exchange()
+        let serverChannel = try XCTUnwrap(connection.serverChannels.opened.first)
+
+        // The client refuses this request, because only a client may send it.
+        try connection.clientHandler._rekey()
+        for _ in 0 ... limit {
+            serverChannel.triggerUserOutboundEvent(SSHChannelRequestEvent.AgentForwardingRequest(wantReply: true), promise: nil)
+        }
+
+        assertTheClientGivesUp(connection)
+        try connection.finish()
+    }
+
+    private func makeConnection() throws -> InMemoryConnection {
+        let connection = try InMemoryConnection(key: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()))
+        XCTAssertTrue(connection.recorder.loggedIn)
+        return connection
+    }
+
+    private func assertTheClientGivesUp(_ connection: InMemoryConnection, line: UInt = #line) {
+        XCTAssertThrowsError(try connection.exchange(), line: line) { error in
+            XCTAssertEqual((error as? NIOSSHError)?.type, .protocolViolation, line: line)
+        }
+        XCTAssertFalse(connection.client.isActive, line: line)
+    }
+}
+
+/// A client and a server that talk to each other in memory, after the client has tried to log in with a key.
+private final class InMemoryConnection {
+    let client: EmbeddedChannel
+    let server: EmbeddedChannel
+    let clientHandler: NIOSSHHandler
+    let serverHandler: NIOSSHHandler
+    let recorder = LoginRecorder()
+    let serverChannels = OpenedChannels()
+    private let loop: EmbeddedEventLoop
+
+    init(key: NIOSSHPrivateKey) throws {
+        let loop = EmbeddedEventLoop()
+        let client = EmbeddedChannel(loop: loop)
+        let server = EmbeddedChannel(loop: loop)
+        let hostKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey())
+        let serverChannels = self.serverChannels
+
+        self.loop = loop
+        self.client = client
+        self.server = server
+        self.clientHandler = NIOSSHHandler(
+            role: .client(SSHClientConfiguration(userAuthDelegate: OfferKeyOnce(key), serverAuthDelegate: AcceptAnyHostKey())),
+            allocator: client.allocator,
+            inboundChildChannelInitializer: nil
+        )
+        self.serverHandler = NIOSSHHandler(
+            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: AcceptSignedKeys())),
+            allocator: server.allocator,
+            inboundChildChannelInitializer: { channel, _ in
+                serverChannels.opened.append(channel)
+                return channel.eventLoop.makeSucceededFuture(())
+            }
+        )
+
+        try client.pipeline.syncOperations.addHandler(clientHandler)
+        try client.pipeline.syncOperations.addHandler(recorder)
+        try server.pipeline.syncOperations.addHandler(serverHandler)
+
+        let address = try SocketAddress(ipAddress: "127.0.0.1", port: 22)
+        try client.connect(to: address).wait()
+        try server.connect(to: address).wait()
+        try exchange()
+    }
+
+    /// Runs both sides until neither has anything left to say.
+    func exchange() throws {
+        var isTalking = true
+        while isTalking {
+            loop.run()
+            let fromClient = try client.readOutbound(as: IOData.self)
+            let fromServer = try server.readOutbound(as: IOData.self)
+            if let fromClient { try server.writeInbound(fromClient) }
+            if let fromServer { try client.writeInbound(fromServer) }
+            isTalking = fromClient != nil || fromServer != nil
+        }
+    }
+
+    func finish() throws {
+        _ = try client.finish(acceptAlreadyClosed: true)
+        _ = try server.finish(acceptAlreadyClosed: true)
+    }
+}
+
+private final class OpenedChannels {
+    var opened: [Channel] = []
+}
+
+/// Only used on the event loop of the test, which is its own thread.
+private final class AnswerCounter: @unchecked Sendable {
+    var count = 0
+}
+
+/// A key whose format has another name than its algorithm, while no algorithm has the name of the format.
+private struct OtherFormatPublicKey: NIOSSHPublicKeyProtocol, Sendable {
+    static var publicKeyPrefix: String { "test-algorithm@example.com" }
+    static var publicKeyBlobPrefix: String { "test-format@example.com" }
+
+    let rawRepresentation: Data
+
+    func isValidSignature<D: DataProtocol>(_ signature: NIOSSHSignatureProtocol, for data: D) -> Bool { false }
+
+    func write(to buffer: inout ByteBuffer) -> Int {
+        buffer.writeBytes(rawRepresentation)
+    }
+
+    static func read(from buffer: inout ByteBuffer) throws -> OtherFormatPublicKey {
+        OtherFormatPublicKey(rawRepresentation: Data(buffer.readBytes(length: buffer.readableBytes) ?? []))
+    }
+}
+
+/// Registering a key needs a signature type. No test signs with it.
+private struct OtherFormatSignature: NIOSSHSignatureProtocol, Sendable {
+    static var signaturePrefix: String { "test-algorithm@example.com" }
+
+    let rawRepresentation: Data
+
+    func write(to buffer: inout ByteBuffer) -> Int {
+        buffer.writeBytes(rawRepresentation)
+    }
+
+    static func read(from buffer: inout ByteBuffer) throws -> OtherFormatSignature {
+        OtherFormatSignature(rawRepresentation: Data(buffer.readBytes(length: buffer.readableBytes) ?? []))
     }
 }
 
