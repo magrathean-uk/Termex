@@ -159,6 +159,7 @@ enum ServerProfileWriter {
             let passwordKeychainID = try resolvedPasswordKeychainID(
                 draft: draft,
                 existingPasswordID: server.passwordKeychainID,
+                keepsDestination: keepsDestination(draft, of: server),
                 secureStore: secureStore,
                 stagedIDs: &stagedSecureIDs,
                 replacedPassword: &replacedPassword,
@@ -334,9 +335,19 @@ enum ServerProfileWriter {
         return profile.id
     }
 
+    /// Whether the edited server still logs in at the same place, over the same jump host.
+    private static func keepsDestination(_ draft: OnboardingServerDraft, of server: ServerProfile) -> Bool {
+        normalizedRequired(draft.hostname) == server.hostname
+            && draft.port == server.port
+            && normalizedRequired(draft.username) == server.username
+            && draft.customJumpHost == nil
+            && draft.jumpHostID == server.jumpHostID
+    }
+
     private static func resolvedPasswordKeychainID(
         draft: OnboardingServerDraft,
         existingPasswordID: String?,
+        keepsDestination: Bool,
         secureStore: SecureStoreAdapter,
         stagedIDs: inout [String],
         replacedPassword: inout ReplacedPassword?,
@@ -350,9 +361,20 @@ enum ServerProfileWriter {
         }
 
         // The identifier syncs but the password does not: a new identifier would
-        // cut other devices off from the password they hold under this one.
+        // cut other devices off from the password they hold under this one. A new
+        // destination needs one, or another device sends the old server's password there.
         if let existingPasswordID {
             guard !normalizedRequired(draft.password).isEmpty else { return existingPasswordID }
+            guard keepsDestination else {
+                let newID = try storePasswordIfNeeded(
+                    password: draft.password,
+                    authMode: draft.authMode,
+                    secureStore: secureStore,
+                    stagedIDs: &stagedIDs
+                )
+                oldIDsToDeleteAfterCommit.append(existingPasswordID)
+                return newID
+            }
             let previous = secureStore.read(existingPasswordID)
             try secureStore.save(existingPasswordID, Data(draft.password.utf8))
             replacedPassword = ReplacedPassword(id: existingPasswordID, previous: previous)

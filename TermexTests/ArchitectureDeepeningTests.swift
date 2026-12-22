@@ -604,10 +604,22 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.username, "admin")
         XCTAssertEqual(server.tmuxWorkingDirectory, "~/prod")
         XCTAssertEqual(server.startupCommand, "uptime")
-        // The identifier syncs and other devices hold their password under it.
-        XCTAssertEqual(server.passwordKeychainID, "old-password")
-        XCTAssertTrue(store.deletedIDs.isEmpty)
-        XCTAssertEqual(store.savedPayloads, ["old-password": Data("new-secret".utf8)])
+        // Another device holds the old server's password under the old identifier, so a new
+        // destination gets a new one.
+        let newID = try XCTUnwrap(server.passwordKeychainID)
+        XCTAssertNotEqual(newID, "old-password")
+        XCTAssertEqual(store.deletedIDs, ["old-password"])
+        XCTAssertEqual(store.savedPayloads, [newID: Data("new-secret".utf8)])
+
+        // With the same destination the identifier stays, so other devices keep their password.
+        var changedPassword = draft
+        changedPassword.password = "newer-secret"
+        try ServerProfileWriter.save(
+            changedPassword, mode: .update(server), context: context, secureStore: store.adapter
+        )
+        XCTAssertEqual(server.passwordKeychainID, newID)
+        XCTAssertEqual(store.deletedIDs, ["old-password"])
+        XCTAssertEqual(store.savedPayloads, [newID: Data("newer-secret".utf8)])
     }
 
     func testServerWithoutACredentialStaysEditableWhileItsLoginModeIsKept() throws {
@@ -719,9 +731,9 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
         let draft = OnboardingServerDraft(
             name: "Broken",
-            hostname: "broken.example.com",
-            port: 2022,
-            username: "root",
+            hostname: "prod.example.com",
+            port: 22,
+            username: "deploy",
             password: "new-secret",
             authMode: .password,
             preferredKeyIDs: [],

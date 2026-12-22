@@ -959,6 +959,48 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(store.value("inside-password"), "hunter2", "unbinding never deletes")
     }
 
+    /// The destination names its gateway only in ssh_config: directly, or as the ProxyJump of a
+    /// host that is not saved.
+    func testGatewayLinkedOnlyByProxyJumpUnbindsDestinationPassword() throws {
+        let gatewayID = UUID()
+        let direct = ["db": ["gw"]]
+        let nested = ["db": ["middle"], "middle": ["gw"]]
+        for (hostname, jumps, unbinds) in [
+            ("evil.example", direct, true), ("gw.example", direct, false),
+            ("evil.example", nested, true), ("gw.example", nested, false)
+        ] {
+            let destinationID = UUID()
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(ServerProfile(id: gatewayID, name: "gw", hostname: "gw.example", username: "deploy"))
+            context.insert(ServerProfile(
+                id: destinationID, name: "db", hostname: "db.example", username: "deploy",
+                passwordKeychainID: "db-password"
+            ))
+            try context.save()
+            let store = ArchiveImportMemoryStore()
+            store.seed("db-password", "hunter2")
+            let url = try ArchiveImportFixture.writeArchive(servers: [
+                ArchiveImportFixture.server(id: gatewayID, name: "gw", hostname: hostname)
+            ])
+            defer { try? FileManager.default.removeItem(at: url) }
+            var options = TermexArchiveImportOptions()
+            options.configLookup = { host in
+                jumps[host].map { ResolvedHostConfig(hostAlias: host, hostName: "\(host).example", proxyJump: $0) }
+            }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+                options: options
+            )
+
+            let destination = try XCTUnwrap(
+                try context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == destinationID }
+            )
+            XCTAssertEqual(destination.passwordKeychainID, unbinds ? nil : "db-password", hostname)
+            XCTAssertEqual(summary.unboundServerPasswords, unbinds ? 1 : 0, hostname)
+            XCTAssertEqual(store.value("db-password"), "hunter2", "unbinding never deletes")
+        }
+    }
+
     // MARK: Round 5 (D21): unbinding never deletes; identified and unidentified key copies never mix
 
     /// Review r4 finding 1: a stale synced duplicate of the gateway row may make the import

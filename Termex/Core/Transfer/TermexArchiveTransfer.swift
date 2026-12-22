@@ -732,7 +732,8 @@ private struct TermexArchivePayloadBuilder {
 /// password travels and the destination it is offered to, resolved as `resolveConfig(for:)`
 /// and `resolveProxyHops` (SSHConnectionResolution.swift) do. ssh_config overrides
 /// HostName, Port and User through the shared saved-host selection; each
-/// ProxyJump token is resolved through ssh_config; the jump host profile (every stored copy
+/// ProxyJump token is resolved through ssh_config and linked to every saved server it can
+/// stand for, since the connection may use that server's route and login; the jump host profile (every stored copy
 /// of its id) is resolved the same way, recursively. The route before the import uses the
 /// stored profiles; the route after uses them as the archive updates them, so a gateway
 /// edited in place under the same id changes the route of every server behind it.
@@ -774,7 +775,7 @@ private final class LoginTargets {
     private enum JumpHost: Hashable {
         case none
         case missing
-        case cycle
+        case cycle(UUID)
         /// Each stored copy of the jump host's id, resolved.
         case copies(Set<Route>)
     }
@@ -782,6 +783,8 @@ private final class LoginTargets {
     private struct Route: Hashable {
         var destination: Endpoint
         var proxyJump: [Endpoint]
+        /// For each ProxyJump token, also those of the hosts it names, the saved servers with its host as name or address, resolved.
+        var linkedJumpHosts: [Set<Route>]
         var jumpHost: JumpHost
         /// Hosts whose ssh_config lookup failed. Part of the route, so the same failure on
         /// both sides compares equal and a rename with unreadable ssh_config does not.
@@ -827,9 +830,8 @@ private final class LoginTargets {
     }
 
     /// For a stored server the archive does not carry: whether the archive changes its route
-    /// through a jump host profile it edits.
+    /// through a jump host profile it edits, saved with the server or named by ssh_config.
     func routeChanged(_ record: ServerProfile) -> Bool {
-        guard record.jumpHostID != nil else { return false }
         let profile = Profile(record)
         return route(profile, in: before, visited: []) != route(profile, in: after, visited: [])
     }
@@ -838,20 +840,37 @@ private final class LoginTargets {
         var unreadable: [String] = []
         let config = resolveConfig(name: profile.name, hostname: profile.hostname, unreadable: &unreadable)
         var proxyJump: [Endpoint] = []
-        for token in config?.proxyJump ?? [] {
-            let parsed = parseProxyJumpToken(token)
+        var linkedProfiles: [[Profile]] = []
+        let visited = visited.union([profile.id])
+        // The first host of the list is reached over its own ProxyJump, so nested tokens count too.
+        var tokens = config?.proxyJump ?? []
+        var next = 0
+        while next < tokens.count {
+            let parsed = parseProxyJumpToken(tokens[next])
+            next += 1
             let hop = resolve(parsed.host, unreadable: &unreadable)
+            let nested = (hop?.proxyJump ?? []).filter { !tokens.contains($0) }
+            tokens.append(contentsOf: nested)
+            let names = Set([parsed.host, hop?.hostName ?? parsed.host].map { $0.lowercased() })
+            linkedProfiles.append(profiles.values.joined().filter {
+                !visited.contains($0.id)
+                    && (names.contains($0.name.lowercased()) || names.contains($0.hostname.lowercased()))
+            })
             proxyJump.append(Endpoint(
                 hostname: hop?.hostName ?? parsed.host,
                 port: parsed.port ?? hop?.port ?? 22,
                 username: parsed.user ?? hop?.user ?? profile.username
             ))
         }
+        // Linked servers do not expand each other: with many of them that would never end.
+        let linkedIDs = visited.union(linkedProfiles.joined().map(\.id))
+        let linkedJumpHosts = linkedProfiles.map { linked in
+            Set(linked.map { route($0, in: profiles, visited: linkedIDs) })
+        }
         var jumpHost = JumpHost.none
         if let jumpHostID = profile.jumpHostID {
-            let visited = visited.union([profile.id])
             if visited.contains(jumpHostID) {
-                jumpHost = .cycle
+                jumpHost = .cycle(jumpHostID)
             } else if let copies = profiles[jumpHostID], !copies.isEmpty {
                 jumpHost = .copies(Set(copies.map { route($0, in: profiles, visited: visited) }))
             } else {
@@ -865,6 +884,7 @@ private final class LoginTargets {
                 username: config?.user ?? profile.username
             ),
             proxyJump: proxyJump,
+            linkedJumpHosts: linkedJumpHosts,
             jumpHost: jumpHost,
             unreadable: unreadable
         )
