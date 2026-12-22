@@ -490,11 +490,37 @@ final class SFTPReplaceTests: XCTestCase {
         let task = Task { try await sftp.rename(oldPath: "/d/readme", newPath: "/d/README") }
         try await answerLstat(session, writer: writer, path: "/d/README", attrs: attrs)
         try await answerLstat(session, writer: writer, path: "/d/readme", attrs: attrs)
+        // A server that ignores case finds both names but lists the file once.
+        try await answerListing(session, writer: writer, path: "/d", names: [".", "..", "readme", "other"])
         guard case .rename(let r, "/d/readme", "/d/README") = try await writer.nextPacket() else {
             return XCTFail("Expected RENAME")
         }
         await session.receive(.status(requestID: r, code: .ok, message: "", language: ""))
         try await task.value
+    }
+
+    /// `cp -p` gives two files the same attributes, and some servers let RENAME replace the target.
+    func testRenameThatOnlyChangesCaseSendsNoRenameWhenBothNamesAreListed() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [:])
+        let sftp = SFTPClient(session: session)
+        let attrs = SFTPFileAttributes(size: 9, uid: 1000, gid: 1000, permissions: 0o100644, atime: 5, mtime: 5)
+
+        let task = Task { try await sftp.rename(oldPath: "/d/readme", newPath: "/d/README") }
+        try await answerLstat(session, writer: writer, path: "/d/README", attrs: attrs)
+        try await answerLstat(session, writer: writer, path: "/d/readme", attrs: attrs)
+        try await answerListing(session, writer: writer, path: "/d", names: [".", "..", "README", "readme"])
+        if let sent = try? await writer.nextPacket(timeout: 300_000_000) {
+            task.cancel()
+            return XCTFail("a different file must not be replaced, got \(sent)")
+        }
+        do {
+            try await task.value
+            XCTFail("Expected SFTPTargetExistsError")
+        } catch let error as SFTPTargetExistsError {
+            XCTAssertEqual(error.path, "/d/README")
+        }
     }
 
     func testNoClobberRenameReportsLateCollisionAndTouchesNothing() async throws {
@@ -583,6 +609,38 @@ final class SFTPReplaceTests: XCTestCase {
         } else {
             await session.receive(.status(requestID: id, code: .noSuchFile, message: "", language: ""))
         }
+    }
+
+    /// Answers a whole directory listing: OPENDIR, READDIR until the end, CLOSE.
+    private func answerListing(
+        _ session: SFTPSession, writer: ReplaceWriter, path: String, names: [String]
+    ) async throws {
+        let open = try await writer.nextPacket()
+        guard case .opendir(let o, path) = open else {
+            XCTFail("Expected OPENDIR of \(path), got \(open)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.handle(requestID: o, handle: Data([2])))
+        let read = try await writer.nextPacket()
+        guard case .readdir(let r, _) = read else {
+            XCTFail("Expected READDIR, got \(read)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.name(requestID: r, items: names.map {
+            SFTPNameItem(filename: $0, longname: "", attrs: .empty)
+        }))
+        let end = try await writer.nextPacket()
+        guard case .readdir(let e, _) = end else {
+            XCTFail("Expected second READDIR, got \(end)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.status(requestID: e, code: .eof, message: "", language: ""))
+        let close = try await writer.nextPacket()
+        guard case .close(let c, _) = close else {
+            XCTFail("Expected CLOSE, got \(close)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.status(requestID: c, code: .ok, message: "", language: ""))
     }
 
     /// Answers the lookup of a symbolic link to a file with mode 0644.

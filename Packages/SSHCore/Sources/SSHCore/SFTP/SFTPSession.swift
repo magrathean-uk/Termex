@@ -411,7 +411,8 @@ public actor SFTPSession {
             // Where the server ignores case, a rename that changes only the
             // case of a name finds the file itself.
             guard oldPath != newPath, oldPath.lowercased() == newPath.lowercased(), existing.mtime != nil,
-                  try await lstat(path: oldPath) == existing
+                  try await lstat(path: oldPath) == existing,
+                  try await directoryListsOnlyOldName(oldPath: oldPath, newPath: newPath)
             else { throw SFTPTargetExistsError(path: newPath) }
         }
         do {
@@ -420,6 +421,23 @@ public actor SFTPSession {
             guard case .serverFailure = error, (try? await lstat(path: newPath)) != nil else { throw error }
             throw SFTPTargetExistsError(path: newPath)
         }
+    }
+
+    /// True when both paths are in one directory that lists the old name but
+    /// not the new one. If the new name can still be looked up, the server
+    /// ignores case and both names are one file. Equal attributes do not prove
+    /// that, because a copy made with `cp -p` has them too.
+    private func directoryListsOnlyOldName(oldPath: String, newPath: String) async throws -> Bool {
+        func split(_ path: String) -> (directory: String, name: String) {
+            guard let slash = path.lastIndex(of: "/") else { return (".", path) }
+            let directory = slash == path.startIndex ? "/" : String(path[..<slash])
+            return (directory, String(path[path.index(after: slash)...]))
+        }
+        let old = split(oldPath)
+        let new = split(newPath)
+        guard old.directory == new.directory else { return false }
+        let names = try await listDirectory(path: old.directory).map(\.filename)
+        return names.contains(old.name) && !names.contains(new.name)
     }
 
     /// Finalises an upload: when the user consented to overwrite the target,
