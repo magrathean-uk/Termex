@@ -78,6 +78,53 @@ final class OverwritePromptQueueTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "keep")
     }
 
+    func testStoppingAllEnginesCancelsTransfersAndForgetsLogins() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: AppModeManager.demoModeDefaultsKey)
+        defaults.set(true, forKey: AppModeManager.demoModeDefaultsKey)
+        defer { defaults.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
+
+        let container = try ModelContainer(
+            for: TransferRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stop-engines-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let registry = TransferEngineRegistry()
+        registry.downloadRoots = [directory]
+        let engine = registry.engine(
+            forServerID: UUID().uuidString,
+            host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
+            auth: .password("synthetic"),
+            modelContext: container.mainContext
+        )
+        defer { engine.testTearDown() }
+        let destination = directory.appendingPathComponent("todo.md")
+        try Data("keep".utf8).write(to: destination)
+        // The first transfer waits for an answer and holds the second one.
+        engine.enqueueDownload(remotePath: "/home/demo/notes/todo.md", to: destination)
+        engine.enqueueDownload(remotePath: "/home/demo/notes/todo.md", to: directory.appendingPathComponent("todo (1).md"))
+        try await waitUntil { registry.overwritePrompt != nil }
+
+        await registry.stopAndRemoveAllEngines()
+
+        XCTAssertTrue(registry.engineList.isEmpty)
+        XCTAssertNil(registry.overwritePrompt)
+        XCTAssertFalse(engine.isWorkerRunning)
+        XCTAssertTrue(engine.active.isEmpty)
+        if case .none = engine.auth {} else { XCTFail("The engine still holds its login") }
+        let records = try container.mainContext.fetch(FetchDescriptor<TransferRecord>())
+        XCTAssertEqual(records.map(\.state), [.cancelled, .cancelled])
+
+        // A view can still hold the old engine.
+        engine.enqueueDownload(remotePath: "/home/demo/notes/todo.md", to: destination)
+        XCTAssertTrue(engine.active.isEmpty)
+        XCTAssertFalse(engine.isWorkerRunning)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "keep")
+    }
+
     private func waitUntil(
         timeout: TimeInterval = 10,
         _ condition: () -> Bool,

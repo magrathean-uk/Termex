@@ -41,4 +41,35 @@ final class OverwritePolicyTests: XCTestCase {
         XCTAssertEqual(third, .cancel)
         XCTAssertEqual(calls, 2)
     }
+
+    func testApplyToAllSurvivesAChoiceInAnotherBatch() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        policy.uiPresenter = { _, _ in .overwrite(applyToAll: true) }
+        _ = await policy.resolve(path: "/a", batchID: batchID, batchSize: 2)
+        policy.uiPresenter = { _, _ in .rename(applyToAll: true) }
+        _ = await policy.resolve(path: "/other", batchID: UUID(), batchSize: 2)
+        policy.uiPresenter = { _, _ in .cancel }
+
+        let decision = await policy.resolve(path: "/b", batchID: batchID, batchSize: 2)
+
+        XCTAssertEqual(decision, .overwrite)
+    }
+
+    func testRenameForAllIsNotReusedWhenTheTargetCanBeOwnWork() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        policy.uiPresenter = { _, _ in .rename(applyToAll: true) }
+        _ = await policy.resolve(path: "/a", batchID: batchID, batchSize: 2)
+        var asked: [String] = []
+        policy.uiPresenter = { path, _ in
+            asked.append(path)
+            return .overwrite(applyToAll: false)
+        }
+
+        let decision = await policy.resolve(path: "/a", batchID: batchID, batchSize: 2, reusesStickyRename: false)
+
+        XCTAssertEqual(decision, .overwrite)
+        XCTAssertEqual(asked, ["/a"])
+    }
 }

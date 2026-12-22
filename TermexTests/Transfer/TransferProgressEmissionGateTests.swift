@@ -9,8 +9,7 @@ final class TransferProgressEmissionGateTests: XCTestCase {
         let gate = TransferProgressEmissionGate(
             now: 0,
             minimumInterval: 0.12,
-            checkpointInterval: 2,
-            checkpointBytes: 1 * 1024 * 1024
+            checkpointInterval: 2
         )
 
         var emitted = 0
@@ -23,15 +22,14 @@ final class TransferProgressEmissionGateTests: XCTestCase {
         }
 
         XCTAssertEqual(emitted, 2, "first and last only when no time passes")
-        XCTAssertGreaterThan(checkpointed, emitted, "checkpoints keep their byte rule")
+        XCTAssertEqual(checkpointed, 2, "first and last only when no time passes")
     }
 
     func testFinalProgressAlwaysEmitsAndCheckpoints() {
         let gate = TransferProgressEmissionGate(
             now: 0,
             minimumInterval: 99,
-            checkpointInterval: 99,
-            checkpointBytes: 1024 * 1024
+            checkpointInterval: 99
         )
 
         XCTAssertEqual(
@@ -60,7 +58,7 @@ final class TransferProgressEmissionGateTests: XCTestCase {
         }
 
         XCTAssertLessThanOrEqual(emitted, seconds * 4 + 2)
-        XCTAssertGreaterThan(checkpointed, emitted, "checkpoints keep their byte rule")
+        XCTAssertLessThanOrEqual(checkpointed, seconds / 2 + 2, "one save every two seconds, plus first and last")
         XCTAssertEqual(lastTransferred, total)
     }
 
@@ -69,7 +67,17 @@ final class TransferProgressEmissionGateTests: XCTestCase {
         _ = gate.decision(transferred: 1, total: 1 << 40, now: 0)
         let d = gate.decision(transferred: 512 * 1024 * 1024, total: 1 << 40, now: 0.01)
         XCTAssertFalse(d.emit)
-        XCTAssertTrue(d.checkpoint)
+        XCTAssertFalse(d.checkpoint)
+    }
+
+    /// A folder download reports a new total, already reached, after each file.
+    func testEndOfOneFileInAFolderIsNotTheEndOfTheTransfer() {
+        let gate = TransferProgressEmissionGate(now: 0, isFolderDownload: true)
+        let decisions = (1...100).map { gate.decision(transferred: $0, total: $0, now: 0) }
+
+        XCTAssertEqual(decisions.filter(\.emit).count, 1)
+        XCTAssertEqual(decisions.filter(\.checkpoint).count, 1)
+        XCTAssertEqual(gate.latest, .init(transferred: 100, total: 100))
     }
 
     func testEtaHiddenUntilEnoughSamplesAndDuration() {
