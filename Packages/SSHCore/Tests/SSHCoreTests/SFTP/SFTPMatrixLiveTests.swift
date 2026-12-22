@@ -29,6 +29,43 @@ final class SFTPMatrixLiveTests: XCTestCase {
         XCTAssertEqual(matrix.selectedVMs.map(\.name), ["debian", "fedora", "alma", "opensuse"])
     }
 
+    func testMissingLoginFileSkipsUnlessMatrixIsRequired() {
+        XCTAssertThrowsError(try SFTPTestVMMatrix.load(from: [:])) { error in
+            XCTAssertTrue(error is XCTSkip, "Optional run must skip, got \(error)")
+        }
+        XCTAssertThrowsError(try SFTPTestVMMatrix.load(from: ["TERMEX_SFTP_MATRIX_REQUIRED": "1"])) { error in
+            XCTAssertTrue(error is SFTPMatrixConfigError, "Required run must fail, got \(error)")
+        }
+    }
+
+    func testRequiredMatrixRejectsRequestedVMWithoutUsableCredentials() throws {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-sftp-matrix-required-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let keyPath = temporaryDirectory.appendingPathComponent("test-key")
+        try "test-key".write(to: keyPath, atomically: true, encoding: .utf8)
+        let loginPath = temporaryDirectory.appendingPathComponent("login.json")
+        try """
+        {
+          "debian": {"name": "debian", "host": "debian.example.test", "port": 22, "password_logins": [], "cert_logins": [{"username": "tester", "key": "\(keyPath.path)"}]},
+          "fedora": {"name": "fedora", "host": "fedora.example.test", "port": 22, "password_logins": [], "cert_logins": []}
+        }
+        """.write(to: loginPath, atomically: true, encoding: .utf8)
+
+        var env = [
+            "TERMEX_VM_LOGIN_JSON": loginPath.path,
+            "TERMEX_VM_LIST": "debian fedora"
+        ]
+        XCTAssertEqual(try SFTPTestVMMatrix.load(from: env).selectedVMs.map(\.name), ["debian"])
+
+        env["TERMEX_SFTP_MATRIX_REQUIRED"] = "1"
+        XCTAssertThrowsError(try SFTPTestVMMatrix.load(from: env)) { error in
+            XCTAssertTrue(error is SFTPMatrixConfigError, "Required run must fail, got \(error)")
+        }
+    }
+
     func testRoundTripAllConfiguredVMs() async throws {
         let matrix = try SFTPTestVMMatrix.loadFromEnvironment()
         var tested = 0
@@ -296,7 +333,7 @@ private enum SFTPTestVMMatrix {
         }
 
         guard let loginPath = env["TERMEX_VM_LOGIN_JSON"], FileManager.default.fileExists(atPath: loginPath) else {
-            throw XCTSkip("Set TERMEX_VM_LOGIN_JSON or TERMEX_UI_TEST_LIVE_* for SFTP live matrix.")
+            throw unavailable("Set TERMEX_VM_LOGIN_JSON or TERMEX_UI_TEST_LIVE_* for SFTP live matrix.", env: env)
         }
 
         let data = try Data(contentsOf: URL(fileURLWithPath: loginPath))
@@ -335,10 +372,25 @@ private enum SFTPTestVMMatrix {
             throw SFTPMatrixConfigError.missingVMs(requested: selectedNames, missing: missingNames)
         }
         guard !vms.isEmpty else {
-            throw XCTSkip("No usable SFTP VM credentials found in \(loginPath).")
+            throw unavailable("No usable SFTP VM credentials found in \(loginPath).", env: env)
+        }
+        // A required run must not pass while a requested VM was silently left out.
+        if isRequired(env), vms.count < selectedNames.count {
+            throw unavailable("Some requested SFTP VMs have no usable credentials in \(loginPath).", env: env)
         }
 
         return (vms, sizesMiB)
+    }
+
+    private static func isRequired(_ env: [String: String]) -> Bool {
+        env["TERMEX_SFTP_MATRIX_REQUIRED"] == "1"
+    }
+
+    private static func unavailable(_ message: String, env: [String: String]) -> Error {
+        if isRequired(env) {
+            return SFTPMatrixConfigError.requiredMatrixUnavailable(message)
+        }
+        return XCTSkip(message)
     }
 
     static func skipOrFail(_ message: String) throws {
@@ -404,9 +456,12 @@ private enum SFTPTestVMMatrix {
 
 private enum SFTPMatrixConfigError: LocalizedError {
     case missingVMs(requested: [String], missing: [String])
+    case requiredMatrixUnavailable(String)
 
     var errorDescription: String? {
         switch self {
+        case .requiredMatrixUnavailable(let message):
+            return message
         case .missingVMs(let requested, let missing):
             return "Requested SFTP VM matrix \(requested.joined(separator: " ")) but missing login entries for \(missing.joined(separator: " "))."
         }
