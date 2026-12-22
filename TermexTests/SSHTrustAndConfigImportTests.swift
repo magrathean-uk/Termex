@@ -1,5 +1,6 @@
 import ConfigKit
 import Foundation
+import SSHCore
 import SwiftData
 import XCTest
 @testable import Termex
@@ -523,7 +524,51 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
     }
 
-    func testEffectivePreferredKeyIDsUsesConfigMatchesBeforeManualSelection() {
+    func testImportedKeyNameWithoutExtensionMatchesItsIdentityFile() {
+        let config = ResolvedHostConfig(
+            hostAlias: "prod",
+            hostName: "prod.example.com",
+            identityFiles: ["~/.ssh/bastion.pem", "~/.ssh/id_ed25519.work", "none"]
+        )
+        // The import drops the extension, so id_ed25519 may be any key of that name.
+        let imported = makeKeyRecords(names: ["bastion", "id_ed25519"])
+        XCTAssertEqual(matchingImportedKeyIDs(for: config, records: imported), ["bastion"])
+        XCTAssertEqual(
+            unmatchedIdentityFilePaths(config: config, records: imported),
+            ["~/.ssh/id_ed25519.work"]
+        )
+
+        let withFullName = makeKeyRecords(names: ["bastion", "bastion.pem", "id_ed25519.work"])
+        XCTAssertEqual(
+            matchingImportedKeyIDs(for: config, records: withFullName),
+            ["bastion.pem", "id_ed25519.work"]
+        )
+    }
+
+    func testDefaultKeyNameNeverReplacesTheTickedKey() {
+        // What the resolver returns for every host once any config is imported.
+        let unrelated = ResolvedHostConfig(hostAlias: "prod", hostName: "prod.example.com")
+        let records = makeKeyRecords(names: ["id_ed25519", "work", "default"])
+        let server = ServerProfile(name: "prod", hostname: "prod.example.com", username: "deploy")
+
+        server.preferredKeyIDs = ["work"]
+        XCTAssertEqual(
+            preferredKeyIDs(
+                from: unrelated, server: ServerSnapshot(server: server), records: records, globalDefaultKeyID: "default"
+            ),
+            ["work"]
+        )
+
+        server.preferredKeyIDs = []
+        XCTAssertEqual(
+            preferredKeyIDs(
+                from: unrelated, server: ServerSnapshot(server: server), records: records, globalDefaultKeyID: "default"
+            ),
+            ["default", "id_ed25519"]
+        )
+    }
+
+    func testEffectivePreferredKeyIDsPutsTickedKeysBeforeConfigMatches() {
         let config = ResolvedHostConfig(
             hostAlias: "prod",
             hostName: "prod.example.com",
@@ -561,8 +606,46 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 server: server,
                 records: records
             ),
-            ["work"]
+            ["other", "work"]
         )
+        XCTAssertEqual(
+            effectivePreferredKeyIDs(
+                manuallySelected: ["other", "work"],
+                config: config,
+                server: server,
+                records: records
+            ),
+            ["work", "other"]
+        )
+    }
+
+    func testRejectedImportKeepsTheCurrentConfigAndLeavesNoCopy() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let config = directory.appendingPathComponent("config")
+        try "Host prod\n  HostName prod.internal\n".write(to: config, atomically: true, encoding: .utf8)
+        try ConfigStore.saveBookmark(for: config)
+
+        let marker = "synthetic-file-body"
+        let label = "OPENSSH PRIVATE KEY"
+        for text in ["-----BEGIN \(label)-----\n\(marker)\n-----END \(label)-----\n", "# \(marker)\n", "User \(marker)\n"] {
+            let rejected = directory.appendingPathComponent("rejected")
+            try text.write(to: rejected, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try ConfigStore.saveBookmark(for: rejected), text)
+        }
+
+        XCTAssertEqual(try ConfigStore.resolveHost("prod")?.hostName, "prod.internal")
+        let stored = try XCTUnwrap(
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ).appendingPathComponent("SSHConfig", isDirectory: true)
+        for file in try FileManager.default.contentsOfDirectory(at: stored, includingPropertiesForKeys: nil) {
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(marker), file.lastPathComponent)
+        }
     }
 
     func testSSHConfigImportSurvivesOriginalFolderRemoval() throws {
@@ -645,6 +728,66 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertNotNil(certificate.fingerprint)
         XCTAssertNotNil(certificate.signerKeyID)
         XCTAssertEqual(key.certificateIDs, [certificate.id])
+    }
+
+    func testOnlyValidCertificatesAreOfferedNewestFirst() async throws {
+        let expired = try makeCertificateRecord(serial: 1, hours: -48 ..< -24, signer: "ca")
+        let older = try makeCertificateRecord(serial: 2, hours: -2 ..< 1, signer: "ca")
+        let newest = try makeCertificateRecord(serial: 3, hours: -1 ..< 24, signer: "ca")
+        let foreign = try makeCertificateRecord(serial: 4, hours: -3 ..< 24, signer: "other-ca")
+        let all = [expired, older, newest, foreign]
+
+        var serials = await offeredCertificateSerials(all, ticked: [])
+        XCTAssertEqual(serials, [3, 2, 4, nil])
+        // Renewed by the same authority, so the ticked but expired certificate has a successor.
+        serials = await offeredCertificateSerials(all, ticked: [expired.id])
+        XCTAssertEqual(serials, [3, 2, nil])
+        serials = await offeredCertificateSerials(all, ticked: [foreign.id])
+        XCTAssertEqual(serials, [4, nil])
+        // The device clock may be wrong, so the newest is still tried.
+        let justExpired = try makeCertificateRecord(serial: 5, hours: -24 ..< -1, signer: "ca")
+        serials = await offeredCertificateSerials([expired, justExpired], ticked: [])
+        XCTAssertEqual(serials, [5, nil])
+    }
+
+    func testJumpHostKnownOnlyToTheConfigIsOfferedTheKeyCertificate() async throws {
+        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: configURL)
+        }
+        try """
+        Host target
+          HostName target.example
+          ProxyJump bastion
+        Host bastion
+          HostName bastion.example
+          IdentityFile ~/.ssh/bastion_key
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        try ConfigStore.saveBookmark(for: configURL)
+
+        let context = ModelContext(try makeContainer())
+        let certificate = try makeCertificateRecord(serial: 1, hours: -1 ..< 1, signer: "ca")
+        let key = KeyRecord(name: "bastion_key", keyType: "ssh-ed25519", keychainID: "bastion_key")
+        key.certificateIDs = [certificate.id]
+        context.insert(certificate)
+        context.insert(key)
+        try context.save()
+
+        let server = ServerSnapshot(
+            server: ServerProfile(name: "target", hostname: "target.example", username: "deploy")
+        )
+        let outcome = try await resolveProxyHops(
+            from: resolveConfig(for: server),
+            server: server,
+            context: context,
+            keyResolver: KeyMaterialResolver(secureStore: makeKeyStore()) { _ in nil }
+        )
+
+        guard case .keys(let materials)? = outcome.hops.first?.authentication else {
+            return XCTFail("Expected key authentication.")
+        }
+        XCTAssertEqual(materials.map { $0.certifiedKey != nil }, [true, false])
     }
 
     func testResolveJumpHostIDMatchesProxyJumpTokenWithUserAndPort() {
@@ -806,6 +949,49 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keychainID: name
             )
         }
+    }
+
+    /// The fixture certificate under another serial number. Only a server checks its signature.
+    private func makeCertificateRecord(serial: UInt8, hours: Range<Double>, signer: String) throws -> CertificateRecord {
+        var data = try XCTUnwrap(OpenSSHPublicKeyParser.parse(makeOpenSSHCertificateFixture().certificateText)).data
+        // Three SSH strings of 32 bytes (type, nonce, public key) stand before the 8-byte serial.
+        data[data.startIndex + 3 * (4 + 32) + 7] = serial
+        return CertificateRecord(
+            name: "certificate \(serial)",
+            certType: "ssh-ed25519-cert-v01@openssh.com",
+            publicKeyData: data,
+            validAfter: Date(timeIntervalSinceNow: hours.lowerBound * 3600),
+            validBefore: Date(timeIntervalSinceNow: hours.upperBound * 3600),
+            signerKeyID: signer
+        )
+    }
+
+    /// The serial numbers of the certificates offered for one key, in order; nil is the bare key.
+    private func offeredCertificateSerials(_ certificates: [CertificateRecord], ticked: [UUID]) async -> [Int?] {
+        let key = KeyRecord(name: "work", keyType: "ssh-ed25519", keychainID: "work")
+        key.certificateIDs = certificates.map(\.id)
+        let result = await KeyMaterialResolver(secureStore: makeKeyStore()) { _ in nil }.loadKeyMaterials(
+            records: [key],
+            certificateLookup: Dictionary(uniqueKeysWithValues: certificates.map { ($0.id, $0) }),
+            identitiesOnly: false,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: ticked
+        )
+        return result.materials.map { material -> Int? in
+            guard let certificate = material.certifiedKey else { return nil }
+            let description = String(reflecting: certificate)
+            return (1...9).first { description.contains("serial: \($0),") } ?? 0
+        }
+    }
+
+    /// Returns the same usable key for every id.
+    private func makeKeyStore() -> SecureStoreAdapter {
+        let key = KeyGenerator.generateEd25519().privateKey
+        return SecureStoreAdapter(
+            read: { _ in key },
+            presenceStatus: { _ in .present },
+            save: { _, _ in }, saveSensitive: { _, _ in }, delete: { _ in }
+        )
     }
 
     private func makeContainer() throws -> ModelContainer {

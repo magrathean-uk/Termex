@@ -14,6 +14,8 @@ struct ConnectionPlan {
     var keepAliveInterval: TimeInterval?
     var report: ConnectionReport
     var unlockFailures: [KeyUnlockFailure]
+    /// Keys that were left out while another login method remained.
+    var readFailures: [KeyReadFailure] = []
 }
 
 enum ConnectionResolver {
@@ -31,14 +33,21 @@ enum ConnectionResolver {
             .usingSecureStore(secureStore)
             .usingSecurityKeyProvider(securityKeyProvider)
         let config = try resolveConfig(for: snapshot)
-        let authOutcome = try await resolveAuthentication(
-            server: snapshot,
-            config: config,
-            context: context,
-            keyResolver: resolver,
-            passwordOverride: passwordOverride,
-            secureStore: secureStore
-        )
+        let authOutcome: AuthResolutionOutcome
+        if let typedPassword = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !typedPassword.isEmpty {
+            // Typed after a refused login, so it goes alone in every mode: sending the refused keys
+            // again would use up the attempts that the server allows.
+            authOutcome = AuthResolutionOutcome(auth: .password(typedPassword), unlockFailures: [])
+        } else {
+            authOutcome = try await resolveAuthentication(
+                server: snapshot,
+                config: config,
+                context: context,
+                keyResolver: resolver,
+                secureStore: secureStore
+            )
+        }
         let proxyOutcome = try await resolveProxyHops(
             from: config,
             server: snapshot,
@@ -49,7 +58,15 @@ enum ConnectionResolver {
         let forwardAgent = snapshot.agentForwardingOverride ?? config?.forwardAgent ?? agentForwardingDefault
         let agentProvider: AgentIdentityProvider?
         if forwardAgent {
-            let passphraseLookup = await MainActor.run { KeyUnlockCache.shared.allPassphrases() }
+            var passphraseLookup = await MainActor.run { KeyUnlockCache.shared.allPassphrases() }
+            // A password login unlocks no key, so the saved passphrases may not be in the cache.
+            for record in (try? context.fetch(FetchDescriptor<KeyRecord>())) ?? []
+            where passphraseLookup[record.keychainID] == nil {
+                passphraseLookup[record.keychainID] = loadSecureString(
+                    id: record.passphraseKeychainID,
+                    secureStore: secureStore
+                )
+            }
             agentProvider = makeAgentProvider(
                 forwardAgent: forwardAgent,
                 context: context,
@@ -71,7 +88,8 @@ enum ConnectionResolver {
             keepAliveInterval: snapshot.keepAliveIntervalOverride.map(TimeInterval.init) ?? keepAliveInterval
         )
         report.effectiveHost = "\(host.username)@\(host.hostname):\(host.port)"
-        report.authSummary = authSummary(authOutcome.auth)
+        let readFailures = authOutcome.readFailures + proxyOutcome.readFailures
+        report.authSummary = ([authSummary(authOutcome.auth)] + readFailures.map(\.message)).joined(separator: "\n")
         report.proxySummary = proxyOutcome.hops.isEmpty
             ? "Direct"
             : proxyOutcome.hops
@@ -87,7 +105,8 @@ enum ConnectionResolver {
             agentProvider: agentProvider,
             keepAliveInterval: snapshot.keepAliveIntervalOverride.map(TimeInterval.init) ?? keepAliveInterval,
             report: report,
-            unlockFailures: authOutcome.unlockFailures + proxyOutcome.unlockFailures
+            unlockFailures: authOutcome.unlockFailures + proxyOutcome.unlockFailures,
+            readFailures: readFailures
         )
     }
 }
