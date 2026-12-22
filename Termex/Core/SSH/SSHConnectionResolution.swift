@@ -524,12 +524,15 @@ func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
     }
 }
 
-/// ConfigKit leaves `%r` and `%p` in an IdentityFile when the config sets no User or Port.
+/// ConfigKit leaves `%r` and `%p` in an IdentityFile when the config sets no User or Port. When it
+/// sets one, ConfigKit has expanded that token already, so a remaining one is an escaped `%%`.
 private func expandingLoginTokens(in config: ResolvedHostConfig?, user: String, port: Int) -> ResolvedHostConfig? {
     guard var config else { return nil }
-    config.identityFiles = config.identityFiles.map {
-        $0.replacingOccurrences(of: "%r", with: config.user ?? user)
-            .replacingOccurrences(of: "%p", with: String(config.port ?? port))
+    if config.user == nil {
+        config.identityFiles = config.identityFiles.map { $0.replacingOccurrences(of: "%r", with: user) }
+    }
+    if config.port == nil {
+        config.identityFiles = config.identityFiles.map { $0.replacingOccurrences(of: "%p", with: String(port)) }
     }
     return config
 }

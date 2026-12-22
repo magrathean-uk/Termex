@@ -574,6 +574,36 @@ final class ConnectionResolverConfigTests: XCTestCase {
         XCTAssertEqual(config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent }, ["deploy_22"])
     }
 
+    func testEscapedPercentIsNoLoginTokenWhenTheConfigSetsTheLogin() throws {
+        let server = ServerSnapshot(server: makeServer(mode: .key))
+        try importConfig("""
+        Host target
+          HostName target.example
+          User config-user
+          Port 2222
+          IdentityFile ~/.ssh/100%%r_key
+          IdentityFile ~/.ssh/100%%p_%r_%p
+        """)
+        let both = try XCTUnwrap(resolveConfig(for: server))
+        XCTAssertEqual(
+            both.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent },
+            ["100%r_key", "100%p_config-user_2222"]
+        )
+
+        // The port still comes from the saved server when the config sets only the user.
+        try importConfig("""
+        Host target
+          HostName target.example
+          User config-user
+          IdentityFile ~/.ssh/100%%r_%p
+        """)
+        let userOnly = try XCTUnwrap(resolveConfig(for: server))
+        XCTAssertEqual(
+            userOnly.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent },
+            ["100%r_22"]
+        )
+    }
+
     func testUnsupportedCipherIsNotReportedAsAWrongPassphrase() async {
         let key = encryptedKeyFile(cipher: "aes256-cbc")
         let resolver = KeyMaterialResolver(secureStore: secureStore(["old": key])) { _ in "right-passphrase" }
