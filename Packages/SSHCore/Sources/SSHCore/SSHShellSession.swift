@@ -78,7 +78,9 @@ public final class SSHShellSession: @unchecked Sendable {
         }
         guard shouldClose else { return }
         outputContinuation.finish()
-        try? await channel.close(mode: .all).get()
+        // Not awaited: the server's answer never comes over a dead link, and the
+        // lease would keep that connection in the pool until then.
+        channel.close(mode: .all, promise: nil)
         await onClose?()
     }
 }
