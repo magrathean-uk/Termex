@@ -84,6 +84,23 @@ struct MetalStorageTests {
         }
     }
 
+    @Test func blankGlyphIsCachedAndEachSizeHasItsOwnEntry() throws {
+        let (renderer, _, _) = try makeRenderer()
+        let small = CTFontCreateWithName("Menlo" as CFString, 12, nil)
+        let large = CTFontCreateWithName("Menlo" as CFString, 24, nil)
+        var chars: [UniChar] = [0x20, 0x41]
+        var glyphs = [CGGlyph](repeating: 0, count: 2)
+        #expect(CTFontGetGlyphsForCharacters(small, &chars, &glyphs, 2))
+
+        #expect(renderer.debugPrepareGlyph(font: small, glyph: glyphs[0]) == nil)
+        #expect(renderer.debugPrepareGlyph(font: small, glyph: glyphs[0]) == nil)
+        #expect(renderer.storageStats.cachedGlyphs == 1)
+
+        #expect(renderer.debugPrepareGlyph(font: small, glyph: glyphs[1]) == true)
+        #expect(renderer.debugPrepareGlyph(font: large, glyph: glyphs[1]) == true)
+        #expect(renderer.storageStats.cachedGlyphs == 3)
+    }
+
     @Test func frozenAtlasCountsMissesAndRecoversWhenUnfrozen() throws {
         let atlas = try #require(GlyphAtlas(device: MTLCreateSystemDefaultDevice()!, size: 256, maxSize: 256, format: .grayscale))
         var placed = 0

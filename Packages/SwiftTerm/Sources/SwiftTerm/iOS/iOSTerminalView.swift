@@ -219,6 +219,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     var metalRenderer: MetalTerminalRenderer?
     private var retiredMetalRenderers: [MetalTerminalRenderer] = []
     private var automaticMetalRecoveryPolicy = MetalAutomaticRecoveryPolicy()
+    /// Termex: the renderer that reported a failure while drawing was paused.
+    private weak var metalRendererFailedWhilePaused: MetalTerminalRenderer?
 #if canImport(os)
     private var metalRecoverySignpostID: OSSignpostID?
 #endif
@@ -475,6 +477,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             }
             let mtkView = makeMetalView(frame: bounds, device: device)
             let renderer = try MetalTerminalRenderer(view: mtkView, terminalView: self)
+            if termexRenderingSuspended { renderer.suspendCursorBlink() } // Termex
             mtkView.delegate = renderer
             insertMetalView(mtkView, replacing: nil)
             metalView = mtkView
@@ -564,6 +567,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     func metalRenderer(_ renderer: MetalTerminalRenderer,
                        requiresRecovery report: MetalRendererRecoveryReport) {
         guard renderer === metalRenderer, useMetalRenderer else { return }
+        // Termex: a frame that iOS refused in the background says nothing about Metal itself, so it
+        // does not count towards the Core Graphics fallback. Resuming starts a fresh renderer.
+        if termexMetalDrawingPaused {
+            metalRendererFailedWhilePaused = renderer
+            return
+        }
         let now = TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
         let recoveryAction = automaticMetalRecoveryPolicy.action(at: now)
         let shouldFallBack = recoveryAction == .fallBackToCoreGraphics
@@ -608,6 +617,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             fallBackToCoreGraphics(error: error)
             return
         }
+        if termexRenderingSuspended { newRenderer.suspendCursorBlink() } // Termex
         newView.delegate = newRenderer
         insertMetalView(newView, replacing: oldView)
 
@@ -790,6 +800,10 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     public private(set) var termexRenderingSuspended = false
     /// Termex: display-link ticks seen while suspended. Should always be zero.
     public private(set) var termexTicksWhileSuspended = 0
+    /// Termex: no GPU work while suspended with the app inactive or in the background.
+    var termexMetalDrawingPaused: Bool {
+        termexRenderingSuspended && !textBlinkApplicationActive
+    }
 
     /// Termex: pauses (or resumes) recurring presentation work without touching the emulator.
     /// Pausing stops the display link, text blink timer, Metal cursor blink timer and caret animation.
@@ -799,7 +813,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         termexRenderingSuspended = suspended
         if suspended {
             link?.isPaused = true
-            stopTextBlinking()
+            // Stops the timer only: the observers must still see the app become active again.
+            updateTextBlinkLifecycle()
+            releaseHeldKeys()
             caretView?.layer.removeAllAnimations()
             caretView?.layer.opacity = 1
 #if canImport(MetalKit)
@@ -808,6 +824,13 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         } else {
 #if canImport(MetalKit)
             metalRenderer?.resumeCursorBlink()
+            if metalView != nil {
+                termexMergeMetalDirtyRange(metalVisibleRange())
+            }
+            if let failed = metalRendererFailedWhilePaused, failed === metalRenderer {
+                replaceMetalRendererAfterFailure()
+            }
+            metalRendererFailedWhilePaused = nil
             requestMetalDisplay()
 #endif
             caretView?.updateCursorStyle()
@@ -1055,6 +1078,28 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         return result
     }
 
+    /// Termex: a finger never hovers, so nothing is highlighted and `linkForClick` finds no link.
+    /// Limited to web addresses: a tap on a file path or another scheme still reaches the program.
+    func termexLinkForTap (at position: Position) -> (link: String, params: [String:String])?
+    {
+        guard linkHighlightMode == .hover, linkReporting != .none,
+              !selection.active, !UIMenuController.shared.isMenuVisible else {
+            return nil
+        }
+        let mode: Terminal.LinkLookupMode = linkReporting == .explicit ? .explicitOnly : .explicitAndImplicit
+        guard let match = terminal.linkMatch(at: .buffer(position), mode: mode),
+              let scheme = URL(string: match.text)?.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        if match.isExplicit,
+           let payload = payloadString(at: position),
+           let (url, params) = urlAndParamsFrom(payload: payload) {
+            return (url, params)
+        }
+        return (match.text, [:])
+    }
+
     @objc func singleTap (_ gestureRecognizer: UITapGestureRecognizer)
     {
         if isFirstResponder {
@@ -1065,12 +1110,17 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             }
 
             let tapHit = calculateTapHit(gesture: gestureRecognizer).grid
-            if let result = linkForClick(at: tapHit, hasCommandModifier: commandActive) {
+            if let result = linkForClick(at: tapHit, hasCommandModifier: commandActive) ?? termexLinkForTap(at: tapHit) {
                 terminalDelegate?.requestOpenLink(source: self, link: result.link, params: result.params)
                 return
             }
 
             if allowMouseReporting && !shiftBypassesMouseReporting(for: gestureRecognizer) && terminal.mouseMode.sendButtonPress() {
+                // Termex: the reply to the click no longer clears the selection, so the tap does.
+                if selection.active {
+                    selection.selectNone()
+                    disableSelectionPanGesture()
+                }
                 sharedMouseEvent(gestureRecognizer: gestureRecognizer, release: false)
 
                 if terminal.mouseMode.sendButtonRelease() {
@@ -1880,11 +1930,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
     
     open func linefeed(source: Terminal) {
-        // Preserve manual selection while output is streaming when mouse reporting is disabled.
-        if allowMouseReporting {
-            selection.selectNone()
-            disableSelectionPanGesture()
-        }
+        // Termex: the selection stays; `feed` drops it when its own text changes.
     }
     
     func updateScroller ()
@@ -2026,7 +2072,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         // true through the entire coast, so it fails to exclude momentum. It also
         // covers layout/system-driven offset changes (startup sizing, rotation,
         // keyboard insets, buffer shrink), which are never a manual scroll.
-        guard isTracking else {
+        // Termex: a view that is already frozen in the history does follow its own
+        // momentum, or the next output would move it back to where the finger lifted.
+        guard isTracking || (userScrolling && isDecelerating) else {
             return
         }
 
@@ -2149,25 +2197,24 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
 
     open override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
-        let pageHeight = max(bounds.height, cellDimension.height)
-        let maxOffsetY = max(0, contentSize.height - bounds.height)
-        let targetOffsetY: CGFloat
+        let displayBuffer = terminal.displayBuffer
+        let targetRow: Int
 
         switch direction {
         case .down, .right, .next:
-            targetOffsetY = min(maxOffsetY, contentOffset.y + pageHeight)
+            targetRow = min(maxDisplayRow(in: displayBuffer), displayBuffer.yDisp + displayBuffer.rows)
         case .up, .left, .previous:
-            targetOffsetY = max(0, contentOffset.y - pageHeight)
+            targetRow = max(0, displayBuffer.yDisp - displayBuffer.rows)
         default:
             return super.accessibilityScroll(direction)
         }
 
-        guard targetOffsetY != contentOffset.y else {
+        guard targetRow != displayBuffer.yDisp else {
             return false
         }
 
-        setContentOffset(CGPoint(x: contentOffset.x, y: targetOffsetY), animated: false)
-        setNeedsDisplay(bounds)
+        // Termex: goes through the row, so that the next output does not move the page back.
+        scrollTo(row: targetRow, notifyAccessibility: false)
         // Based on WWDC 2019 presentation: argument is nil
         UIAccessibility.post(notification: .pageScrolled, argument: nil)
         return true
@@ -2956,8 +3003,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 #if canImport(MetalKit)
             queueMetalDisplay()
 #endif
-            keyRepeat?.invalidate()
-            keyRepeat = nil
+            releaseHeldKeys()
             
             terminalAccessory?.cancelTimer()
         }
@@ -3287,7 +3333,6 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         keyRepeat?.invalidate()
         keyRepeat = nil
-        let wasCommandActive = commandActive
         for press in presses {
             guard let key = press.key else { continue }
             switch key.keyCode {
@@ -3297,23 +3342,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
                 break
             }
         }
-        commandActive = !activeCommandKeys.isEmpty
-        if !commandActive {
-            lastReportedLink = nil
-            if linkHighlightMode == .hoverWithModifier {
-                let oldRange = linkHighlightRange
-                linkHighlightRange = nil
-                invalidateLinkHighlight(oldRange: oldRange, newRange: nil)
-            }
-        }
-        if commandActive != wasCommandActive {
-            if linkHighlightMode == .alwaysWithModifier {
-                terminal.updateFullScreen()
-            }
-            if linkHighlightMode == .alwaysWithModifier || linkHighlightMode == .hoverWithModifier {
-                queuePendingDisplay()
-            }
-        }
+        commandKeysReleased()
         let flags = terminal.keyboardEnhancementFlags
         if flags.contains(.reportEvents) {
             for press in presses {
@@ -3335,6 +3364,41 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             }
         }
         super.pressesEnded(presses, with: event)
+    }
+
+    // Termex: iOS cancels a press when an alert, an app switch or a lost keyboard interrupts it.
+    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        releaseHeldKeys()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    /// Termex: stops the key repeat and forgets the Command keys when their release may never arrive.
+    private func releaseHeldKeys() {
+        keyRepeat?.invalidate()
+        keyRepeat = nil
+        activeCommandKeys.removeAll()
+        commandKeysReleased()
+    }
+
+    private func commandKeysReleased() {
+        let wasCommandActive = commandActive
+        commandActive = !activeCommandKeys.isEmpty
+        if !commandActive {
+            lastReportedLink = nil
+            if linkHighlightMode == .hoverWithModifier {
+                let oldRange = linkHighlightRange
+                linkHighlightRange = nil
+                invalidateLinkHighlight(oldRange: oldRange, newRange: nil)
+            }
+        }
+        if commandActive != wasCommandActive {
+            if linkHighlightMode == .alwaysWithModifier {
+                terminal.updateFullScreen()
+            }
+            if linkHighlightMode == .alwaysWithModifier || linkHighlightMode == .hoverWithModifier {
+                queuePendingDisplay()
+            }
+        }
     }
     
     var pendingSelectionChanged = false

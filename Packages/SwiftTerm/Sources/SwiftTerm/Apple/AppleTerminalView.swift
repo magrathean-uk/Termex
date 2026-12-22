@@ -59,6 +59,35 @@ public enum LinkHighlightMode {
     case alwaysWithModifier
 }
 
+/// Termex: limits for inline images. The host picks both the file and its size on screen, and a
+/// file of a few kilobytes can ask for far more memory or rows than the device can give.
+enum TermexImageLimits {
+    /// Largest image that is decoded, in pixels (64 MB as RGBA).
+    static let maxPixels = 16 * 1024 * 1024
+    /// Largest size on screen, in screens of the terminal.
+    static let maxScreensWide = 2
+    static let maxScreensHigh = 4
+
+    static func canDecode(width: Int, height: Int) -> Bool {
+        guard width > 0, height > 0 else {
+            return false
+        }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        return !overflow && pixels <= maxPixels
+    }
+
+    /// Reads the size from the file header, without decoding the image.
+    static func canDecode(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else {
+            return false
+        }
+        return canDecode(width: width, height: height)
+    }
+}
+
 /// A rendered fragment that starts at a specific column and contains a run of
 /// characters that all occupy the same number of columns.
 struct ViewLineSegment {
@@ -305,7 +334,11 @@ extension TerminalView {
             // so zooming the font in and back out would drift the column count.
             let newCols = Int(getEffectiveWidth(size: frame.size) / cellDimension.width)
             let newRows = Int(frame.height / cellDimension.height)
-            resize(cols: newCols, rows: newRows)
+            // Termex: not `resize(cols:rows:)`, whose soft reset clears the modes of the running program.
+            terminal.resize(cols: newCols, rows: newRows)
+            sizeChanged(source: terminal)
+            terminal.updateFullScreen()
+            queuePendingDisplay()
         }
         updateCaretView()
         
@@ -727,7 +760,12 @@ extension TerminalView {
             return
         }
         let blinkRows = visibleBlinkRows()
-        let canBlink = window != nil && textBlinkApplicationActive
+#if os(macOS)
+        let suspended = false
+#else
+        let suspended = termexRenderingSuspended // Termex: no timer while suspended
+#endif
+        let canBlink = window != nil && textBlinkApplicationActive && !suspended
             && !textBlinkMotionReduced && !blinkRows.isEmpty
         guard canBlink else {
             textBlinkTimer?.invalidate()
@@ -1008,9 +1046,11 @@ extension TerminalView {
         let image: TTImage?
         switch kittyImage.payload {
         case .png(let data):
-            image = TTImage(data: data)
+            image = TermexImageLimits.canDecode(data) ? TTImage(data: data) : nil // Termex
         case .rgba(let bytes, let width, let height):
-            image = kittyImageFromRgba(bytes: bytes, width: width, height: height)
+            image = TermexImageLimits.canDecode(width: width, height: height) // Termex
+                ? kittyImageFromRgba(bytes: bytes, width: width, height: height)
+                : nil
         }
         if let image {
             cache[imageId] = image
@@ -2222,6 +2262,11 @@ extension TerminalView {
                                           height: cellDimension.height)
                     context.saveGState()
                     context.clip(to: cellRect)
+                    #if os(iOS) || os(visionOS)
+                    // Termex: rows are drawn bottom-up here, while UIKit draws an image top-down.
+                    context.translateBy(x: 0, y: imageRect.minY + imageRect.maxY)
+                    context.scaleBy(x: 1, y: -1)
+                    #endif
                     image.draw(in: imageRect)
                     context.restoreGState()
                 }
@@ -2786,11 +2831,52 @@ extension TerminalView {
     func feedPrepare()
     {
         search.invalidate()
-        // Preserve manual selection while output is streaming when mouse reporting is disabled.
-        if allowMouseReporting {
-            selection.active = false
-        }
         startDisplayUpdates()
+    }
+
+    /// Termex: the text under the selection, taken before a feed and compared after it.
+    private struct SelectedContent {
+        let buffer: Buffer
+        /// The first selected line, when it is in the scrollback.
+        let scrollbackLine: BufferLine?
+        /// The first selected row that is on the live screen, counted from the start of the selection.
+        let liveOffset: Int
+        let liveText: String
+    }
+
+    // Lines in the scrollback are never rewritten, only dropped, so their first line stands for
+    // all of them and only the rows of the live screen are read.
+    private func selectedContent (liveOffset: Int? = nil) -> SelectedContent?
+    {
+        guard selection.active else { return nil }
+        let buffer = terminal.displayBuffer
+        let ordered = Position.compare (selection.start, selection.end) == .before
+        let first = ordered ? selection.start : selection.end
+        let last = ordered ? selection.end : selection.start
+        guard first.row >= 0, last.row < buffer.lines.count else { return nil }
+
+        let offset = liveOffset ?? max (0, buffer.yBase - first.row)
+        let liveStart = offset == 0 ? first : Position (col: 0, row: first.row + offset)
+        let hasLiveText = Position.compare (liveStart, last) == .before
+        return SelectedContent (buffer: buffer,
+                                scrollbackLine: offset > 0 ? buffer.lines [first.row] : nil,
+                                liveOffset: offset,
+                                liveText: hasLiveText ? terminal.getDisplayText (start: liveStart, end: last) : "")
+    }
+
+    // Termex: the terminal moves the selection along with rows that scroll. It is dropped only
+    // when its own text was overwritten or erased, or when the other screen buffer is shown.
+    private func clearSelectionIfRewritten (since before: SelectedContent?)
+    {
+        guard selection.active else { return }
+        if let before,
+           let after = selectedContent (liveOffset: before.liveOffset),
+           after.buffer === before.buffer,
+           after.scrollbackLine === before.scrollbackLine,
+           after.liveText == before.liveText {
+            return
+        }
+        selection.active = false
     }
     
     func feedFinish ()
@@ -2850,16 +2936,20 @@ extension TerminalView {
     /// Sends data to the terminal emulator for interpretation, this can be invoked from a background thread
     public func feed (byteArray: ArraySlice<UInt8>)
     {
+        let selected = selectedContent()
         feedPrepare()
         terminal.feed (buffer: byteArray)
+        clearSelectionIfRewritten(since: selected)
         feedFinish()
     }
     
     /// Sends data to the terminal emulator for interpretation, this can be invoked from a background thread
     public func feed (text: String)
     {
+        let selected = selectedContent()
         feedPrepare()
         terminal.feed (text: text)
+        clearSelectionIfRewritten(since: selected)
         feedFinish()
     }
          
@@ -3040,6 +3130,10 @@ extension TerminalView {
     }
     
     public func createImageFromBitmap(source: Terminal, bytes: inout [UInt8], width: Int, height: Int) {
+        // Termex: also refuses a buffer that is too short for the size it claims.
+        guard TermexImageLimits.canDecode(width: width, height: height), bytes.count >= width * height * 4 else {
+            return
+        }
         let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo: CGBitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         let pixelData = NSData(bytes: bytes, length: bytes.count)
@@ -3064,7 +3158,7 @@ extension TerminalView {
    
     public func createImage (source: Terminal, data: Data, width widthRequest: ImageSizeRequest, height heightRequest: ImageSizeRequest, preserveAspectRatio: Bool)
     {
-        guard let img = TTImage(data: data) else {
+        guard TermexImageLimits.canDecode(data), let img = TTImage(data: data) else { // Termex
             return
         }
         insertImage (img, width: widthRequest, height: heightRequest, preserveAspectRatio: preserveAspectRatio)
@@ -3134,6 +3228,13 @@ extension TerminalView {
 
         var width = getPixels (fromDim: widthRequest, regionSize: frame.width, imageSize: widthImageSize, cellSize: cellDimension.width)
         var height = getPixels (fromDim: heightRequest, regionSize: frame.height, imageSize: heightImageSize, cellSize: cellDimension.height)
+        // Termex: nothing to draw while the view has no size, and UIKit traps on an empty context.
+        guard width > 0, height > 0 else {
+            return
+        }
+        // Termex: every row is drawn here, on the main thread.
+        let maxWidth = cellDimension.width * CGFloat (terminal.cols * TermexImageLimits.maxScreensWide)
+        let maxHeight = cellDimension.height * CGFloat (terminal.rows * TermexImageLimits.maxScreensHigh)
         
         if preserveAspectRatio {
             switch (widthRequest, heightRequest) {
@@ -3144,8 +3245,15 @@ extension TerminalView {
             case (.auto, _):
                 width = (height * img.size.width) / img.size.height
             case (_, _):
+                width = min (width, maxWidth)
+                height = min (height, maxHeight)
                 img = scale (image: img, size: CGSize (width: width, height: height))
             }
+        }
+        if width > maxWidth || height > maxHeight {
+            let shrink = preserveAspectRatio ? min (maxWidth / width, maxHeight / height) : 1
+            width = max (1, min (width * shrink, maxWidth))
+            height = max (1, min (height * shrink, maxHeight))
         }
         
         let rows = Int (ceil (height/cellDimension.height))
