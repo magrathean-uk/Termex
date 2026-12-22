@@ -164,6 +164,11 @@ final class SFTPClientTests: XCTestCase {
         }
         await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
 
+        guard case .lstat(let lstatID, "/remote/file.bin") = try await writer.nextPacket() else {
+            return XCTFail("Expected LSTAT of the target")
+        }
+        await session.receive(.status(requestID: lstatID, code: .noSuchFile, message: "", language: ""))
+
         let rename = try await writer.nextPacket()
         guard case .rename(let renameID, let oldPath, let newPath) = rename else {
             return XCTFail("Expected RENAME")
@@ -254,18 +259,18 @@ final class SFTPClientTests: XCTestCase {
             )
         }
 
-        let stat = try await writer.nextPacket()
-        guard case .stat(let statID, let statPath) = stat else {
-            return XCTFail("Expected STAT")
-        }
-        XCTAssertEqual(statPath, "/remote/source.bin")
-        await session.receive(.attrs(requestID: statID, attrs: .init(size: 64 * 1024)))
-
         let open = try await writer.nextPacket()
-        guard case .open(let openID, _, _, _) = open else {
+        guard case .open(let openID, let openPath, _, _) = open else {
             return XCTFail("Expected OPEN")
         }
+        XCTAssertEqual(openPath, "/remote/source.bin")
         await session.receive(.handle(requestID: openID, handle: Data([10])))
+
+        let fstat = try await writer.nextPacket()
+        guard case .fstat(let fstatID, _) = fstat else {
+            return XCTFail("Expected FSTAT")
+        }
+        await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 64 * 1024)))
 
         let read = try await writer.nextPacket()
         guard case .read = read else {
@@ -341,6 +346,8 @@ final class SFTPClientTests: XCTestCase {
                 await session.receive(.status(requestID: id, code: .ok, message: "", language: ""))
             case .close(let id, _):
                 await session.receive(.status(requestID: id, code: .ok, message: "", language: ""))
+            case .lstat(let id, _):
+                await session.receive(.status(requestID: id, code: .noSuchFile, message: "", language: ""))
             case .rename(let id, let oldPath, let newPath):
                 XCTAssertEqual(oldPath, "/remote/.tmp-file.bin")
                 XCTAssertEqual(newPath, "/remote/file.bin")
@@ -862,10 +869,7 @@ final class SFTPClientTests: XCTestCase {
         let task = Task {
             try await sftp.download(remotePath: "/remote/source.bin", localURL: destination, chunkSize: 4, inFlightWindow: 1)
         }
-        guard case .stat(let statID, _) = try await writer.nextPacket() else { return XCTFail("Expected STAT") }
-        await session.receive(.attrs(requestID: statID, attrs: .init(size: 8)))
-        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected OPEN") }
-        await session.receive(.handle(requestID: openID, handle: Data([1])))
+        try await answerOpen(session, writer: writer, fstat: .init(size: 8))
         guard case .read(let firstID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected READ") }
         await session.receive(.data(requestID: firstID, data: Data([1, 2, 3, 4])))
         guard case .read(let eofID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected READ") }
@@ -922,11 +926,8 @@ final class SFTPClientTests: XCTestCase {
         // The parent folder does not exist, so the temp file cannot be opened.
         let destination = directory.appendingPathComponent("missing", isDirectory: true).appendingPathComponent("x.bin")
 
-        let task = Task { try await sftp.download(remotePath: "/remote/source.bin", localURL: destination) }
-        guard case .stat(let statID, _) = try await writer.nextPacket() else { return XCTFail("Expected STAT") }
-        await session.receive(.attrs(requestID: statID, attrs: .init(size: 8)))
         do {
-            _ = try await task.value
+            _ = try await sftp.download(remotePath: "/remote/source.bin", localURL: destination)
             XCTFail("Expected local open failure")
         } catch {}
         let queued = await writer.queuedPacketCount()
@@ -959,8 +960,10 @@ final class SFTPClientTests: XCTestCase {
         let session = SFTPSession(writer: writer)
         await writer.attach(session)
         let sftp = SFTPClient(session: session)
-        let temporary = try makeScratchDirectory().appendingPathComponent("missing", isDirectory: true)
-            .appendingPathComponent("p.part")
+        // A file stands where the destination folder should be.
+        let blocker = try makeScratchDirectory().appendingPathComponent("blocker")
+        try Data([1]).write(to: blocker)
+        let temporary = blocker.appendingPathComponent("p.part")
         do {
             _ = try await sftp.stageResumableDownload(
                 remotePath: "/remote/source.bin", temporaryLocalURL: temporary, resumeOffset: 0
@@ -969,6 +972,75 @@ final class SFTPClientTests: XCTestCase {
         } catch {}
         let queued = await writer.queuedPacketCount()
         XCTAssertEqual(queued, 0)
+    }
+
+    func testStageDownloadCreatesMissingDestinationFolder() async throws {
+        let folder = try makeScratchDirectory().appendingPathComponent("Downloads", isDirectory: true)
+        let sftp = SFTPClient(session: SFTPSession(writer: DisconnectedSFTPWriter()))
+        do {
+            _ = try await sftp.stageResumableDownload(
+                remotePath: "/remote/source.bin",
+                temporaryLocalURL: folder.appendingPathComponent("p.part"),
+                resumeOffset: 0
+            )
+            XCTFail("Expected failure")
+        } catch {
+            // It got as far as asking the server, so the local side was ready.
+            XCTAssertEqual(error as? SFTPError, .noConnection)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /// The connection drops while FSTAT is pending. Nothing is known about the
+    /// opened file, so the partial must stay as it was for the next attempt.
+    func testConnectionLossDuringFSTATKeepsPartial() async throws {
+        let (sftp, session, writer, _, temporary) = try await makeResumableDownloadFixture()
+        let opened = OpenedLog()
+        let task = Task {
+            try await sftp.stageResumableDownload(
+                remotePath: "/remote/source.bin", temporaryLocalURL: temporary,
+                resumeOffset: 3, resumeFingerprint: SFTPResumeFingerprint(size: 7, modifiedTime: 100),
+                onOpened: { opened.append($0) }
+            )
+        }
+        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else { return XCTFail("Expected OPEN") }
+        await session.receive(.handle(requestID: openID, handle: Data([4])))
+        guard case .fstat = try await writer.nextPacket() else { return XCTFail("Expected FSTAT") }
+        await session.fail(SFTPError.channelClosed)
+        guard case .close(let closeID, _) = try await writer.nextPacket() else { return XCTFail("Expected CLOSE") }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("Expected the lost connection to surface")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .channelClosed)
+        }
+        XCTAssertEqual(try Data(contentsOf: temporary), Data([0, 1, 2]))
+        XCTAssertTrue(opened.values.isEmpty)
+    }
+
+    /// Files under /proc report a size of 0 although they have contents.
+    func testDownloadReadsFileThatReportsSizeZero() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let destination = try makeScratchDirectory().appendingPathComponent("version")
+
+        let task = Task { try await sftp.download(remotePath: "/proc/version", localURL: destination) }
+        try await answerOpen(session, writer: writer, fstat: .init(size: 0))
+        guard case .read(let readID, _, 0, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ despite the reported size")
+        }
+        await session.receive(.data(requestID: readID, data: Data([1, 2, 3])))
+        guard case .read(let eofID, _, 3, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected READ up to EOF")
+        }
+        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
+        guard case .close(let closeID, _) = try await writer.nextPacket() else { return XCTFail("Expected CLOSE") }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        _ = try await task.value
+        XCTAssertEqual(try Data(contentsOf: destination), Data([1, 2, 3]))
     }
 
     func testStageDownloadRemoteOpenFailureRemovesNewlyCreatedPartial() async throws {
@@ -1040,6 +1112,10 @@ private actor ManualSFTPWriter: SFTPWriter {
     func queuedPacketCount() -> Int {
         packets.count
     }
+}
+
+private struct DisconnectedSFTPWriter: SFTPWriter {
+    func write(_ packet: SFTPPacket) async throws { throw SFTPError.noConnection }
 }
 
 private final class ProgressRecorder: @unchecked Sendable {

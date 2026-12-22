@@ -14,6 +14,24 @@ public struct SFTPHandle: Equatable, Sendable {
     }
 }
 
+/// The file that a replacing write is about to take the place of.
+public struct SFTPReplacementTarget: Equatable, Sendable {
+    /// The path to replace, with a symbolic link already followed.
+    public let path: String
+    /// Empty when nothing is there yet.
+    let attrs: SFTPFileAttributes
+
+    var permissions: UInt32? { attrs.permissions.map { $0 & 0o7777 } }
+
+    /// Attributes to create the staged file with. Until its owner and group
+    /// are set, the group gets no more than every other account may do.
+    var stagingAttributes: SFTPFileAttributes {
+        guard let permissions else { return .empty }
+        let others = permissions & 0o007
+        return SFTPFileAttributes(permissions: 0o600 | (permissions & 0o700) | (others << 3) | others)
+    }
+}
+
 public actor SFTPSession {
     private struct Pending {
         let path: String?
@@ -309,10 +327,78 @@ public actor SFTPSession {
         }.value
     }
 
-    /// Renames `oldPath` onto `newPath` only if nothing is there (plain v3
-    /// RENAME, which refuses an existing target). If the target exists the
-    /// call throws `SFTPTargetExistsError` and leaves both files alone.
+    /// Looks up what a write that replaces `path` has to keep. A symbolic link
+    /// is followed, so the write changes the file and leaves the link alone.
+    /// Stage the new file beside the returned path, not beside the link.
+    public func replacementTarget(for path: String) async throws -> SFTPReplacementTarget {
+        let found = try await attributesIfPresent(path)
+        guard let link = found, link.isSymbolicLink else {
+            return SFTPReplacementTarget(path: path, attrs: found ?? .empty)
+        }
+        let resolved = try await realpath(path)
+        let attrs = try await attributesIfPresent(resolved) ?? .empty
+        guard !attrs.isSymbolicLink else {
+            throw SFTPError.serverFailure(
+                message: "\(path) is a symbolic link and the server did not say where it leads, so it was not changed."
+            )
+        }
+        return SFTPReplacementTarget(path: resolved, attrs: attrs)
+    }
+
+    /// Replaces `target` with the finished file at `oldPath`, which first gets
+    /// the owner, group and permission bits of the file it replaces.
+    public func replace(oldPath: String, target: SFTPReplacementTarget) async throws {
+        if target.attrs != .empty {
+            try await copyOwnerAndPermissions(of: target, to: oldPath)
+        }
+        try await replace(oldPath: oldPath, newPath: target.path)
+    }
+
+    private func copyOwnerAndPermissions(of target: SFTPReplacementTarget, to path: String) async throws {
+        let current = try await lstat(path: path)
+        // Owner first: changing it can clear the set-user-ID and set-group-ID bits.
+        if let uid = target.attrs.uid, let gid = target.attrs.gid, current.uid != uid || current.gid != gid {
+            do {
+                try await setAttributes(path: path, attrs: SFTPFileAttributes(uid: uid, gid: gid))
+            } catch let error as SFTPError where error.isServerReply {
+                // Only root may give a file away, but the group can often still be kept.
+                if let ownUID = current.uid, ownUID != uid, current.gid != gid {
+                    try? await setAttributes(path: path, attrs: SFTPFileAttributes(uid: ownUID, gid: gid))
+                }
+            }
+        }
+        guard let permissions = target.permissions, current.permissions.map({ $0 & 0o7777 }) != permissions else { return }
+        do {
+            try await chmod(path: path, permissions: permissions)
+        } catch let error as SFTPError where error.isServerReply {
+            throw SFTPError.serverFailure(
+                message: "The server did not allow the permissions of \(target.path) to be kept, so the file was not replaced."
+            )
+        }
+    }
+
+    /// LSTAT, or nil when the server says that nothing has this name.
+    private func attributesIfPresent(_ path: String) async throws -> SFTPFileAttributes? {
+        do {
+            return try await lstat(path: path)
+        } catch SFTPError.noSuchFile {
+            return nil
+        }
+    }
+
+    /// Renames `oldPath` to `newPath` only if nothing is there. If the target
+    /// exists the call throws `SFTPTargetExistsError` and leaves both files
+    /// alone.
     public func renameWithoutReplacing(oldPath: String, newPath: String) async throws {
+        // Version 3 lets RENAME fail when the target exists, but some servers
+        // replace it, so look first.
+        if let existing = try await attributesIfPresent(newPath) {
+            // Where the server ignores case, a rename that changes only the
+            // case of a name finds the file itself.
+            guard oldPath != newPath, oldPath.lowercased() == newPath.lowercased(), existing.mtime != nil,
+                  try await lstat(path: oldPath) == existing
+            else { throw SFTPTargetExistsError(path: newPath) }
+        }
         do {
             try await rename(oldPath: oldPath, newPath: newPath)
         } catch let error as SFTPError {
@@ -321,11 +407,12 @@ public actor SFTPSession {
         }
     }
 
-    /// Finalises an upload: `replace` when the user consented to overwrite
-    /// the target, otherwise `renameWithoutReplacing`.
+    /// Finalises an upload: when the user consented to overwrite the target,
+    /// `replace` it, keeping its permissions and following a symbolic link;
+    /// otherwise `renameWithoutReplacing`.
     public func moveIntoPlace(oldPath: String, newPath: String, replacing: Bool) async throws {
         if replacing {
-            try await replace(oldPath: oldPath, newPath: newPath)
+            try await replace(oldPath: oldPath, target: replacementTarget(for: newPath))
         } else {
             try await renameWithoutReplacing(oldPath: oldPath, newPath: newPath)
         }
