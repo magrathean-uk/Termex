@@ -34,10 +34,12 @@ enum ConnectionResolver {
             .usingSecurityKeyProvider(securityKeyProvider)
         let config = try resolveConfig(for: snapshot)
         let authOutcome: AuthResolutionOutcome
-        if let typedPassword = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if snapshot.authMode != .auto,
+           let typedPassword = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
            !typedPassword.isEmpty {
-            // Typed after a refused login, so it goes alone in every mode: sending the refused keys
-            // again would use up the attempts that the server allows.
+            // Typed after a refused login, so it goes alone: sending the refused keys again would use
+            // up the attempts that the server allows. Auto keeps its keys, because a server can ask
+            // for a key and a password together.
             authOutcome = AuthResolutionOutcome(auth: .password(typedPassword), unlockFailures: [])
         } else {
             authOutcome = try await resolveAuthentication(
@@ -45,6 +47,7 @@ enum ConnectionResolver {
                 config: config,
                 context: context,
                 keyResolver: resolver,
+                passwordOverride: passwordOverride,
                 secureStore: secureStore
             )
         }

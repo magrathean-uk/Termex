@@ -370,13 +370,19 @@ struct KeyMaterialResolver {
             }
             return (parsedKeys, false, nil)
         } catch OpenSSHKeyParserError.invalidKeyData {
-            // The only error that a wrong passphrase causes; another passphrase does not help with the rest.
             await MainActor.run {
                 KeyUnlockCache.shared.clear(id: prompt.keychainID)
             }
             return ([], true, "the passphrase did not unlock it")
         } catch {
-            return ([], false, Self.readReason(error))
+            // The prompt may have stored the passphrase already. One that opened nothing must not stay,
+            // or the next attempt uses it again without asking. An empty one fails in the key derivation.
+            await MainActor.run {
+                KeyUnlockCache.shared.clear(id: prompt.keychainID)
+            }
+            return passphrase.isEmpty
+                ? ([], true, "the passphrase did not unlock it")
+                : ([], false, Self.readReason(error))
         }
     }
 

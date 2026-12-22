@@ -385,7 +385,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
         XCTAssertEqual(offer(withoutPassphrase.auth), "password saved")
     }
 
-    func testTypedPasswordIsSentAloneInEveryMode() async throws {
+    func testTypedPasswordIsSentAloneExceptInAuto() async throws {
         try importConfig("Host *\n  IdentityFile ~/.ssh/work\n")
         let context = try makeContext(keyNames: ["work"])
         for mode in AuthMode.allCases {
@@ -393,7 +393,9 @@ final class ConnectionResolverConfigTests: XCTestCase {
                 makeServer(mode: mode), in: context,
                 secrets: ["pw": Data("saved".utf8), "work": usableKey()], typedPassword: "typed"
             )
-            XCTAssertEqual(offer(plan.auth), "password typed", mode.rawValue)
+            // A server can ask for a key and a password together, so Auto offers both.
+            let expected = mode == .auto ? "1 key, then password typed" : "password typed"
+            XCTAssertEqual(offer(plan.auth), expected, mode.rawValue)
         }
     }
 
@@ -560,6 +562,27 @@ final class ConnectionResolverConfigTests: XCTestCase {
         XCTAssertTrue(result.materials.isEmpty)
         XCTAssertTrue(result.unlockFailures.isEmpty)
         XCTAssertEqual(result.readFailures.map(\.reason), ["its cipher is not supported"])
+    }
+
+    func testEmptyPassphraseDoesNotStayInTheUnlockCache() async {
+        let id = "empty-passphrase-key"
+        defer { KeyUnlockCache.shared.clear(id: id) }
+        let key = Data(ThrowawayKeyFixtures.encryptedEd25519FixturePass.utf8)
+        let resolver = KeyMaterialResolver(secureStore: secureStore([id: key])) { prompt in
+            // The prompt stores what was typed before anything checks it.
+            KeyUnlockCache.shared.storePassphrase("", for: prompt.keychainID)
+            return ""
+        }
+        let result = await resolver.loadKeyMaterials(
+            records: [KeyRecord(name: "locked", keyType: "ssh-ed25519", keychainID: id)],
+            certificateLookup: [:],
+            identitiesOnly: false,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: []
+        )
+        XCTAssertTrue(result.materials.isEmpty)
+        XCTAssertEqual(result.unlockFailures.count, 1)
+        XCTAssertNil(KeyUnlockCache.shared.allPassphrases()[id])
     }
 
     private func importConfig(_ text: String) throws {
