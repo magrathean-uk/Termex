@@ -248,6 +248,7 @@ struct TerminalInputModifierState: Equatable {
     /// and nothing is sent until the user presses Enter. Escape sequences are stripped here, so the
     /// paste can neither inject control sequences nor forge the bracket's end marker.
     mutating func appendLineModePaste(_ paste: TerminalPaste) {
+        keptUnsentLine = false
         pendingLine.appendPasted(paste.sanitizedBytes, bracketed: paste.bracketed)
     }
 }

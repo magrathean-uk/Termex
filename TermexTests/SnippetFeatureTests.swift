@@ -69,6 +69,32 @@ final class SnippetFeatureTests: XCTestCase {
         )
     }
 
+    func testPasteOrTypedSnippetClearsTheNotSentHintOfAKeptLine() {
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+        var kept = TerminalInputModifierState()
+        _ = TerminalInputRouter.applyTypedInput(Array("ls".utf8)[...], state: &kept, settings: settings)
+        _ = TerminalInputRouter.applyTypedInput([0x0D], state: &kept, settings: settings, canSubmit: false)
+        XCTAssertTrue(kept.keptLineWhileDisconnected)
+
+        var pasted = kept
+        let pasteOutput = TerminalInputRouter.applyPaste(
+            TerminalPaste(text: " -la", bracketed: false), state: &pasted, settings: settings
+        )
+        var typed = kept
+        let snippetOutput = TerminalInputRouter.applySnippet(
+            " -la", bracketedPaste: false, state: &typed, settings: settings
+        )
+        XCTAssertTrue(pasteOutput.isEmpty)
+        XCTAssertTrue(snippetOutput.isEmpty)
+
+        for var state in [pasted, typed] {
+            XCTAssertFalse(state.keptLineWhileDisconnected)
+            XCTAssertTrue(state.isHoldingLine)
+            let sent = TerminalInputRouter.applyTypedInput([0x0D], state: &state, settings: settings)
+            XCTAssertEqual(Array(sent), Array("ls -la\r".utf8))
+        }
+    }
+
     func testReorderSnippetsRenumbersSortOrder() {
         let first = Snippet(name: "First", command: "1", sortOrder: 0)
         let second = Snippet(name: "Second", command: "2", sortOrder: 1)
