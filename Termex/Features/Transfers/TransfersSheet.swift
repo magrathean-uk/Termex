@@ -135,7 +135,8 @@ struct TransfersSheet: View {
             registry: registry,
             record: record,
             onCancel: { engine(for: record)?.cancel(recordID: record.id) },
-            onRetry: { engine(for: record)?.retry(record) }
+            onRetry: { engine(for: record)?.retry(record) },
+            onRemove: { engine(for: record)?.remove(recordID: record.id) }
         )
     }
 

@@ -5,6 +5,7 @@ struct TransferRowView: View {
     let record: TransferRecord
     let onCancel: () -> Void
     let onRetry: () -> Void
+    let onRemove: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -65,6 +66,13 @@ struct TransferRowView: View {
                     Button("Cancel", action: onCancel)
                         .buttonStyle(.borderless)
                 }
+            } else if record.state == .failed {
+                // A failed transfer stays listed, with its partial file, until it is removed.
+                HStack {
+                    Spacer(minLength: 8)
+                    Button("Remove", role: .destructive, action: onRemove)
+                        .buttonStyle(.borderless)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -99,17 +107,17 @@ struct TransferRowView: View {
         case .completedUnverified:
             HStack(spacing: 8) {
                 statusChip("unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
-                trailingAction("Retry", action: onRetry)
+                if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         case .failed:
             HStack(spacing: 8) {
                 statusChip("failed", tint: .red)
-                trailingAction("Retry", action: onRetry)
+                if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         case .cancelled:
             HStack(spacing: 8) {
                 statusChip("cancelled", tint: .secondary)
-                trailingAction("Retry", action: onRetry)
+                if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         }
     }

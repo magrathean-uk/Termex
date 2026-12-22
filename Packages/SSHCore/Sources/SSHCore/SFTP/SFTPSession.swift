@@ -356,18 +356,33 @@ public actor SFTPSession {
 
     private func copyOwnerAndPermissions(of target: SFTPReplacementTarget, to path: String) async throws {
         let current = try await lstat(path: path)
+        var wanted = target.permissions
         // Owner first: changing it can clear the set-user-ID and set-group-ID bits.
         if let uid = target.attrs.uid, let gid = target.attrs.gid, current.uid != uid || current.gid != gid {
             do {
                 try await setAttributes(path: path, attrs: SFTPFileAttributes(uid: uid, gid: gid))
             } catch let error as SFTPError where error.isServerReply {
                 // Only root may give a file away, but the group can often still be kept.
-                if let ownUID = current.uid, ownUID != uid, current.gid != gid {
-                    try? await setAttributes(path: path, attrs: SFTPFileAttributes(uid: ownUID, gid: gid))
+                var keepsGroup = current.gid == gid
+                if !keepsGroup, let ownUID = current.uid, ownUID != uid {
+                    do {
+                        try await setAttributes(path: path, attrs: SFTPFileAttributes(uid: ownUID, gid: gid))
+                        keepsGroup = true
+                    } catch let error as SFTPError where error.isServerReply {}
+                }
+                if let mode = wanted {
+                    // The group's rights would go to another group, and the original group would lose them.
+                    guard keepsGroup || (mode >> 3) & 0o7 == mode & 0o7 else {
+                        throw SFTPError.serverFailure(
+                            message: "The server did not allow the group of \(target.path) to be kept, so the file was not replaced."
+                        )
+                    }
+                    // A program must not run as an owner or a group that it did not have.
+                    wanted = mode & ~((current.uid == uid ? 0 : 0o4000) | (keepsGroup ? 0 : 0o2000))
                 }
             }
         }
-        guard let permissions = target.permissions, current.permissions.map({ $0 & 0o7777 }) != permissions else { return }
+        guard let permissions = wanted, current.permissions.map({ $0 & 0o7777 }) != permissions else { return }
         do {
             try await chmod(path: path, permissions: permissions)
         } catch let error as SFTPError where error.isServerReply {

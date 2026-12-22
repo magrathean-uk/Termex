@@ -279,6 +279,60 @@ final class SFTPReplaceTests: XCTestCase {
         _ = try await task.value
     }
 
+    func testWriteFileLeavesTargetAloneWhenItsGroupCannotBeKept() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.writeFile(path: "/d/file", contents: Data([1, 2, 3])) }
+        try await answerLstat(
+            session, writer: writer, path: "/d/file",
+            attrs: SFTPFileAttributes(size: 1, uid: 1000, gid: 33, permissions: 0o100640)
+        )
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        try await answerLstat(
+            session, writer: writer, path: staged.path,
+            attrs: SFTPFileAttributes(size: 3, uid: 1000, gid: 1000, permissions: 0o100600)
+        )
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 1000, gid: 33), code: .permissionDenied)
+        guard case .remove(let rm, let removed) = try await writer.nextPacket() else {
+            return XCTFail("Expected the staged file to be removed, not renamed")
+        }
+        XCTAssertEqual(removed, staged.path)
+        await session.receive(.status(requestID: rm, code: .ok, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("Expected an error")
+        } catch SFTPError.serverFailure(let message) {
+            XCTAssertTrue(message.contains("group of /d/file"), message)
+        }
+    }
+
+    /// Everyone has the group's rights here, so the file is saved, but without the set-ID bits.
+    func testWriteFileDropsSetIDBitsWithTheOwnerAndGroup() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.writeFile(path: "/d/file", contents: Data([1, 2, 3])) }
+        try await answerLstat(
+            session, writer: writer, path: "/d/file",
+            attrs: SFTPFileAttributes(size: 1, uid: 0, gid: 0, permissions: 0o106755)
+        )
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        try await answerLstat(
+            session, writer: writer, path: staged.path,
+            attrs: SFTPFileAttributes(size: 3, uid: 1000, gid: 1000, permissions: 0o100600)
+        )
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 0, gid: 0), code: .permissionDenied)
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 1000, gid: 0), code: .permissionDenied)
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(permissions: 0o755), code: .ok)
+        try await answerPosixRename(session, writer: writer, from: staged.path, to: "/d/file")
+        _ = try await task.value
+    }
+
     func testWriteFileLeavesTargetAloneWhenPermissionsCannotBeKept() async throws {
         let writer = ReplaceWriter()
         let session = SFTPSession(writer: writer)
