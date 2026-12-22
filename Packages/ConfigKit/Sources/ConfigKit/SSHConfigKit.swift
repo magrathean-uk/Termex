@@ -15,8 +15,9 @@ public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
     public var identitiesOnly: Bool?
     public var forwardAgent: Bool?
     public var proxyJump: [String]
-    /// A ProxyCommand that is more than a plain `ssh -W` jump. It cannot run on iOS, so whoever
-    /// connects must refuse the host rather than contact it directly.
+    /// A ProxyCommand that is more than a plain `ssh -W` jump, or a placeholder for the route of a
+    /// Match block that may apply. Termex can follow neither, so whoever connects must refuse the
+    /// host rather than contact it directly.
     public var proxyCommand: String?
     public var localForwards: [SSHForwardSpec]
     public var remoteForwards: [SSHForwardSpec]
@@ -131,13 +132,20 @@ public enum SSHConfigError: Error, LocalizedError {
 public struct SSHConfigResolver {
     private let config: ssh.Config
     private let containsMatchBlock: Bool
+    /// The routes of Match blocks by the ProxyCommand that stands for them in `config`.
+    private let matchRoutes: [String: MatchRoute]
 
     /// containsMatchBlock: the source text has a Match block, which SshConfig does not parse and
     /// SSHConfigLoader leaves out. Matching is then ambiguous, so ForwardAgent from the config
     /// resolves to no for every host (#33).
     public init(config: ssh.Config, containsMatchBlock: Bool = false) {
+        self.init(config: config, containsMatchBlock: containsMatchBlock, matchRoutes: [:])
+    }
+
+    fileprivate init(config: ssh.Config, containsMatchBlock: Bool, matchRoutes: [String: MatchRoute]) {
         self.config = config
         self.containsMatchBlock = containsMatchBlock
+        self.matchRoutes = matchRoutes
     }
 
     /// False when the text held no Host block, so that nothing in it can apply to any host.
@@ -177,32 +185,76 @@ public struct SSHConfigResolver {
     /// defaults, so read them only from the Host blocks that actually match (#33).
     private func explicitOverrides(for host: String) -> ExplicitHostOverrides {
         var overrides = ExplicitHostOverrides()
-        for candidate in config.hosts {
-            let candidateProperties = candidate.properties
-            guard candidateProperties.identityFile != nil
-                || candidateProperties.identitiesOnly != nil
-                || candidateProperties.forwardAgent != nil
-                || candidateProperties.port != nil
-                || candidateProperties.proxyJump != nil
-                || candidateProperties.proxyCommand != nil
-            else { continue }
-            // Host.match is internal to SshConfig; probe it through the public resolve with a
-            // sentinel, so matching stays identical to the library's own.
-            var probe = candidateProperties
-            probe.hostKeyAlias = matchProbeSentinel
-            let resolved = ssh.Config(ssh.Host(candidate.alias, probe)).resolve(for: host)
-            guard resolved.hostKeyAlias == matchProbeSentinel else { continue }
+        let blocks = matchingBlocks(for: host)
+        for (index, candidateProperties) in blocks.enumerated() {
             // First matching block wins, as in OpenSSH and SshConfig's own merge.
             overrides.identityFile = overrides.identityFile ?? candidateProperties.identityFile
             overrides.identitiesOnly = overrides.identitiesOnly ?? candidateProperties.identitiesOnly
             overrides.forwardAgent = overrides.forwardAgent ?? candidateProperties.forwardAgent
             overrides.port = overrides.port ?? candidateProperties.port
             if overrides.proxyJump == nil, overrides.proxyCommand == nil {
+                if let route = matchRoutes[candidateProperties.proxyCommand ?? ""],
+                   !mayApply(route, to: host, blocks: blocks, blocksAbove: Array(blocks.prefix(index))) {
+                    continue
+                }
                 overrides.proxyJump = candidateProperties.proxyJump
                 overrides.proxyCommand = candidateProperties.proxyCommand
             }
         }
         return overrides
+    }
+
+    /// The settings of the Host blocks that match the host, in file order.
+    private func matchingBlocks(for host: String) -> [ssh.Properties] {
+        config.hosts.filter { candidate in
+            // Host.match is internal to SshConfig; probe it through the public resolve with a
+            // sentinel, so matching stays identical to the library's own.
+            var probe = candidate.properties
+            probe.hostKeyAlias = matchProbeSentinel
+            let resolved = ssh.Config(ssh.Host(candidate.alias, probe)).resolve(for: host)
+            return resolved.hostKeyAlias == matchProbeSentinel
+        }.map { $0.properties }
+    }
+
+    /// False only when the route of a Match block certainly leaves the host alone. Its `host` and
+    /// `originalhost` lists can be checked here; any other condition may hold.
+    private func mayApply(
+        _ route: MatchRoute,
+        to host: String,
+        blocks: [ssh.Properties],
+        blocksAbove: [ssh.Properties]
+    ) -> Bool {
+        let finalName = resolvedHostName(for: host, in: blocks)
+        // `host` means the HostName set so far, except on the second pass of `canonical` and `final`.
+        let isSecondPass = route.conditions.contains { ["canonical", "final"].contains($0.lowercased()) }
+        let targetName = isSecondPass ? finalName : resolvedHostName(for: host, in: blocksAbove)
+
+        var conditions = route.conditions[...]
+        while let condition = conditions.popFirst() {
+            let parts = condition.split(separator: "=", maxSplits: 1).map(String.init)
+            var keyword = (parts.first ?? "").lowercased()
+            let isNegated = keyword.hasPrefix("!")
+            if isNegated {
+                keyword.removeFirst()
+            }
+            if ["all", "canonical", "final"].contains(keyword) { continue }
+            let argument = parts.count == 2 ? parts[1] : conditions.popFirst()
+            guard let patterns = argument, keyword == "host" || keyword == "originalhost" else { continue }
+            let name = keyword == "host" ? targetName : host
+            if matchesPatternList(patterns, value: name) == isNegated { return false }
+        }
+
+        // `Match host *.example` with `ProxyJump bastion.example` also names the bastion for itself.
+        // It is reached without that route, or no server could use it as its saved jump host.
+        guard let login = route.firstJump?.split(separator: "@").last else { return true }
+        let jump = parseBindAddress(String(login))
+        guard let jumpAlias = jump.address else { return true }
+        let jumpBlocks = matchingBlocks(for: jumpAlias)
+        let jumpName = resolvedHostName(for: jumpAlias, in: jumpBlocks)
+        let jumpPort = jump.port ?? configuredPort(in: jumpBlocks) ?? 22
+        let isItself = jumpName.caseInsensitiveCompare(finalName) == .orderedSame
+            && (configuredPort(in: blocks) ?? jumpPort) == jumpPort
+        return !isItself
     }
 
     public func resolveAllHosts() -> [ResolvedHostConfig] {
@@ -220,8 +272,13 @@ public struct SSHConfigLoader {
 
     /// Parses text that `expandedContents(from:)` returned, without a file in between.
     public func load(expandedContents: String) throws -> SSHConfigResolver {
-        let config = try ssh.Config.parse(parsableContents(expandedContents))
-        return SSHConfigResolver(config: config, containsMatchBlock: containsMatchBlock(expandedContents))
+        let parsable = parsableContents(expandedContents)
+        let config = try ssh.Config.parse(parsable.text)
+        return SSHConfigResolver(
+            config: config,
+            containsMatchBlock: containsMatchBlock(expandedContents),
+            matchRoutes: parsable.matchRoutes
+        )
     }
 
     public func expandedContents(from url: URL) throws -> String {
@@ -251,10 +308,13 @@ private let hostBlockFiller = "  TermexHostBlock yes"
 ///   in another value (a quoted IdentityFile path) is kept as written.
 /// - It reads a comment line as a directive.
 /// - It adds the directives of a Match block to the Host block above. `Match all` means `Host *`;
-///   the conditions of any other Match cannot be checked here, so its directives are left out.
+///   the conditions of any other Match cannot be checked here, so its directives are left out. Only
+///   its route stays, as a placeholder: dropping it would contact the host directly without a word.
 /// - It loses the order of ProxyJump and ProxyCommand, of which only the first in a block counts.
-private func parsableContents(_ contents: String) -> String {
+private func parsableContents(_ contents: String) -> (text: String, matchRoutes: [String: MatchRoute]) {
     var lines: [String] = []
+    var matchRoutes: [String: MatchRoute] = [:]
+    var matchConditions: [String] = []
     var isSkipping = false
     var hasProxy = false
     for line in contents.components(separatedBy: "\n") {
@@ -266,14 +326,21 @@ private func parsableContents(_ contents: String) -> String {
             isSkipping = false
             hasProxy = false
         case "match":
-            isSkipping = configTokens(in: line).dropFirst().map { $0.lowercased() } != ["all"]
+            matchConditions = Array(configTokens(in: line).dropFirst())
+            isSkipping = matchConditions.map { $0.lowercased() } != ["all"]
             hasProxy = false
             if !isSkipping {
                 lines += ["Host *", hostBlockFiller]
             }
         case "proxyjump", "proxycommand":
-            if !isSkipping, !hasProxy {
-                lines.append(line)
+            if !hasProxy {
+                if !isSkipping {
+                    lines.append(line)
+                } else if let route = matchRoute(in: line, keyword: keyword, conditions: matchConditions) {
+                    let placeholder = "termex.configkit.match-route.\(matchRoutes.count)"
+                    lines += ["Host *", "  ProxyCommand \(placeholder)"]
+                    matchRoutes[placeholder] = route
+                }
             }
             hasProxy = true
         default:
@@ -282,7 +349,50 @@ private func parsableContents(_ contents: String) -> String {
             }
         }
     }
-    return lines.joined(separator: "\n")
+    return (lines.joined(separator: "\n"), matchRoutes)
+}
+
+/// A ProxyJump or ProxyCommand in a Match block other than `Match all`.
+private struct MatchRoute {
+    var conditions: [String]
+    /// The first jump host, nil for a command that is not a plain jump.
+    var firstJump: String?
+}
+
+/// Nil for `none`: it names no route, so leaving it out loses none.
+private func matchRoute(in line: String, keyword: String, conditions: [String]) -> MatchRoute? {
+    let value = line.drop(while: { $0 == " " || $0 == "\t" }).dropFirst(keyword.count)
+        .trimmingCharacters(in: CharacterSet(charactersIn: " \t="))
+    let tokens = configTokens(in: value)
+    guard tokens.map({ $0.lowercased() }) != ["none"] else { return nil }
+    let firstJump = keyword == "proxyjump"
+        ? tokens.first?.split(separator: ",").first.map { String($0) }
+        : jumpHost(inProxyCommand: value)
+    return MatchRoute(conditions: conditions, firstJump: firstJump)
+}
+
+/// The HostName that the first of the blocks sets, else the host itself.
+private func resolvedHostName(for host: String, in blocks: [ssh.Properties]) -> String {
+    let hostName = blocks.compactMap { $0.hostname }.first
+    return hostName.map { expandTokens(in: $0, ["%": "%", "h": host]) } ?? host
+}
+
+private func configuredPort(in blocks: [ssh.Properties]) -> Int? {
+    blocks.compactMap { $0.port }.first.map { Int($0) }
+}
+
+/// A comma-separated pattern list as in OpenSSH: a negated pattern that matches rules the value out.
+private func matchesPatternList(_ list: String, value: String) -> Bool {
+    var isMatch = false
+    for pattern in list.lowercased().split(separator: ",") {
+        let isNegated = pattern.hasPrefix("!")
+        guard wildcardMatch(pattern: String(isNegated ? pattern.dropFirst() : pattern), value: value.lowercased()) else {
+            continue
+        }
+        if isNegated { return false }
+        isMatch = true
+    }
+    return isMatch
 }
 
 /// The lower-case keyword of a config line, nil for an empty line or a comment.

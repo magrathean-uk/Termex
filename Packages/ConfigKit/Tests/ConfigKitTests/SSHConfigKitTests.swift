@@ -438,9 +438,81 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertNil(web.user)
         XCTAssertNil(web.port)
         XCTAssertEqual(web.proxyJump, [])
+        XCTAssertNil(web.proxyCommand)
         XCTAssertEqual(web.identityFiles, [])
         XCTAssertEqual(web.serverAliveInterval, 15, "Match all applies to every host")
         XCTAssertEqual(resolver.resolve(host: "db")?.user, "db-user")
+    }
+
+    func testRouteInAMatchBlockRefusesOnlyTheHostsItNames() throws {
+        let resolver = try loadConfig("""
+        Host alias
+          HostName alias.corp.example
+        Host renamed
+          HostName elsewhere.example
+        Host routed.corp.example
+          ProxyJump other
+        Host direct.corp.example
+          ProxyJump none
+        Match host web,renamed,*.corp.example,!open.corp.example
+          User ignored
+          ProxyJump ops@bastion.corp.example:2200
+        Match originalhost tunnel
+          ProxyCommand ssh -W %h:%p bastion.corp.example
+        """)
+        for host in ["web", "WEB", "alias", "db.corp.example", "tunnel"] {
+            let resolved = try XCTUnwrap(resolver.resolve(host: host))
+            XCTAssertNotNil(resolved.proxyCommand, host)
+            XCTAssertEqual(resolved.proxyJump, [], host)
+            XCTAssertNotEqual(resolved.user, "ignored", host)
+        }
+        // The bastion is not its own jump host, and `host` means the HostName of `renamed`.
+        for host in ["open.corp.example", "direct.corp.example", "bastion.corp.example", "renamed", "other.example"] {
+            let resolved = try XCTUnwrap(resolver.resolve(host: host))
+            XCTAssertNil(resolved.proxyCommand, host)
+            XCTAssertEqual(resolved.proxyJump, [], host)
+        }
+        let routed = try XCTUnwrap(resolver.resolve(host: "routed.corp.example"))
+        XCTAssertEqual(routed.proxyJump, ["other"], "The first block that sets a route wins")
+        XCTAssertNil(routed.proxyCommand)
+    }
+
+    func testMatchConditionsThatCannotBeCheckedMayHold() throws {
+        let resolver = try loadConfig("""
+        Match host web exec "test -f /tmp/off-site"
+          ProxyJump bastion
+        Match user root host=db
+          ProxyCommand tunnel-client %h
+        Match final host *.corp.example
+          ProxyJump bastion
+        Match localuser admin !host open,late,*.example
+          ProxyJump bastion
+        Match exec "test -f /tmp/on-site"
+          ProxyJump none
+        Host late
+          HostName late.corp.example
+        Host *
+          ProxyJump fallback
+        """)
+        for host in ["web", "db", "late", "anything"] {
+            XCTAssertNotNil(resolver.resolve(host: host)?.proxyCommand, host)
+            XCTAssertEqual(resolver.resolve(host: host)?.proxyJump, [], host)
+        }
+        for host in ["open", "other.example"] {
+            XCTAssertNil(resolver.resolve(host: host)?.proxyCommand, host)
+            XCTAssertEqual(resolver.resolve(host: host)?.proxyJump, ["fallback"], host)
+        }
+    }
+
+    func testJumpHostOnAnotherPortOfTheSameHostIsNotTheHostItself() throws {
+        let resolver = try loadConfig("""
+        Host inner
+          HostName gateway.example
+          Port 22
+        Match host gateway.example
+          ProxyJump gateway.example:2200
+        """)
+        XCTAssertNotNil(resolver.resolve(host: "inner")?.proxyCommand)
     }
 
     func testCommentLinesAreNotDirectives() throws {

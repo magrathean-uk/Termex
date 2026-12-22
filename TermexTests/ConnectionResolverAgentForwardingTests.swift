@@ -543,6 +543,31 @@ final class ConnectionResolverConfigTests: XCTestCase {
         XCTAssertEqual(plan.report.proxySummary, "ops@bastion.example:22")
     }
 
+    func testProxyJumpInAMatchBlockStopsTheConnectionUnlessAJumpHostIsSaved() async throws {
+        try importConfig("""
+        Host bastion
+          HostName bastion.example
+        Match host *.example
+          ProxyJump bastion
+        """)
+        let bastion = ServerProfile(
+            name: "Office", hostname: "bastion.example", username: "ops", passwordKeychainID: "pw"
+        )
+        let context = try makeContext(servers: [bastion])
+        let secrets = ["pw": Data("saved".utf8)]
+        let target = makeServer(mode: .password)
+        do {
+            _ = try await resolve(target, in: context, secrets: secrets)
+            XCTFail("A host behind a jump host must not be contacted directly")
+        } catch is SSHConfigError {
+        }
+
+        // The block names the bastion too, which must stay usable as the saved jump host.
+        target.jumpHostID = bastion.id
+        let plan = try await resolve(target, in: context, secrets: secrets)
+        XCTAssertEqual(plan.report.proxySummary, "ops@bastion.example:22")
+    }
+
     func testLoginTokensInIdentityFileUseTheSavedServer() throws {
         try importConfig("Host target\n  HostName target.example\n  IdentityFile ~/.ssh/%r_%p\n")
         let config = try XCTUnwrap(resolveConfig(for: ServerSnapshot(server: makeServer(mode: .key))))
