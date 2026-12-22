@@ -1,4 +1,5 @@
 import Foundation
+import SSHCore
 import SwiftData
 import XCTest
 @testable import Termex
@@ -373,6 +374,46 @@ final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
         XCTAssertEqual(Set(result.missingLocalSecrets.map(\.recordName)), ["Server copy A", "Server copy B", "Key copy A", "Key copy B"])
 
         XCTAssertEqual(try AppDataMaintenance.deleteTransferRecords(for: serverID, in: context), 2)
+    }
+}
+
+@MainActor
+final class StartupMaintenanceDuringTransferTests: XCTestCase {
+    func testMissingPasswordIsReportedWhileATransferRuns() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(
+            name: "Synced", hostname: "host.example", username: "deploy", passwordKeychainID: "other-device-password"
+        )
+        let record = TransferRecord(
+            serverID: server.id.uuidString, kind: .upload,
+            localPath: "/tmp/one.txt", remotePath: "/remote/one.txt", bytesTotal: 10
+        )
+        // Paused, so that the engine loads the record without starting it.
+        record.state = .paused
+        context.insert(server)
+        context.insert(record)
+        try context.save()
+        let registry = TransferEngineRegistry()
+        let engine = registry.engine(
+            forServerID: server.id.uuidString,
+            host: SSHHost(hostname: "host.example", username: "deploy"),
+            auth: .none,
+            modelContext: context
+        )
+        defer { engine.testTearDown() }
+        record.state = .running
+
+        let store = ArchiveImportMemoryStore()
+        let result = try StartupMaintenance.run(in: context, transfers: registry, secureStore: store.adapter)
+
+        XCTAssertEqual(result.missingLocalSecrets.map(\.recordName), ["Synced"])
+        XCTAssertFalse(result.didMutate)
+        XCTAssertEqual(record.state, .running)
+
+        store.seed("other-device-password", "secret")
+        XCTAssertFalse(
+            try StartupMaintenance.run(in: context, transfers: registry, secureStore: store.adapter).hasMissingLocalSecrets
+        )
     }
 }
 

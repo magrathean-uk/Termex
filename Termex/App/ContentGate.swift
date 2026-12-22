@@ -112,7 +112,7 @@ struct ContentGate: View {
 
     private func runStartupMaintenance() {
         do {
-            guard let result = try StartupMaintenance.repair(in: modelContext) else { return }
+            let result = try StartupMaintenance.run(in: modelContext)
             missingLocalSecretsCount = result.missingLocalSecrets.count
             missingLocalSecretsSummary = result.missingLocalSecretsSummary
 
@@ -188,15 +188,34 @@ struct ContentGate: View {
 
 @MainActor
 enum StartupMaintenance {
+    /// The repair, or only its check for missing secrets while the repair has to wait. The check
+    /// changes no record, and the end of a transfer does not start the repair.
+    static func run(
+        in context: ModelContext,
+        transfers: TransferEngineRegistry = .shared,
+        secureStore: SecureStoreAdapter = .live
+    ) throws -> AppDataMaintenanceResult {
+        if let result = try repair(in: context, transfers: transfers, secureStore: secureStore) {
+            return result
+        }
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        var result = AppDataMaintenanceResult()
+        result.missingLocalSecrets = SecretInventory.catalog(servers: servers, keys: keys)
+            .missingLocalSecretReferences(secureStore: secureStore)
+        return result
+    }
+
     /// The repair also marks every running transfer record as failed. That is right for one left
     /// over from an earlier launch, but not while an engine runs it, so the repair then waits for
     /// the next activation and returns nil.
     static func repair(
         in context: ModelContext,
-        transfers: TransferEngineRegistry = .shared
+        transfers: TransferEngineRegistry = .shared,
+        secureStore: SecureStoreAdapter = .live
     ) throws -> AppDataMaintenanceResult? {
         guard transfers.runningTransfers.isEmpty else { return nil }
-        return try AppDataMaintenance.repairDanglingReferences(in: context)
+        return try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: secureStore)
     }
 }
 

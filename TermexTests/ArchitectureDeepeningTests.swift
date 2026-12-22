@@ -1,3 +1,4 @@
+import ConfigKit
 import SwiftData
 import SSHCore
 import SwiftUI
@@ -620,6 +621,88 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.passwordKeychainID, newID)
         XCTAssertEqual(store.deletedIDs, ["old-password"])
         XCTAssertEqual(store.savedPayloads, [newID: Data("newer-secret".utf8)])
+    }
+
+    func testRenamedServerKeepsItsPasswordIdentifierOnlyWhenSSHConfigLeadsToTheSamePlace() throws {
+        let aliases = [
+            "alpha": ResolvedHostConfig(hostAlias: "alpha", hostName: "alpha.example"),
+            "beta": ResolvedHostConfig(hostAlias: "beta", hostName: "beta.example"),
+            "alpha-again": ResolvedHostConfig(hostAlias: "alpha-again", hostName: "alpha.example"),
+            "alpha-admin": ResolvedHostConfig(hostAlias: "alpha-admin", hostName: "alpha.example", user: "admin"),
+            "alpha-port": ResolvedHostConfig(hostAlias: "alpha-port", hostName: "alpha.example", port: 2200),
+            "alpha-jump": ResolvedHostConfig(hostAlias: "alpha-jump", hostName: "alpha.example", proxyJump: ["gw"]),
+        ]
+        let cases: [(from: String, to: String, keepsIdentifier: Bool)] = [
+            ("alpha", "beta", false),
+            ("alpha", "Display Name", false),
+            ("alpha", "alpha-admin", false),
+            ("alpha", "alpha-port", false),
+            ("alpha", "alpha-jump", false),
+            ("First", "unreadable", false),
+            ("alpha", "alpha-again", true),
+            ("First", "Second", true),
+        ]
+        for (from, to, keepsIdentifier) in cases {
+            let context = ModelContext(try makeContainer())
+            let store = RecordingSecureStore()
+            store.seed(id: "old-password", value: "old-secret")
+            let server = ServerProfile(
+                name: from, hostname: "shared.example", username: "deploy", passwordKeychainID: "old-password"
+            )
+            context.insert(server)
+            try context.save()
+
+            try ServerProfileWriter.save(
+                OnboardingServerDraft(
+                    name: to,
+                    hostname: "shared.example",
+                    port: 22,
+                    username: "deploy",
+                    password: "new-secret",
+                    authMode: .password,
+                    preferredKeyIDs: [],
+                    preferredCertificateIDs: [],
+                    identitiesOnly: false,
+                    portForwards: [],
+                    jumpHostID: nil
+                ),
+                mode: .update(server),
+                context: context,
+                secureStore: store.adapter,
+                configLookup: { host in
+                    if host == "unreadable" { throw CommitFailure() }
+                    return aliases[host] ?? ResolvedHostConfig(hostAlias: host, hostName: host)
+                }
+            )
+
+            let id = try XCTUnwrap(server.passwordKeychainID)
+            XCTAssertEqual(id == "old-password", keepsIdentifier, "\(from) to \(to)")
+            XCTAssertEqual(store.savedPayloads, [id: Data("new-secret".utf8)], "\(from) to \(to)")
+        }
+    }
+
+    func testEditedNameDoesNotUncoverTheSecretBehindIt() {
+        let r = DiagnosticsRedactor.generic
+        let cases: [(input: String, expected: String)] = [
+            // The name is overwritten, deleted or made longer; the value stays on the screen.
+            ("password=hunter2\u{1B}[16Dordinary", "ordinary=*******"),
+            ("password=hunter2" + String(repeating: "\u{08}", count: 16) + "ordinary", "ordinary=*******"),
+            ("password=hunter2\u{1B}[16D\u{1B}[8P", "=*******"),
+            ("password=hunter2\u{1B}[8D\u{1B}[1@x", "passwordx=*******"),
+            // Only the second name is overwritten.
+            ("token=Hn7tr2 password=hunter2\u{1B}[16Dordinary", "token=\(r) ordinary********"),
+            // Edits after which the redactor still finds the value.
+            ("PASSWORX=hunter2 next\u{1B}[14DD", "PASSWORD=\(r) next"),
+            ("token=Hn7tr2 next\u{1B}[10DZ", "token=\(r) next"),
+            // The whole line is printed again, or erased with spaces.
+            ("token=Hn7tr2 next\u{1B}[17Dmy token=Hn7tr2 next", "my token=\(r) next"),
+            ("token=Hn7" + String(repeating: "\u{08} \u{08}", count: 9) + "ls", "ls       "),
+        ]
+        for (input, expected) in cases {
+            let output = DiagnosticsRedactor.redact(input)
+            XCTAssertEqual(output, expected)
+            XCTAssertEqual(DiagnosticsRedactor.redact(output), output)
+        }
     }
 
     func testServerWithoutACredentialStaysEditableWhileItsLoginModeIsKept() throws {

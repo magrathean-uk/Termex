@@ -2,7 +2,8 @@ import Foundation
 
 /// Turns terminal output into the text the screen showed: no escape sequences, and typed
 /// corrections applied. A colour code between a key and its value, or inside a token, would
-/// otherwise hide a secret from `DiagnosticsRedactor`.
+/// otherwise hide a secret from `DiagnosticsRedactor`. A secret whose name such a correction may
+/// change is masked here, because the redactor sees only the new name.
 ///
 /// Works on UTF-16 code units, like the redactor.
 struct TerminalPlainText {
@@ -26,6 +27,7 @@ struct TerminalPlainText {
     private static let backspace: UInt16 = 0x08
     private static let tab: UInt16 = 0x09
     private static let lineFeed: UInt16 = 0x0A
+    private static let verticalTab: UInt16 = 0x0B
     private static let carriageReturn: UInt16 = 0x0D
     private static let cancel: UInt16 = 0x18
     private static let substitute: UInt16 = 0x1A
@@ -34,12 +36,17 @@ struct TerminalPlainText {
     private static let stringTerminator: UInt16 = 0x9C
     /// How far back a correction may reach, so that each one stays cheap on an endless line.
     private static let editableUnits = 4_096
+    /// How far left of a correction the name of a secret may start.
+    private static let nameUnits = 256
+    private static let mask = UInt16(UInt8(ascii: "*"))
 
     private var units: [UInt16] = []
     private var lineStart = 0
     private var cursor = 0
     /// Characters that the next output inserts instead of overwriting.
     private var pendingInserts = 0
+    /// The cursor moved back and the text there has not been checked for secrets since.
+    private var needsSecretCheck = false
 
     private static func isControl(_ c: UInt16) -> Bool { c < 0x20 || (0x7F...0x9F).contains(c) }
 
@@ -76,7 +83,7 @@ struct TerminalPlainText {
             case Self.backspace:
                 moveBack(1)
                 i += 1
-            case 0x0B, 0x0C:
+            case Self.verticalTab, 0x0C:
                 jump()
                 i += 1
             case Self.escape:
@@ -140,7 +147,9 @@ struct TerminalPlainText {
                 units.removeLast(units.count - cursor)
             }
         case UInt8(ascii: "P"):
-            units.removeSubrange(cursor..<cursor + min(count, units.count - cursor))
+            let end = cursor + min(count, units.count - cursor)
+            maskSecrets(keptFrom: end)
+            units.removeSubrange(cursor..<end)
         case UInt8(ascii: "@"):
             pendingInserts = count
         default:
@@ -151,6 +160,7 @@ struct TerminalPlainText {
     // MARK: - Writing
 
     private mutating func put(_ c: UInt16) {
+        maskSecrets(keptFrom: pendingInserts > 0 ? cursor : cursor + 1)
         if cursor == units.count {
             units.append(c)
         } else if pendingInserts > 0 {
@@ -165,6 +175,7 @@ struct TerminalPlainText {
     private mutating func moveBack(_ count: Int) {
         cursor = max(lineStart, units.count - Self.editableUnits, cursor - count)
         pendingInserts = 0
+        needsSecretCheck = true
     }
 
     private mutating func moveForward(_ count: Int) {
@@ -183,5 +194,31 @@ struct TerminalPlainText {
         if units.count > lineStart, units.last != Self.softBreak { units.append(Self.softBreak) }
         cursor = units.count
         pendingInserts = 0
+    }
+
+    // MARK: - Secrets
+
+    /// Masks the secrets right of the cursor, before an edit there that keeps the old text from
+    /// `rest` on. Masks to the end of the line, in place, so that later output can still replace it.
+    private mutating func maskSecrets(keptFrom rest: Int) {
+        guard needsSecretCheck, units.dropFirst(rest).contains(where: { $0 > Self.space }) else { return }
+        needsSecretCheck = false
+        let start = max(lineStart, cursor - Self.nameUnits)
+        let line = secrets(in: start..<units.count)
+        guard line.count > 0 else { return }
+        // A secret that starts left of the cursor keeps its name, so the redactor still finds it.
+        if line.first < cursor, max(1, secrets(in: start..<cursor).count) >= line.count { return }
+        for i in units.indices.dropFirst(max(cursor, line.first)) where units[i] > Self.space {
+            units[i] = Self.mask
+        }
+    }
+
+    /// How many values the redactor hides in a part of the line, and where the first one starts.
+    private func secrets(in range: Range<Int>) -> (count: Int, first: Int) {
+        // The redactor reads a vertical tab as a soft break.
+        let part = units[range].map { $0 == Self.softBreak ? Self.verticalTab : $0 }
+        let pieces = DiagnosticsRedactor.redact(String(decoding: part, as: UTF16.self))
+            .components(separatedBy: DiagnosticsRedactor.generic)
+        return (pieces.count - 1, range.lowerBound + pieces[0].utf16.count)
     }
 }

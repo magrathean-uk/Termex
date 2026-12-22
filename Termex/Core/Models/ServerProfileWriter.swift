@@ -1,3 +1,4 @@
+import ConfigKit
 import Foundation
 import SwiftData
 
@@ -64,13 +65,16 @@ enum ServerProfileWriter {
         mode: ServerProfileWriterMode,
         context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
-        commit: (ModelContext) throws -> Void = { try $0.save() }
+        commit: (ModelContext) throws -> Void = { try $0.save() },
+        configLookup: (String) throws -> ResolvedHostConfig? = TermexArchiveImportOptions.liveConfigLookup
     ) throws -> UUID {
         switch mode {
         case .insert:
             return try insert(draft, context: context, secureStore: secureStore, commit: commit)
         case .update(let server):
-            return try update(draft, server: server, context: context, secureStore: secureStore, commit: commit)
+            return try update(
+                draft, server: server, context: context, secureStore: secureStore, commit: commit, configLookup: configLookup
+            )
         }
     }
 
@@ -146,7 +150,8 @@ enum ServerProfileWriter {
         server: ServerProfile,
         context: ModelContext,
         secureStore: SecureStoreAdapter,
-        commit: (ModelContext) throws -> Void
+        commit: (ModelContext) throws -> Void,
+        configLookup: (String) throws -> ResolvedHostConfig?
     ) throws -> UUID {
         try validate(draft, existing: server, context: context)
 
@@ -159,7 +164,7 @@ enum ServerProfileWriter {
             let passwordKeychainID = try resolvedPasswordKeychainID(
                 draft: draft,
                 existingPasswordID: server.passwordKeychainID,
-                keepsDestination: keepsDestination(draft, of: server),
+                keepsDestination: keepsDestination(draft, of: server, configLookup: configLookup),
                 secureStore: secureStore,
                 stagedIDs: &stagedSecureIDs,
                 replacedPassword: &replacedPassword,
@@ -335,13 +340,33 @@ enum ServerProfileWriter {
         return profile.id
     }
 
-    /// Whether the edited server still logs in at the same place, over the same jump host.
-    private static func keepsDestination(_ draft: OnboardingServerDraft, of server: ServerProfile) -> Bool {
-        normalizedRequired(draft.hostname) == server.hostname
-            && draft.port == server.port
-            && normalizedRequired(draft.username) == server.username
-            && draft.customJumpHost == nil
-            && draft.jumpHostID == server.jumpHostID
+    /// Whether the edited server still logs in at the same place, over the same jump host. A new
+    /// name counts when ssh_config sends it elsewhere, since a connection looks the name up first.
+    private static func keepsDestination(
+        _ draft: OnboardingServerDraft,
+        of server: ServerProfile,
+        configLookup: (String) throws -> ResolvedHostConfig?
+    ) -> Bool {
+        guard normalizedRequired(draft.hostname) == server.hostname,
+              draft.port == server.port,
+              normalizedRequired(draft.username) == server.username,
+              draft.customJumpHost == nil,
+              draft.jumpHostID == server.jumpHostID else {
+            return false
+        }
+        let name = normalizedRequired(draft.name)
+        guard name != server.name else { return true }
+        do {
+            let old = try resolveSavedConfig(name: server.name, hostname: server.hostname, lookup: configLookup)
+            let new = try resolveSavedConfig(name: name, hostname: server.hostname, lookup: configLookup)
+            return (old?.hostName ?? server.hostname) == (new?.hostName ?? server.hostname)
+                && (old?.port ?? server.port) == (new?.port ?? server.port)
+                && (old?.user ?? server.username) == (new?.user ?? server.username)
+                && (old?.proxyJump ?? []) == (new?.proxyJump ?? [])
+        } catch {
+            // Where the new name leads is unknown.
+            return false
+        }
     }
 
     private static func resolvedPasswordKeychainID(
