@@ -127,6 +127,7 @@ struct OnboardingView: View {
 
     /// Set by an unresolved ProxyJump import; cleared only by an explicit jump-host choice (D35).
     @State private var jumpHostChoiceMessage: String?
+    @State private var configImport = SSHConfigFormImport()
     @State private var jumpHostMode: JumpHostMode = UITestBootstrap.autoOpenJumpHostSetup ? .custom : .direct
     @State private var selectedJumpHostID: UUID?
     @State private var usePersistentTmux = false
@@ -1075,6 +1076,15 @@ struct OnboardingView: View {
     }
 
     private func validateConnection() -> Bool {
+        var address = ServerAddressInput(hostname: hostname, username: username, portText: port)
+        let addressMessage = address.splitPastedDestination()
+        hostname = address.hostname
+        username = address.username
+        port = address.portText
+        if let addressMessage {
+            errorMessage = addressMessage
+            return false
+        }
         if let message = ServerEssentialsValidation.message(hostname: hostname, username: username, port: port) {
             errorMessage = message
             return false
@@ -1125,6 +1135,15 @@ struct OnboardingView: View {
     }
 
     private func validateCustomJumpHost() -> Bool {
+        var address = ServerAddressInput(hostname: jumpHostname, username: jumpUsername, portText: jumpPort)
+        let addressMessage = address.splitPastedDestination()
+        jumpHostname = address.hostname
+        jumpUsername = address.username
+        jumpPort = address.portText
+        if let addressMessage {
+            errorMessage = "Jump host: \(addressMessage)"
+            return false
+        }
         let host = jumpHostname.trimmingCharacters(in: .whitespacesAndNewlines)
         let user = jumpUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         let portString = jumpPort.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1295,49 +1314,41 @@ struct OnboardingView: View {
     }
 
     private func applyConfigHost(_ host: ResolvedHostConfig) {
-        let alias = host.hostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !alias.isEmpty {
-            name = alias
-        }
-        hostname = host.hostName
-        if let hostPort = host.port {
-            port = String(hostPort)
-        }
-        if let hostUser = host.user {
-            username = hostUser
-        }
-        if let configIdentitiesOnly = host.identitiesOnly {
-            identitiesOnly = configIdentitiesOnly
-        }
-
-        let configForwards = SSHConfigImportSupport.portForwards(from: host)
-        if !configForwards.isEmpty {
-            portForwards = configForwards
-        }
-
-        let jumpResolution = SSHConfigImportSupport.jumpHostResolution(
-            from: host.proxyJump,
-            availableServers: availableJumpHosts
+        let result = configImport.apply(
+            host,
+            to: SSHConfigFormFields(
+                name: name,
+                hostname: hostname,
+                port: port,
+                username: username,
+                authMode: authMode,
+                keyIDs: selectedKeyIDs,
+                identitiesOnly: identitiesOnly,
+                portForwards: portForwards,
+                jumpHostID: jumpHostMode == .existing ? selectedJumpHostID : nil
+            ),
+            availableServers: availableJumpHosts,
+            keys: keys
         )
-        switch jumpResolution {
-        case .resolved(let jumpID):
+        name = result.fields.name
+        hostname = result.fields.hostname
+        port = result.fields.port
+        username = result.fields.username
+        authMode = result.fields.authMode
+        selectedKeyIDs = result.fields.keyIDs
+        identitiesOnly = result.fields.identitiesOnly
+        portForwards = result.fields.portForwards
+        if let jumpID = result.fields.jumpHostID {
             jumpHostMode = .existing
             selectedJumpHostID = jumpID
-            jumpHostChoiceMessage = nil
-        case .unresolved:
-            // Never keep the previous jump host for a config that names another one. Direct, not
-            // an empty existing selection: validateJumpHost would fill that with the first server.
+        } else if jumpHostMode == .existing || result.jumpHostMessage != nil {
+            // Direct, not an empty existing selection: validateJumpHost would fill that with the
+            // first server.
             jumpHostMode = .direct
             selectedJumpHostID = nil
-            errorMessage = jumpResolution.unresolvedMessage
-            jumpHostChoiceMessage = jumpResolution.unresolvedMessage
-        case .noProxyJump:
-            jumpHostChoiceMessage = nil
         }
-
-        if !host.identityFiles.isEmpty, authMode == .password {
-            authMode = .key
-        }
+        errorMessage = result.jumpHostMessage
+        jumpHostChoiceMessage = result.jumpHostMessage
     }
 
     private func deletePortForward(id: UUID) {
@@ -1741,7 +1752,7 @@ enum OnboardingSSHProbeStatus: Equatable {
     }
 }
 
-private enum OnboardingSSHProbe {
+enum OnboardingSSHProbe {
     static var usesFastUITestProbeFailure: Bool {
         ProcessInfo.processInfo.environment["TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE"] == "1"
             || ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
@@ -1754,8 +1765,7 @@ private enum OnboardingSSHProbe {
         transport: SSHTransportAdapter = .live
     ) async throws {
         try Task.checkCancellation()
-        let fastUITestProbe = usesFastUITestProbeFailure
-        if fastUITestProbe {
+        if usesFastUITestProbeFailure {
             throw URLError(.cannotConnectToHost)
         }
         let securityKeyProvider = SecurityKeySignProviderFactory.makeProvider()
@@ -1823,18 +1833,17 @@ private enum OnboardingSSHProbe {
             port: config?.port ?? draft.port,
             username: config?.user ?? draft.username
         )
-        let timeouts = SSHConnectionTimeouts(
-            transportConnect: fastUITestProbe ? 1 : 5,
-            interactiveHandshake: fastUITestProbe ? 2 : 20,
-            shellChannelOpen: fastUITestProbe ? 2 : 10
+        await LocalNetworkPermissionTrigger.requestIfNeeded(
+            for: [host.hostname] + proxyHops.map(\.host.hostname)
         )
+        try Task.checkCancellation()
         let session = try await transport.openShell(
             host,
             authOutcome.auth,
             proxyHops,
             false,
             nil,
-            timeouts,
+            .default,
             nil,
             80,
             24,

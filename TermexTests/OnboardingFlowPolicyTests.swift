@@ -1,5 +1,15 @@
+import SSHCore
+import SwiftData
 import XCTest
 @testable import Termex
+
+private actor ProbeTimeoutRecorder {
+    private(set) var timeouts: SSHConnectionTimeouts?
+
+    func record(_ value: SSHConnectionTimeouts) {
+        timeouts = value
+    }
+}
 
 final class OnboardingFlowPolicyTests: XCTestCase {
     func testBaseStepsStayCompact() {
@@ -43,6 +53,52 @@ final class OnboardingFlowPolicyTests: XCTestCase {
             XCTAssertFalse(status.isTesting)
             XCTAssertEqual(draft, original)
         }
+    }
+
+    @MainActor
+    func testProbeAllowsAsMuchTimeAsARealConnection() async throws {
+        let schema = Schema([
+            ServerProfile.self,
+            KeyRecord.self,
+            CertificateRecord.self,
+            KnownHostRecord.self,
+            Workplace.self,
+            Snippet.self,
+        ])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
+        let draft = OnboardingServerDraft(
+            name: "Probe Test",
+            hostname: "server.example",
+            port: 22,
+            username: "termex",
+            password: "secret",
+            authMode: .password,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: false,
+            portForwards: [],
+            jumpHostID: nil
+        )
+        let recorder = ProbeTimeoutRecorder()
+        let transport = SSHTransportAdapter(
+            openShell: { _, _, _, _, _, timeouts, _, _, _, _ in
+                await recorder.record(timeouts)
+                throw CancellationError()
+            },
+            disconnect: { _ in },
+            startForward: { _, _, _, _, _, _, _ in throw CancellationError() },
+            stopForward: { _, _ in },
+            checkForward: { _, _ in false },
+            setNetworkPolicy: { _ in }
+        )
+
+        try? await OnboardingSSHProbe.run(draft: draft, modelContext: ModelContext(container), transport: transport)
+
+        let timeouts = await recorder.timeouts
+        XCTAssertEqual(timeouts, SSHConnectionTimeouts.default)
     }
 
     func testAuthenticationValidationRequiresKeyForKeyMode() {

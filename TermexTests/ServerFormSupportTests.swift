@@ -1,3 +1,6 @@
+import ConfigKit
+import NIOCore
+import SSHCore
 import XCTest
 @testable import Termex
 
@@ -103,6 +106,209 @@ final class ServerFormSupportTests: XCTestCase {
         XCTAssertNil(ServerEssentialsValidation.message(hostname: "h", username: "u", port: "22"))
         XCTAssertNotNil(ServerEssentialsValidation.message(hostname: " ", username: "u", port: "22"))
         XCTAssertNotNil(ServerEssentialsValidation.message(hostname: "h", username: "u", port: "x"))
+    }
+
+    // MARK: Pasted destinations
+
+    func testPastedDestinationFillsItsOwnFields() {
+        var address = ServerAddressInput(hostname: " root@10.0.0.5:2222 ", username: "", portText: "22")
+        XCTAssertNil(address.splitPastedDestination())
+        XCTAssertEqual(address, ServerAddressInput(hostname: "10.0.0.5", username: "root", portText: "2222"))
+
+        address = ServerAddressInput(hostname: "[2001:db8::1]", username: "root", portText: "2222")
+        XCTAssertNil(address.splitPastedDestination())
+        XCTAssertEqual(address, ServerAddressInput(hostname: "2001:db8::1", username: "root", portText: "2222"))
+    }
+
+    func testHostFieldKeepsIPv6AddressThatEndsLikeAPort() {
+        let original = ServerAddressInput(hostname: "2001:db8::1:2222", username: "root", portText: "22")
+        var address = original
+        XCTAssertNil(address.splitPastedDestination())
+        XCTAssertEqual(address, original)
+    }
+
+    func testPastedDestinationNeverReplacesTypedFields() {
+        for original in [
+            ServerAddressInput(hostname: "root@h", username: "admin", portText: "22"),
+            ServerAddressInput(hostname: "h:2222", username: "admin", portText: "2200"),
+            ServerAddressInput(hostname: "no such host", username: "admin", portText: "22"),
+        ] {
+            var address = original
+            XCTAssertNotNil(address.splitPastedDestination(), original.hostname)
+            XCTAssertEqual(address, original)
+        }
+    }
+
+    func testPasswordInHostFieldIsRemovedAndReported() throws {
+        var address = ServerAddressInput(hostname: "ssh://root:secret@h", username: "", portText: "22")
+        let message = try XCTUnwrap(address.splitPastedDestination())
+        XCTAssertFalse(message.contains("secret"))
+        XCTAssertEqual(address, ServerAddressInput(hostname: "h", username: "root", portText: "22"))
+        XCTAssertNil(address.splitPastedDestination())
+    }
+
+    // MARK: Keepalive
+
+    func testKeepAliveOutsideTheRangeIsRefused() {
+        for text in ["", "5", "3600"] {
+            XCTAssertNil(ServerKeepAliveInput.message(text), text)
+        }
+        for text in ["0", "4", "3601", "99999999999999999999"] {
+            XCTAssertNotNil(ServerKeepAliveInput.message(text), text)
+        }
+    }
+
+    // MARK: Keys and snippets
+
+    func testOnlyTickedKeysAreSavedInAStableOrder() {
+        XCTAssertEqual(
+            ServerKeySelection.ordered(
+                ["new", "first", "second"],
+                stored: ["second", "unticked", "first"],
+                listed: ["first", "id_ed25519", "new", "second"]
+            ),
+            ["second", "first", "new"]
+        )
+    }
+
+    func testCommandsOfSnippetsMissingOnThisDeviceAreKept() {
+        let missing = UUID()
+        let present = UUID()
+        let added = UUID()
+        let selection = StartupSnippetSelection(
+            storedIDs: [missing, present],
+            storedCommands: ["cd /srv", "uptime"],
+            local: [(id: present, command: "cd /srv"), (id: added, command: "ls")]
+        )
+        XCTAssertEqual(selection.commands(for: [missing, present]), ["cd /srv", "uptime"])
+        XCTAssertEqual(selection.commands(for: [missing, present, added]), ["uptime", "cd /srv", "ls"])
+        XCTAssertEqual(selection.missingCommands(in: [missing, present]), ["uptime"])
+        // Removing them in the form drops the missing ids from the selection.
+        XCTAssertEqual(selection.missingIDs(in: [missing, present]), [missing])
+        XCTAssertEqual(selection.commands(for: [present]), ["cd /srv"])
+    }
+
+    // MARK: SSH config entries
+
+    private let emptyFields = SSHConfigFormFields(
+        name: "",
+        hostname: "",
+        port: "22",
+        username: "",
+        authMode: .password,
+        keyIDs: [],
+        identitiesOnly: false,
+        portForwards: [],
+        jumpHostID: nil
+    )
+
+    func testSecondConfigEntryKeepsNothingOfTheFirst() {
+        let jump = ServerProfile(name: "jump", hostname: "jump.example", username: "ops")
+        let key = KeyRecord(name: "work", keyType: "ed25519", keychainID: "work")
+        let first = ResolvedHostConfig(
+            hostAlias: "a",
+            hostName: "a.example",
+            user: "alice",
+            port: 2222,
+            identityFiles: ["~/.ssh/work"],
+            identitiesOnly: true,
+            proxyJump: ["jump.example"],
+            dynamicForwards: [SSHForwardSpec(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080)]
+        )
+        var configImport = SSHConfigFormImport()
+        let afterFirst = configImport.apply(first, to: emptyFields, availableServers: [jump], keys: [key]).fields
+        XCTAssertEqual(afterFirst.port, "2222")
+        XCTAssertEqual(afterFirst.jumpHostID, jump.id)
+        XCTAssertEqual(afterFirst.authMode, .key)
+        XCTAssertEqual(afterFirst.keyIDs, ["work"])
+        XCTAssertEqual(afterFirst.portForwards.count, 1)
+
+        let second = ResolvedHostConfig(hostAlias: "b", hostName: "b.example")
+        let afterSecond = configImport.apply(second, to: afterFirst, availableServers: [jump], keys: [key]).fields
+        var expected = emptyFields
+        expected.name = "b"
+        expected.hostname = "b.example"
+        XCTAssertEqual(afterSecond, expected)
+    }
+
+    func testConfigEntryKeepsWhatTheUserEntered() {
+        var current = emptyFields
+        current.port = "2200"
+        var configImport = SSHConfigFormImport()
+        let first = ResolvedHostConfig(hostAlias: "a", hostName: "a.example", user: "alice")
+        current = configImport.apply(first, to: current, availableServers: [], keys: []).fields
+        XCTAssertEqual(current.port, "2200")
+
+        current.username = "bob"
+        let second = ResolvedHostConfig(hostAlias: "b", hostName: "b.example")
+        current = configImport.apply(second, to: current, availableServers: [], keys: []).fields
+        XCTAssertEqual(current.port, "2200")
+        XCTAssertEqual(current.username, "bob")
+    }
+
+    func testConfigEntryWithoutIdentityFileTicksNoDefaultKey() {
+        let key = KeyRecord(name: "id_ed25519", keyType: "ed25519", keychainID: "id_ed25519")
+        var configImport = SSHConfigFormImport()
+        let fields = configImport.apply(
+            ResolvedHostConfig(hostAlias: "a", hostName: "a.example"),
+            to: emptyFields,
+            availableServers: [],
+            keys: [key]
+        ).fields
+        XCTAssertEqual(fields.keyIDs, [])
+        XCTAssertEqual(fields.authMode, .password)
+    }
+
+    // MARK: Connection errors
+
+    func testMissingPasswordOffersThePasswordField() {
+        XCTAssertEqual(
+            SSHDiagnostic.from(AuthResolutionError.missingPassword).autoFix,
+            .retryWithPassword(password: "")
+        )
+    }
+
+    func testRefusedConnectionIsReportedAsRefused() async throws {
+        let client = SSHClient()
+        addTeardownBlock {
+            try? await client.shutdown()
+        }
+        do {
+            _ = try await client.openShell(
+                on: SSHHost(hostname: "127.0.0.1", port: 1, username: "nobody"),
+                auth: .none
+            )
+            XCTFail("Nothing should listen on this port.")
+        } catch {
+            XCTAssertEqual(SSHDiagnostic.from(error).title, "Connection Refused")
+        }
+    }
+
+    func testConnectFailureNamesTheMostUsefulCause() {
+        let noRoute = IOError(errnoCode: ENETUNREACH, reason: "connect")
+        let refused = IOError(errnoCode: ECONNREFUSED, reason: "connect")
+        XCTAssertEqual(
+            SSHDiagnostic.fromConnect(lookupError: nil, attemptErrors: [noRoute, refused]).title,
+            "Connection Refused"
+        )
+        XCTAssertEqual(SSHDiagnostic.fromConnect(lookupError: nil, attemptErrors: [noRoute]).title, "Host Unreachable")
+        XCTAssertEqual(
+            SSHDiagnostic.fromConnect(lookupError: URLError(.cannotFindHost), attemptErrors: []).title,
+            "Host Not Found"
+        )
+    }
+
+    func testSSHFPMismatchIsASecurityWarningWithoutAWayAround() {
+        let diagnostic = SSHDiagnostic.from(SSHFPError.mismatch(hostname: "server.example"))
+        XCTAssertEqual(diagnostic.title, "Host Key Mismatch in DNS")
+        XCTAssertNil(diagnostic.autoFix)
+    }
+
+    func testDescribedErrorShowsItsOwnText() {
+        XCTAssertEqual(
+            SSHDiagnostic.from(MoshTransportError.requiresUTF8).summary,
+            MoshTransportError.requiresUTF8.errorDescription
+        )
     }
 
     // MARK: Transport
