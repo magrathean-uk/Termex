@@ -143,7 +143,8 @@ final class TerminalTransportRegistryTests: XCTestCase {
                 XCTAssertEqual(terminalSize, TerminalTransportSize(columns: 100, rows: 30))
                 return StaticTerminalTransportSession(outputBytes: expectedOutput)
             },
-            commandExecutorFactory: { _ in executor }
+            commandExecutorFactory: { _ in executor },
+            addressResolver: { $0 }
         )
 
         let session = try await driver.open(
