@@ -115,9 +115,109 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(ShellIntegrationSnippet.marker))
     }
 
+    // MARK: - What removal leaves behind
+
+    func testRemovalKeepsEveryLineOutsideTheBlock() throws {
+        let home = try makeHome()
+        let file = home.appendingPathComponent(".zshrc")
+        try "export A=1\n".write(to: file, atomically: true, encoding: .utf8)
+        // A second install must not add a second block.
+        for _ in 0..<2 {
+            try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: "~/.zshrc", snippet: snippet), home: home), 0)
+        }
+        try (String(contentsOf: file, encoding: .utf8) + "alias b='c'\n").write(to: file, atomically: true, encoding: .utf8)
+
+        try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc"), home: home), 0)
+
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "export A=1\n\nalias b='c'\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [".zshrc"])
+    }
+
+    /// The first versions wrote no end marker.
+    func testRemovalWithoutAnEndMarkerChangesNothing() throws {
+        let marker = ShellIntegrationSnippet.marker
+        let unfinished = "export A=1\n\(marker)\nprecmd() { :; }\nalias b=c\n"
+        for contents in [unfinished, unfinished + snippet + "\n", "# see \(marker)\nalias b=c\n"] {
+            let home = try makeHome()
+            let file = home.appendingPathComponent(".zshrc")
+            try contents.write(to: file, atomically: true, encoding: .utf8)
+
+            try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc"), home: home), 3)
+
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), contents)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [".zshrc"])
+        }
+    }
+
+    func testRemovalKeepsTheModeAndWritesThroughALink() throws {
+        let home = try makeHome()
+        let target = home.appendingPathComponent("dotfiles-zshrc")
+        let link = home.appendingPathComponent(".zshrc")
+        try "export TOKEN=synthetic\n\(snippet)\n".write(to: target, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "dotfiles-zshrc")
+
+        try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc"), home: home), 0)
+
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), "dotfiles-zshrc")
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "export TOKEN=synthetic\n")
+        let mode = try FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
+    }
+
+    // MARK: - Login shells
+
+    func testLoginShellCommandRunsTheSameScript() throws {
+        let home = try makeHome()
+        let rcPath = "~/it's \\ odd.rc"
+        let install = ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet)
+
+        try XCTAssertEqual(run(ShellIntegrationInstaller.loginShellCommand(install), home: home), 0)
+
+        let file = home.appendingPathComponent("it's \\ odd.rc")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "\n\(snippet)\n")
+    }
+
+    /// fish is not available to the tests, so this reads the command by fish's quoting rules.
+    func testLoginShellCommandReadsTheSameInFish() {
+        for rcPath in ["~/.config/fish/config.fish", "~/it's \\ \\\\ odd \\' .rc"] {
+            for (name, script) in commands(rcPath: rcPath) {
+                XCTAssertEqual(
+                    fishWords(ShellIntegrationInstaller.loginShellCommand(script)),
+                    ["/bin/sh", "-c", script],
+                    "\(name) for \(rcPath)"
+                )
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private let snippet = ShellIntegrationSnippet.zsh
+
+    /// Splits a command of plain words, single quotes and backslashes the way fish does: inside single quotes
+    /// a backslash escapes a backslash or a single quote and is literal before anything else.
+    private func fishWords(_ command: String) -> [String] {
+        var words: [String] = []
+        var word = String.UnicodeScalarView()
+        var quoted = false
+        var scalars = Array(command.unicodeScalars)[...]
+        while let scalar = scalars.popFirst() {
+            if scalar == "\\", let next = scalars.first, !quoted || next == "\\" || next == "'" {
+                word.append(next)
+                scalars.removeFirst()
+            } else if scalar == "'" {
+                quoted.toggle()
+            } else if scalar == " ", !quoted {
+                words.append(String(word))
+                word = String.UnicodeScalarView()
+            } else {
+                word.append(scalar)
+            }
+        }
+        words.append(String(word))
+        return words
+    }
 
     private func makeHome() throws -> URL {
         let home = FileManager.default.temporaryDirectory

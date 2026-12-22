@@ -4,6 +4,7 @@ struct TransfersSheet: View {
     var registry: TransferEngineRegistry
     let serverFilter: String?
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmingCancelAll = false
 
     init(registry: TransferEngineRegistry, serverFilter: String? = nil) {
         self.registry = registry
@@ -65,12 +66,26 @@ struct TransfersSheet: View {
             .animation(TermexDesign.Motion.standard, value: recentRecords.map(\.id))
             .navigationTitle("Transfers")
             .toolbar {
+                if !cancellableRecords.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel All", role: .destructive) {
+                            confirmingCancelAll = true
+                        }
+                        .accessibilityIdentifier("transfers.cancelAll")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
                         dismiss()
                     }
                     .accessibilityIdentifier("transfers.done")
                 }
+            }
+            .confirmationDialog("Cancel all transfers?", isPresented: $confirmingCancelAll, titleVisibility: .visible) {
+                Button("Cancel All", role: .destructive) { cancelAll() }
+                Button("Keep Transfers", role: .cancel) {}
+            } message: {
+                Text("This cancels every waiting, running and paused transfer in this list.")
             }
         }
     }
@@ -98,6 +113,21 @@ struct TransfersSheet: View {
             registry.activeAcrossAllServers + registry.recentAcrossAllServers
                 + TransferUITestFixtures.active + TransferUITestFixtures.recent
         )
+    }
+
+    private var cancellableRecords: [TransferRecord] {
+        TransferClassification.unique(allRecords).filter { TransferClassification.canCancel($0.state) }
+    }
+
+    private func cancelAll() {
+        let records = cancellableRecords
+        // Stops each queue in one step. It leaves paused transfers alone, so those follow one by one.
+        for engine in registry.engineList where records.contains(where: { $0.serverID == engine.serverID }) {
+            engine.cancelAll()
+        }
+        for record in records where TransferClassification.canCancel(record.state) {
+            engine(for: record)?.cancel(recordID: record.id)
+        }
     }
 
     private func row(for record: TransferRecord) -> some View {

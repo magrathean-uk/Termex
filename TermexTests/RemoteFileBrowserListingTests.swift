@@ -191,6 +191,105 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         // The refreshed kind (folder) decides the delete, not the cached one (file).
         XCTAssertEqual(calls, ["rmdir /srv/f", "mv /srv/f /srv/g", "mkdir /srv/new"])
     }
+
+    func testBatchDeleteOnCachedListingRefreshesFirstAndSparesWhatChanged() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try cache.save(OfflineRemoteDirectorySnapshot(
+            serverID: serverID, remotePath: "/srv", capturedAt: Date(timeIntervalSince1970: 5),
+            entries: [
+                OfflineRemoteDirectoryEntry(filename: "same", path: "/srv/same", kindRaw: "file", size: 3),
+                OfflineRemoteDirectoryEntry(filename: "changed", path: "/srv/changed", kindRaw: "directory", size: nil),
+                OfflineRemoteDirectoryEntry(filename: "gone", path: "/srv/gone", kindRaw: "file", size: 3),
+            ]
+        ))
+        let backend = GatedListingBackend(listings: [:], failing: ["/srv"])
+        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache)
+        await model.load()
+        let selection: Set<String> = ["/srv/same", "/srv/changed", "/srv/gone"]
+
+        let offline = await model.deleteEntries(matching: selection)
+        XCTAssertEqual(offline.failedPaths, selection)
+        XCTAssertNotNil(model.errorMessage)
+        var calls = await backend.mutations
+        XCTAssertEqual(calls, [])
+
+        // Server back: a folder has become a file that the user never saw.
+        await backend.setListing("/srv", [entry("same", in: "/srv"), entry("changed", in: "/srv")])
+        let online = await model.deleteEntries(matching: selection)
+        XCTAssertEqual(online.deletedPaths, ["/srv/same"])
+        XCTAssertEqual(online.failedPaths, ["/srv/changed"])
+        XCTAssertTrue(try XCTUnwrap(model.errorMessage).contains("no longer in this folder"))
+        calls = await backend.mutations
+        XCTAssertEqual(calls, ["rm /srv/same"])
+    }
+
+    func testLinkOpensTheFolderOrTheFileItLeadsTo() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = GatedListingBackend(
+            listings: [
+                "/srv": [
+                    entry("current", in: "/srv", kind: .symlink),
+                    entry("notes", in: "/srv", kind: .symlink),
+                    entry("broken", in: "/srv", kind: .symlink),
+                ],
+                "/srv/current": [entry("a.txt", in: "/srv/current")],
+            ],
+            linkTargets: ["/srv/current": true, "/srv/notes": false]
+        )
+        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache)
+        await model.load()
+        let links = model.entries
+
+        await model.open(links[1])
+        XCTAssertEqual(model.editor?.draft.remotePath, "/srv/notes")
+        model.editor = nil
+
+        // A link that can't be looked up is explained, not opened as a file.
+        await model.open(links[2])
+        XCTAssertNil(model.editor)
+        XCTAssertNotNil(model.errorMessage)
+
+        await model.open(links[0])
+        XCTAssertNil(model.editor)
+        XCTAssertEqual(model.currentPath, "/srv/current")
+        XCTAssertEqual(model.entries.map(\.filename), ["a.txt"])
+    }
+
+    func testSaveThatEndsAfterItsEditorWasClosedIsReported() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for fails in [false, true] {
+            let backend = GatedListingBackend(listings: ["/srv": [entry("f", in: "/srv")]], savesFail: fails)
+            let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache)
+            await model.load()
+            await model.open(model.entries[0])
+            let editor = try XCTUnwrap(model.editor)
+            await editor.load()
+            editor.text = "edited"
+
+            await backend.hold("save /srv/f")
+            let save = Task { await model.finishSave(in: editor) { await editor.save() } }
+            await backend.waitUntilRequested("save /srv/f")
+            model.editor = nil
+            await model.close()
+            let closes = await backend.closeCount
+            XCTAssertEqual(closes, 0, "The running save still needs the session")
+            await backend.release("save /srv/f")
+            await save.value
+
+            if fails {
+                XCTAssertTrue(model.editor === editor)
+                XCTAssertEqual(editor.text, "edited")
+                XCTAssertNotNil(editor.errorMessage)
+                XCTAssertNil(model.transferNotice)
+            } else {
+                XCTAssertNil(model.editor)
+                XCTAssertEqual(model.transferNotice, "Saved f.")
+            }
+        }
+    }
 }
 
 private actor GatedListingBackend: RemoteFileBrowserBackend {
@@ -203,10 +302,21 @@ private actor GatedListingBackend: RemoteFileBrowserBackend {
     private var requestWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private(set) var chmodCalls: [String] = []
     private(set) var mutations: [String] = []
+    private(set) var closeCount = 0
+    /// Whether each link leads to a folder; a link that is missing here is broken.
+    private let linkTargets: [String: Bool]
+    private let savesFail: Bool
 
-    init(listings: [String: [SFTPClient.DirectoryEntry]], failing: Set<String> = []) {
+    init(
+        listings: [String: [SFTPClient.DirectoryEntry]],
+        failing: Set<String> = [],
+        linkTargets: [String: Bool] = [:],
+        savesFail: Bool = false
+    ) {
         self.listings = listings
         self.failing = failing
+        self.linkTargets = linkTargets
+        self.savesFail = savesFail
     }
 
     func hold(_ path: String) { held.insert(path) }
@@ -224,12 +334,21 @@ private actor GatedListingBackend: RemoteFileBrowserBackend {
 
     func homeDirectory() async throws -> String { "/" }
 
-    func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] {
+    private func pauseIfHeld(_ path: String) async {
         requested.insert(path)
         for w in requestWaiters.removeValue(forKey: path) ?? [] { w.resume() }
         if held.contains(path) {
             await withCheckedContinuation { waiters[path, default: []].append($0) }
         }
+    }
+
+    func remoteIsDirectory(_ path: String) async throws -> Bool {
+        guard let isDirectory = linkTargets[path] else { throw Failure() }
+        return isDirectory
+    }
+
+    func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] {
+        await pauseIfHeld(path)
         if failing.contains(path), listings[path] == nil { throw Failure() }
         return listings[path] ?? []
     }
@@ -239,8 +358,12 @@ private actor GatedListingBackend: RemoteFileBrowserBackend {
     func removeFile(path: String) async throws { mutations.append("rm \(path)") }
     func removeDirectory(path: String) async throws { mutations.append("rmdir \(path)") }
     func chmod(path: String, permissions: UInt32) async throws { chmodCalls.append(path) }
-    func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile { .init(contents: Data(), hash: "") }
-    func saveFile(path: String, contents: Data) async throws -> String { "" }
+    func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile { .init(contents: Data("text".utf8), hash: "v1") }
+    func saveFile(path: String, contents: Data) async throws -> String {
+        await pauseIfHeld("save \(path)")
+        if savesFail { throw Failure() }
+        return "v2"
+    }
     func saveNewFile(path: String, contents: Data) async throws -> String { "" }
-    func close() async {}
+    func close() async { closeCount += 1 }
 }

@@ -45,4 +45,14 @@ enum TransferClassification {
     static func recent(_ records: [TransferRecord]) -> [TransferRecord] {
         self.records(records, in: .recent)
     }
+
+    /// Waiting, running or paused: the engine still holds the transfer, so it can be cancelled.
+    static func canCancel(_ state: TransferRecord.State) -> Bool {
+        switch state {
+        case .queued, .running, .retrying, .paused, .resumable:
+            return true
+        case .completedVerified, .completedUnverified, .failed, .cancelled:
+            return false
+        }
+    }
 }
