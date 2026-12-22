@@ -377,6 +377,61 @@ final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
 }
 
 @MainActor
+final class CertificateLinkTests: XCTestCase {
+    private let publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID601iXLwG17idO07JY97IculkPogOTke9+IHMA1ooe/"
+    private let certificateText = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIJGGSkOzsXqyP86iSKAz6GD3b7Le6dfMF8/rbGgRJlU7AAAAID601iXLwG17idO07JY97IculkPogOTke9+IHMA1ooe/AAAAAAAAAAAAAAABAAAAC3Rlcm1leC10ZXN0AAAAEgAAAAZkZXBsb3kAAAAEcm9vdAAAAABqOrccAAAAAGo8CN0AAAAAAAAAggAAABVwZXJtaXQtWDExLWZvcndhcmRpbmcAAAAAAAAAF3Blcm1pdC1hZ2VudC1mb3J3YXJkaW5nAAAAAAAAABZwZXJtaXQtcG9ydC1mb3J3YXJkaW5nAAAAAAAAAApwZXJtaXQtcHR5AAAAAAAAAA5wZXJtaXQtdXNlci1yYwAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACAwtrhaR6VTIPkhgLyLRwKUoUiu1t+FWfntBo6hc1FwPQAAAFMAAAALc3NoLWVkMjU1MTkAAABAlDXXxDaAW+2NNxi36t9wIcGUNEglDeGHBZmU7NO8fyZg2p2RFMVonLAnmliDMe0dhEt3WIkH/M1SdHwvgjIYCA=="
+
+    /// Two records for the certificate's key and one for another key.
+    private func insertKeys(in context: ModelContext) throws -> (matching: [KeyRecord], other: KeyRecord) {
+        let line = try XCTUnwrap(OpenSSHPublicKeyParser.parse(publicKey))
+        let matching = ["First", "Second"].map { name in
+            KeyRecord(name: name, keyType: line.type, keychainID: name, publicKeyData: line.data)
+        }
+        let other = KeyRecord(name: "Other", keyType: line.type, keychainID: "other", publicKeyData: Data([1]))
+        (matching + [other]).forEach { context.insert($0) }
+        try context.save()
+        return (matching, other)
+    }
+
+    func testImportLinksTheCertificateToEveryMatchingKey() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let keys = try insertKeys(in: context)
+
+        let certificate = try CertificateImportService.importCertificate(
+            name: "Cert", certText: certificateText, modelContext: context
+        )
+
+        XCTAssertEqual(keys.matching.map(\.certificateIDs), [[certificate.id], [certificate.id]])
+        XCTAssertTrue(keys.other.certificateIDs.isEmpty)
+    }
+
+    func testRepairLinksACertificateStoredBeforeItsKeyEvenWhileSyncSettles() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let certificate = try CertificateImportService.importCertificate(
+            name: "Cert", certText: certificateText, modelContext: context
+        )
+        let keys = try insertKeys(in: context)
+        XCTAssertEqual(keys.matching.map(\.certificateIDs), [[], []])
+
+        let suite = "CertificateLinkTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func repair() throws -> AppDataMaintenanceResult {
+            try AppDataMaintenance.repairDanglingReferences(
+                in: context,
+                secureStore: ArchiveImportMemoryStore().adapter,
+                policy: DanglingReferencePolicy(syncEnabled: true, ledger: DanglingReferenceLedger(defaults: defaults))
+            )
+        }
+
+        XCTAssertEqual(try repair().linkedKeyCertificates, 2)
+        XCTAssertEqual(keys.matching.map(\.certificateIDs), [[certificate.id], [certificate.id]])
+        XCTAssertTrue(keys.other.certificateIDs.isEmpty)
+        XCTAssertFalse(try repair().didMutate)
+    }
+}
+
+@MainActor
 final class ServerDeletionTests: XCTestCase {
     private enum FixtureError: Error { case injected }
 

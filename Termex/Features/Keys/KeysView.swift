@@ -3,6 +3,7 @@ import os
 import SSHCore
 import SwiftData
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @MainActor @Observable
@@ -77,6 +78,7 @@ enum KeyImportService {
         passphrase: String = "",
         savePassphrase: Bool = false,
         nativeCoreAvailability: NativeCoreAvailability = .current,
+        secureStore: SecureStoreAdapter = .live,
         modelContext: ModelContext
     ) throws -> KeyRecord {
         let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,7 +89,6 @@ enum KeyImportService {
         }
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let keychainID = UUID().uuidString
         let keyData = Data(trimmed.utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         let securityKeyMessage = SecurityKeyImportPolicy.rejectionMessage(
@@ -102,7 +103,7 @@ enum KeyImportService {
         let isEncrypted = (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) ?? false
         let isSecurityKey = SecurityKeySSHSupport.detectKeyType(publicInfo.type) != .notSecurityKey
 
-        var passphraseKeychainID: String?
+        var passphraseToSave: Data?
         if isEncrypted {
             if !passphrase.isEmpty {
                 if isSecurityKey {
@@ -111,9 +112,7 @@ enum KeyImportService {
                     _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: passphrase)
                 }
                 if savePassphrase {
-                    let ppID = UUID().uuidString
-                    try LocalSecureStore.saveSensitive(id: ppID, data: Data(passphrase.utf8))
-                    passphraseKeychainID = ppID
+                    passphraseToSave = Data(passphrase.utf8)
                 }
             }
         } else if isSecurityKey {
@@ -123,7 +122,39 @@ enum KeyImportService {
         }
 
         let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
-        try LocalSecureStore.saveSensitive(id: keychainID, data: keyData)
+        let certificates = try modelContext.fetch(FetchDescriptor<CertificateRecord>())
+
+        // Key records sync and survive a move to a new device, their secrets do not.
+        // Servers name the record they were given, so its secret goes back under it.
+        let incomplete = try modelContext.fetch(FetchDescriptor<KeyRecord>()).filter { record in
+            guard record.comparableFingerprint == fingerprint else { return false }
+            if secureStore.presenceStatus(record.keychainID) == .missing { return true }
+            guard passphraseToSave != nil, let passphraseID = record.passphraseKeychainID else { return false }
+            return secureStore.presenceStatus(passphraseID) == .missing
+        }
+        if let restored = incomplete.first {
+            for record in incomplete {
+                try secureStore.saveSensitive(record.keychainID, keyData)
+                if let passphraseToSave {
+                    let passphraseID = record.passphraseKeychainID ?? UUID().uuidString
+                    try secureStore.saveSensitive(passphraseID, passphraseToSave)
+                    record.passphraseKeychainID = passphraseID
+                }
+                record.publicKeyData = publicInfo.data
+            }
+            CertificateLinks.attach(certificates, to: incomplete)
+            try modelContext.save()
+            return restored
+        }
+
+        var passphraseKeychainID: String?
+        if let passphraseToSave {
+            let passphraseID = UUID().uuidString
+            try secureStore.saveSensitive(passphraseID, passphraseToSave)
+            passphraseKeychainID = passphraseID
+        }
+        let keychainID = UUID().uuidString
+        try secureStore.saveSensitive(keychainID, keyData)
 
         let record = KeyRecord(
             name: trimmedName,
@@ -134,6 +165,7 @@ enum KeyImportService {
             fingerprint: fingerprint,
             comment: nil
         )
+        CertificateLinks.attach(certificates, to: [record])
         modelContext.insert(record)
         try modelContext.save()
         return record
@@ -144,6 +176,15 @@ struct KeysView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     private var unlockCache = KeyUnlockCache.shared
+    @State private var pendingDeletion: PendingDeletion?
+    @State private var deletionError: String?
+
+    /// Holds the dialog's text, so the dialog never reads a record that is already deleted.
+    private struct PendingDeletion {
+        let key: KeyRecord
+        let title: String
+        let message: String
+    }
 
     var body: some View {
         List {
@@ -193,8 +234,29 @@ struct KeysView: View {
                         ] + [KeyIdentityPresentation.certificateSummary(count: key.certificateIDs.count)].compactMap { $0 },
                         warningLines: issue.map { [$0.detail] } ?? []
                     )
+                    .contextMenu {
+                        if let line = KeyIdentityPresentation.publicKeyLine(for: key) {
+                            Button("Copy Public Key", systemImage: "doc.on.doc") {
+                                UIPasteboard.general.string = line
+                            }
+                            ShareLink(item: line) {
+                                Label("Share Public Key", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                        if let fingerprint = KeyIdentityPresentation.fullFingerprint(key.fingerprint) {
+                            Button("Copy Fingerprint", systemImage: "number") {
+                                UIPasteboard.general.string = fingerprint
+                            }
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            confirmDeletion(of: key)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
                 }
-                .onDelete(perform: delete)
             }
         }
         .navigationTitle("Keys")
@@ -216,19 +278,71 @@ struct KeysView: View {
                 }
             }
         }
+        .confirmationDialog(
+            pendingDeletion?.title ?? "Delete key?",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeletion
+        ) { pending in
+            Button("Delete Key", role: .destructive) {
+                pendingDeletion = nil
+                delete(pending.key)
+            }
+            Button("Cancel", role: .cancel) { pendingDeletion = nil }
+        } message: { pending in
+            Text(pending.message)
+        }
+        .alert("Could Not Delete Key", isPresented: Binding(
+            get: { deletionError != nil },
+            set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { deletionError = nil }
+        } message: {
+            Text(deletionError ?? "Please try again.")
+        }
     }
 
-    private func delete(at offsets: IndexSet) {
+    private func confirmDeletion(of key: KeyRecord) {
+        do {
+            let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
+            pendingDeletion = PendingDeletion(
+                key: key,
+                title: "Delete \(key.displayName)?",
+                message: KeyIdentityPresentation.keyDeletionMessage(
+                    servers: KeyIdentityPresentation.serverNames(using: key, in: servers),
+                    keepsCopy: keys.contains {
+                        $0.keychainID == key.keychainID && $0.persistentModelID != key.persistentModelID
+                    },
+                    location: location(of: key),
+                    syncMode: TermexModelContainerFactory.launchSyncMode
+                )
+            )
+        } catch {
+            deletionError = error.localizedDescription
+        }
+    }
+
+    private func location(of key: KeyRecord) -> KeyIdentityPresentation.KeyLocation {
+        if LocalSecureStore.presenceStatus(id: key.keychainID) == .missing { return .missingOnThisDevice }
+        guard let data = LocalSecureStore.read(id: key.keychainID) else { return .stored }
+        return SecureEnclaveKeyStore.isStoredReference(data) ? .secureEnclave : .stored
+    }
+
+    private func delete(_ key: KeyRecord) {
         do {
             let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
             try CredentialRepair.deleteKeys(
-                offsets.map { keys[$0] },
+                [key],
                 servers: servers,
                 in: modelContext,
                 unlockCache: unlockCache
             )
         } catch {
             Log.general.error("Failed to delete key: \(error.localizedDescription, privacy: .private)")
+            deletionError = error.localizedDescription
         }
     }
 

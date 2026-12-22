@@ -98,23 +98,8 @@ enum CertificateImportService {
             signerKeyID: parsed.signerFingerprint
         )
 
-        if let subjectFingerprint = parsed.subjectFingerprint {
-            let descriptor = FetchDescriptor<KeyRecord>()
-            if let keys = try? modelContext.fetch(descriptor) {
-                for key in keys {
-                    let keyFingerprint =
-                        key.fingerprint
-                            ?? key.publicKeyData.map { OpenSSHPublicKeyParser.fingerprint(for: $0) }
-                    if keyFingerprint == subjectFingerprint {
-                        var ids = key.certificateIDs
-                        if !ids.contains(record.id) {
-                            ids.append(record.id)
-                            key.certificateIDs = ids
-                        }
-                        break
-                    }
-                }
-            }
+        if let keys = try? modelContext.fetch(FetchDescriptor<KeyRecord>()) {
+            CertificateLinks.attach([record], to: keys)
         }
 
         modelContext.insert(record)
@@ -127,6 +112,15 @@ struct CertificatesView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \CertificateRecord.name) private var certificates: [CertificateRecord]
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
+    @State private var pendingDeletion: PendingDeletion?
+    @State private var deletionError: String?
+
+    /// Holds the dialog's text, so the dialog never reads a record that is already deleted.
+    private struct PendingDeletion {
+        let certificate: CertificateRecord
+        let title: String
+        let message: String
+    }
 
     var body: some View {
         List {
@@ -166,9 +160,9 @@ struct CertificatesView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
-                            delete(cert)
+                            confirmDeletion(of: cert)
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
@@ -186,26 +180,56 @@ struct CertificatesView: View {
                 }
             }
         }
+        .confirmationDialog(
+            pendingDeletion?.title ?? "Delete certificate?",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeletion
+        ) { pending in
+            Button("Delete Certificate", role: .destructive) {
+                pendingDeletion = nil
+                delete(pending.certificate)
+            }
+            Button("Cancel", role: .cancel) { pendingDeletion = nil }
+        } message: { pending in
+            Text(pending.message)
+        }
+        .alert("Could Not Delete Certificate", isPresented: Binding(
+            get: { deletionError != nil },
+            set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { deletionError = nil }
+        } message: {
+            Text(deletionError ?? "Please try again.")
+        }
+    }
+
+    private func confirmDeletion(of cert: CertificateRecord) {
+        do {
+            let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
+            pendingDeletion = PendingDeletion(
+                certificate: cert,
+                title: "Delete \(cert.displayName)?",
+                message: KeyIdentityPresentation.certificateDeletionMessage(
+                    servers: KeyIdentityPresentation.serverNames(using: cert, keys: keys, in: servers),
+                    keepsCopy: certificates.contains { $0.id == cert.id && $0.persistentModelID != cert.persistentModelID },
+                    syncMode: TermexModelContainerFactory.launchSyncMode
+                )
+            )
+        } catch {
+            deletionError = error.localizedDescription
+        }
     }
 
     private func delete(_ cert: CertificateRecord) {
         do {
-            let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
-            // Remove cert reference from any keys
-            for key in keys {
-                if key.certificateIDs.contains(cert.id) {
-                    var ids = key.certificateIDs
-                    ids.removeAll { $0 == cert.id }
-                    key.certificateIDs = ids
-                }
-            }
-            for server in servers {
-                _ = server.removePreferredCertificateID(cert.id)
-            }
-            modelContext.delete(cert)
-            try modelContext.save()
+            try CredentialRepair.deleteCertificate(cert, in: modelContext)
         } catch {
             Log.general.error("Failed to delete certificate: \(error.localizedDescription, privacy: .private)")
+            deletionError = error.localizedDescription
         }
     }
 

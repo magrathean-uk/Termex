@@ -1,4 +1,6 @@
 import Foundation
+import os
+import SSHCore
 import SwiftData
 
 struct AppDataWipeResult: Equatable {
@@ -8,7 +10,10 @@ struct AppDataWipeResult: Equatable {
     var deletedKnownHosts: Int
     var deletedWorkplaces: Int
     var deletedSnippets: Int
+    var deletedTransfers: Int
+    var deletedSessionLogs: Int
     var deletedSecureIDCount: Int
+    var removedAllFiles: Bool
 
     var deletedRecordCount: Int {
         deletedServers
@@ -17,10 +22,26 @@ struct AppDataWipeResult: Equatable {
             + deletedKnownHosts
             + deletedWorkplaces
             + deletedSnippets
+            + deletedTransfers
+            + deletedSessionLogs
     }
 
     var message: String {
-        "Deleted \(deletedRecordCount) records and cleared \(deletedSecureIDCount) secure references."
+        let summary = "Deleted \(deletedRecordCount) records and cleared \(deletedSecureIDCount) secure references."
+        return removedAllFiles
+            ? summary
+            : summary + " Some temporary files could not be removed. Restart Termex, then wipe again to remove them."
+    }
+}
+
+enum AppDataWipeError: LocalizedError {
+    case transferStillStopping
+
+    var errorDescription: String? {
+        switch self {
+        case .transferStillStopping:
+            return "A file transfer is still stopping. Nothing was deleted. Wait a moment, then try again."
+        }
     }
 }
 
@@ -36,6 +57,9 @@ struct AppDataWipePolicy {
     var resetSettings: () -> Void
     var setAppLockEnabled: (Bool) -> Void
     var setDemoModeEnabled: (Bool) -> Void
+    var stopTransfers: @MainActor () async throws -> Void
+    /// Returns false when something could not be removed.
+    var removeLocalFiles: () -> Bool
     var save: (ModelContext) throws -> Void = { try $0.save() }
 
     static func live(appModeManager: AppModeManager) -> Self {
@@ -49,11 +73,98 @@ struct AppDataWipePolicy {
             clearSessionStore: { SessionStore.shared.removeAll() },
             resetSettings: { AppSettings.shared.resetToDefaults() },
             setAppLockEnabled: { AppLockCoordinator.shared.isEnabled = $0 },
-            setDemoModeEnabled: { appModeManager.isDemoMode = $0 }
+            setDemoModeEnabled: { appModeManager.isDemoMode = $0 },
+            stopTransfers: { try await Self.stopTransfers(in: .shared) },
+            removeLocalFiles: {
+                let removedFiles = Self.removeLocalFiles()
+                do {
+                    try DiagnosticsArchiveBuilder.clearStoredDiagnostics()
+                    return removedFiles
+                } catch {
+                    Log.general.error("Failed to clear diagnostics: \(error.localizedDescription, privacy: .private)")
+                    return false
+                }
+            }
         )
     }
 
+    /// Cancels every transfer, waits for its worker to end and drops the records
+    /// and logins the engines hold, so nothing writes a file or reads a deleted
+    /// record after the wipe.
+    static func stopTransfers(in registry: TransferEngineRegistry, timeout: Duration = .seconds(10)) async throws {
+        let engines = registry.engineList
+        for engine in engines {
+            // Cancel All leaves paused transfers alone.
+            for record in engine.active {
+                engine.cancel(recordID: record.id)
+            }
+            engine.cancelAll()
+            // With nothing queued, the new worker only waits for the stopped one.
+            engine.startQueuedTransfers()
+        }
+        let deadline = ContinuousClock.now + timeout
+        while engines.contains(where: { $0.isWorkerRunning }) {
+            guard ContinuousClock.now < deadline else { throw AppDataWipeError.transferStillStopping }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        for engine in engines {
+            engine.testTearDown()
+            engine.updateConnection(
+                host: SSHHost(hostname: "", username: ""),
+                auth: .none,
+                proxyHops: [],
+                forwardAgent: false,
+                agentProvider: nil,
+                keepAliveInterval: nil
+            )
+        }
+        // The tear-down also cleared the callbacks all engines share.
+        registry.livenessGuard.cancelAllActive = { [weak registry] in
+            registry?.cancelAllActive()
+        }
+        registry.livenessGuard.pauseAllActive = { [weak registry] in
+            registry?.pauseAllActiveForBackgroundExpiration()
+        }
+    }
+
+    /// Removes what Termex keeps on disk outside its stores. Finished downloads
+    /// are the user's own files and stay.
+    static func removeLocalFiles(
+        applicationSupport: URL = .applicationSupportDirectory,
+        caches: URL = .cachesDirectory,
+        temporary: URL = .temporaryDirectory,
+        downloads: [URL] = TransferEngine.defaultDownloadRoots
+    ) -> Bool {
+        let fileManager = FileManager.default
+        var items = [
+            applicationSupport.appendingPathComponent("UploadStaging"),
+            applicationSupport.appendingPathComponent("TermexServerArchives"),
+            applicationSupport.appendingPathComponent("TermexDemoServer"),
+            caches.appendingPathComponent("RemoteFileCache"),
+            caches.appendingPathComponent("TermexServerArchives"),
+            caches.appendingPathComponent("TermexExports"),
+            temporary.appendingPathComponent("TermexExports"),
+        ]
+        for folder in downloads {
+            let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
+            items += names.filter { $0.hasPrefix(".termex-tmp-") }.map { folder.appendingPathComponent($0) }
+        }
+        var removedAll = true
+        for item in items where fileManager.fileExists(atPath: item.path) {
+            do {
+                try fileManager.removeItem(at: item)
+            } catch {
+                removedAll = false
+                Log.general.error("Failed to remove local files: \(error.localizedDescription, privacy: .private)")
+            }
+        }
+        return removedAll
+    }
+
     func wipeAllAppData(in modelContext: ModelContext) async throws -> AppDataWipeResult {
+        // Before demo mode ends: a demo transfer must never go on to a real connection.
+        try await stopTransfers()
+
         setDemoModeEnabled(false)
         clearKeyUnlockCache()
         clearSessionStore()
@@ -64,6 +175,8 @@ struct AppDataWipePolicy {
         let knownHosts = try modelContext.fetch(FetchDescriptor<KnownHostRecord>())
         let workplaces = try modelContext.fetch(FetchDescriptor<Workplace>())
         let snippets = try modelContext.fetch(FetchDescriptor<Snippet>())
+        let transfers = try modelContext.fetch(FetchDescriptor<TransferRecord>())
+        let sessionLogs = try modelContext.fetch(FetchDescriptor<SessionLogEntry>())
 
         let secureIDs = SecretInventory.catalog(servers: servers, keys: keys).ownedSecretIDs
 
@@ -73,6 +186,8 @@ struct AppDataWipePolicy {
         for item in knownHosts { modelContext.delete(item) }
         for item in workplaces { modelContext.delete(item) }
         for item in snippets { modelContext.delete(item) }
+        for item in transfers { modelContext.delete(item) }
+        for item in sessionLogs { modelContext.delete(item) }
         // Secrets go only after the records that own them are gone: a failed
         // save must not leave records pointing at deleted secrets.
         do {
@@ -88,6 +203,7 @@ struct AppDataWipePolicy {
         deleteAllSecureItems()
 
         clearConfigBookmark()
+        let removedAllFiles = removeLocalFiles()
 
         if let bundleID = bundleIdentifier() {
             defaults.removePersistentDomain(bundleID)
@@ -106,7 +222,10 @@ struct AppDataWipePolicy {
             deletedKnownHosts: knownHosts.count,
             deletedWorkplaces: workplaces.count,
             deletedSnippets: snippets.count,
-            deletedSecureIDCount: secureIDs.count
+            deletedTransfers: transfers.count,
+            deletedSessionLogs: sessionLogs.count,
+            deletedSecureIDCount: secureIDs.count,
+            removedAllFiles: removedAllFiles
         )
     }
 }
