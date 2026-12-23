@@ -42,6 +42,8 @@ struct RootView: View {
     @State private var routeServerCache: [UUID: ServerProfile] = [:]
     @State private var showingDemoTerminal = false
     @State private var showingTransfersSheet = false
+    /// Unfinished and failed transfers of servers that were not opened since the launch.
+    @State private var detachedTransferCount = 0
     @State private var showingQuickConnect = false
     @State private var showingTailnetImport = false
     @State private var quickConnectInput = ""
@@ -292,8 +294,10 @@ struct RootView: View {
             }
             #endif
             .fullScreenCover(isPresented: $showingTransfersSheet) {
-                TransfersSheet(registry: transferRegistry)
+                TransfersSheet(registry: transferRegistry, onOpenServer: { openServer($0) })
             }
+            .onChange(of: transferRegistry.engineList.count, initial: true) { countDetachedTransfers() }
+            .onChange(of: showingTransfersSheet) { countDetachedTransfers() }
             .sheet(isPresented: $showingTailnetImport) {
                 TailnetImportView()
             }
@@ -966,7 +970,12 @@ struct RootView: View {
     private var transfersNeedingAttentionCount: Int {
         TransferClassification.needsAttention(
             transferRegistry.needsAttentionTransfers + TransferUITestFixtures.active
-        ).count
+        ).count + detachedTransferCount
+    }
+
+    private func countDetachedTransfers() {
+        let saved = (try? modelContext.fetch(FetchDescriptor<TransferRecord>())) ?? []
+        detachedTransferCount = transferRegistry.transfersWithoutEngine(in: saved).count
     }
 
     private var dashboardContent: DashboardLayout.Content {

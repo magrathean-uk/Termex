@@ -276,9 +276,6 @@ struct TailnetCredentialStore {
         }
     }
 
-    func clearToken() {
-        secureStore.delete(Self.tokenKeychainID)
-    }
 }
 
 struct TailnetServerImportCandidate: Equatable, Identifiable, Sendable {
@@ -320,11 +317,9 @@ enum TailnetServerImportPlanner {
         }
 
         // Tailnet keeps its existing rule: host and user without case, port 22.
-        let saved = existingServers.first {
-            $0.hostname.caseInsensitiveCompare(host) == .orderedSame
-                && $0.port == 22
-                && $0.username.caseInsensitiveCompare(normalizedUser) == .orderedSame
-        }
+        let saved = SavedServerMatcher.savedServer(
+            host: host, port: 22, user: normalizedUser, caseSensitiveUser: false, in: existingServers
+        )
         let detailParts = [
             device.os?.nilIfBlank,
             device.user?.nilIfBlank,

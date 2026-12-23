@@ -15,6 +15,7 @@ struct TermexApp: App {
     init() {
         UITestBootstrap.prepareProcess()
         TermexTelemetry.start()
+        TranscriptExport.removeLeftovers()
         let mode = SyncMode.current
         syncMode = mode
         _startup = State(initialValue: Self.openStore(syncMode: mode))

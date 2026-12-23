@@ -94,6 +94,16 @@ struct SSHDiagnostic {
         if let e = error as? JumpHostCredentialsError {
             return fromJumpHostCredentials(e)
         }
+        if let e = error as? SecretUnavailableError {
+            return SSHDiagnostic(
+                kind: .authentication,
+                title: "Saved Credentials Not Readable",
+                summary: "A saved password or key could not be read.",
+                detail: e.message,
+                suggestion: "Unlock the device and try again. Nothing was deleted, so you do not need to enter or import it again.",
+                rawMessage: e.message
+            )
+        }
         if let e = error as? AuthResolutionError {
             return fromAuthResolution(e)
         }
@@ -656,15 +666,6 @@ struct SSHDiagnostic {
                 detail: "An internal error occurred while opening the session channel.",
                 suggestion: "Try reconnecting. If this persists, please report it.",
                 rawMessage: "SSHCoreError.invalidChannel"
-            )
-        case .unsupportedFeature:
-            return .init(
-                kind: .general,
-                title: "Not Supported",
-                summary: "This SSH feature is not supported.",
-                detail: "The requested SSH feature is not implemented in this version of the app.",
-                suggestion: "Check for app updates.",
-                rawMessage: "SSHCoreError.unsupportedFeature"
             )
         }
     }

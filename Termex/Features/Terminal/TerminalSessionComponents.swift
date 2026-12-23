@@ -452,6 +452,7 @@ struct TerminalAlertsModifier: ViewModifier {
                     SSHErrorView(
                         diagnostic: diagnostic,
                         skippedKeys: viewModel.connectionReport.skippedKeys ?? [],
+                        savesPassword: viewModel.canSaveTypedPassword ? $viewModel.savesTypedPassword : nil,
                         onReconnect: reconnect,
                         onAutoFix: { fix in
                             handleAutoFix(fix, keyChange: diagnostic.keyChange)

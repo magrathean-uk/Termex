@@ -218,9 +218,6 @@ final class TerminalSessionViewModel {
         engine.cancelPassphrase()
     }
 
-    func clearPassphraseCache() {
-        engine.clearPassphraseCache()
-    }
 }
 
 extension TerminalSessionViewModel: SnippetDispatchTarget {}

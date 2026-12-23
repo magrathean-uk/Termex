@@ -128,7 +128,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 }
             },
             save: { _, _ in },
-            saveSensitive: { _, _ in },
             delete: { _ in }
         )
 
@@ -982,25 +981,13 @@ final class ArchitectureDeepeningTests: XCTestCase {
     }
 
     func testTmuxResumeCoordinatorConsumesSplitMarkersAndPreservesCleanOutput() {
-        var coordinator = TmuxResumeCoordinator(mode: .initial)
+        var coordinator = TmuxResumeCoordinator()
 
         XCTAssertNil(coordinator.consume(Array("hello __TERMEX_TMUX_ATT".utf8)).attachResult)
         let result = coordinator.consume(Array("ACHED__ world".utf8))
 
         XCTAssertEqual(result.attachResult, .attached)
         XCTAssertEqual(String(decoding: result.cleanedOutput, as: UTF8.self), "hello  world")
-    }
-
-    func testConnectionReportRecorderOwnsStatusAndErrorMutations() {
-        var report = ConnectionReport(serverName: "Prod")
-        var recorder = ConnectionReportRecorder(report: report)
-
-        recorder.markConnected()
-        recorder.markFailed(summary: "Auth failed")
-        report = recorder.report
-
-        XCTAssertEqual(report.lastStatus, "Failed")
-        XCTAssertEqual(report.lastError, "Auth failed")
     }
 
     func testCredentialRepairSavesUpdatesAndClearsPasswordInSecureStoreOnly() throws {
@@ -1285,9 +1272,6 @@ private final class RecordingSecureStore: @unchecked Sendable {
                 self?.savedPayloads[id] == nil ? .missing : .present
             },
             save: { [weak self] id, data in
-                self?.savedPayloads[id] = data
-            },
-            saveSensitive: { [weak self] id, data in
                 self?.savedPayloads[id] = data
             },
             delete: { [weak self] id in

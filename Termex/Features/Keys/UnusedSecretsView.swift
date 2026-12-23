@@ -20,7 +20,7 @@ struct UnusedSecretsView: View {
     var body: some View {
         List {
             if isWaitingForRecords {
-                Text("Your servers and keys are still loading. Unused secrets are listed when that has finished.")
+                Text("Some of your servers and keys may not have arrived here yet, from iCloud or from an earlier version of Termex. Unused secrets are listed when they have.")
                     .foregroundStyle(.secondary)
             } else if rows.isEmpty {
                 ContentUnavailableView {

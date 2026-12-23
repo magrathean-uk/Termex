@@ -393,7 +393,7 @@ final class SessionStoreTests: XCTestCase {
                         transport: SSHTransportAdapter(
                             openShell: { _, _, _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
                             disconnect: { _ in },
-                            startForward: { _, _, _, _, _, _, _ in throw StubFailure() },
+                            startForward: { _, _, _, _, _, _, _, _ in throw StubFailure() },
                             stopForward: { _, _ in },
                             checkForward: { _, _ in false },
                             setNetworkPolicy: { _ in }
@@ -403,7 +403,6 @@ final class SessionStoreTests: XCTestCase {
                             read: { _ in Data("synthetic".utf8) },
                             presenceStatus: { _ in .present },
                             save: { _, _ in },
-                            saveSensitive: { _, _ in },
                             delete: { _ in }
                         ),
                         localSessionFactory: { _ in StubSession() }

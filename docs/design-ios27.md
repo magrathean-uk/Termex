@@ -49,6 +49,10 @@ SwiftTerm rendering is unchanged.
   control, and `.badge()` allows one per row.
 - Host key fingerprint box keeps a system `.fill.quaternary` background so the monospaced fingerprint reads as one value.
 
+## Screen titles
+
+A list that fills the screen uses `screenTitleStyle()` from `Termex/UI/DesignSystem/ScreenTitle.swift`: a large title in one row with the toolbar buttons, without an empty row above it. A pushed screen inherits the style of the screen before it. A sheet with Cancel and Save, a detail screen inside Settings and the terminal use the inline title.
+
 ## Known trade-off
 
 With the system navigation bar on the terminal screen the status bar is visible (UIKit lets a pushed view hide it only

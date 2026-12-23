@@ -50,14 +50,20 @@ enum LocalSecureStore {
     /// credential-health snapshots know to rebuild.
     static let didChangeNotification = Notification.Name("uk.magrathean.termex.secureStoreDidChange")
 
+    /// True while a change waits to be announced, so that a batch of saves causes one refresh.
+    private static let isAnnouncementPending = OSAllocatedUnfairLock(initialState: false)
+
     private static func postDidChange() {
-        // Observers update UI state, so deliver on the main thread.
-        if Thread.isMainThread {
+        let isFirst = isAnnouncementPending.withLock { isPending in
+            let isFirst = !isPending
+            isPending = true
+            return isFirst
+        }
+        guard isFirst else { return }
+        // On the main thread, because observers update UI state, and after the work that runs there now.
+        DispatchQueue.main.async {
+            isAnnouncementPending.withLock { $0 = false }
             NotificationCenter.default.post(name: didChangeNotification, object: nil)
-        } else {
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: didChangeNotification, object: nil)
-            }
         }
     }
 

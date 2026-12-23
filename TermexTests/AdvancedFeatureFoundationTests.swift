@@ -1019,58 +1019,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     }
 
     @MainActor
-    func testRemoteBrowserDownloadableEntriesIncludeFoldersAndSkipUnknownKinds() async throws {
-        let backend = StaticRemoteFileBrowserBackend(entries: [
-            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
-            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
-            .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
-            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
-        ])
-        let viewModel = RemoteFileBrowserViewModel(
-            serverID: UUID(uuidString: "77777777-7777-7777-7777-777777777777")!,
-            initialPath: "/srv/app",
-            backend: backend
-        )
-
-        await viewModel.load()
-        let selected = viewModel.downloadableEntries(matching: [
-            "/srv/app/logs",
-            "/srv/app/app.log",
-            "/srv/app/current"
-        ])
-
-        XCTAssertEqual(selected.map(\.path), ["/srv/app/logs", "/srv/app/app.log"])
-    }
-
-    @MainActor
-    func testRemoteBrowserDownloadSelectionPlanIncludesFoldersAndCountsSkippedItems() async throws {
-        let backend = StaticRemoteFileBrowserBackend(entries: [
-            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
-            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
-            .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
-            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
-        ])
-        let viewModel = RemoteFileBrowserViewModel(
-            serverID: UUID(uuidString: "88888888-8888-8888-8888-888888888888")!,
-            initialPath: "/srv/app",
-            backend: backend
-        )
-
-        await viewModel.load()
-        let plan = viewModel.downloadSelectionPlan(matching: [
-            "/srv/app/logs",
-            "/srv/app/db.log",
-            "/srv/app/current"
-        ])
-
-        XCTAssertEqual(plan.entries.map(\.path), ["/srv/app/logs", "/srv/app/db.log"])
-        XCTAssertEqual(plan.skippedCount, 1)
-        XCTAssertEqual(plan.selectedEntryCount, 3)
-        XCTAssertEqual(plan.skippedPaths, ["/srv/app/current"])
-        XCTAssertEqual(plan.skippedMessage, "Skipped 1 item that can't be downloaded.")
-    }
-
-    @MainActor
     func testRemoteBrowserDownloadWithoutTransferEngineShowsError() async throws {
         let backend = StaticRemoteFileBrowserBackend(entries: [
             .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),

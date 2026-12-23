@@ -13,6 +13,7 @@ struct ContentGate: View {
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
     @State private var onboardingSaveError: String?
+    @State private var demoModeBlocker: String?
     /// The gaps that an alert has already named, kept across launches: on a device that syncs, a
     /// missing password or key is normal, and only a new gap is worth another alert.
     @AppStorage("reportedMissingLocalSecrets") private var reportedMissingLocalSecrets = ""
@@ -84,6 +85,17 @@ struct ContentGate: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(wipeNotice.message ?? "App data was reset.")
+        }
+        .alert(
+            "Demo Mode Cannot Start",
+            isPresented: Binding(
+                get: { demoModeBlocker != nil },
+                set: { if !$0 { demoModeBlocker = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(demoModeBlocker ?? "")
         }
         .onChange(of: appModeManager.isDemoMode) { _, isDemoMode in
             if isDemoMode {
@@ -165,6 +177,15 @@ struct ContentGate: View {
     }
 
     private func enterDemoMode() {
+        // No session or transfer exists before the first screen has been passed.
+        if let reason = AppModeManager.demoModeBlocker(
+            hasSessions: false,
+            hasTransfers: false,
+            isSyncing: TermexModelContainerFactory.launchSyncMode == .appleCloud
+        ) {
+            demoModeBlocker = reason
+            return
+        }
         hasCompletedOnboarding = true
         pendingOnboardingServer = nil
         onboardingTerminalServerID = nil

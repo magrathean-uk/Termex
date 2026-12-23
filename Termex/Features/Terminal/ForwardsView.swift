@@ -155,6 +155,7 @@ struct ForwardsView: View {
                 Text(ForwardExposureApproval.question(for: start.forward))
             }
             .navigationTitle("Forwards")
+            .screenTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -213,7 +214,7 @@ struct ForwardsView: View {
                     }
                 }
                 if !session.requiresRemoteStop {
-                    Button("Retry") {
+                    Button(session.isStoppedByUser ? "Start" : "Retry") {
                         request(.retry(session))
                     }
                 }

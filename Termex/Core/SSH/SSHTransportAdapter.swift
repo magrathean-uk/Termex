@@ -29,6 +29,7 @@ struct SSHTransportAdapter: Sendable {
         [SSHProxyHop],
         Bool,
         AgentIdentityProvider?,
+        SSHConnectionTimeouts,
         TimeInterval?
     ) async throws -> SSHForwardHandle
     var stopForward: @Sendable (SSHHost, SSHForwardHandle) async -> Void
@@ -36,6 +37,8 @@ struct SSHTransportAdapter: Sendable {
     var setNetworkPolicy: @Sendable (Bool) async -> Void
     /// Whether a client has a connection open through this forward.
     var forwardIsInUse: @Sendable (SSHForwardHandle) async -> Bool = { _ in false }
+    /// Closes the connections that no longer answer, and returns when that is known.
+    var probeConnections: @Sendable () async -> Void = {}
 
     static let live = Self(
         openShell: { host, auth, proxyHops, forwardAgent, agentProvider, timeouts, keepAlive, columns, rows, command, progress, loginBanner in
@@ -57,7 +60,7 @@ struct SSHTransportAdapter: Sendable {
         disconnect: { shell in
             await SSHClient.shared.disconnect(shell: shell)
         },
-        startForward: { host, auth, forward, proxyHops, forwardAgent, agentProvider, keepAlive in
+        startForward: { host, auth, forward, proxyHops, forwardAgent, agentProvider, timeouts, keepAlive in
             try await SSHClient.shared.startForward(
                 on: host,
                 auth: auth,
@@ -65,17 +68,24 @@ struct SSHTransportAdapter: Sendable {
                 proxyHops: proxyHops,
                 forwardAgent: forwardAgent,
                 agentProvider: agentProvider,
+                timeouts: timeouts,
                 keepAliveInterval: keepAlive
             )
         },
-        stopForward: { host, handle in
-            await SSHClient.shared.stopForward(on: host, handle: handle)
+        stopForward: { _, handle in
+            await SSHClient.shared.stopForward(handle)
         },
-        checkForward: { host, handle in
-            await SSHClient.shared.isForwardActive(on: host, handle: handle)
+        checkForward: { _, handle in
+            await SSHClient.shared.isForwardActive(handle)
         },
         setNetworkPolicy: { allowed in
             await SSHClient.shared.setNetworkConnectionsAllowed(allowed)
+        },
+        forwardIsInUse: { handle in
+            await SSHClient.shared.isForwardInUse(handle)
+        },
+        probeConnections: {
+            await SSHClient.shared.probeAllConnections()
         }
     )
 }

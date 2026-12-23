@@ -1101,7 +1101,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         defer { LocalSecureStore.delete(id: passwordKeychainID) }
 
         let privateKeyID = UUID().uuidString
-        try LocalSecureStore.saveSensitive(id: privateKeyID, data: Data("private-key".utf8))
+        try LocalSecureStore.save(id: privateKeyID, data: Data("private-key".utf8))
         defer { LocalSecureStore.delete(id: privateKeyID) }
 
         let server = ServerProfile(
@@ -1536,7 +1536,6 @@ private final class MemorySecureStore: @unchecked Sendable {
                 self?.storage[id] == nil ? .missing : .present
             },
             save: { [weak self] id, data in self?.storage[id] = data },
-            saveSensitive: { [weak self] id, data in self?.storage[id] = data },
             delete: { [weak self] id in self?.storage.removeValue(forKey: id) }
         )
     }
@@ -1565,9 +1564,6 @@ private final class FailingSecureStore: @unchecked Sendable {
                 storage[id] == nil ? .missing : .present
             },
             save: { [self] id, data in
-                try save(id: id, data: data)
-            },
-            saveSensitive: { [self] id, data in
                 try save(id: id, data: data)
             },
             delete: { [self] id in
@@ -1610,7 +1606,7 @@ private actor RecordingSSHTransport {
             disconnect: { [self] _ in
                 await recordDisconnect()
             },
-            startForward: { [self] _, _, _, _, _, _, _ in
+            startForward: { [self] _, _, _, _, _, _, _, _ in
                 await recordStartForward()
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
@@ -1674,7 +1670,7 @@ private actor TrustProgressSSHTransport {
                 throw CancellationError()
             },
             disconnect: { _ in },
-            startForward: { _, _, _, _, _, _, _ in
+            startForward: { _, _, _, _, _, _, _, _ in
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
             stopForward: { _, _ in },
@@ -1695,7 +1691,7 @@ private actor ForwardRecoverySSHTransport {
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
             disconnect: { _ in },
-            startForward: { [self] _, _, forward, _, _, _, _ in
+            startForward: { [self] _, _, forward, _, _, _, _, _ in
                 await started(forward)
                 if await shouldFailStart(for: forward.bindPort) {
                     throw ChannelError.eof

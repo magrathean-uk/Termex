@@ -4,9 +4,9 @@ Termex uses SFTP with the server authentication, host trust, and routing setting
 
 ## Choose a destination
 
-The **Files** menu beside the terminal keys has **Browse Files**, **Upload** and **Transfers**. **Browse Files** opens the remote browser, where you also download, **Upload** chooses local files, and **Transfers** shows the queue.
+The **Files** menu beside the terminal keys has **Browse Files**, **Upload** and **Transfers**. **Browse Files** opens the remote browser, where you also download. **Upload** chooses local files, and **Transfers** shows the queue.
 
-Termex uses OSC 7 current-directory updates from the remote shell to select the upload destination. Without a directory update, it falls back to the SFTP home directory resolved by `REALPATH(".")`. Check the displayed destination before uploading.
+Before an upload from the terminal starts, Termex shows the files, the server and the destination folder. In a persistent tmux session it asks tmux for the folder of the current pane. Otherwise it uses the OSC 7 current-directory updates of the remote shell, and the home folder if the shell has never sent one. When Termex cannot be sure of the folder, it asks you to check or enter it.
 
 ## Browse remote files
 
@@ -20,11 +20,11 @@ Folder transfers do not provide the same whole-transfer SHA-256 verification or 
 
 ## Shell integration
 
-When no current-directory update is available, use **Enable Shell Integration** in the **Files** menu. Choose zsh, bash, or fish and review the remote shell configuration path. **Install on Server** appends a marked snippet once so the shell reports its directory at the prompt. This changes the selected remote configuration file.
+When no current-directory update is available, use **Enable Shell Integration** in the **Files** menu. Once it works, the entry is called **Shell Integration**. Choose zsh, bash, or fish and review the remote shell configuration path. **Install on Server** appends a marked snippet once so the shell reports its directory at the prompt. This changes the selected remote configuration file.
 
 Use **Remove from Server** in the same sheet to remove the managed block, or remove the block between `# termex-osc7-v1` and `# /termex-osc7-v1` yourself. Reconnect after changing shell startup configuration. SFTP still works without this integration; automatic targeting of the shell's current directory is unavailable.
 
-In a tmux session, check that the displayed directory follows your shell after changing folders. If it does not, choose the destination in the remote browser instead of relying on automatic current-directory tracking.
+A persistent tmux session of Termex does not need this integration for uploads, because Termex asks tmux for the folder. If you start tmux yourself, check the destination that Termex shows before the upload.
 
 ## Find your downloads
 

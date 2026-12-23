@@ -50,13 +50,15 @@ struct ShortcutSnippetDelivery {
         }
         let snippetName = snippet.displayName
         feedback.show(.progress, "Sending \(snippetName) to \(serverName)…", requestID: envelope.id)
+        // Asked before the snippet runs, because sending can change the modes of the terminal.
+        let asksFirst = snippetAsksFirst(snippet, in: viewModel)
         run(snippet)
-        if SnippetPlaceholders.hasPlaceholders(snippet.command) {
-            feedback.show(.success, "\(snippetName) needs values before it can be sent to \(serverName).", requestID: envelope.id)
+        if asksFirst {
+            feedback.show(.success, "Check \(snippetName) in the terminal before it is sent to \(serverName).", requestID: envelope.id)
         } else {
             feedback.show(
                 .success,
-                viewModel.inputModifierState.isHoldingLine
+                viewModel.input.state.isHoldingLine
                     ? "\(snippetName) is waiting on the line for \(serverName). Press Return in the terminal to send it."
                     : "Sent \(snippetName) to \(serverName). Check the terminal for the result.",
                 requestID: envelope.id

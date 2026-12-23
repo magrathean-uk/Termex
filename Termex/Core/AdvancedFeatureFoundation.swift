@@ -98,15 +98,6 @@ struct MoshBootstrapPlan: Equatable, Sendable {
         ]
         return MoshBootstrapPlan(command: parts.joined(separator: " "))
     }
-
-    /// For callers that still pass a server and its environment. Neither reaches the command.
-    static func make(
-        serverID _: UUID,
-        usePersistentTmux _: Bool,
-        environment _: [String: String]
-    ) -> MoshBootstrapPlan {
-        make()
-    }
 }
 
 enum MoshBootstrapParser {

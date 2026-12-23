@@ -69,26 +69,3 @@ extension SecureStoreAdapter {
         }
     }
 }
-
-// MARK: - Second name of save
-
-extension SecureStoreAdapter {
-    /// For callers that still name a second save function. It never did more than `save`.
-    init(
-        read: @escaping @Sendable (String) -> Data?,
-        presenceStatus: @escaping @Sendable (String) -> LocalSecureStore.SecretPresenceStatus,
-        save: @escaping @Sendable (String, Data) throws -> Void,
-        saveSensitive _: @escaping @Sendable (String, Data) throws -> Void,
-        delete: @escaping @Sendable (String) -> Void
-    ) {
-        self.init(read: read, presenceStatus: presenceStatus, save: save, delete: delete)
-    }
-
-    var saveSensitive: @Sendable (String, Data) throws -> Void { save }
-}
-
-extension LocalSecureStore {
-    static func saveSensitive(id: String, data: Data) throws {
-        try save(id: id, data: data)
-    }
-}

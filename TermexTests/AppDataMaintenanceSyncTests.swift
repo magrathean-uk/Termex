@@ -4,11 +4,6 @@ import SwiftData
 import XCTest
 @testable import Termex
 
-extension AppDataMaintenanceResult {
-    /// The repair no longer touches loops of jump hosts; an older archive test still asks.
-    var removedJumpHostCycles: Int { 0 }
-}
-
 /// #40: with iCloud sync on, the startup repair must not clear references whose
 /// targets may still be arriving; with sync off it repairs at once as before.
 @MainActor

@@ -199,6 +199,16 @@ actor SSHForwardManager {
         }
         return remoteForwards[handle.id] != nil
     }
+
+    /// Whether a client has a connection open through this forward. The remote forwards of one
+    /// SSH connection count together.
+    func isForwardInUse(_ handle: SSHForwardHandle) -> Bool {
+        if let server = localServers[handle.id] ?? dynamicServers[handle.id] {
+            return server.openConnections.isInUse
+        }
+        guard remoteForwards[handle.id] != nil else { return false }
+        return connection?.remoteConnections.isInUse ?? false
+    }
 }
 
 // MARK: - Forward Helpers
@@ -218,7 +228,23 @@ enum SSHForwardError: LocalizedError {
 }
 
 // Server lifecycle is managed by SSHClient actor; single-owner access pattern
+/// Counts the connections that clients hold open through a forward.
+final class OpenConnectionCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var isInUse: Bool { lock.withLock { count > 0 } }
+
+    func track(_ channel: Channel) {
+        lock.withLock { count += 1 }
+        channel.closeFuture.whenComplete { _ in
+            self.lock.withLock { self.count -= 1 }
+        }
+    }
+}
+
 final class PortForwardingServer: @unchecked Sendable {
+    let openConnections = OpenConnectionCount()
     private var serverChannel: Channel?
     private let serverLoop: EventLoop
     private let group: EventLoopGroup
@@ -242,7 +268,10 @@ final class PortForwardingServer: @unchecked Sendable {
     func run() async throws -> Int {
         try await ServerBootstrap(group: serverLoop, childGroup: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer(childInitializer)
+            .childChannelInitializer { [openConnections, childInitializer] channel in
+                openConnections.track(channel)
+                return childInitializer(channel)
+            }
             .bind(host: bindHost, port: bindPort)
             .flatMap { channel in
                 self.serverChannel = channel

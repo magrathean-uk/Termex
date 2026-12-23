@@ -275,7 +275,7 @@ private actor OpenedCommandRecorder {
                 throw command == nil ? SSHRequestRefusedError.shell : SSHRequestRefusedError.command
             },
             disconnect: { _ in },
-            startForward: { _, _, _, _, _, _, _ in throw SSHCoreError.unsupportedFeature },
+            startForward: { _, _, _, _, _, _, _, _ in throw CancellationError() },
             stopForward: { _, _ in },
             checkForward: { _, _ in false },
             setNetworkPolicy: { _ in }

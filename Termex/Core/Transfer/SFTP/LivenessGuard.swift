@@ -21,12 +21,6 @@ final class LivenessGuard {
         activeTransferCount > 0 || hasActiveTransfers()
     }
 
-    func confirmAndTerminate() -> Bool {
-        guard shouldConfirmQuit() else { return true }
-        cancelAllActive()
-        return true
-    }
-
     func handleAppDidEnterBackground() {
         guard activeTransferCount > 0 || hasActiveTransfers() else { return }
         // Multiple scenePhase observers can deliver .background twice; ending

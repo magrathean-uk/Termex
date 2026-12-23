@@ -418,7 +418,6 @@ private final class RecordingWipeSecureStore: @unchecked Sendable {
             read: { _ in nil },
             presenceStatus: { _ in .present },
             save: { _, _ in },
-            saveSensitive: { _, _ in },
             delete: { [weak self] id in self?.deletedIDs.append(id) }
         )
     }

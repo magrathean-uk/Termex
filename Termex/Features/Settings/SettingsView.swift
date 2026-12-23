@@ -810,7 +810,7 @@ struct SettingsView: View {
         }
         }
         .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.inline)
+        .screenTitleStyle()
         .alert(
             "Reset Settings to Defaults?",
             isPresented: $showingResetConfirmation

@@ -50,6 +50,9 @@ struct AppLockSettingsView: View {
                 Text(coordinator.settingsDescription)
                     .font(TermexDesign.Typography.helper)
                     .foregroundStyle(.secondary)
+                Text("Siri and Shortcuts still show the names of servers and snippets. While App Lock is on, they do not show addresses, login names or commands.")
+                    .font(TermexDesign.Typography.helper)
+                    .foregroundStyle(.secondary)
             }
 
             if let error = coordinator.lastErrorMessage, coordinator.isLocked || !coordinator.isBiometricAvailable {

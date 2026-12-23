@@ -154,7 +154,7 @@ A release needs the owner's approval for the exact version and build. Nothing on
 `scripts/release_to_asc.sh` reads the App Store Connect key from the 1Password item named in `TERMEX_ASC_1PASSWORD_ITEM` (`op://vault/item`), or from a local file when `TERMEX_ASC_KEY_PATH`, `TERMEX_ASC_KEY_ID` and `TERMEX_ASC_ISSUER_ID` are all set. It has no default item. Use a key that can upload builds and edit the listing, not an account administrator's key. The script writes a private temporary copy of the key and removes it on exit. Never commit a key.
 
 1. Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project, update `CHANGELOG.md`, and commit. An upload needs a clean working folder and a commit that is on the remote `main` branch.
-2. Run the package tests, the app tests, the live checks that cover the changes, and `scripts/check_third_party_versions.py`.
+2. Run the package tests, the app tests, the live checks that cover the changes, and `scripts/check_third_party_versions.py`. If a synced SwiftData model has changed since the last release, the production schema in CloudKit needs the same change, or the new fields never sync. Run a development build with sync on so that the development schema has them. Then, with the owner's approval, use Deploy Schema Changes in the CloudKit Console and check that development and production match.
 3. Run `scripts/test_release_dispatch.sh`. With `--full` it also archives and exports, without an upload. It expects the store text in `marketing/app-store/v<version>/metadata/`. Compare that text with the live listing first, because the listing can be edited without this repository.
 4. Archive and export without touching the store:
 

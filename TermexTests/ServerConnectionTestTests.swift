@@ -155,7 +155,7 @@ final class ServerConnectionTestTests: XCTestCase {
             secureStore: SecureStoreAdapter(
                 read: { ["server-key", "jump-key"].contains($0) ? key : nil },
                 presenceStatus: { ["server-key", "jump-key"].contains($0) ? .present : .missing },
-                save: { _, _ in }, saveSensitive: { _, _ in }, delete: { _ in }
+                save: { _, _ in }, delete: { _ in }
             ),
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { prompt in
@@ -245,7 +245,6 @@ final class ServerConnectionTestTests: XCTestCase {
             read: { $0 == "saved" ? Data("saved-secret".utf8) : nil },
             presenceStatus: { $0 == "saved" ? .present : .missing },
             save: { _, _ in },
-            saveSensitive: { _, _ in },
             delete: { _ in }
         )
     }

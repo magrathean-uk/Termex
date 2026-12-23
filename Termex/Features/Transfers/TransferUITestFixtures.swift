@@ -1,13 +1,10 @@
 import Foundation
 
 enum TransferUITestFixtures {
-    private static let argument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
-    private static let environmentKey = "TERMEX_UI_TEST_SEED_TRANSFERS"
     private static let demoServerID = "ui-test-demo"
 
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.arguments.contains(argument)
-            || ProcessInfo.processInfo.environment[environmentKey] == "1"
+        UITestBootstrap.seedsTransfers
     }
 
     @MainActor
@@ -18,6 +15,7 @@ enum TransferUITestFixtures {
 
     @MainActor
     static var active: [TransferRecord] {
+        #if DEBUG
         guard isEnabled else { return [] }
         let record = TransferRecord(
             serverID: demoServerID,
@@ -30,17 +28,23 @@ enum TransferUITestFixtures {
         record.state = .running
         record.bytesTransferred = 37
         return [record]
+        #else
+        return []
+        #endif
     }
 
+    #if DEBUG
     /// A real file, so that the row of the finished download offers what a real one does.
     private static let finishedDownload: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("verified.log")
         try? Data(repeating: UInt8(ascii: "."), count: 4096).write(to: url)
         return url
     }()
+    #endif
 
     @MainActor
     static var recent: [TransferRecord] {
+        #if DEBUG
         guard isEnabled else { return [] }
         let verified = TransferRecord(
             serverID: demoServerID,
@@ -67,5 +71,8 @@ enum TransferUITestFixtures {
         failed.failureReason = "network lost"
         failed.finishedAt = Date().addingTimeInterval(-110)
         return [verified, failed]
+        #else
+        return []
+        #endif
     }
 }

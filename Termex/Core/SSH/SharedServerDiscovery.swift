@@ -42,8 +42,6 @@ struct DiscoveredSSHService: Identifiable, Hashable {
 
 @MainActor @Observable
 final class SharedServerDiscovery {
-    private static let fakeSharedServersArgument = "-TERMEX_UI_TEST_FAKE_SHARED_SERVERS"
-
     enum State: Equatable {
         case idle
         case searching
@@ -139,7 +137,7 @@ final class SharedServerDiscovery {
 
     private static var usesSampleForUITest: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains(fakeSharedServersArgument)
+        UITestBootstrap.usesFakeSharedServers
         #else
         false
         #endif

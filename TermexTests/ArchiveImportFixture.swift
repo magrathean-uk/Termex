@@ -224,7 +224,6 @@ final class ArchiveImportMemoryStore: @unchecked Sendable {
             read: { [self] id in lock.withLock { storage[id] } },
             presenceStatus: { [self] id in lock.withLock { storage[id] == nil ? .missing : .present } },
             save: { [self] id, data in lock.withLock { storage[id] = data } },
-            saveSensitive: { [self] id, data in lock.withLock { storage[id] = data } },
             delete: { [self] id in
                 lock.withLock {
                     deleted.append(id)

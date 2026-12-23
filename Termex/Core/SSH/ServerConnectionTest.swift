@@ -162,7 +162,7 @@ enum ServerConnectionTest {
             return .hostKey
         case AuthResolutionError.jumpHostNotFound, AuthResolutionError.jumpHostCycle:
             return .host
-        case is AuthResolutionError, is JumpHostCredentialsError, SSHCoreError.authenticationFailed, SSHCoreError.invalidKey:
+        case is AuthResolutionError, is JumpHostCredentialsError, is SecretUnavailableError, SSHCoreError.authenticationFailed, SSHCoreError.invalidKey:
             return .signIn
         default:
             switch reached {

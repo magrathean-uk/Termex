@@ -1870,7 +1870,7 @@ private actor ForwardCheckTransport {
         SSHTransportAdapter(
             openShell: { _, _, _, _, _, _, _, _, _, _, _, _ in throw ChannelError.ioOnClosedChannel },
             disconnect: { _ in },
-            startForward: { [self] _, _, forward, _, _, _, _ in try await start(forward) },
+            startForward: { [self] _, _, forward, _, _, _, _, _ in try await start(forward) },
             stopForward: { [self] _, handle in await stop(handle) },
             checkForward: { [self] _, handle in await check(handle) },
             setNetworkPolicy: { _ in },
@@ -2156,7 +2156,6 @@ private final class LifecycleSecureStore: @unchecked Sendable {
             read: { [self] id in lock.withLock { storage[id] } },
             presenceStatus: { [self] id in lock.withLock { storage[id] == nil ? .missing : .present } },
             save: { [self] id, data in lock.withLock { storage[id] = data } },
-            saveSensitive: { [self] id, data in lock.withLock { storage[id] = data } },
             delete: { [self] id in lock.withLock { _ = storage.removeValue(forKey: id) } }
         )
     }

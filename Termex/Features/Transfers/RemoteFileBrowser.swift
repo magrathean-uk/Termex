@@ -27,23 +27,6 @@ extension RemoteFileBrowserBackend {
     func remoteIsDirectory(_ path: String) async throws -> Bool { false }
 }
 
-struct RemoteBrowserDownloadSelectionPlan: Equatable {
-    var entries: [SFTPClient.DirectoryEntry]
-    var skippedCount: Int
-    var selectedEntryCount: Int
-    var skippedPaths: Set<String>
-
-    var isEmpty: Bool {
-        entries.isEmpty
-    }
-
-    var skippedMessage: String? {
-        guard skippedCount > 0 else { return nil }
-        let noun = skippedCount == 1 ? "item" : "items"
-        return "Skipped \(skippedCount) \(noun) that can't be downloaded."
-    }
-}
-
 struct RemoteBrowserDeleteResult: Equatable {
     var deletedPaths: Set<String>
     var failedPaths: Set<String>
@@ -517,22 +500,6 @@ final class RemoteFileBrowserViewModel {
                 : "\(failed) selected \(noun) could not be downloaded."
         }
         return result
-    }
-
-    func downloadableEntries(matching paths: Set<String>) -> [SFTPClient.DirectoryEntry] {
-        entries.filter { paths.contains($0.path) && RemoteBrowserDownloadEligibility($0).isEligible }
-    }
-
-    func downloadSelectionPlan(matching paths: Set<String>) -> RemoteBrowserDownloadSelectionPlan {
-        let selectedEntries = entries.filter { paths.contains($0.path) }
-        let files = selectedEntries.filter { RemoteBrowserDownloadEligibility($0).isEligible }
-        let skippedPaths = Set(selectedEntries.filter { !RemoteBrowserDownloadEligibility($0).isEligible }.map(\.path))
-        return RemoteBrowserDownloadSelectionPlan(
-            entries: files,
-            skippedCount: selectedEntries.count - files.count,
-            selectedEntryCount: selectedEntries.count,
-            skippedPaths: skippedPaths
-        )
     }
 
     func handleUploadImportResult(_ result: Result<[URL], Error>) {
@@ -1139,6 +1106,7 @@ struct RemoteFileBrowserSheet: View {
                 }
             }
             .navigationTitle("Files")
+            .screenTitleStyle()
             .sheet(item: Binding(
                 get: { viewModel.uploadCoordinator.prompt },
                 set: { if $0 == nil { viewModel.uploadCoordinator.cancel() } }

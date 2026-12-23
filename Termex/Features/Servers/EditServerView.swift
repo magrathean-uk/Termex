@@ -82,6 +82,8 @@ struct EditServerView: View {
     @State private var selectedCertificateIDs: Set<UUID>
     @State private var identitiesOnly: Bool
     @State private var portForwards: [PortForwardConfig]
+    /// The forwards of the SSH config that filled this form.
+    @State private var configForwards: [PortForwardConfig] = []
     @State private var usePersistentTmux: Bool
     @State private var tmuxWorkingDirectory: String
     @State private var startupCommand: String
@@ -246,7 +248,7 @@ struct EditServerView: View {
                 } header: {
                     Text("Startup Environment")
                 } footer: {
-                    Text("One NAME=value for each line. A # in front switches a variable off. A tmux session gets these values when it is created. A session that already runs keeps its old ones.")
+                    Text("One NAME=value for each line. A # in front switches a variable off. A tmux session gets these values when it is created. A session that already runs keeps its old ones. iCloud sync copies these values, so do not keep secrets here.")
                 }
 
                 Section {
@@ -401,6 +403,7 @@ struct EditServerView: View {
                 }
             }
             .navigationTitle(server == nil ? "Add Server" : "Edit Server")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
@@ -829,11 +832,13 @@ struct EditServerView: View {
 
         guard let draft = serverDraft() else { return }
         do {
-            try ServerProfileWriter.save(
+            let serverID = try ServerProfileWriter.save(
                 draft,
                 mode: server.map(ServerProfileWriterMode.update) ?? .insert,
                 context: modelContext
             )
+            // One that was removed here must not come back from the SSH config.
+            ForwardingCoordinator.noteForwardsTakenOver(configForwards, serverID: serverID)
         } catch {
             errorMessage = error.localizedDescription
             if case ServerProfileWriterError.missingPassword = error {
@@ -948,6 +953,7 @@ struct EditServerView: View {
         selectedKeyIDs = result.fields.keyIDs
         identitiesOnly = result.fields.identitiesOnly
         portForwards = result.fields.portForwards
+        configForwards = SSHConfigImportSupport.portForwards(from: host)
         selectedJumpHostID = result.fields.jumpHostID
         errorMessage = result.jumpHostMessage
         jumpHostChoiceMessage = result.jumpHostMessage

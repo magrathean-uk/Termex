@@ -240,6 +240,8 @@ final class TerminalSessionEngine {
     private var cachedAuth: SSHAuthentication?
     private var cachedHost: SSHHost?
     private var cachedAgentProvider: AgentIdentityProvider?
+    /// The timeouts of the connect. Its forwards use them as well.
+    private var cachedTimeouts = SSHConnectionTimeouts.default
     private var forwardAgentEnabled = false
     private var keepAliveInterval: TimeInterval?
     private var passphraseContinuation: CheckedContinuation<String?, Never>?
@@ -528,7 +530,7 @@ final class TerminalSessionEngine {
         let typedPasswords = self.typedPasswords
         passwordRequester = nil
         Log.sessionDebug(
-            "terminal connect start server id=\(server.id.uuidString) name=\(server.displayName) reconnectAttempt=\(reconnectAttempt)",
+            "terminal connect start server id=\(server.id.uuidString) reconnectAttempt=\(reconnectAttempt)",
             serverID: server.id
         )
         setConnectionPhase(
@@ -631,6 +633,7 @@ final class TerminalSessionEngine {
                     self.cachedAuth = auth
                     self.cachedProxyHops = proxyHops
                     self.cachedAgentProvider = connectionPlan.agentProvider
+                    self.cachedTimeouts = timeouts
                     self.forwardAgentEnabled = connectionPlan.forwardAgent
                     self.keepAliveInterval = connectionPlan.keepAliveInterval
                     self.connectionReport = connectionPlan.report
@@ -690,7 +693,7 @@ final class TerminalSessionEngine {
                 }
                 await MainActor.run {
                     Log.sessionDebug(
-                        "terminal connect transport succeeded server id=\(self.server.id.uuidString) name=\(self.server.displayName)",
+                        "terminal connect transport succeeded server id=\(self.server.id.uuidString)",
                         serverID: self.server.id
                     )
                     self.recordEvent(
@@ -905,7 +908,7 @@ final class TerminalSessionEngine {
                     // A cancelled or superseded attempt must not mark a newer session failed.
                     guard !Task.isCancelled, self.connectionGeneration == generation else { return }
                     Log.sessionDebug(
-                        "terminal connect failed ssh server id=\(self.server.id.uuidString) name=\(self.server.displayName) error=\(sshError.localizedDescription)",
+                        "terminal connect failed ssh server id=\(self.server.id.uuidString) error=\(sshError.localizedDescription)",
                         serverID: self.server.id
                     )
                     self.handleConnectionFailure(sshError, using: modelContext)
@@ -914,7 +917,7 @@ final class TerminalSessionEngine {
                 await MainActor.run {
                     guard !Task.isCancelled, self.connectionGeneration == generation else { return }
                     Log.sessionDebug(
-                        "terminal connect failed server id=\(self.server.id.uuidString) name=\(self.server.displayName) error=\(error.localizedDescription)",
+                        "terminal connect failed server id=\(self.server.id.uuidString) error=\(error.localizedDescription)",
                         serverID: self.server.id
                     )
                     self.handleConnectionFailure(error, using: modelContext)
@@ -1222,7 +1225,10 @@ final class TerminalSessionEngine {
     /// Startup runs unattended, so nobody can fill in a snippet's `{{placeholder}}`: such a snippet is
     /// left out rather than sent with its braces. The typed startup command goes out as written.
     private var runnableStartupCommands: [String] {
-        server.startupSnippetCommands.filter { !SnippetPlaceholders.hasPlaceholders($0) }
+        server.startupSnippetCommands
+            .filter { !SnippetPlaceholders.hasPlaceholders($0) }
+            // Takes the backslash from braces that are meant as written.
+            .map { SnippetPlaceholders.substitute($0, values: [:]) }
             + [server.startupCommand].compactMap { $0 }
     }
 
@@ -1609,6 +1615,7 @@ final class TerminalSessionEngine {
                 // Without a probe, output is the only sign of life there is.
                 if self.receivedOutputDuringCheck { self.clearQueuedReconnect() }
                 self.confirmConnection(evidence: "This transport has no probe of its own; relying on its own state.")
+                await self.probeConnectionsAndRestoreForwards()
             case .some(false):
                 self.failConnectionCheck(session: checkedSession, container: container)
             }
@@ -1686,8 +1693,25 @@ final class TerminalSessionEngine {
         // A BSD socket can't migrate interfaces. Probe immediately: a dead
         // path closes the channel within seconds, and the existing
         // disconnect → auto-resume → tmux-reattach machinery takes over.
-        Task {
-            await SSHClient.shared.probeAllConnections()
+        Task { @MainActor [weak self] in
+            await self?.probeConnectionsAndRestoreForwards()
+        }
+    }
+
+    /// A Mosh terminal goes on when the SSH connection under its forwards is lost, so nothing else
+    /// restores them. The forwards of an SSH terminal end with it, and its reconnect starts them again.
+    private func probeConnectionsAndRestoreForwards() async {
+        let running = activeForwards.filter { $0.status == .active }
+        let generation = connectionGeneration
+        let epoch = forwardEpoch
+        await transport.probeConnections()
+        for row in running {
+            guard isConnected, activeConnectionTransport == .mosh, !isDemoModeEnabled, !userInitiatedDisconnect,
+                  connectionGeneration == generation, forwardEpoch == epoch, let host = cachedHost else { return }
+            guard await !transport.checkForward(host, row.handle),
+                  activeForwards.contains(where: { $0.id == row.id }),
+                  ForwardingCoordinator.recoveryDecision(for: row.forward, serverID: server.id).action == .restore else { continue }
+            await retryForward(row)
         }
     }
 
@@ -1791,6 +1815,7 @@ final class TerminalSessionEngine {
                     self.cachedProxyHops,
                     self.forwardAgentEnabled,
                     self.cachedAgentProvider,
+                    self.cachedTimeouts,
                     self.keepAliveInterval
                 )
                 guard ownsConnection(), !isDismissed(waitingID) else {
@@ -1934,6 +1959,7 @@ final class TerminalSessionEngine {
                 cachedProxyHops,
                 forwardAgentEnabled,
                 cachedAgentProvider,
+                cachedTimeouts,
                 keepAliveInterval
             )
             inFlightForwardStarts[startID] = nil
@@ -2736,10 +2762,6 @@ final class TerminalSessionEngine {
     private func cancelPassphrase(requestID: UUID) {
         guard passphraseRequestID == requestID else { return }
         cancelPassphrase()
-    }
-
-    func clearPassphraseCache() {
-        KeyUnlockCache.shared.clearAll()
     }
 
     // MARK: - Demo Mode

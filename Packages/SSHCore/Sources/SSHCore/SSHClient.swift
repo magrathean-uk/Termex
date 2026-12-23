@@ -373,14 +373,13 @@ public actor SSHClient {
         return await connection.forwardManager.isForwardActive(handle)
     }
 
-    /// The same as `stopForward(_:)`; the handle alone identifies the forward.
-    public func stopForward(on host: SSHHost, handle: SSHForwardHandle) async {
-        await stopForward(handle)
-    }
-
-    /// The same as `isForwardActive(_:)`; the handle alone identifies the forward.
-    public func isForwardActive(on host: SSHHost, handle: SSHForwardHandle) async -> Bool {
-        await isForwardActive(handle)
+    /// Whether a client has a connection open through this forward.
+    public func isForwardInUse(_ handle: SSHForwardHandle) async -> Bool {
+        guard let lease = forwardLeases.entry(for: handle),
+              let connection = connectionLeases[lease.connectionID]?.connection else {
+            return false
+        }
+        return await connection.forwardManager.isForwardInUse(handle)
     }
 
     // MARK: - Connection Management
@@ -705,7 +704,11 @@ public actor SSHClient {
         if let login = authBox.login(for: channelID) {
             do {
                 progress?(.authenticating)
-                try await withTimeout(seconds: timeouts.interactiveHandshake) {
+                try await withTimeout(
+                    seconds: timeouts.interactiveHandshake,
+                    // The time in which the user checks the host key is not the server's.
+                    pausedWhile: { authBox.isCheckingHostKey(on: channelID) }
+                ) {
                     try await login.get()
                 }
             } catch {
@@ -802,7 +805,11 @@ public actor SSHClient {
         if let login = authBox.login(for: channelID) {
             do {
                 progress?(.authenticating)
-                try await withTimeout(seconds: timeouts.interactiveHandshake) {
+                try await withTimeout(
+                    seconds: timeouts.interactiveHandshake,
+                    // The time in which the user checks the host key is not the server's.
+                    pausedWhile: { authBox.isCheckingHostKey(on: channelID) }
+                ) {
                     try await login.get()
                 }
             } catch {
@@ -1399,8 +1406,10 @@ public actor SSHClient {
     /// cancelled, whichever comes first. When the timeout or the cancel wins,
     /// `onAbandon` runs once and a value the operation still produces later
     /// goes to `discardLate`, so nothing a late open made outlives the call.
+    /// `pausedWhile` says when the time does not count.
     private func withTimeout<T: Sendable>(
         seconds: TimeInterval,
+        pausedWhile: (@Sendable () -> Bool)? = nil,
         onAbandon: (@Sendable () -> Void)? = nil,
         discardLate: (@Sendable (T) async -> Void)? = nil,
         operation: @Sendable @escaping () async throws -> T
@@ -1419,9 +1428,13 @@ public actor SSHClient {
                 state.storeOperationTask(operationTask)
 
                 let timeoutTask = Task {
-                    let delay = UInt64(max(seconds, 0) * 1_000_000_000)
+                    var remaining = max(seconds, 0)
                     do {
-                        try await Task.sleep(nanoseconds: delay)
+                        while remaining > 0 {
+                            let step = pausedWhile == nil ? remaining : min(remaining, 1)
+                            try await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
+                            if pausedWhile?() != true { remaining -= step }
+                        }
                         state.abandon(SSHCoreError.timeout)
                     } catch {}
                 }
@@ -1754,6 +1767,8 @@ final class SSHConnection: @unchecked Sendable {
     lazy var forwardManager: SSHForwardManager = SSHForwardManager(connection: self)
     private weak var parent: SSHConnection?  // Use weak to prevent retain cycle
     private var remoteForwardTargets: [RemoteForwardKey: RemoteForwardTarget] = [:]
+    /// The connections that the server opened for the remote forwards.
+    let remoteConnections = OpenConnectionCount()
     private let agentProvider: AgentIdentityProvider?
     private let forwardAgent: Bool
     /// Whether session channels on this connection send auth-agent-req@openssh.com
@@ -2127,6 +2142,7 @@ final class SSHConnection: @unchecked Sendable {
             guard let target = remoteForwardTargets[key] else {
                 return child.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
             }
+            remoteConnections.track(child)
             return ClientBootstrap(group: child.eventLoop)
                 .connect(host: target.host, port: target.port)
                 .flatMap { local in
@@ -2221,7 +2237,6 @@ public enum SSHCoreError: LocalizedError {
     case invalidChannel
     case connectionLost
     case authenticationFailed
-    case unsupportedFeature
     case hostKeyValidationUnavailable
     case connectionsDisabled
     case invalidKey(String)
@@ -2236,8 +2251,6 @@ public enum SSHCoreError: LocalizedError {
             return "SSH connection lost."
         case .authenticationFailed:
             return "Authentication failed. The server rejected all offered credentials."
-        case .unsupportedFeature:
-            return "This SSH feature is not supported yet."
         case .hostKeyValidationUnavailable:
             return "Host key validator unavailable. Retry after app initialization."
         case .connectionsDisabled:
@@ -2290,6 +2303,9 @@ final class HostKeyValidationDelegate: NIOSSHClientServerAuthenticationDelegate,
         }
         task?.cancel()
     }
+
+    /// The check runs, typically because the user is comparing the key.
+    var isChecking: Bool { lock.withLock { validationTask != nil && !isCancelled } }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         let hostname = host.hostname
@@ -2769,6 +2785,11 @@ final class AuthPromiseBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return logins[channelID]
+    }
+
+    func isCheckingHostKey(on channelID: ObjectIdentifier) -> Bool {
+        let validation = lock.withLock { validations[channelID] }
+        return validation?.isChecking ?? false
     }
 
     func noteRejection(for channelID: ObjectIdentifier) {

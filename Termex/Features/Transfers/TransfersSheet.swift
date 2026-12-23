@@ -84,6 +84,7 @@ struct TransfersSheet: View {
             .animation(TermexDesign.Motion.standard, value: attentionRecords.map(\.id))
             .animation(TermexDesign.Motion.standard, value: recentRecords.map(\.id))
             .navigationTitle("Transfers")
+            .screenTitleStyle()
             .toolbar {
                 if !cancellableRecords.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {

@@ -80,6 +80,7 @@ struct ConnectionReportView: View {
                 }
             }
             .navigationTitle("Connection Report")
+            .screenTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

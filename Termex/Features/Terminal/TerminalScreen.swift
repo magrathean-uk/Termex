@@ -365,6 +365,7 @@ struct TerminalSessionScreen: View {
                         description: Text("Remote files are available after SSH authentication.")
                     )
                     .navigationTitle("Files")
+                        .screenTitleStyle()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("Done") {

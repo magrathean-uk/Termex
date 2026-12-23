@@ -378,7 +378,10 @@ struct SessionLimitView: View {
 
     @ViewBuilder
     private func sessionsSection(openable: Bool) -> some View {
-        let sessions = store.sessionServerIDs.compactMap { id in servers.first { $0.id == id } }
+        // A one-off connection has no saved server, but it takes a place too.
+        let sessions = store.sessionServerIDs.compactMap { id in
+            servers.first { $0.id == id } ?? store.existingViewModel(for: id)?.server
+        }
         Section("Existing Sessions") {
             if sessions.isEmpty {
                 Text("No sessions are listed.")

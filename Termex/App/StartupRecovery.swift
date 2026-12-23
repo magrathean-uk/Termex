@@ -44,7 +44,7 @@ enum StartupRecoveryContent {
             part(summary.servers, "server", "servers"),
             part(summary.keys, "key", "keys"),
             part(summary.certificates, "certificate", "certificates"),
-            part(summary.workplaces, "workplace", "workplaces"),
+            part(summary.workplaces, "workspace", "workspaces"),
             part(summary.snippets, "snippet", "snippets"),
             part(summary.trustedHosts, "trusted host", "trusted hosts"),
         ].compactMap { $0 }

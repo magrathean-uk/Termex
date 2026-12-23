@@ -16,8 +16,7 @@ final class ServerConnectionTestModel {
     @ObservationIgnored private var hasClosedPrompt = false
 
     private static var usesFastUITestFailure: Bool {
-        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE"] == "1"
-            || ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
+        UITestBootstrap.usesFastSSHProbeFailure
     }
 
     func status(for current: OnboardingProbeFingerprint?) -> OnboardingSSHProbeStatus {

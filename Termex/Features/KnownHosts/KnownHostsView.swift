@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import os
+import SSHCore
 import UniformTypeIdentifiers
 
 struct KnownHostsView: View {
@@ -92,12 +93,20 @@ struct KnownHostsView: View {
     }
 
     private func delete(at offsets: IndexSet) {
+        let removed = offsets.map { (hostname: knownHosts[$0].hostname, port: knownHosts[$0].port) }
         for index in offsets {
             let host = knownHosts[index]
             modelContext.delete(host)
         }
         do {
             try modelContext.save()
+            // An open connection would let new sessions in without a check of the host key.
+            Task {
+                for host in removed {
+                    await SSHClient.shared.retireConnections(hostname: host.hostname, port: host.port)
+                }
+            }
+            message = "New sessions check the host key again. Sessions that are already open stay connected until you close them."
         } catch {
             // Roll back so the rows that failed to delete reappear.
             modelContext.rollback()
