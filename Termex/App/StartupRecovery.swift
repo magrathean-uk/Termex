@@ -25,4 +25,40 @@ enum StartupRecoveryContent {
     static func detail(syncModeName: String, errorDescription: String) -> String {
         "Failed to initialise the database (\(syncModeName)): \(errorDescription)"
     }
+
+    // MARK: - Data of an earlier version
+
+    static let earlierDataTitle = "Data from an Earlier Version"
+    static let bringBackTitle = "Bring Back"
+    static let leaveOutTitle = "Leave Out"
+    static let askLaterTitle = "Ask Later"
+    static let bringBackFailureTitle = "Couldn't Bring Back Your Data"
+    static let bringBackFailureMessage =
+        "The old copy is still on this device. Restart Termex to try again."
+
+    static func earlierDataMessage(_ summary: EarlierStoreTakeover.Summary, mayStillSync: Bool) -> String {
+        func part(_ count: Int, _ one: String, _ many: String) -> String? {
+            count == 0 ? nil : "\(count) \(count == 1 ? one : many)"
+        }
+        let parts = [
+            part(summary.servers, "server", "servers"),
+            part(summary.keys, "key", "keys"),
+            part(summary.certificates, "certificate", "certificates"),
+            part(summary.workplaces, "workplace", "workplaces"),
+            part(summary.snippets, "snippet", "snippets"),
+            part(summary.trustedHosts, "trusted host", "trusted hosts"),
+        ].compactMap { $0 }
+        let list = parts.count > 1
+            ? parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1]
+            : parts.joined()
+        var sentences = [
+            "This device still holds \(list) from an earlier version of Termex.",
+            "Records that you have deleted since then can be among them, and passwords or keys that are gone have to be added again.",
+        ]
+        if mayStillSync {
+            sentences.append("iCloud sync hasn't finished. If it normally brings your servers, choose \(askLaterTitle).")
+        }
+        sentences.append("If you leave them out, Termex won't ask again.")
+        return sentences.joined(separator: " ")
+    }
 }

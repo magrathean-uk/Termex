@@ -39,7 +39,7 @@ enum TermexModelContainerFactory {
             CloudKitImportMonitor.start()
             monitorStarted = true
         }
-        let container = try makeContainer(syncMode: launchSyncMode)
+        let container = try openStores(syncMode: launchSyncMode)
         sharedCache = container
         return container
     }
@@ -48,22 +48,60 @@ enum TermexModelContainerFactory {
     /// only takes effect on relaunch. Read by the startup repair (#40).
     static let launchSyncMode = SyncMode.current
 
-    static func makeContainer(syncMode: SyncMode) throws -> ModelContainer {
-        let configuration = ModelConfiguration(
-            "SyncedData",
-            schema: TermexModelSchemas.synced,
-            cloudKitDatabase: syncMode.cloudKitDatabase
-        )
-        let localConfiguration = ModelConfiguration(
-            "LocalData",
-            schema: TermexModelSchemas.local,
-            cloudKitDatabase: .none
-        )
+    /// Files that versions before 3.1.0 left next to the present stores.
+    static var earlierStore: EarlierStoreTakeover {
+        EarlierStoreTakeover(directory: storeDirectory)
+    }
+
+    /// Opens the stores and takes over what an earlier version saved elsewhere.
+    static func openStores(syncMode: SyncMode, directory: URL? = nil) throws -> ModelContainer {
+        let earlier = directory.map { EarlierStoreTakeover(directory: $0) } ?? earlierStore
+        let isFirstOpen = earlier.prepareToOpen()
+        let container = try makeContainer(syncMode: syncMode, directory: directory)
+        earlier.takeOverAtLaunch(into: container, isFirstOpen: isFirstOpen, syncMode: syncMode)
+        return container
+    }
+
+    /// Without a `directory` the stores are in their usual place.
+    static func makeContainer(syncMode: SyncMode, directory: URL? = nil) throws -> ModelContainer {
+        let configuration: ModelConfiguration
+        let localConfiguration: ModelConfiguration
+        if let directory {
+            configuration = ModelConfiguration(
+                "SyncedData",
+                schema: TermexModelSchemas.synced,
+                url: directory.appendingPathComponent("SyncedData.store"),
+                cloudKitDatabase: syncMode.cloudKitDatabase
+            )
+            localConfiguration = ModelConfiguration(
+                "LocalData",
+                schema: TermexModelSchemas.local,
+                url: directory.appendingPathComponent("LocalData.store"),
+                cloudKitDatabase: .none
+            )
+        } else {
+            configuration = ModelConfiguration(
+                "SyncedData",
+                schema: TermexModelSchemas.synced,
+                cloudKitDatabase: syncMode.cloudKitDatabase
+            )
+            localConfiguration = ModelConfiguration(
+                "LocalData",
+                schema: TermexModelSchemas.local,
+                cloudKitDatabase: .none
+            )
+        }
         return try ModelContainer(
             for: TermexModelSchemas.all,
             migrationPlan: TermexMigrationPlan.self,
             configurations: [configuration, localConfiguration]
         )
+    }
+
+    /// Where SwiftData puts a store that is configured by name.
+    private static var storeDirectory: URL {
+        ModelConfiguration("LocalData", schema: TermexModelSchemas.local, cloudKitDatabase: .none)
+            .url.deletingLastPathComponent()
     }
 
     private static let sharedLock = NSLock()

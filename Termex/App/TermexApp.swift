@@ -53,6 +53,7 @@ struct TermexApp: App {
                 ContentGate()
                     .environment(AppModeManager.shared)
                     .modelContainer(container)
+                    .modifier(EarlierDataOffer(container: container))
                     .onOpenURL { url in
                         IncomingURLRouter.shared.handle(url)
                     }
