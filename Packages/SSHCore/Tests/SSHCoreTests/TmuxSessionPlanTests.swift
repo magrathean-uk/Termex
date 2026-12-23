@@ -270,12 +270,15 @@ final class TmuxSessionPlanTests: XCTestCase {
 
     // MARK: - Restore safety (#57)
 
-    private func decisionConfig() -> TmuxSessionConfig {
+    private func decisionConfig(
+        username: String = "bolyki",
+        hostname: String = "example.com"
+    ) -> TmuxSessionConfig {
         TmuxSessionConfig(
             id: UUID(uuidString: "57575757-0000-1111-2222-333333333333")!,
             name: "Workspace",
-            username: "bolyki",
-            hostname: "example.com"
+            username: username,
+            hostname: hostname
         )
     }
 
@@ -303,6 +306,16 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertFalse(initial.contains(#""$termex_tmux_marker_session_gone""#))
         XCTAssertFalse(restore.contains("tmux kill-session"), "restore must never kill a session")
         XCTAssertTrue(initial.contains("tmux kill-session"))
+    }
+
+    func testScriptLooksForEarlierSessionByIDSuffixBeforeCreatingOne() throws {
+        for intent in [TmuxAttachIntent.initial, .restore, .startNew] {
+            let script = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: intent)
+            XCTAssertTrue(script.contains("grep -e '-57575757$'"))
+            let rename = try XCTUnwrap(script.range(of: "tmux rename-session"))
+            let create = try XCTUnwrap(script.range(of: "tmux new-session"))
+            XCTAssertLessThan(rename.lowerBound, create.lowerBound)
+        }
     }
 
     // MARK: Real tmux
@@ -403,8 +416,85 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertEqual(sandbox.paneDeadFlags(name), ["1", "0"])
     }
 
-    private func probe(_ sandbox: TmuxSandbox, _ intent: TmuxAttachIntent) -> (status: Int32, out: String) {
-        sandbox.script(TmuxSessionPlan.decisionProbeScript(for: decisionConfig(), intent: intent))
+    private func probe(
+        _ sandbox: TmuxSandbox,
+        _ intent: TmuxAttachIntent,
+        config: TmuxSessionConfig? = nil
+    ) -> (status: Int32, out: String) {
+        sandbox.script(TmuxSessionPlan.decisionProbeScript(for: config ?? decisionConfig(), intent: intent))
+    }
+
+    private func sessionNames(_ sandbox: TmuxSandbox) -> Set<String> {
+        Set(sandbox.tmuxRun("list-sessions", "-F", "#{session_name}").out.split(separator: "\n").map(String.init))
+    }
+
+    /// Session with one pane, which is dead when `dead` is set.
+    private func makeSinglePaneSession(_ sandbox: TmuxSandbox, name: String, dead: Bool = false) {
+        XCTAssertEqual(sandbox.tmuxRun("new-session", "-d", "-s", name, "-x", "80", "-y", "24", "sleep 600").status, 0)
+        guard dead else { return }
+        sandbox.tmuxRun("set-option", "-t", name, "remain-on-exit", "on")
+        sandbox.killPaneProcess(session: name, paneIndexes: [0])
+        XCTAssertTrue(sandbox.waitUntil { sandbox.paneDeadFlags(name) == ["1"] })
+    }
+
+    /// Editing the host or user name must reach the session that is already running.
+    func testRealTmuxKeepsRunningSessionAfterHostOrUserNameEdit() throws {
+        let sandbox = try makeSandbox()
+        let original = TmuxSessionPlan.sessionName(for: decisionConfig())
+        makeSinglePaneSession(sandbox, name: original)
+        let pid = sandbox.tmuxRun("list-panes", "-s", "-t", original, "-F", "#{pane_pid}").out
+
+        let edits = [
+            decisionConfig(hostname: "192.0.2.10"),
+            decisionConfig(username: "corrected", hostname: "192.0.2.10"),
+            decisionConfig(hostname: "a-much-longer-host-name.internal.example.com"),
+        ]
+        for intent in [TmuxAttachIntent.restore, .initial, .startNew] {
+            for edited in edits {
+                let name = TmuxSessionPlan.sessionName(for: edited)
+                XCTAssertFalse(sandbox.hasSession(name), "the edit must change the session name")
+
+                let result = probe(sandbox, intent, config: edited)
+                XCTAssertEqual(result.status, 0, result.out)
+                XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), "\(intent): \(result.out)")
+                XCTAssertEqual(sessionNames(sandbox), [name], "no second session may be left behind")
+                XCTAssertEqual(sandbox.tmuxRun("list-panes", "-s", "-t", name, "-F", "#{pane_pid}").out, pid)
+            }
+        }
+    }
+
+    func testRealTmuxHostEditPicksLatestLiveSessionAndLeavesOthersAlone() throws {
+        let sandbox = try makeSandbox()
+        let older = TmuxSessionPlan.sessionName(for: decisionConfig(hostname: "older.example.com"))
+        let newer = TmuxSessionPlan.sessionName(for: decisionConfig(hostname: "newer.example.com"))
+        let dead = TmuxSessionPlan.sessionName(for: decisionConfig(hostname: "dead.example.com"))
+        let otherServer = "bolyki-example-com-tmux-58585858"
+        makeSinglePaneSession(sandbox, name: older)
+        // tmux records session activity in whole seconds.
+        Thread.sleep(forTimeInterval: 1.1)
+        makeSinglePaneSession(sandbox, name: newer)
+        Thread.sleep(forTimeInterval: 1.1)
+        makeSinglePaneSession(sandbox, name: dead, dead: true)
+        makeSinglePaneSession(sandbox, name: otherServer)
+
+        let result = probe(sandbox, .restore)
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
+        let current = TmuxSessionPlan.sessionName(for: decisionConfig())
+        XCTAssertEqual(sessionNames(sandbox), [older, current, dead, otherServer])
+        XCTAssertEqual(sandbox.paneDeadFlags(current), ["0"])
+    }
+
+    func testRealTmuxRestoreAfterHostEditStillReportsGoneWhenEveryPaneIsDead() throws {
+        let sandbox = try makeSandbox()
+        makeSinglePaneSession(sandbox, name: TmuxSessionPlan.sessionName(for: decisionConfig()), dead: true)
+
+        let edited = decisionConfig(hostname: "192.0.2.10")
+        let result = probe(sandbox, .restore, config: edited)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.sessionGone.marker), result.out)
+        XCTAssertEqual(sessionNames(sandbox).count, 1, "restore must neither kill nor create a session")
+        XCTAssertEqual(sandbox.paneDeadFlags(TmuxSessionPlan.sessionName(for: edited)), ["1"])
     }
 
     func testRealTmuxKeepsSessionWhenFirstPaneDeadButAnotherLiveOnRestoreAndInitial() throws {
