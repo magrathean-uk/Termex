@@ -126,6 +126,14 @@ enum UITestBootstrap {
             let items = (try? fileManager.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil)) ?? []
             items.forEach { try? fileManager.removeItem(at: $0) }
         }
+
+        // The demo server keeps its files across launches. A test that deletes one
+        // would otherwise leave the next test with an empty backups folder.
+        let demoServer = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("TermexDemoServer", isDirectory: true)
+        if let demoServer {
+            try? fileManager.removeItem(at: demoServer)
+        }
     }
 
     private static func fixture(nameKey: String, textKey: String) -> IdentityFixture? {

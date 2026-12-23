@@ -1521,9 +1521,9 @@ final class TermexUITests: XCTestCase {
             _ = app.keyboards.element.waitForExistence(timeout: 1)
         }
         if let stringValue = field.value as? String, !stringValue.isEmpty {
-            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: stringValue.count))
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: stringValue.count))
         }
-        app.typeText(text)
+        field.typeText(text)
     }
 
     @MainActor
