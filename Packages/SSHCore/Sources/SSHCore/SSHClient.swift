@@ -2435,6 +2435,7 @@ private final class LoginAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @
     private var keyIndex = 0
     private var wasRejected = false
     private var isSecondStep = false
+    private var acceptedSteps = 0
     private var signingError: Error?
 
     init(
@@ -2498,7 +2499,9 @@ private final class LoginAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @
         case .partialSuccess:
             // A key that was refused as the first step can be the right second step.
             isSecondStep = true
-            keyIndex = 0
+            acceptedSteps += 1
+            // A server that never has enough steps must not keep the login going with the same keys.
+            if acceptedSteps <= 4 { keyIndex = 0 }
         case .signingFailed(let error):
             signingError = error
         }

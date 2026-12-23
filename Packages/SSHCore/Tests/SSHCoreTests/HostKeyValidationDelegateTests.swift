@@ -82,7 +82,7 @@ final class HostKeyValidationDelegateTests: XCTestCase {
         let shell = try await client.openShell(
             on: server.host,
             auth: .password(LoopbackSSHServer.password),
-            timeouts: SSHConnectionTimeouts(transportConnect: 5, interactiveHandshake: 0.5, shellChannelOpen: 5)
+            timeouts: SSHConnectionTimeouts(transportConnect: 5, interactiveHandshake: 2, shellChannelOpen: 5)
         )
 
         await shell.close()
@@ -149,7 +149,7 @@ private final class CountingValidator: SSHHostKeyValidating, @unchecked Sendable
 /// Answers after more than the time that the login may take.
 private struct SlowValidator: SSHHostKeyValidating {
     func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
-        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try await Task.sleep(nanoseconds: 3_000_000_000)
     }
 }
 
