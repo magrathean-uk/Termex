@@ -122,9 +122,13 @@ public enum TmuxSessionPlan {
     public static func sessionName(for config: TmuxSessionConfig) -> String {
         let endpointBase = "\(config.username)-\(config.hostname)-tmux"
         let base = sanitizedSlug(from: endpointBase)
-        let suffix = String(config.id.uuidString.lowercased().prefix(8))
         let trimmedBase = String(base.prefix(36))
-        return "\(trimmedBase)-\(suffix)"
+        return "\(trimmedBase)\(sessionNameSuffix(for: config))"
+    }
+
+    /// The part of the session name that stays the same when the host or user name is edited.
+    private static func sessionNameSuffix(for config: TmuxSessionConfig) -> String {
+        "-" + String(config.id.uuidString.lowercased().prefix(8))
     }
 
     public static func prepareScript(for config: TmuxSessionConfig) -> String {
@@ -177,6 +181,24 @@ public enum TmuxSessionPlan {
         """
     }
 
+    /// Editing the host or user name changes the session name, but not its id suffix.
+    /// When no session has the current name, renames this server's earlier session to
+    /// it, so the rest of the script finds the running work. If several match, one with
+    /// a live pane wins, then the most recently active. The session is addressed by its
+    /// tmux id because tmux may print a non-ASCII name differently.
+    private static func earlierSessionRename(for config: TmuxSessionConfig) -> String {
+        let session = shellQuoted(sessionName(for: config))
+        let suffixPattern = shellQuoted(sessionNameSuffix(for: config) + "$")
+        return """
+        if ! tmux has-session -t \(session) 2>/dev/null; then
+            termex_earlier_session=$(tmux list-panes -a -F '#{pane_dead} #{session_activity} #{session_id} #{session_name}' 2>/dev/null | grep -e \(suffixPattern) | sort -k1,1 -k2,2nr | sed -n 1p | cut -d ' ' -f 3)
+            if [ -n "$termex_earlier_session" ]; then
+                tmux rename-session -t "$termex_earlier_session" \(session) >/dev/null 2>&1 || true
+            fi
+        fi
+        """
+    }
+
     /// Decides, without attaching, what happens to the session. Sets
     /// `termex_attach_marker` to the attached marker (live session reused) or the
     /// created marker (new session). On a restore that finds nothing alive it prints
@@ -197,6 +219,7 @@ public enum TmuxSessionPlan {
         let allDeadAction = intent == .restore ? gone : clearDead
         let missingAction = intent == .restore ? gone : ":"
         return """
+        \(earlierSessionRename(for: config))
         termex_attach_marker="$termex_tmux_marker_attached"
         if tmux has-session -t \(session) 2>/dev/null; then
             termex_panes=$(tmux list-panes -s -t \(session) -F '#{pane_dead}' 2>/dev/null) || termex_panes=""
