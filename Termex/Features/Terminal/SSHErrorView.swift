@@ -1,4 +1,5 @@
 import NIOCore
+import NIOPosix
 import SwiftUI
 import SSHCore
 @preconcurrency import NIOSSH
@@ -40,8 +41,20 @@ struct SSHDiagnostic {
         if let e = error as? ChannelError {
             return fromChannel(e)
         }
+        if let e = error as? NIOConnectionError {
+            return fromConnect(
+                lookupError: e.dnsAError ?? e.dnsAAAAError,
+                attemptErrors: e.connectionErrors.map(\.error)
+            )
+        }
+        if let e = error as? IOError {
+            return fromPOSIX(NSError(domain: NSPOSIXErrorDomain, code: Int(e.errnoCode)))
+        }
         if let e = error as? KnownHostsError {
             return fromKnownHosts(e)
+        }
+        if let e = error as? SSHFPError {
+            return fromSSHFP(e)
         }
         if let e = error as? AuthResolutionError {
             return fromAuthResolution(e)
@@ -53,6 +66,15 @@ struct SSHDiagnostic {
         let nsError = error as NSError
         if nsError.domain == NSPOSIXErrorDomain {
             return fromPOSIX(nsError)
+        }
+        if let summary = (error as? any LocalizedError)?.errorDescription {
+            return SSHDiagnostic(
+                title: "Connection Error",
+                summary: summary,
+                detail: "Termex could not complete the connection.",
+                suggestion: "Check this server's settings, then try again.",
+                rawMessage: error.localizedDescription
+            )
         }
         return SSHDiagnostic(
             title: "Connection Error",
@@ -264,6 +286,43 @@ struct SSHDiagnostic {
         }
     }
 
+    // MARK: NIOPosix connect
+
+    /// Takes the parts of a `NIOConnectionError`, which only SwiftNIO can create.
+    static func fromConnect(lookupError: Error?, attemptErrors: [Error]) -> SSHDiagnostic {
+        // One error per address. An address without a route, often the IPv6 one, says less
+        // than the answer that another address gave.
+        let answered = attemptErrors.first { error in
+            guard let code = (error as? IOError)?.errnoCode else { return true }
+            return code != ENETUNREACH && code != EHOSTUNREACH
+        }
+        if let attempt = answered ?? attemptErrors.first {
+            return from(attempt)
+        }
+        return .init(
+            title: "Host Not Found",
+            summary: "No server was found under this host name.",
+            detail: "The name lookup returned no address. The name may be misspelled, it may exist only on another network or VPN, or you may be offline.",
+            suggestion: "Check the spelling of the host name and your network or VPN connection, or use the server's IP address.",
+            rawMessage: lookupError.map { String(describing: $0) } ?? "The name lookup returned no address."
+        )
+    }
+
+    // MARK: SSHFPError
+
+    private static func fromSSHFP(_ e: SSHFPError) -> SSHDiagnostic {
+        switch e {
+        case .mismatch(let hostname):
+            return .init(
+                title: "Host Key Mismatch in DNS",
+                summary: "The server's host key does not match its DNS records.",
+                detail: "The SSHFP records for \(hostname) list a different host key from the one the server presented. The records may be out of date, or someone may be intercepting the connection. Termex did not connect.",
+                suggestion: "Do not connect until you have compared the host key with the server's own. If the server's key is right, its SSHFP records need to be updated.",
+                rawMessage: e.errorDescription ?? String(describing: e)
+            )
+        }
+    }
+
     // MARK: KnownHostsError
 
     private static func fromKnownHosts(_ e: KnownHostsError) -> SSHDiagnostic {
@@ -312,10 +371,11 @@ struct SSHDiagnostic {
             return .init(
                 title: "Missing Password",
                 summary: "No saved password is available.",
-                detail: "This server is configured to use password authentication, but Termex does not currently have a password stored for it.",
-                suggestion: "Edit the server and save a password, or switch to key authentication.",
+                detail: "Termex has no password for this connection on this device, and no key that it could use instead.",
+                suggestion: "Enter the password to connect. To keep it for a saved server, enter it under Edit Server, or choose a key there.",
                 rawMessage: e.errorDescription ?? String(describing: e),
-                isAuthFailure: true
+                isAuthFailure: true,
+                autoFix: .retryWithPassword(password: "")
             )
         case .missingKeys:
             return .init(
@@ -349,7 +409,7 @@ struct SSHDiagnostic {
                 title: "Proxy Jump Not Ready",
                 summary: "The jump host has no usable credentials.",
                 detail: "The connection requires a proxy jump through \(host), but Termex could not resolve saved credentials or matching config identities for that hop.",
-                suggestion: "Save the jump host as a server with credentials, or import the key referenced by its SSH config.",
+                suggestion: "Save the jump host as a server and enter its password there, or import the key referenced by its SSH config.",
                 rawMessage: e.errorDescription ?? String(describing: e),
                 isAuthFailure: true
             )
@@ -391,8 +451,8 @@ struct SSHDiagnostic {
             return .init(
                 title: "Operation Timed Out",
                 summary: "The SSH operation timed out.",
-                detail: "The connection or authentication took longer than the allowed timeout. This can happen on high-latency networks or when the server is under heavy load.",
-                suggestion: "Try increasing the connection timeout in server settings, or check your network connection quality.",
+                detail: "The connection took longer than allowed. The limit includes the time in which you check a new host key. It can also run out on a slow network or when the server is under heavy load.",
+                suggestion: "Try again. If you were still checking the host key, have the server's fingerprint ready first. Otherwise check your network connection.",
                 rawMessage: "SSHCoreError.timeout"
             )
         case .connectionLost:
@@ -473,7 +533,7 @@ struct SSHDiagnostic {
                 title: "Host Unreachable",
                 summary: "Cannot reach the server.",
                 detail: "The network route to the server does not exist. You may be offline, on a different network, or the server's IP address may have changed.",
-                suggestion: "Check your internet connection. If using a private IP, ensure you are on the same network or VPN.",
+                suggestion: "Check your internet connection. If using a private IP, ensure you are on the same network or VPN and that Termex has Local Network access in the iOS Settings app.",
                 rawMessage: "POSIX ENETUNREACH/EHOSTUNREACH (\(e.code))"
             )
         case ENOTCONN:
@@ -491,6 +551,14 @@ struct SSHDiagnostic {
                 detail: "The server forcibly closed the connection (TCP RST). This can happen if sshd crashes, the server reboots, or the connection is terminated by a firewall rule.",
                 suggestion: "Check the server is still running. If using a firewall like fail2ban, verify your IP is not blocked.",
                 rawMessage: "POSIX ECONNRESET (\(e.code))"
+            )
+        case EADDRINUSE:
+            return .init(
+                title: "Port in Use",
+                summary: "The local port is already in use.",
+                detail: "Another forward or app on this device is already listening on this port.",
+                suggestion: "Stop the other forward, or choose a different local port.",
+                rawMessage: "POSIX EADDRINUSE (\(e.code))"
             )
         default:
             return .init(

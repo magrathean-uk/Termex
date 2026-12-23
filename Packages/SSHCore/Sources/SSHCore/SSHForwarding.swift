@@ -66,7 +66,8 @@ struct RemoteForwardTarget: Hashable {
 // MARK: - Forward Manager
 
 actor SSHForwardManager {
-    private let connection: SSHConnection
+    // Weak: the connection owns this manager.
+    private weak var connection: SSHConnection?
     private var localServers: [UUID: PortForwardingServer] = [:]
     private var dynamicServers: [UUID: PortForwardingServer] = [:]
     private var remoteForwards: [UUID: RemoteForwardKey] = [:]
@@ -79,13 +80,17 @@ actor SSHForwardManager {
         guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
             throw SSHForwardError.invalidTarget
         }
+        guard let connection else { throw SSHCoreError.connectionLost }
         let id = UUID()
         let server = PortForwardingServer(
             group: connection.group,
             bindHost: forward.bindAddress,
             bindPort: forward.bindPort
-        ) { inboundChannel in
-            self.connection.openDirectTCPIPChannel(
+        ) { [weak connection] inboundChannel in
+            guard let connection else {
+                return inboundChannel.eventLoop.makeFailedFuture(SSHCoreError.connectionLost)
+            }
+            return connection.openDirectTCPIPChannel(
                 targetHost: targetHost,
                 targetPort: targetPort,
                 originatorAddress: inboundChannel.remoteAddress
@@ -102,15 +107,19 @@ actor SSHForwardManager {
     }
 
     func startDynamicForward(_ forward: SSHForward) async throws -> SSHForwardHandle {
+        guard let connection else { throw SSHCoreError.connectionLost }
         let id = UUID()
         let server = PortForwardingServer(
             group: connection.group,
             bindHost: forward.bindAddress,
             bindPort: forward.bindPort
-        ) { inboundChannel in
+        ) { [weak connection] inboundChannel in
             inboundChannel.pipeline.addHandler(
-                SOCKS5Handler(openDirectTCPIP: { host, port, originator in
-                    self.connection.openDirectTCPIPChannel(
+                SOCKS5Handler(openDirectTCPIP: { [weak connection] host, port, originator in
+                    guard let connection else {
+                        return inboundChannel.eventLoop.makeFailedFuture(SSHCoreError.connectionLost)
+                    }
+                    return connection.openDirectTCPIPChannel(
                         targetHost: host,
                         targetPort: port,
                         originatorAddress: originator
@@ -127,6 +136,7 @@ actor SSHForwardManager {
         guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
             throw SSHForwardError.invalidTarget
         }
+        guard let connection else { throw SSHCoreError.connectionLost }
 
         let boundPort = try await connection.sendTCPForwardRequest(
             host: forward.bindAddress,
@@ -154,11 +164,13 @@ actor SSHForwardManager {
             return
         }
         if let key = remoteForwards.removeValue(forKey: handle.id) {
-            await connection.removeRemoteForward(key)
-            _ = try? await connection.cancelTCPForwardRequest(host: key.host, port: key.port)
+            await connection?.removeRemoteForward(key)
+            _ = try? await connection?.cancelTCPForwardRequest(host: key.host, port: key.port)
         }
     }
 
+    /// For a connection that is closing. The server drops its remote listeners
+    /// with the connection, so nothing here waits for an answer from it.
     func stopAll() async {
         let local = localServers.values
         let dynamic = dynamicServers.values
@@ -174,8 +186,7 @@ actor SSHForwardManager {
             await server.close()
         }
         for key in remote {
-            await connection.removeRemoteForward(key)
-            _ = try? await connection.cancelTCPForwardRequest(host: key.host, port: key.port)
+            await connection?.removeRemoteForward(key)
         }
     }
 
@@ -188,7 +199,7 @@ actor SSHForwardManager {
         }
         if remoteForwards[handle.id] != nil {
             // For remote forwards, we check if the connection is still active.
-            return connection.isActive
+            return connection?.isActive ?? false
         }
         return false
     }
@@ -290,6 +301,14 @@ final class GlueHandler {
     private weak var partner: GlueHandler?
     private var context: ChannelHandlerContext?
     private var pendingRead: Bool = false
+    private var inputEnded = false
+    private var outputEnded = false
+    private var unfinishedWrites = 0
+    /// Set once nothing more will be written and only unfinished writes keep the channel open.
+    private var drainLimit: Scheduled<Void>?
+
+    /// How long a closing channel may go without finishing a single write.
+    private static let drainStallLimit: TimeAmount = .minutes(2)
 
     private init() {}
 
@@ -302,19 +321,55 @@ final class GlueHandler {
     }
 
     private func partnerWrite(_ data: NIOAny) {
-        context?.write(data, promise: nil)
+        guard let context, drainLimit == nil else { return }
+        let promise = context.eventLoop.makePromise(of: Void.self)
+        unfinishedWrites += 1
+        promise.futureResult.whenComplete { [weak self] _ in
+            self?.writeFinished()
+        }
+        context.write(data, promise: promise)
+    }
+
+    private func writeFinished() {
+        unfinishedWrites -= 1
+        if drainLimit != nil {
+            closeWhenDrained()
+        }
     }
 
     private func partnerFlush() {
         context?.flush()
     }
 
-    private func partnerWriteEOF() {
-        context?.close(mode: .output, promise: nil)
+    private func partnerInputEnded() {
+        guard !outputEnded else { return }
+        outputEnded = true
+        context?.flush()
+        if inputEnded {
+            closeWhenDrained()
+        } else {
+            context?.close(mode: .output, promise: nil)
+        }
     }
 
-    private func partnerCloseFull() {
-        context?.close(promise: nil)
+    private func partnerClosed() {
+        context?.flush()
+        closeWhenDrained()
+    }
+
+    /// A full close drops the writes that are still queued, so it waits for them.
+    private func closeWhenDrained() {
+        drainLimit?.cancel()
+        drainLimit = nil
+        guard let context else { return }
+        guard unfinishedWrites > 0 else {
+            context.close(promise: nil)
+            return
+        }
+        drainLimit = context.eventLoop.scheduleTask(in: Self.drainStallLimit) { [weak self] in
+            guard let self else { return }
+            self.context?.close(promise: nil)
+        }
     }
 
     private func partnerBecameWritable() {
@@ -336,6 +391,8 @@ extension GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     func handlerAdded(context: ChannelHandlerContext) {
         self.context = context
+        // Without this a channel closes completely when its peer only stops sending.
+        _ = try? context.channel.syncOptions?.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
         if context.channel.isWritable {
             partner?.partnerBecameWritable()
         }
@@ -344,6 +401,8 @@ extension GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     func handlerRemoved(context: ChannelHandlerContext) {
         self.context = nil
         self.partner = nil
+        drainLimit?.cancel()
+        drainLimit = nil
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -355,17 +414,21 @@ extension GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        partner?.partnerCloseFull()
+        partner?.partnerClosed()
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if let event = event as? ChannelEvent, case .inputClosed = event {
-            partner?.partnerWriteEOF()
+            inputEnded = true
+            partner?.partnerInputEnded()
+            if outputEnded {
+                closeWhenDrained()
+            }
         }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        partner?.partnerCloseFull()
+        partner?.partnerClosed()
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {

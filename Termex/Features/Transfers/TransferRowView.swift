@@ -5,6 +5,7 @@ struct TransferRowView: View {
     let record: TransferRecord
     let onCancel: () -> Void
     let onRetry: () -> Void
+    let onRemove: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -59,6 +60,19 @@ struct TransferRowView: View {
                         .buttonStyle(.borderless)
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
+            } else if TransferClassification.canCancel(record.state) {
+                HStack {
+                    Spacer(minLength: 8)
+                    Button("Cancel", action: onCancel)
+                        .buttonStyle(.borderless)
+                }
+            } else if record.state == .failed {
+                // A failed transfer stays listed, with its partial file, until it is removed.
+                HStack {
+                    Spacer(minLength: 8)
+                    Button("Remove", role: .destructive, action: onRemove)
+                        .buttonStyle(.borderless)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -93,17 +107,17 @@ struct TransferRowView: View {
         case .completedUnverified:
             HStack(spacing: 8) {
                 statusChip("unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
-                trailingAction("Retry", action: onRetry)
+                if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         case .failed:
             HStack(spacing: 8) {
                 statusChip("failed", tint: .red)
-                trailingAction("Retry", action: onRetry)
+                if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         case .cancelled:
             HStack(spacing: 8) {
                 statusChip("cancelled", tint: .secondary)
-                trailingAction("Retry", action: onRetry)
+                if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         }
     }
@@ -113,7 +127,26 @@ struct TransferRowView: View {
     private var failureExplanation: String? {
         guard record.state == .failed else { return nil }
         let reason = record.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return reason.isEmpty ? nil : reason
+        return reason.isEmpty ? nil : Self.failureText(for: reason)
+    }
+
+    /// The engine stores short codes for its own reasons, and saved records hold them, so they become sentences
+    /// only here. Every other reason is text already.
+    static func failureText(for reason: String) -> String {
+        switch reason {
+        case "integrityMismatch":
+            return "The copy does not match the original file. Try again."
+        case "recordNotSaved":
+            return "The file arrived, but Termex could not save the result. Check the free space on this device, then try again."
+        case "unsafeDestination":
+            return "Termex can't save a file at this place on the device. Download it again from Files."
+        case "appTerminated":
+            return "Termex closed before the transfer finished. Try again."
+        case "backgroundExpired":
+            return "The transfer stopped while Termex was in the background. Try again."
+        default:
+            return reason
+        }
     }
 
     private func statusChip(_ text: String, tint: Color, systemImage: String? = nil) -> some View {

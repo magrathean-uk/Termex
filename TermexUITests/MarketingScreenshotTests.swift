@@ -19,8 +19,8 @@ final class MarketingScreenshotTests: XCTestCase {
 
     @MainActor
     func testMarketingScreenshots() throws {
-        let app = configuredApp()
         let outputDirectory = try screenshotDirectory()
+        let app = configuredApp()
         try resetOutputDirectory(outputDirectory)
 
         XCUIDevice.shared.orientation = .portrait
@@ -134,17 +134,22 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "13-transcript-search", to: outputDirectory)
     }
 
+    func testOutputRootMustBeNamedExplicitly() {
+        XCTAssertNil(Self.outputRoot(from: nil))
+        XCTAssertNil(Self.outputRoot(from: ""))
+        XCTAssertEqual(Self.outputRoot(from: "/tmp/termex-shots")?.path, "/tmp/termex-shots")
+    }
+
     /// App Store set for 2027.1.0: eight shots on demo data only, with a
     /// scripted shell session on the on-device demo server. Runs only when
     /// TERMEX_ASC_SCREENSHOT_DIR is set (see scripts/capture_asc_screenshots.sh).
     @MainActor
     func testAppStoreScreenshots() throws {
-        guard let outputPath = ProcessInfo.processInfo.environment["TERMEX_ASC_SCREENSHOT_DIR"] else {
+        guard let outputRoot = Self.outputRoot(from: ProcessInfo.processInfo.environment["TERMEX_ASC_SCREENSHOT_DIR"]) else {
             throw XCTSkip("Set TERMEX_ASC_SCREENSHOT_DIR to capture the App Store set.")
         }
         let family = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-        let outputDirectory = URL(fileURLWithPath: outputPath, isDirectory: true)
-            .appendingPathComponent(family, isDirectory: true)
+        let outputDirectory = outputRoot.appendingPathComponent(family, isDirectory: true)
         try resetOutputDirectory(outputDirectory)
         XCUIDevice.shared.orientation = .portrait
 
@@ -422,10 +427,17 @@ final class MarketingScreenshotTests: XCTestCase {
 
     private func screenshotDirectory() throws -> URL {
         let family = UIDevice.current.userInterfaceIdiom == .pad ? "iPad13" : "iPhone17ProMax"
-        let outputPath = ProcessInfo.processInfo.environment["TERMEX_SCREENSHOT_DIR"]
-            ?? "/Users/bolyki/dev/source/Termex/artifacts/appstore-screens-v4/raw"
-        let artifactRoot = URL(fileURLWithPath: outputPath, isDirectory: true)
+        guard let artifactRoot = Self.outputRoot(from: ProcessInfo.processInfo.environment["TERMEX_SCREENSHOT_DIR"]) else {
+            throw XCTSkip("Set TEST_RUNNER_TERMEX_SCREENSHOT_DIR to a folder that may be emptied.")
+        }
         return artifactRoot.appendingPathComponent(family, isDirectory: true)
+    }
+
+    /// The folder is emptied before the first picture, so it must be named explicitly:
+    /// an empty value would otherwise resolve to the current directory.
+    private static func outputRoot(from path: String?) -> URL? {
+        guard let path, !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
     }
 
     private func resetOutputDirectory(_ directory: URL) throws {

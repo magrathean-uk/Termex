@@ -5,7 +5,7 @@ useDefault = true
 
 # fuzz/seeds and fuzz/crashes-smoke hold throwaway OpenSSH key files generated with ssh-keygen by fuzz/seedgen.py
 # (passphrase "fuzz" or none, never used anywhere). They are parser inputs on purpose.
-[allowlist]
+[[allowlists]]
 description = "synthetic fuzz seeds and crash repros"
 paths = [
   '''fuzz/seeds/''',
@@ -15,4 +15,19 @@ paths = [
   '''fuzz/Sources/openssh-key/Harness\.swift''',
   # Throwaway encrypted test key (passphrase "fixture-pass"); needed because the app cannot encrypt keys itself.
   '''TermexTests/ThrowawayKeyFixtures\.swift''',
+]
+
+# RSA keys made for the parser tests and never used anywhere, and dummy text between key markers. Only these
+# values are let through: another key in the same files is still reported. There is no `paths` here on purpose,
+# because `gitleaks dir` skips a listed file completely, whatever the condition says.
+[[allowlists]]
+description = "test keys and dummy key text"
+regexTarget = "match"
+regexes = [
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABFwAAAAdzc2gtcn\s+NhAAAAAwEAAQAAAQEAmeXOq5hnDRZlFRwne798eCRsClxWBqS/hFnj9bNh''',
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCepJJYxt\s+Y7yMT5KmQVxA4TAAAABAAAAAEAAAEXAAAAB3NzaC1yc2EAAAADAQABAAAB''',
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+\\\(raw\.base64EncodedString\(\)\)\s+-----END OPENSSH PRIVATE KEY-----$''',
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+super-secret-key-material\s+-----END OPENSSH PRIVATE KEY-----$''',
+  # The parser names the marker lines that it looks for. There is no key between them.
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----"\) else \{''',
 ]

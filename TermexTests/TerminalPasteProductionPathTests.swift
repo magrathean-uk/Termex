@@ -93,7 +93,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertTrue(h.view.getTerminal().bracketedPasteMode)
         paste("ls\u{1B}[201~\nrm -rf ~\n", into: h.view)
 
-        XCTAssertEqual(h.sink.sent, BracketedPaste.startSequence + Array("ls\nrm -rf ~\n".utf8) + BracketedPaste.endSequence)
+        XCTAssertEqual(h.sink.sent, BracketedPaste.startSequence + Array("ls\rrm -rf ~\r".utf8) + BracketedPaste.endSequence)
     }
 
     func testPasteStripsSgr0AndKeepsText() {
@@ -141,7 +141,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
 
         XCTAssertEqual(
             h.sink.sent,
-            Array("echo ".utf8) + BracketedPaste.startSequence + Array("hello\nworld".utf8) + BracketedPaste.endSequence + [0x0D]
+            Array("echo ".utf8) + BracketedPaste.startSequence + Array("hello\rworld".utf8) + BracketedPaste.endSequence + [0x0D]
         )
     }
 
@@ -151,7 +151,87 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertTrue(h.sink.sent.isEmpty, "a pasted line went out before Enter: \(h.sink.sent)")
         type([0x0D], h)
 
-        XCTAssertEqual(h.sink.sent, Array("hello\nworld\n\r".utf8))
+        XCTAssertEqual(h.sink.sent, Array("hello\rworld\r\r".utf8))
+    }
+
+    func testPastedInterruptNeverReachesTheServer() {
+        for (lineMode, bracketed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let h = makeHarness(forceLineMode: lineMode, bracketedPaste: bracketed)
+            paste("one\u{03}two", into: h.view)
+            type([0x0D], h)
+
+            XCTAssertFalse(h.sink.sent.contains(0x03), "line mode \(lineMode), bracketed \(bracketed)")
+            XCTAssertTrue(String(decoding: h.sink.sent, as: UTF8.self).contains("onetwo"))
+        }
+    }
+
+    // MARK: Snippets and the held line
+
+    private func snippet(_ payload: String, _ h: (view: TerminalEmulatorView.UIViewType, coordinator: TerminalEmulatorView.Coordinator, sink: Sink), forceLineMode: Bool) {
+        // Same call SessionSnippetTarget makes.
+        h.sink.sent.append(contentsOf: TerminalInputRouter.applySnippet(
+            payload,
+            bracketedPaste: h.view.getTerminal().bracketedPasteMode,
+            state: &h.sink.state,
+            settings: TerminalRuntimeSettings(forceLineMode: forceLineMode)
+        ))
+    }
+
+    func testForceLineModeSnippetWithEnterSendsTheHeldLineFirst() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: true)
+        type(Array("sudo ".utf8), h)
+        snippet("uptime\r", h, forceLineMode: true)
+
+        XCTAssertEqual(h.sink.sent, Array("sudo uptime\r".utf8))
+        XCTAssertFalse(h.sink.state.isHoldingLine)
+    }
+
+    func testForceLineModeInsertedSnippetJoinsTheHeldLineInOrder() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: true)
+        type(Array("sudo ".utf8), h)
+        snippet("uptime", h, forceLineMode: true)
+        XCTAssertTrue(h.sink.sent.isEmpty, "the snippet went out before Enter: \(h.sink.sent)")
+        type(Array(" -p\r".utf8), h)
+
+        XCTAssertEqual(h.sink.sent, Array("sudo uptime -p\r".utf8))
+    }
+
+    func testForceLineModeInsertedSnippetEndingInALineBreakStillWaits() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        snippet("uptime\n", h, forceLineMode: true)
+        XCTAssertTrue(h.sink.sent.isEmpty, "the snippet went out before Enter: \(h.sink.sent)")
+    }
+
+    func testSnippetIsSentAtOnceOutsideForceLineMode() {
+        let h = makeHarness(forceLineMode: false, bracketedPaste: true)
+        snippet("uptime", h, forceLineMode: false)
+        XCTAssertEqual(h.sink.sent, Array("uptime".utf8))
+    }
+
+    // MARK: Text a keyboard extension inserts
+
+    func testMultiLineKeyboardInsertIsSentAsOneBracketedPaste() {
+        let h = makeHarness(forceLineMode: false, bracketedPaste: true)
+        h.view.insertText("one\ntwo\n")
+
+        XCTAssertEqual(h.sink.sent, BracketedPaste.startSequence + Array("one\rtwo\r".utf8) + BracketedPaste.endSequence)
+    }
+
+    func testForceLineModeMultiLineKeyboardInsertWaitsForEnter() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+        h.view.insertText("one\ntwo")
+        XCTAssertTrue(h.sink.sent.isEmpty, "a line went out before Enter: \(h.sink.sent)")
+        type([0x0D], h)
+
+        XCTAssertEqual(h.sink.sent, Array("one\rtwo\r".utf8))
+    }
+
+    func testKeyboardReturnAndWordsStayTyped() {
+        let h = makeHarness(forceLineMode: false, bracketedPaste: true)
+        h.view.insertText("ls -la")
+        h.view.insertText("\n")
+
+        XCTAssertEqual(h.sink.sent, Array("ls -la\r".utf8))
     }
 
     func testForceLineModeAltUpKeepsPendingLine() {
@@ -253,7 +333,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         let h = makeHarness(forceLineMode: false, bracketedPaste: false)
         h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
         paste("ls\n", into: h.view)
-        XCTAssertEqual(h.sink.sent, Array("ls\n".utf8))
+        XCTAssertEqual(h.sink.sent, Array("ls\r".utf8))
 
         XCTAssertFalse(
             h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)),
@@ -272,7 +352,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         )
         h.view.send(data: [0x0D][...]) // the keyboard's Enter, through SwiftTerm's own send path
 
-        XCTAssertEqual(h.sink.sent.suffix(4), Array("ls\n\r".utf8)[...])
+        XCTAssertEqual(h.sink.sent.suffix(4), Array("ls\r\r".utf8)[...])
         XCTAssertFalse(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)))
     }
 

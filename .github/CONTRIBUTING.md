@@ -18,7 +18,7 @@ If a prerequisite is missing, record its exact name and the check it blocks. Do 
 
 Keep passwords, keys, tokens, fixture plists, diagnostic archives, terminal transcripts, signing material, and local environment files out of commits and public reports. Use disposable test hosts. Preserve strict concurrency, host-key validation, device-local secret storage, tmux resume, and transport-free demo behavior.
 
-Do not add Sentry or external crash telemetry. Keep diagnostics local. Report suspected vulnerabilities through [SECURITY.md](SECURITY.md).
+Do not add an external crash or analytics service. Keep diagnostics local. Report suspected vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Review
 

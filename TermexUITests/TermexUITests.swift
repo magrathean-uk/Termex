@@ -293,6 +293,7 @@ final class TermexUITests: XCTestCase {
 
         let disconnectButton = app.buttons["terminal.disconnect"]
         XCTAssertTrue(tapWhenHittable(disconnectButton, in: app, timeout: 8))
+        confirmDisconnectIfAsked(in: app)
 
         XCTAssertTrue(waitForTerminalClosed(in: app, timeout: 15))
     }
@@ -1096,6 +1097,7 @@ final class TermexUITests: XCTestCase {
 
         let disconnectButton = app.buttons["terminal.disconnect"]
         XCTAssertTrue(tapWhenHittable(disconnectButton, in: app, timeout: 8))
+        confirmDisconnectIfAsked(in: app)
         XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
 
         let workspaceButton = app.buttons["Multi-Terminal"]
@@ -1113,6 +1115,7 @@ final class TermexUITests: XCTestCase {
         let closeButton = app.buttons["terminal.pane.close"]
         XCTAssertTrue(closeButton.waitForExistence(timeout: 20))
         closeButton.tap()
+        confirmDisconnectIfAsked(in: app)
 
         XCTAssertTrue(addSessionButton.waitForExistence(timeout: 5))
         XCTAssertFalse(closeButton.exists)
@@ -1622,6 +1625,17 @@ final class TermexUITests: XCTestCase {
         }
 
         return false
+    }
+
+    /// A shell without tmux asks first. The button behind the question has the same label.
+    @MainActor
+    private func confirmDisconnectIfAsked(in app: XCUIApplication) {
+        let confirm = app.buttons
+            .matching(NSPredicate(format: "label == 'Disconnect' AND identifier != 'terminal.disconnect'"))
+            .firstMatch
+        if confirm.waitForExistence(timeout: 3) {
+            confirm.tap()
+        }
     }
 
     @MainActor

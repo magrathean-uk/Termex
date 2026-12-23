@@ -5,6 +5,8 @@ struct QuickConnectRequest: Equatable {
     let hostname: String
     /// `nil` only when the input omitted the port. An explicit but invalid port never reaches here.
     let port: Int?
+    /// The input carried a password. It is never kept, so the user has to be told.
+    var droppedPassword = false
 }
 
 enum QuickConnectInputError: Error, Equatable, LocalizedError {
@@ -12,6 +14,7 @@ enum QuickConnectInputError: Error, Equatable, LocalizedError {
     case missingHost
     case invalidHost
     case missingUser
+    case invalidUser
     case multipleAtSigns
     case unclosedBracket
     case unexpectedTextAfterBracket
@@ -31,6 +34,8 @@ enum QuickConnectInputError: Error, Equatable, LocalizedError {
             return "The host contains characters that are not allowed."
         case .missingUser:
             return "Enter a user name."
+        case .invalidUser:
+            return "The user name must not contain spaces."
         case .multipleAtSigns:
             return "Use a single @ between the user and the host."
         case .unclosedBracket:
@@ -93,18 +98,16 @@ enum QuickConnectParser {
             }
         }
 
-        let userPart: String?
-        let hostAndPort: String
-        let parts = input.split(separator: "@", omittingEmptySubsequences: false)
-        switch parts.count {
-        case 1:
-            userPart = nil
-            hostAndPort = String(parts[0])
-        case 2:
-            userPart = String(parts[0])
-            hostAndPort = String(parts[1])
-        default:
-            return .failure(.multipleAtSigns)
+        var userPart: String?
+        var hostAndPort = input
+        var droppedPassword = false
+        if let at = input.lastIndex(of: "@") {
+            // Before percent-decoding, because an encoded colon belongs to the user name.
+            let userInfo = input[..<at].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard !userInfo[0].contains("@") else { return .failure(.multipleAtSigns) }
+            userPart = String(userInfo[0])
+            droppedPassword = userInfo.count > 1 && !userInfo[1].isEmpty
+            hostAndPort = String(input[input.index(after: at)...])
         }
 
         var username = normalized(userPart)
@@ -124,8 +127,34 @@ enum QuickConnectParser {
                 case let .failure(error): return .failure(error)
                 }
             }
-            return .success(QuickConnectRequest(username: username, hostname: host, port: port))
+            return .success(QuickConnectRequest(
+                username: username,
+                hostname: host,
+                port: port,
+                droppedPassword: droppedPassword
+            ))
         }
+    }
+
+    /// Reads the host field of a server form. A plain host and every IPv6 literal are taken as they
+    /// are, also one that could be read as an address with a port; other text is a pasted destination.
+    static func evaluateHostField(_ rawInput: String) -> Result<QuickConnectRequest, QuickConnectInputError> {
+        let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isPlausibleHostname(input) || isIPv6Literal(input) {
+            return .success(QuickConnectRequest(username: nil, hostname: input, port: nil))
+        }
+        return evaluate(input)
+    }
+
+    /// For showing a refused link again. It cuts from the first colon of the user part to the last
+    /// "@", so that a password with a slash, which makes the link malformed, does not remain.
+    static func removingPassword(from rawInput: String) -> String {
+        let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scheme = input.range(of: "ssh://", options: [.anchored, .caseInsensitive])
+        guard let at = input.lastIndex(of: "@"),
+              let colon = input[(scheme?.upperBound ?? input.startIndex)..<at].firstIndex(of: ":")
+        else { return input }
+        return String(input[..<colon] + input[at...])
     }
 
     /// Validates the editable confirmation fields. An empty port field means the default port.
@@ -136,7 +165,7 @@ enum QuickConnectParser {
     ) -> Result<QuickConnectTarget, QuickConnectInputError> {
         let user = rawUser.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !user.isEmpty else { return .failure(.missingUser) }
-        guard !user.contains(where: { $0.isWhitespace || $0 == "@" }) else { return .failure(.invalidHost) }
+        guard !user.contains(where: \.isWhitespace) else { return .failure(.invalidUser) }
 
         var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
         if host.hasPrefix("["), host.hasSuffix("]") {

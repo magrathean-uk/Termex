@@ -7,6 +7,7 @@ struct DiagnosticsView: View {
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage("missingLocalSecretsSummary") private var missingLocalSecretsSummary = ""
     @State private var exportURL: URL?
+    @State private var isPreparingExport = false
     @State private var errorMessage: String?
     @State private var showingDeleteConfirmation = false
 
@@ -31,6 +32,11 @@ struct DiagnosticsView: View {
             Section("Share") {
                 Button("Share App Diagnostics") {
                     prepareDiagnosticsExport()
+                }
+                .disabled(isPreparingExport)
+
+                if isPreparingExport {
+                    ProgressView("Preparing diagnostics…")
                 }
 
                 Text("Creates a local diagnostics bundle. Nothing leaves the device until you explicitly share it.")
@@ -103,17 +109,22 @@ struct DiagnosticsView: View {
     }
 
     private func prepareDiagnosticsExport() {
-        do {
-            exportURL = try DiagnosticsArchiveBuilder.buildArchive(
-                for: DiagnosticsArchiveRequest(
-                    scopeName: "app",
-                    serverID: nil,
-                    connectionReport: nil,
-                    transcript: nil
+        guard !isPreparingExport else { return }
+        isPreparingExport = true
+        Task {
+            defer { isPreparingExport = false }
+            do {
+                exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+                    for: DiagnosticsArchiveRequest(
+                        scopeName: "app",
+                        serverID: nil,
+                        connectionReport: nil,
+                        transcript: nil
+                    )
                 )
-            )
-        } catch {
-            errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
+            } catch {
+                errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+import ConfigKit
 import Foundation
 import SwiftData
 
@@ -64,13 +65,16 @@ enum ServerProfileWriter {
         mode: ServerProfileWriterMode,
         context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
-        commit: (ModelContext) throws -> Void = { try $0.save() }
+        commit: (ModelContext) throws -> Void = { try $0.save() },
+        configLookup: (String) throws -> ResolvedHostConfig? = TermexArchiveImportOptions.liveConfigLookup
     ) throws -> UUID {
         switch mode {
         case .insert:
             return try insert(draft, context: context, secureStore: secureStore, commit: commit)
         case .update(let server):
-            return try update(draft, server: server, context: context, secureStore: secureStore, commit: commit)
+            return try update(
+                draft, server: server, context: context, secureStore: secureStore, commit: commit, configLookup: configLookup
+            )
         }
     }
 
@@ -80,7 +84,7 @@ enum ServerProfileWriter {
         secureStore: SecureStoreAdapter,
         commit: (ModelContext) throws -> Void
     ) throws -> UUID {
-        try validate(draft, existingPasswordID: nil, serverID: nil, context: context)
+        try validate(draft, existing: nil, context: context)
 
         var stagedSecureIDs: [String] = []
         do {
@@ -146,25 +150,24 @@ enum ServerProfileWriter {
         server: ServerProfile,
         context: ModelContext,
         secureStore: SecureStoreAdapter,
-        commit: (ModelContext) throws -> Void
+        commit: (ModelContext) throws -> Void,
+        configLookup: (String) throws -> ResolvedHostConfig?
     ) throws -> UUID {
-        try validate(
-            draft,
-            existingPasswordID: server.passwordKeychainID,
-            serverID: server.id,
-            context: context
-        )
+        try validate(draft, existing: server, context: context)
 
         let original = ServerProfileSnapshot(server)
         var stagedSecureIDs: [String] = []
+        var replacedPassword: ReplacedPassword?
         var oldSecureIDsToDeleteAfterCommit: [String] = []
 
         do {
             let passwordKeychainID = try resolvedPasswordKeychainID(
                 draft: draft,
                 existingPasswordID: server.passwordKeychainID,
+                keepsDestination: keepsDestination(draft, of: server, configLookup: configLookup),
                 secureStore: secureStore,
                 stagedIDs: &stagedSecureIDs,
+                replacedPassword: &replacedPassword,
                 oldIDsToDeleteAfterCommit: &oldSecureIDsToDeleteAfterCommit
             )
 
@@ -186,6 +189,13 @@ enum ServerProfileWriter {
         } catch {
             original.restore(to: server)
             rollbackSecureIDs(stagedSecureIDs, secureStore: secureStore)
+            if let replacedPassword {
+                if let previous = replacedPassword.previous {
+                    try? secureStore.save(replacedPassword.id, previous)
+                } else {
+                    secureStore.delete(replacedPassword.id)
+                }
+            }
             context.rollback()
             throw error
         }
@@ -193,8 +203,7 @@ enum ServerProfileWriter {
 
     private static func validate(
         _ draft: OnboardingServerDraft,
-        existingPasswordID: String?,
-        serverID: UUID?,
+        existing: ServerProfile?,
         context: ModelContext
     ) throws {
         if let message = draft.connectionTransport.unavailableReason() {
@@ -212,17 +221,12 @@ enum ServerProfileWriter {
                 throw ServerProfileWriterError.invalidPort
             }
 
-            let hasPassword = !normalizedRequired(draft.password).isEmpty || existingPasswordID != nil
-            let hasKey = !draft.preferredKeyIDs.isEmpty
-            switch draft.authMode {
-            case .password where !hasPassword:
-                throw ServerProfileWriterError.missingPassword
-            case .key where !hasKey:
-                throw ServerProfileWriterError.missingKey
-            case .auto where !hasPassword && !hasKey:
-                throw ServerProfileWriterError.missingPassword
-            default:
-                break
+            if let missing = missingCredential(
+                authMode: draft.authMode,
+                hasPassword: !normalizedRequired(draft.password).isEmpty || existing?.passwordKeychainID != nil,
+                hasKey: !draft.preferredKeyIDs.isEmpty
+            ), !wasAlreadyMissingCredential(existing, authMode: draft.authMode) {
+                throw missing
             }
         }
 
@@ -241,7 +245,35 @@ enum ServerProfileWriter {
         if let customJumpHost = draft.customJumpHost {
             try validate(customJumpHost)
         }
-        try validateJumpHostSelection(serverID: serverID, selectedJumpHostID: draft.jumpHostID, context: context)
+        try validateJumpHostSelection(serverID: existing?.id, selectedJumpHostID: draft.jumpHostID, context: context)
+    }
+
+    private static func missingCredential(
+        authMode: AuthMode,
+        hasPassword: Bool,
+        hasKey: Bool
+    ) -> ServerProfileWriterError? {
+        switch authMode {
+        case .password where !hasPassword:
+            return .missingPassword
+        case .key where !hasKey:
+            return .missingKey
+        case .auto where !hasPassword && !hasKey:
+            return .missingPassword
+        default:
+            return nil
+        }
+    }
+
+    /// Quick Connect, Tailnet and archive imports store servers without a
+    /// credential; those must stay editable as long as the login mode is kept.
+    private static func wasAlreadyMissingCredential(_ server: ServerProfile?, authMode: AuthMode) -> Bool {
+        guard let server, server.connectionTransport != .local, server.authMode == authMode else { return false }
+        return missingCredential(
+            authMode: authMode,
+            hasPassword: server.passwordKeychainID != nil,
+            hasKey: !server.preferredKeyIDs.isEmpty
+        ) != nil
     }
 
     private static func validate(_ draft: OnboardingJumpHostDraft) throws {
@@ -255,17 +287,12 @@ enum ServerProfileWriter {
             throw ServerProfileWriterError.invalidPort
         }
 
-        let hasPassword = !normalizedRequired(draft.password).isEmpty
-        let hasKey = !draft.preferredKeyIDs.isEmpty
-        switch draft.authMode {
-        case .password where !hasPassword:
-            throw ServerProfileWriterError.missingPassword
-        case .key where !hasKey:
-            throw ServerProfileWriterError.missingKey
-        case .auto where !hasPassword && !hasKey:
-            throw ServerProfileWriterError.missingPassword
-        default:
-            break
+        if let missing = missingCredential(
+            authMode: draft.authMode,
+            hasPassword: !normalizedRequired(draft.password).isEmpty,
+            hasKey: !draft.preferredKeyIDs.isEmpty
+        ) {
+            throw missing
         }
     }
 
@@ -313,11 +340,42 @@ enum ServerProfileWriter {
         return profile.id
     }
 
+    /// Whether the edited server still logs in at the same place, over the same jump host. A new
+    /// name counts when ssh_config sends it elsewhere, since a connection looks the name up first.
+    private static func keepsDestination(
+        _ draft: OnboardingServerDraft,
+        of server: ServerProfile,
+        configLookup: (String) throws -> ResolvedHostConfig?
+    ) -> Bool {
+        guard normalizedRequired(draft.hostname) == server.hostname,
+              draft.port == server.port,
+              normalizedRequired(draft.username) == server.username,
+              draft.customJumpHost == nil,
+              draft.jumpHostID == server.jumpHostID else {
+            return false
+        }
+        let name = normalizedRequired(draft.name)
+        guard name != server.name else { return true }
+        do {
+            let old = try resolveSavedConfig(name: server.name, hostname: server.hostname, lookup: configLookup)
+            let new = try resolveSavedConfig(name: name, hostname: server.hostname, lookup: configLookup)
+            return (old?.hostName ?? server.hostname) == (new?.hostName ?? server.hostname)
+                && (old?.port ?? server.port) == (new?.port ?? server.port)
+                && (old?.user ?? server.username) == (new?.user ?? server.username)
+                && (old?.proxyJump ?? []) == (new?.proxyJump ?? [])
+        } catch {
+            // Where the new name leads is unknown.
+            return false
+        }
+    }
+
     private static func resolvedPasswordKeychainID(
         draft: OnboardingServerDraft,
         existingPasswordID: String?,
+        keepsDestination: Bool,
         secureStore: SecureStoreAdapter,
         stagedIDs: inout [String],
+        replacedPassword: inout ReplacedPassword?,
         oldIDsToDeleteAfterCommit: inout [String]
     ) throws -> String? {
         if draft.authMode == .key {
@@ -327,19 +385,33 @@ enum ServerProfileWriter {
             return nil
         }
 
-        let newPasswordID = try storePasswordIfNeeded(
+        // The identifier syncs but the password does not: a new identifier would
+        // cut other devices off from the password they hold under this one. A new
+        // destination needs one, or another device sends the old server's password there.
+        if let existingPasswordID {
+            guard !normalizedRequired(draft.password).isEmpty else { return existingPasswordID }
+            guard keepsDestination else {
+                let newID = try storePasswordIfNeeded(
+                    password: draft.password,
+                    authMode: draft.authMode,
+                    secureStore: secureStore,
+                    stagedIDs: &stagedIDs
+                )
+                oldIDsToDeleteAfterCommit.append(existingPasswordID)
+                return newID
+            }
+            let previous = secureStore.read(existingPasswordID)
+            try secureStore.save(existingPasswordID, Data(draft.password.utf8))
+            replacedPassword = ReplacedPassword(id: existingPasswordID, previous: previous)
+            return existingPasswordID
+        }
+
+        return try storePasswordIfNeeded(
             password: draft.password,
             authMode: draft.authMode,
             secureStore: secureStore,
             stagedIDs: &stagedIDs
         )
-        if let newPasswordID {
-            if let existingPasswordID {
-                oldIDsToDeleteAfterCommit.append(existingPasswordID)
-            }
-            return newPasswordID
-        }
-        return existingPasswordID
     }
 
     private static func apply(
@@ -439,6 +511,12 @@ enum ServerProfileWriter {
             secureStore.delete(id)
         }
     }
+}
+
+/// A password overwritten in place, kept until the server's new details are saved.
+private struct ReplacedPassword {
+    let id: String
+    let previous: Data?
 }
 
 private struct ServerProfileSnapshot {

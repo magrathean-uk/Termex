@@ -1,0 +1,508 @@
+import Observation
+import SSHCore
+import SwiftData
+import SwiftUI
+import TerminalKit
+import UIKit
+import XCTest
+@testable import Termex
+
+/// How SessionStore keeps, resumes, ends and remembers sessions. Every session runs on
+/// a stub transport, and the resume record stays in memory.
+@MainActor
+final class SessionStoreTests: XCTestCase {
+
+    // MARK: - Resume record
+
+    func testTmuxSessionIsRememberedFromAttachUntilTheUserDisconnects() async throws {
+        let defaults = MemoryDefaults()
+        let driver = StubDriver()
+        let store = makeStore(defaults: defaults, driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, persistentTmux: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+
+        viewModel.connect(using: context)
+        let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+        XCTAssertTrue(attaching)
+        driver.sessions.first?.emit(TmuxAttachResult.created.marker + "\r\n")
+        let connected = await eventually { viewModel.isConnected }
+        XCTAssertTrue(connected)
+        // The engine reports to the shared store only, so the test passes its state on.
+        store.updateConnectionStatus(for: server.id, connected: true)
+        XCTAssertEqual(defaults.resumeTarget?.serverIDs, [server.id])
+
+        driver.sessions.first?.endOutput()
+        let dropped = await eventually { !viewModel.isConnected }
+        XCTAssertTrue(dropped)
+        store.updateConnectionStatus(for: server.id, connected: false)
+        XCTAssertEqual(defaults.resumeTarget?.serverIDs, [server.id], "a dropped connection must not forget tmux")
+
+        store.remove(serverID: server.id)
+        XCTAssertNil(defaults.resumeTarget)
+    }
+
+    func testDisconnectAsksOnlyForAShellThatNothingKeepsRunning() async throws {
+        for persistentTmux in [true, false] {
+            let driver = StubDriver()
+            let store = makeStore(driver: driver)
+            let context = ModelContext(try makeContainer())
+            let server = try makeServer(in: context, persistentTmux: persistentTmux)
+            XCTAssertFalse(store.hasSession(for: server.id))
+            let viewModel = try XCTUnwrap(store.viewModel(for: server))
+            XCTAssertFalse(store.disconnectStopsCommands(for: server.id), "nothing runs before the login")
+
+            viewModel.connect(using: context)
+            if persistentTmux {
+                let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+                XCTAssertTrue(attaching)
+                driver.sessions.first?.emit(TmuxAttachResult.created.marker + "\r\n")
+            }
+            let connected = await eventually { viewModel.isConnected }
+            XCTAssertTrue(connected)
+            XCTAssertEqual(store.disconnectStopsCommands(for: server.id), !persistentTmux)
+            XCTAssertTrue(store.hasSession(for: server.id))
+
+            store.remove(serverID: server.id)
+            XCTAssertFalse(store.hasSession(for: server.id))
+            XCTAssertFalse(store.disconnectStopsCommands(for: server.id))
+        }
+    }
+
+    func testRestoredWorkspaceStartsWithTheTerminalInUse() throws {
+        let context = ModelContext(try makeContainer())
+        let servers = try (0..<3).map { _ in try makeServer(in: context, persistentTmux: true) }
+        let ids = servers.map(\.id)
+        let savedAt = Date(timeIntervalSince1970: 100)
+        let defaults = MemoryDefaults()
+        SessionResumeStore.save(
+            ResumeTarget(serverIDs: ids, primaryServerID: ids[2], expectsPersistentTmux: true, lastUpdatedAt: savedAt),
+            defaults: defaults.adapter
+        )
+        let store = makeStore(defaults: defaults)
+        XCTAssertEqual(store.persistedResumeTarget(validServers: servers)?.serverIDs, [ids[2], ids[0], ids[1]])
+
+        store.noteShownAlone(ids[1])
+        let target = try XCTUnwrap(store.persistedResumeTarget(validServers: servers))
+        XCTAssertEqual(target.serverIDs, [ids[1], ids[0], ids[2]])
+        XCTAssertEqual(target.lastUpdatedAt, savedAt, "a newer date would displace the routes of other windows")
+    }
+
+    // MARK: - Memory pressure
+
+    func testMemoryWarningDuringTmuxAttachKeepsTheSessionSoDisconnectClosesIt() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, persistentTmux: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        viewModel.connect(using: context)
+        let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+        XCTAssertTrue(attaching)
+        XCTAssertFalse(viewModel.isConnected)
+
+        store.handleMemoryWarning()
+        XCTAssertEqual(store.sessionServerIDs, [server.id])
+
+        store.remove(serverID: server.id)
+        let closed = await eventually { driver.sessions.first?.isClosed == true }
+        XCTAssertTrue(closed)
+    }
+
+    func testMemoryWarningEndsAStoppedSessionOnlyWhenNoWindowShowsIt() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, persistentTmux: true)
+        let defaults = MemoryDefaults()
+        SessionResumeStore.save(
+            ResumeTarget(
+                serverIDs: [server.id],
+                primaryServerID: server.id,
+                expectsPersistentTmux: true,
+                lastUpdatedAt: Date()
+            ),
+            defaults: defaults.adapter
+        )
+        let store = makeStore(defaults: defaults, driver: StubDriver(failure: StubFailure()))
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        viewModel.connect(using: context)
+        let stopped = await eventually { viewModel.showReconnectPrompt }
+        XCTAssertTrue(stopped)
+
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        store.handleMemoryWarning()
+        XCTAssertEqual(store.sessionServerIDs, [server.id])
+
+        store.releaseSurface(for: server.id, scene: "A")
+        store.handleMemoryWarning()
+        XCTAssertTrue(store.sessionServerIDs.isEmpty)
+        XCTAssertEqual(viewModel.terminalController.surfaceState, .disposed)
+        XCTAssertEqual(defaults.resumeTarget?.serverIDs, [server.id], "the tmux session on the server is still there")
+    }
+
+    // MARK: - Windows
+
+    func testActiveWindowResumesTheSessionOfAClosedBackgroundWindow() async throws {
+        let store = makeStore()
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, local: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        store.registerScene(id: "A", sessionIdentifier: "session-A")
+        store.noteSceneActive("A")
+        store.noteSceneActive("B")
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        viewModel.connect(using: context)
+
+        store.sceneDidEnterBackground("A")
+        XCTAssertEqual(viewModel.connectionPhase, .suspended)
+        store.sceneSessionDidDisconnect(sessionIdentifier: "session-A")
+
+        XCTAssertEqual(store.claimSurface(for: server.id, scene: "B", using: context), .granted)
+        let resumed = await eventually { viewModel.connectionPhase == .connected }
+        XCTAssertTrue(resumed)
+    }
+
+    func testMoveHereResumesTheSessionOnlyInAnActiveWindow() async throws {
+        let store = makeStore()
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, local: true)
+        let other = try makeServer(in: context, local: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        let otherViewModel = try XCTUnwrap(store.viewModel(for: other))
+        store.noteSceneActive("A")
+        store.noteSceneActive("B")
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        _ = store.claimSurface(for: other.id, scene: "B", using: context)
+        viewModel.connect(using: context)
+        otherViewModel.connect(using: context)
+
+        store.sceneDidEnterBackground("A")
+        XCTAssertEqual(viewModel.connectionPhase, .suspended)
+        XCTAssertEqual(otherViewModel.connectionPhase, .connected)
+
+        store.moveSurface(for: server.id, to: "never active", using: context)
+        XCTAssertEqual(viewModel.connectionPhase, .suspended)
+
+        store.moveSurface(for: server.id, to: "B", using: context)
+        let resumed = await eventually { viewModel.connectionPhase == .connected }
+        XCTAssertTrue(resumed)
+    }
+
+    func testSessionLostInTheBackgroundReconnectsOnceInTheWindowThatTakesIt() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        store.noteSceneActive("A")
+        store.noteSceneActive("B")
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        viewModel.connect(using: context)
+        let connected = await eventually { viewModel.connectionPhase == .connected }
+        XCTAssertTrue(connected)
+
+        store.sceneDidEnterBackground("A")
+        driver.sessions.first?.endOutput()
+        let lost = await eventually { !viewModel.isConnected }
+        XCTAssertTrue(lost)
+
+        store.moveSurface(for: server.id, to: "B", using: context)
+        // The terminal screen connects as well when it appears in the new window.
+        viewModel.connect(using: context)
+        let reconnected = await eventually(timeout: 4) { viewModel.isConnected }
+        XCTAssertTrue(reconnected)
+        // Longer than the backoff of the reconnect that the move scheduled.
+        try await Task.sleep(for: .milliseconds(1_500))
+        XCTAssertEqual(driver.sessions.count, 2)
+        viewModel.disconnect()
+    }
+
+    func testResumeWaitsUntilProtectedDataIsAvailable() async throws {
+        let protectedData = ProtectedData()
+        let store = makeStore(protectedData: protectedData)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, local: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        store.noteSceneActive("A")
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        viewModel.connect(using: context)
+
+        store.sceneDidEnterBackground("A")
+        protectedData.isAvailable = false
+        store.sceneDidBecomeActive("A", using: context)
+        XCTAssertEqual(viewModel.connectionPhase, .suspended)
+        protectedData.isAvailable = true
+        store.protectedDataDidBecomeAvailable()
+        let resumed = await eventually { viewModel.connectionPhase == .connected }
+        XCTAssertTrue(resumed)
+
+        store.sceneDidEnterBackground("A")
+        store.noteSceneActive("B")
+        protectedData.isAvailable = false
+        store.moveSurface(for: server.id, to: "B", using: context)
+        XCTAssertEqual(viewModel.connectionPhase, .suspended)
+        protectedData.isAvailable = true
+        store.protectedDataDidBecomeAvailable()
+        let moved = await eventually { viewModel.connectionPhase == .connected }
+        XCTAssertTrue(moved)
+    }
+
+    /// An unchanged write once kept the launch layout loop running forever.
+    func testRepeatedSceneRegistrationNotifiesNobody() {
+        let store = makeStore()
+        store.registerScene(id: "A", sessionIdentifier: "session-A")
+        let notified = Flag()
+        withObservationTracking {
+            _ = store.hasOtherScene(than: "B")
+        } onChange: {
+            notified.isSet = true
+        }
+
+        store.registerScene(id: "A", sessionIdentifier: "session-A")
+        XCTAssertFalse(notified.isSet)
+        store.registerScene(id: "A", sessionIdentifier: "another session")
+        XCTAssertTrue(notified.isSet)
+    }
+
+    // MARK: - Ended sessions
+
+    func testLateConnectionOfAnEndedSessionIsNotRecorded() throws {
+        let store = makeStore()
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, persistentTmux: true)
+        _ = store.viewModel(for: server)
+        store.remove(serverID: server.id)
+
+        store.updateConnectionStatus(for: server.id, connected: true)
+        XCTAssertFalse(store.isConnected(serverID: server.id))
+    }
+
+    func testNoWindowShowsASessionAgainAfterItWasDisconnected() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("The app-hosted test did not provide a window scene.")
+        }
+        let store = makeStore()
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, local: true)
+        _ = store.viewModel(for: server)
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        let appearances = Counter()
+
+        func gate(scene sceneID: String) -> some View {
+            TerminalSurfaceGate(server: server, store: store, onBackToLibrary: {}) {
+                Color.clear.onAppear { appearances.value += 1 }
+            }
+            .environment(\.termexSceneID, sceneID)
+            .environment(\.modelContext, context)
+        }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: VStack {
+            gate(scene: "A")
+            gate(scene: "B")
+        })
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let shown = await eventually { appearances.value == 1 }
+        XCTAssertTrue(shown)
+
+        store.remove(serverID: server.id)
+        let shownAgain = await eventually(timeout: 1) {
+            store.ownerScene(of: server.id) != nil || appearances.value > 1
+        }
+        XCTAssertFalse(shownAgain)
+    }
+
+    // MARK: - Helpers
+
+    private func makeStore(
+        defaults: MemoryDefaults = MemoryDefaults(),
+        driver: StubDriver = StubDriver(),
+        protectedData: ProtectedData = ProtectedData()
+    ) -> SessionStore {
+        SessionStore(
+            defaults: defaults.adapter,
+            isProtectedDataAvailable: { protectedData.isAvailable },
+            makeViewModel: { server in
+                TerminalSessionViewModel(
+                    engine: TerminalSessionEngine(
+                        server: server,
+                        isDemoModeEnabled: { false },
+                        transport: SSHTransportAdapter(
+                            openShell: { _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
+                            disconnect: { _ in },
+                            startForward: { _, _, _, _, _, _, _ in throw StubFailure() },
+                            stopForward: { _, _ in },
+                            checkForward: { _, _ in false },
+                            setNetworkPolicy: { _ in }
+                        ),
+                        transportRegistry: TerminalTransportRegistry(sshDriver: AnyTerminalTransportDriver(driver)),
+                        secureStore: SecureStoreAdapter(
+                            read: { _ in Data("synthetic".utf8) },
+                            presenceStatus: { _ in .present },
+                            save: { _, _ in },
+                            saveSensitive: { _, _ in },
+                            delete: { _ in }
+                        ),
+                        localSessionFactory: { _ in StubSession() }
+                    )
+                )
+            }
+        )
+    }
+
+    private func makeServer(
+        in context: ModelContext,
+        persistentTmux: Bool = false,
+        local: Bool = false
+    ) throws -> ServerProfile {
+        let server = ServerProfile(
+            name: "Stub",
+            hostname: "example.com",
+            username: "deploy",
+            passwordKeychainID: "stub-password"
+        )
+        server.usePersistentTmux = persistentTmux
+        if local { server.connectionTransport = .local }
+        context.insert(server)
+        try context.save()
+        return server
+    }
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema([
+            ServerProfile.self, KeyRecord.self, CertificateRecord.self,
+            KnownHostRecord.self, Workplace.self, Snippet.self
+        ])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        return try ModelContainer(for: schema, configurations: [configuration])
+    }
+}
+
+/// The passphrase cache follows the whole app, not the sessions, so these tests open none.
+@MainActor
+final class KeyUnlockCacheBackgroundTests: XCTestCase {
+    func testBackgroundClearsTheCacheWithoutAnOpenSession() async {
+        let original = AppSettings.shared.passphraseLifetime
+        defer { AppSettings.shared.passphraseLifetime = original }
+        AppSettings.shared.passphraseLifetime = .session
+        let center = NotificationCenter()
+        let cache = KeyUnlockCache(notificationCenter: center)
+        cache.storePassphrase("synthetic", for: "key")
+
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+
+        let cleared = await eventually { cache.passphrasesByID.isEmpty && cache.unlockedIDs.isEmpty }
+        XCTAssertTrue(cleared)
+    }
+
+    func testBackgroundDropsExpiredPassphrasesOfATimedLifetime() async {
+        let original = AppSettings.shared.passphraseLifetime
+        defer { AppSettings.shared.passphraseLifetime = original }
+        AppSettings.shared.passphraseLifetime = .fiveMinutes
+        let center = NotificationCenter()
+        let cache = KeyUnlockCache(notificationCenter: center)
+        cache.storePassphrase("synthetic", for: "expired", at: Date(timeIntervalSinceNow: -600))
+        cache.storePassphrase("synthetic", for: "recent")
+
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+
+        let pruned = await eventually { Array(cache.passphrasesByID.keys) == ["recent"] }
+        XCTAssertTrue(pruned)
+    }
+}
+
+@MainActor
+private func eventually(timeout: TimeInterval = 2, _ condition: @MainActor () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+@MainActor
+private final class ProtectedData {
+    var isAvailable = true
+}
+
+@MainActor
+private final class Counter {
+    var value = 0
+}
+
+private final class Flag: @unchecked Sendable {
+    var isSet = false
+}
+
+private struct StubFailure: Error {}
+
+private final class MemoryDefaults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Data] = [:]
+
+    var adapter: DefaultsAdapter {
+        var adapter = DefaultsAdapter.live
+        adapter.data = { [self] key in lock.withLock { values[key] } }
+        adapter.setData = { [self] data, key in lock.withLock { values[key] = data } }
+        adapter.remove = { [self] key in lock.withLock { _ = values.removeValue(forKey: key) } }
+        return adapter
+    }
+
+    var resumeTarget: ResumeTarget? { SessionResumeStore.load(defaults: adapter) }
+}
+
+private final class StubDriver: TerminalTransportDriver, @unchecked Sendable {
+    let kind: ConnectionTransport = .ssh
+    private let failure: StubFailure?
+    private let lock = NSLock()
+    private var opened: [StubSession] = []
+
+    init(failure: StubFailure? = nil) {
+        self.failure = failure
+    }
+
+    var sessions: [StubSession] { lock.withLock { opened } }
+
+    func open(
+        context: TerminalTransportContext,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> TerminalTransportSession {
+        if let failure { throw failure }
+        let session = StubSession()
+        lock.withLock { opened.append(session) }
+        return session
+    }
+}
+
+private final class StubSession: TerminalTransportSession, @unchecked Sendable {
+    let output: AsyncStream<[UInt8]>
+    var bannerMessage: String? { nil }
+    private let continuation: AsyncStream<[UInt8]>.Continuation
+    private let lock = NSLock()
+    private var sent = Data()
+    private var closed = false
+
+    init() {
+        let (stream, continuation) = AsyncStream.makeStream(of: [UInt8].self)
+        output = stream
+        self.continuation = continuation
+    }
+
+    var sentText: String { lock.withLock { String(decoding: sent, as: UTF8.self) } }
+    var isClosed: Bool { lock.withLock { closed } }
+
+    func emit(_ text: String) { continuation.yield(Array(text.utf8)) }
+    /// The server ends the shell; the client has not closed anything.
+    func endOutput() { continuation.finish() }
+
+    func send(_ data: Data) async throws { lock.withLock { sent.append(data) } }
+    func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {}
+
+    func close() async {
+        continuation.finish()
+        lock.withLock { closed = true }
+    }
+}

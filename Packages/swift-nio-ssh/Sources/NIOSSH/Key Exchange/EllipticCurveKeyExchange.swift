@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: derives keys that are longer than the exchange hash.
 
 import Crypto
 import Foundation
@@ -228,7 +229,7 @@ extension EllipticCurveKeyExchange {
         return EllipticCurveKeyExchangeResult(sessionID: sessionID, exchangeHash: exchangeHash, keys: keys)
     }
 
-    private func generateKeys(sharedSecret: SharedSecret, exchangeHash: PrivateKey.Hasher.Digest, sessionID: ByteBuffer, expectedKeySizes: ExpectedKeySizes) -> NIOSSHSessionKeys {
+    func generateKeys(sharedSecret: SharedSecret, exchangeHash: PrivateKey.Hasher.Digest, sessionID: ByteBuffer, expectedKeySizes: ExpectedKeySizes) -> NIOSSHSessionKeys {
         // Cool, now it's time to generate the keys. In my ideal world I'd have a mechanism to handle this digest securely, but this is
         // not available in CryptoKit so we're going to spill these keys all over the heap and the stack. This isn't ideal, but I don't
         // think the risk is too bad.
@@ -243,6 +244,9 @@ extension EllipticCurveKeyExchange {
         // - Encryption key server to client: HASH(K || H || "D" || session_id)
         // - Integrity key client to server: HASH(K || H || "E" || session_id)
         // - Integrity key server to client: HASH(K || H || "F" || session_id)
+        //
+        // A key that is longer than the hash output is extended (RFC 4253 section 7.2): K1 is the hash above,
+        // K2 = HASH(K || H || K1), K3 = HASH(K || H || K1 || K2) and so on, and the key is K1 || K2 || K3 ...
         //
         // As all of these hashes begin the same way we save a trivial amount of compute by
         // using the value semantics of the hasher.
@@ -271,40 +275,42 @@ extension EllipticCurveKeyExchange {
     }
 
     private func generateClientToServerIV(baseHasher: PrivateKey.Hasher, sessionID: ByteBuffer, expectedKeySize: Int) -> [UInt8] {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return Array(self.generateSpecificHash(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "A"), sessionID: sessionID).prefix(expectedKeySize))
+        self.generateKeyBytes(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "A"), sessionID: sessionID, count: expectedKeySize)
     }
 
     private func generateServerToClientIV(baseHasher: PrivateKey.Hasher, sessionID: ByteBuffer, expectedKeySize: Int) -> [UInt8] {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return Array(self.generateSpecificHash(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "B"), sessionID: sessionID).prefix(expectedKeySize))
+        self.generateKeyBytes(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "B"), sessionID: sessionID, count: expectedKeySize)
     }
 
     private func generateClientToServerEncryptionKey(baseHasher: PrivateKey.Hasher, sessionID: ByteBuffer, expectedKeySize: Int) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(self.generateSpecificHash(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "C"), sessionID: sessionID), length: expectedKeySize)
+        SymmetricKey(data: self.generateKeyBytes(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "C"), sessionID: sessionID, count: expectedKeySize))
     }
 
     private func generateServerToClientEncryptionKey(baseHasher: PrivateKey.Hasher, sessionID: ByteBuffer, expectedKeySize: Int) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(self.generateSpecificHash(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "D"), sessionID: sessionID), length: expectedKeySize)
+        SymmetricKey(data: self.generateKeyBytes(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "D"), sessionID: sessionID, count: expectedKeySize))
     }
 
     private func generateClientToServerMACKey(baseHasher: PrivateKey.Hasher, sessionID: ByteBuffer, expectedKeySize: Int) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(self.generateSpecificHash(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "E"), sessionID: sessionID), length: expectedKeySize)
+        SymmetricKey(data: self.generateKeyBytes(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "E"), sessionID: sessionID, count: expectedKeySize))
     }
 
     private func generateServerToClientMACKey(baseHasher: PrivateKey.Hasher, sessionID: ByteBuffer, expectedKeySize: Int) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(self.generateSpecificHash(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "F"), sessionID: sessionID), length: expectedKeySize)
+        SymmetricKey(data: self.generateKeyBytes(baseHasher: baseHasher, discriminatorByte: UInt8(ascii: "F"), sessionID: sessionID, count: expectedKeySize))
     }
 
-    private func generateSpecificHash(baseHasher: PrivateKey.Hasher, discriminatorByte: UInt8, sessionID: ByteBuffer) -> PrivateKey.Hasher.Digest {
+    private func generateKeyBytes(baseHasher: PrivateKey.Hasher, discriminatorByte: UInt8, sessionID: ByteBuffer, count: Int) -> [UInt8] {
         var localHasher = baseHasher
         localHasher.update(byte: discriminatorByte)
         localHasher.update(data: sessionID.readableBytesView)
-        return localHasher.finalize()
+        var keyBytes = Array(localHasher.finalize())
+
+        while keyBytes.count < count {
+            var extendingHasher = baseHasher
+            extendingHasher.update(data: keyBytes)
+            keyBytes.append(contentsOf: extendingHasher.finalize())
+        }
+
+        return Array(keyBytes.prefix(count))
     }
 }
 
@@ -325,16 +331,6 @@ private extension KeyExchangeResult {
     init<PrivateKey: ECDHCompatiblePrivateKey>(_ innerResult: EllipticCurveKeyExchange<PrivateKey>.EllipticCurveKeyExchangeResult) {
         self.keys = innerResult.keys
         self.sessionID = innerResult.sessionID
-    }
-}
-
-private extension SymmetricKey {
-    /// Creates a symmetric key by truncating a given digest.
-    static func truncatingDigest<D: Digest>(_ digest: D, length: Int) -> SymmetricKey {
-        assert(length <= D.byteCount)
-        return digest.withUnsafeBytes { bodyPtr in
-            SymmetricKey(data: UnsafeRawBufferPointer(rebasing: bodyPtr.prefix(length)))
-        }
     }
 }
 

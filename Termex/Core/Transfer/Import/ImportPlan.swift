@@ -38,8 +38,9 @@ struct ImportPlan: Equatable, Sendable {
     enum SecretAction: Equatable, Sendable {
         /// The import carries this secret; it is written to secure storage.
         case store
-        /// The import carries no secret; the record's existing secret reference, and
-        /// whatever this device holds for it, is kept.
+        /// The import carries no secret, or carries the private key this device already holds in
+        /// other bytes; the record's existing secret reference, and whatever this device holds for
+        /// it, is kept.
         case keepExisting
         /// The import carries no password and changes where the record connects (host,
         /// port, username, jump host, or a name this device resolves through ssh_config
@@ -96,8 +97,28 @@ struct ImportPlan: Equatable, Sendable {
         var fingerprint: String?
     }
 
+    /// An incoming item left out because its content is unusable or unsafe to apply.
+    struct Rejection: Equatable, Sendable {
+        enum Reason: Sendable {
+            /// The server's port is outside 1 to 65535. The whole server is left out.
+            case serverPort
+            /// A port of the forward is outside 1 to 65535. The rest of its server is imported.
+            case forwardPort
+            /// The private key is not the key this device holds under the id. The whole key is left out.
+            case differentPrivateKey
+        }
+
+        var reason: Reason
+        var label: String
+    }
+
     var entries: [Entry] = []
     var duplicates: [Duplicate] = []
+    var rejections: [Rejection] = []
+
+    func rejectedLabels(_ reason: Rejection.Reason) -> [String] {
+        rejections.filter { $0.reason == reason }.map(\.label)
+    }
 
     var conflicts: [Entry] {
         entries.filter { if case .conflict = $0.action { return true } else { return false } }

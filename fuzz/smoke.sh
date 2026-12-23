@@ -2,12 +2,15 @@
 # 60 s smoke run per target (seeds + dictionary, pinned to CPUs 0-1), from the synced source dir after hostman-build.sh.
 #   FZ (default /work/fuzz-termex)  SMOKE_SECONDS (60)  SMOKE_CPUS (0-1)  SMOKE_TARGETS (default: all in campaign.tsv)
 # Writes $FZ/smoke/<target>.log and prints one summary line per target: execs/s, cov, ft, corpus size, crash files.
+# Exits with 1 when a target is missing, stops with an error or leaves a crash file, or when no target ran.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FZ="${FZ:-/work/fuzz-termex}"
 SECS="${SMOKE_SECONDS:-60}"
 CPUS="${SMOKE_CPUS:-0-1}"
 mkdir -p "$FZ/smoke" "$FZ/crashes"
+failed=()
+ran=0
 printf '%-16s %8s %6s %6s %12s %s\n' target exec/s cov ft corpus crashes
 while IFS=$'\t' read -r target workers max_len timeout_s rss_mb; do
   [ -n "$target" ] || continue
@@ -28,4 +31,8 @@ while IFS=$'\t' read -r target workers max_len timeout_s rss_mb; do
   avg="$(sed -n 's/^stat::average_exec_per_sec: *//p' "$log" | tail -1)"
   n_crash="$(find "$crashes" -type f \( -name 'crash-*' -o -name 'timeout-*' -o -name 'oom-*' -o -name 'leak-*' \) | wc -l)"
   printf '%-16s %8s %6s %6s %12s %s (rc=%s, units=%s, avg exec/s=%s)\n' "$target" "${execs:-?}" "${cov:-?}" "${ft:-?}" "${corp:-?}" "$n_crash" "$rc" "${total_execs:-?}" "${avg:-?}"
+  ran=$((ran + 1))
+  if [ "$rc" -ne 0 ] || [ "$n_crash" -ne 0 ]; then failed+=("$target"); fi
 done < "$HERE/campaign.tsv"
+if [ "$ran" -eq 0 ]; then echo "smoke: no target ran" >&2; exit 1; fi
+if [ "${#failed[@]}" -ne 0 ]; then echo "smoke: failed: ${failed[*]}" >&2; exit 1; fi

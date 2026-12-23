@@ -192,7 +192,9 @@ public final class BufferLine: CustomDebugStringConvertible {
     public func insertCells (pos: Int, n: Int, rightMargin: Int, fillData: CharData)
     {
         let len = rightMargin + 1
-        let pos = pos % len
+        // Termex patch: as in deleteCells. After a full line the cursor is one past the last cell,
+        // and wrapping that position to column 0 moved the whole line.
+        guard pos >= 0 && pos < len else { return }
         if n < len - pos {
             for i in (0..<len-pos-n).reversed() {
                 data [pos+n+i] = data [pos+i]
@@ -205,7 +207,19 @@ public final class BufferLine: CustomDebugStringConvertible {
                 data [i] = fillData
             }
         }
+        if n > 0 {
+            clearCutWideCell(at: pos - 1, fillData: fillData)
+            clearCutWideCell(at: rightMargin, fillData: fillData)
+        }
         marksShift(from: pos, by: n, rightMargin: rightMargin)
+        bump()
+    }
+
+    // Termex patch: blanks the first half of a double-width character after its second half was
+    // cut off. Left alone at the edge it claims a column that the line does not have.
+    func clearCutWideCell(at index: Int, fillData: CharData) {
+        guard index >= 0 && index < dataSize && data [index].width == 2 else { return }
+        data [index] = fillData
         bump()
     }
 
@@ -213,8 +227,9 @@ public final class BufferLine: CustomDebugStringConvertible {
     public func deleteCells (pos: Int, n: Int, rightMargin: Int, fillData: CharData)
     {
         let len = rightMargin + 1
-        let p = pos % len
-        if n < len - p {
+        // Termex patch: with no cell at `pos` inside the margin there is nothing to delete.
+        guard pos >= 0 && pos < len && n > 0 else { return }
+        if n < len - pos {
             for i in 0..<len-pos-n {
                 data [pos+i] = data [pos+n+i]
             }
@@ -226,6 +241,7 @@ public final class BufferLine: CustomDebugStringConvertible {
                 data [i] = fillData
             }
         }
+        clearCutWideCell(at: pos - 1, fillData: fillData)
         marksShift(from: pos, by: -n, rightMargin: rightMargin)
         bump()
     }
@@ -329,6 +345,7 @@ public final class BufferLine: CustomDebugStringConvertible {
                 data.deallocate()
                 data = newBuf
                 dataSize = cols
+                clearCutWideCell(at: cols - 1, fillData: fillData)
             } else {
                 data.deinitialize()
                 data.deallocate()
@@ -353,8 +370,12 @@ public final class BufferLine: CustomDebugStringConvertible {
     ///  - len: number of columns to fill
     public func fill (with: CharData, atCol: Int, len: Int)
     {
-        for i in 0..<len {
-            data [i+atCol] = with
+        // Termex patch: stay inside the line, `data` is not bounds-checked in release builds.
+        var idx = max (0, atCol)
+        let end = min (atCol + len, dataSize)
+        while idx < end {
+            data [idx] = with
+            idx += 1
         }
         bump()
     }
@@ -394,7 +415,8 @@ public final class BufferLine: CustomDebugStringConvertible {
     {
         for i in (0..<dataSize).reversed() {
             if data [i].code != 0 {
-                return i + Int(data[i].width)
+                // Termex patch: a wide character in the last column has no second cell to count.
+                return min (i + Int(data[i].width), dataSize)
             }
         }
         return 0
@@ -410,6 +432,9 @@ public final class BufferLine: CustomDebugStringConvertible {
     {
         let movesSemanticHardContinuation = srcCol == 0 && dstCol == 0 && len >= count
         let movedSemanticHardContinuationGroup = src.semanticHardContinuationGroup
+        // Termex patch: stay inside both lines, `data` is not bounds-checked in release builds.
+        guard srcCol >= 0 && dstCol >= 0 else { return }
+        let len = max (0, min (len, src.dataSize - srcCol, dataSize - dstCol))
         if src === self && srcCol > dstCol {
             // Overlapping forward copy: go left-to-right (already safe)
             for i in 0..<len {

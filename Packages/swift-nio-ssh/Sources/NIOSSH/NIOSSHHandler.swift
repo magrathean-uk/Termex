@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added sendKeepAlive().
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added sendKeepAlive(), holds connection messages back during a key re-exchange and closes the connection after a transport error.
 
 import NIOCore
 
@@ -38,8 +38,10 @@ public final class NIOSSHHandler {
     /// handler is added to a channel.
     private var outboundFrameBuffer: ByteBuffer
 
+    /// Whether an error has ended this connection. No further input is processed after that.
+    private var connectionFailed = false
+
     /// Whether there's a pending unflushed write.
-    private var failedKeyExchange = false
     private var pendingWrite: Bool
 
     private var context: ChannelHandlerContext?
@@ -59,6 +61,16 @@ public final class NIOSSHHandler {
 
     private var pendingGlobalRequestResponses: CircularBuffer<PendingGlobalRequestResponse?>
 
+    // Connection messages written during a key re-exchange, in order. The channel windows bound the data in here, and
+    // `maximumHeldReplies` bounds the replies to the peer, whose requests no window limits.
+    private var heldMessages: CircularBuffer<(message: SSHMessage, promise: EventLoopPromise<Void>?)>
+
+    // How many of the held messages are replies to the peer.
+    private var heldReplyCount = 0
+
+    /// How many replies to the peer may wait for a key re-exchange before the connection is closed.
+    static let maximumHeldReplies = 1024
+
     // The authenticated username, if there was one.
     public var username: String? { stateMachine.username }
     
@@ -75,6 +87,7 @@ public final class NIOSSHHandler {
         self.pendingChannelInitializations = CircularBuffer(initialCapacity: 4)
         self.pendingGlobalRequests = CircularBuffer(initialCapacity: 4)
         self.pendingGlobalRequestResponses = CircularBuffer(initialCapacity: 4)
+        self.heldMessages = CircularBuffer(initialCapacity: 4)
         self.multiplexer = SSHChannelMultiplexer(delegate: self, allocator: allocator, childChannelInitializer: inboundChildChannelInitializer, maximumPacketSize: role.maximumPacketSize)
     }
 }
@@ -128,6 +141,7 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         self.multiplexer?.parentHandlerRemoved()
         self.multiplexer = nil
 
+        self.failHeldMessages(ChannelError.eof)
         self.dropAllPendingGlobalRequests(ChannelError.eof)
         self.dropUnsatisfiedGlobalRequests(ChannelError.eof)
         while let next = self.pendingChannelInitializations.popFirst() {
@@ -155,40 +169,57 @@ extension NIOSSHHandler: ChannelDuplexHandler {
 
     public func channelInactive(context: ChannelHandlerContext) {
         self.multiplexer?.parentChannelInactive()
+        self.failHeldMessages(ChannelError.eof)
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard !self.failedKeyExchange else { return }
+        guard !self.connectionFailed else { return }
         self.expectingChannelReadComplete = true
 
         var data = self.unwrapInboundIn(data)
         self.stateMachine.bufferInboundData(&data)
 
         do {
-            while let result = try self.stateMachine.processInboundMessage(allocator: context.channel.allocator, loop: context.eventLoop) {
+            while !self.connectionFailed,
+                  let result = try self.stateMachine.processInboundMessage(allocator: context.channel.allocator, loop: context.eventLoop) {
                 try self.processInboundMessageResult(result, context: context)
+
+                // Leaving replies out would break their order, so a peer that asks for too many loses the connection.
+                guard self.heldReplyCount <= Self.maximumHeldReplies else {
+                    throw NIOSSHError.protocolViolation(protocolName: "connection", violation: "Too many requests during a key re-exchange")
+                }
             }
         } catch let failure as KeyExchangeFailure {
-            self.failedKeyExchange = true
-            // Writing the disconnect moves the state machine to its terminal state, releasing
-            // the exchanger even when the failed inbound operation worked on a state copy.
-            do {
-                let promise = context.eventLoop.makePromise(of: Void.self)
-                try self.writeMessage(.init(.disconnect(.init(reason: 3, description: "Key exchange failed", tag: ""))), context: context, promise: promise)
-                self.pendingWrite = false
-                context.flush()
-                promise.futureResult.whenComplete { _ in context.close(promise: nil) }
-            } catch {
-                context.close(promise: nil)
-            }
-            context.fireErrorCaught(failure.underlying)
+            self.failConnection(failure.underlying, reason: 3, description: "Key exchange failed", context: context)
         } catch {
-            context.fireErrorCaught(error)
+            self.failConnection(error, reason: 2, description: "Protocol error", context: context)
         }
     }
 
+    /// Ends the connection after an error that it can't recover from: reports the error, tells the peer and closes.
+    ///
+    /// - parameters:
+    ///     - reason: The disconnect reason code from RFC 4253 section 11.1.
+    private func failConnection(_ error: Error, reason: UInt32, description: String, context: ChannelHandlerContext) {
+        guard !self.connectionFailed, self.context != nil else { return }
+        self.connectionFailed = true
+
+        // The error goes first: once the channel closes, whoever waits for the connection only learns that it is gone.
+        context.fireErrorCaught(error)
+
+        if context.channel.isActive, self.stateMachine.canSendDisconnect {
+            // Writing the disconnect moves the state machine to its terminal state, releasing
+            // the exchanger even when the failed inbound operation worked on a state copy.
+            try? self.writeMessage(.init(.disconnect(.init(reason: reason, description: description, tag: ""))), context: context)
+            self.pendingWrite = false
+            context.flush()
+        }
+
+        context.close(promise: nil)
+    }
+
     public func channelReadComplete(context: ChannelHandlerContext) {
-        guard !self.failedKeyExchange else { return }
+        guard !self.connectionFailed else { return }
         self.multiplexer?.parentChannelReadComplete()
         self.expectingChannelReadComplete = false
 
@@ -212,30 +243,70 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         context.write(self.wrapOutboundOut(self.outboundFrameBuffer), promise: promise)
     }
 
+    /// Writes a message of the connection protocol, or holds it back until a running key re-exchange lets it out.
+    private func writeConnectionMessage(_ message: SSHMessage, context: ChannelHandlerContext, promise: EventLoopPromise<Void>? = nil) throws {
+        guard self.heldMessages.isEmpty, !self.stateMachine.mustHoldConnectionMessages else {
+            self.heldMessages.append((message: message, promise: promise))
+            if message.isReplyToPeer {
+                self.heldReplyCount += 1
+            }
+            return
+        }
+
+        try self.writeMessage(SSHMultiMessage(message), context: context, promise: promise)
+    }
+
+    private func writeHeldMessagesIfPossible(context: ChannelHandlerContext) {
+        while !self.stateMachine.mustHoldConnectionMessages, let next = self.heldMessages.popFirst() {
+            if next.message.isReplyToPeer {
+                self.heldReplyCount -= 1
+            }
+            do {
+                try self.writeMessage(SSHMultiMessage(next.message), context: context, promise: next.promise)
+            } catch {
+                next.promise?.fail(error)
+            }
+        }
+    }
+
+    private func failHeldMessages(_ error: Error) {
+        // A failed promise can lead to another write, so empty the queue first.
+        let messages = self.heldMessages
+        self.heldMessages = CircularBuffer(initialCapacity: 4)
+        self.heldReplyCount = 0
+        for next in messages {
+            next.promise?.fail(error)
+        }
+    }
+
     private func processInboundMessageResult(_ result: SSHConnectionStateMachine.StateMachineInboundProcessResult, context: ChannelHandlerContext) throws {
         switch result {
         case .emitMessage(let message):
             try self.writeMessage(message, context: context)
+            self.writeHeldMessagesIfPossible(context: context)
         case .noMessage:
             break
         case .possibleFutureMessage(let future):
             // TODO(cory): This is not right, but for now it's good enough.
             future.whenComplete { result in
-                guard !self.failedKeyExchange else { return }
+                guard !self.connectionFailed else { return }
                 switch result {
                 case .success(.some(let message)):
                     do {
                         try self.writeMessage(message, context: context)
+                        self.writeHeldMessagesIfPossible(context: context)
                         self.pendingWrite = false
                         context.flush()
+                        self.sendGlobalRequestsIfPossible()
                     } catch {
-                        context.fireErrorCaught(error)
+                        self.failConnection(error, reason: 2, description: "Protocol error", context: context)
                     }
                 case .success(.none):
                     // Do nothing
                     break
                 case .failure(let error):
-                    context.fireErrorCaught(error)
+                    // The host key or the user authentication was refused on our side.
+                    self.failConnection(error, reason: 11, description: "Closed by application", context: context)
                 }
             }
         case .forwardToMultiplexer(let message):
@@ -385,7 +456,7 @@ extension NIOSSHHandler {
             if message.wantReply {
                 // There's no way to tell what message this is and how to respond from here.
                 // The only reasonable solution is to reply `SSH_MSG_REQUEST_FAILURE`
-                try self.writeMessage(.init(.requestFailure), context: context)
+                try self.writeConnectionMessage(.requestFailure, context: context)
             }
             return
         case .tcpipForward(let host, let port):
@@ -417,15 +488,15 @@ extension NIOSSHHandler {
             do {
                 switch result {
                 case .success(let tcpForwardingResponse):
-                    try self.writeMessage(.init(.requestSuccess(.init(.tcpForwarding(tcpForwardingResponse), allocator: context.channel.allocator))), context: context)
+                    try self.writeConnectionMessage(.requestSuccess(.init(.tcpForwarding(tcpForwardingResponse), allocator: context.channel.allocator)), context: context)
                     context.flush()
                 case .failure:
                     // We don't care why, we just say no.
-                    try self.writeMessage(.init(.requestFailure), context: context)
+                    try self.writeConnectionMessage(.requestFailure, context: context)
                     context.flush()
                 }
             } catch {
-                context.fireErrorCaught(error)
+                self.failConnection(error, reason: 2, description: "Protocol error", context: context)
             }
         }
     }
@@ -520,7 +591,7 @@ extension NIOSSHHandler: SSHMultiplexerDelegate {
         }
 
         do {
-            try self.writeMessage(SSHMultiMessage(message), context: context, promise: promise)
+            try self.writeConnectionMessage(message, context: context, promise: promise)
         } catch {
             promise?.fail(error)
         }
@@ -531,6 +602,18 @@ extension NIOSSHHandler: SSHMultiplexerDelegate {
         // we can just wait.
         if !self.expectingChannelReadComplete {
             self.context?.flush()
+        }
+    }
+}
+
+private extension SSHMessage {
+    /// Whether this message answers a request of the peer, so that the peer decides how many of them there are.
+    var isReplyToPeer: Bool {
+        switch self {
+        case .requestSuccess, .requestFailure, .channelSuccess, .channelFailure, .channelOpenConfirmation, .channelOpenFailure:
+            return true
+        default:
+            return false
         }
     }
 }

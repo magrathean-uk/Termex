@@ -12,6 +12,18 @@ final class KeyUnlockCache {
     private(set) var unlockedIDs: Set<String> = []
     private(set) var passphrasesByID: [String: CachedPassphrase] = [:]
 
+    /// Listens for the whole app going to the background, so the lifetime setting
+    /// also holds when no session is open.
+    init(notificationCenter: NotificationCenter = .default) {
+        notificationCenter.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applicationDidEnterBackground() }
+        }
+    }
+
     func markUnlocked(id: String) {
         unlockedIDs.insert(id)
     }
@@ -44,6 +56,14 @@ final class KeyUnlockCache {
     func clearAll() {
         unlockedIDs.removeAll()
         passphrasesByID.removeAll()
+    }
+
+    private func applicationDidEnterBackground() {
+        if AppSettings.shared.passphraseLifetime == .session {
+            clearAll()
+        } else {
+            pruneExpiredEntries(now: Date())
+        }
     }
 
     private func pruneExpiredEntries(now: Date) {

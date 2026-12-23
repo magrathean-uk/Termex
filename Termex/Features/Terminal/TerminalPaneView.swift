@@ -13,16 +13,9 @@ struct TerminalPaneView: View {
 
     let server: ServerProfile
     let onClose: () -> Void
-    /// Ctrl and Alt state owned by the workspace's shared accessory tray.
-    let modifierState: Binding<TerminalInputModifierState>?
 
-    init(
-        server: ServerProfile,
-        modifierState: Binding<TerminalInputModifierState>? = nil,
-        onClose: @escaping () -> Void
-    ) {
+    init(server: ServerProfile, onClose: @escaping () -> Void) {
         self.server = server
-        self.modifierState = modifierState
         self.onClose = onClose
         // Refused at the session limit: no model exists, so nothing can connect.
         _viewModel = State(initialValue: SessionStore.shared.viewModel(for: server))
@@ -62,7 +55,7 @@ struct TerminalPaneView: View {
                     }
                     .accessibilityIdentifier("terminal.pane.display")
                 }
-                Button(action: onClose) {
+                DisconnectButton(stopsCommands: viewModel?.disconnectStopsCommands ?? false, action: onClose) {
                     Label("Disconnect \(server.displayName)", systemImage: "xmark")
                         .labelStyle(.iconOnly)
                         .foregroundStyle(.secondary)
@@ -79,7 +72,7 @@ struct TerminalPaneView: View {
 
             if let viewModel {
                 TerminalSurfaceGate(server: server, compact: true, onBackToLibrary: onBackToLibrary) {
-                    TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false, sharedModifierState: modifierState)
+                    TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
                         .onAppear {
                             viewModel.connect(using: modelContext)
                         }
@@ -99,6 +92,7 @@ struct TerminalPaneView: View {
 
     /// Leaving the workspace keeps the session running.
     private func onBackToLibrary() {
+        RootRoutePersistence.clear(scene: sceneID)
         dismiss()
     }
 

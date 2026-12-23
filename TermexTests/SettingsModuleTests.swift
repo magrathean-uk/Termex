@@ -1,3 +1,4 @@
+import SSHCore
 import SwiftData
 import XCTest
 @testable import Termex
@@ -118,6 +119,7 @@ final class SettingsModuleTests: XCTestCase {
         var didResetSettings = false
         var didResetAppLock = false
         var didDisableDemoMode = false
+        var didRemoveLocalFiles = false
 
         context.insert(ServerProfile(name: "Prod", hostname: "prod.example", username: "root", passwordKeychainID: "server-password"))
         context.insert(KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "private-key", passphraseKeychainID: "key-passphrase"))
@@ -125,7 +127,13 @@ final class SettingsModuleTests: XCTestCase {
         context.insert(KnownHostRecord(hostname: "prod.example", port: 22, keyFingerprint: "SHA256:abc", keyType: "ssh-ed25519"))
         context.insert(Workplace(name: "Ops"))
         context.insert(Snippet(name: "List", command: "ls"))
+        context.insert(TransferRecord(serverID: UUID().uuidString, kind: .download, localPath: "/tmp/report.txt", remotePath: "/report.txt", bytesTotal: 1))
+        context.insert(SessionLogEntry(serverID: UUID(), hostname: "prod.example", title: "Prod", transcript: "$ ls"))
         try context.save()
+        let modelTypes = TermexModelSchemas.syncedModelTypes + TermexModelSchemas.localModelTypes
+        for type in modelTypes {
+            XCTAssertEqual(try count(type, in: context), 1, "\(type) needs a record to prove the wipe")
+        }
 
         defaults.bools["hasCompletedOnboarding"] = true
         defaults.bools[AppModeManager.demoModeDefaultsKey] = true
@@ -142,20 +150,22 @@ final class SettingsModuleTests: XCTestCase {
             resetSettings: { didResetSettings = true },
             setAppLockEnabled: { enabled in didResetAppLock = !enabled },
             setDemoModeEnabled: { enabled in didDisableDemoMode = !enabled },
+            stopTransfers: {},
+            removeLocalFiles: {
+                didRemoveLocalFiles = true
+                return true
+            }
         )
 
         let result = try await policy.wipeAllAppData(in: context)
 
-        XCTAssertEqual(result.deletedRecordCount, 6)
+        XCTAssertEqual(result.deletedRecordCount, modelTypes.count)
         XCTAssertEqual(result.deletedSecureIDCount, 3)
         XCTAssertEqual(Set(secureStore.deletedIDs), ["server-password", "private-key", "key-passphrase"])
         XCTAssertTrue(secureStore.didDeleteAll)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<ServerProfile>()).count, 0)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 0)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<CertificateRecord>()).count, 0)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 0)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).count, 0)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).count, 0)
+        for type in modelTypes {
+            XCTAssertEqual(try count(type, in: context), 0, "\(type) survived the wipe")
+        }
         XCTAssertTrue(defaults.didRemovePersistentDomain)
         XCTAssertEqual(defaults.bools["hasCompletedOnboarding"], false)
         XCTAssertEqual(defaults.bools[AppModeManager.demoModeDefaultsKey], false)
@@ -166,6 +176,7 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertTrue(didResetSettings)
         XCTAssertTrue(didResetAppLock)
         XCTAssertTrue(didDisableDemoMode)
+        XCTAssertTrue(didRemoveLocalFiles)
     }
 
     func testWipePolicyKeepsSecretsWhenTheSaveFails() async throws {
@@ -188,6 +199,11 @@ final class SettingsModuleTests: XCTestCase {
             resetSettings: {},
             setAppLockEnabled: { _ in },
             setDemoModeEnabled: { _ in },
+            stopTransfers: {},
+            removeLocalFiles: {
+                XCTFail("Files go only after the records are gone")
+                return true
+            },
             save: { _ in throw SaveFailure() }
         )
 
@@ -201,15 +217,110 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 1)
     }
 
+    func testWipePolicyChangesNothingWhileATransferCannotStop() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let secureStore = RecordingWipeSecureStore()
+        var didDisableDemoMode = false
+        context.insert(ServerProfile(name: "Prod", hostname: "prod.example", username: "root", passwordKeychainID: "server-password"))
+        try context.save()
+
+        let policy = AppDataWipePolicy(
+            secureStore: secureStore.adapter,
+            deleteAllSecureItems: { secureStore.didDeleteAll = true },
+            defaults: RecordingDefaults().adapter,
+            bundleIdentifier: { nil },
+            clearConfigBookmark: {},
+            clearKeyUnlockCache: {},
+            clearSessionStore: {},
+            resetSettings: {},
+            setAppLockEnabled: { _ in },
+            setDemoModeEnabled: { enabled in didDisableDemoMode = !enabled },
+            stopTransfers: { throw AppDataWipeError.transferStillStopping },
+            removeLocalFiles: { true }
+        )
+
+        do {
+            _ = try await policy.wipeAllAppData(in: context)
+            XCTFail("Expected the running transfer to stop the wipe")
+        } catch AppDataWipeError.transferStillStopping {}
+        XCTAssertFalse(didDisableDemoMode)
+        XCTAssertFalse(secureStore.didDeleteAll)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<ServerProfile>()).count, 1)
+    }
+
+    func testWipeStopsPausedTransfersAndDropsTheEngineLogin() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let serverID = UUID().uuidString
+        let paused = TransferRecord(serverID: serverID, kind: .upload, localPath: "/tmp/paused.txt", remotePath: "/paused.txt", bytesTotal: 10)
+        paused.state = .resumable
+        let finished = TransferRecord(serverID: serverID, kind: .upload, localPath: "/tmp/done.txt", remotePath: "/done.txt", bytesTotal: 10)
+        finished.state = .completedVerified
+        context.insert(paused)
+        context.insert(finished)
+        try context.save()
+        let registry = TransferEngineRegistry()
+        let engine = registry.engine(
+            forServerID: serverID,
+            host: SSHHost(hostname: "prod.example", username: "root"),
+            auth: .password("synthetic"),
+            modelContext: context
+        )
+        XCTAssertEqual(engine.active.count, 1)
+        XCTAssertEqual(engine.recent.count, 1)
+
+        try await AppDataWipePolicy.stopTransfers(in: registry)
+
+        XCTAssertEqual(paused.state, .cancelled)
+        XCTAssertTrue(registry.engineList.isEmpty)
+        XCTAssertTrue(engine.active.isEmpty)
+        XCTAssertTrue(engine.recent.isEmpty)
+        XCTAssertFalse(engine.isWorkerRunning)
+        guard case .none = engine.auth else {
+            return XCTFail("The engine still holds the login")
+        }
+    }
+
+    func testWipeRemovesLocalCopiesButKeepsFinishedDownloads() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("wipe-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        func makeFile(_ path: String) throws -> URL {
+            let url = root.appendingPathComponent(path)
+            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("synthetic".utf8).write(to: url)
+            return url
+        }
+        let removed = try [
+            "support/UploadStaging/server/upload/report.txt",
+            "support/TermexServerArchives/backup.termexarchive",
+            "caches/RemoteFileCache/server/listing.json",
+            "caches/TermexExports/transcript.txt",
+            "tmp/TermexExports/known_hosts",
+            "downloads/.termex-tmp-\(UUID().uuidString)-report.txt",
+        ].map { try makeFile($0) }
+        let finished = try makeFile("downloads/report.txt")
+
+        XCTAssertTrue(AppDataWipePolicy.removeLocalFiles(
+            applicationSupport: root.appendingPathComponent("support"),
+            caches: root.appendingPathComponent("caches"),
+            temporary: root.appendingPathComponent("tmp"),
+            downloads: [root.appendingPathComponent("downloads")]
+        ))
+
+        for url in removed {
+            XCTAssertFalse(fileManager.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+        XCTAssertTrue(fileManager.fileExists(atPath: finished.path))
+    }
+
+    private func count<T: PersistentModel>(_ type: T.Type, in context: ModelContext) throws -> Int {
+        try context.fetchCount(FetchDescriptor<T>())
+    }
+
     private func makeContainer() throws -> ModelContainer {
-        let schema = Schema([
-            ServerProfile.self,
-            KeyRecord.self,
-            CertificateRecord.self,
-            KnownHostRecord.self,
-            Workplace.self,
-            Snippet.self,
-        ])
+        let schema = TermexModelSchemas.all
         return try ModelContainer(
             for: schema,
             configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]

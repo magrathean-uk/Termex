@@ -1,3 +1,4 @@
+import ConfigKit
 import Foundation
 
 /// Port entry shared by onboarding and Edit Server: plain digits, no grouping separators.
@@ -29,6 +30,195 @@ enum ServerEssentialsValidation {
             return "Port must be a number between 1 and 65535."
         }
         return nil
+    }
+}
+
+/// The host, user and port fields of a server form.
+struct ServerAddressInput: Equatable {
+    var hostname: String
+    var username: String
+    var portText: String
+
+    /// Moves the parts of a destination that was pasted into the host field, such as
+    /// root@10.0.0.5:2222, into their own fields. Returns a message when the user has to act first.
+    mutating func splitPastedDestination() -> String? {
+        guard !hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let pasted: QuickConnectRequest
+        switch QuickConnectParser.evaluateHostField(hostname) {
+        case let .success(request): pasted = request
+        case let .failure(error): return error.errorDescription
+        }
+
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pastedUser = pasted.username, !user.isEmpty, pastedUser != user {
+            return "The host field names the user \(pastedUser), but the user name is \(user). Remove one of them."
+        }
+        let port = portText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pastedPort = pasted.port, !["", String(QuickConnectTarget.defaultPort), String(pastedPort)].contains(port) {
+            return "The host field names port \(pastedPort), but the port is \(port). Remove one of them."
+        }
+
+        hostname = pasted.hostname
+        username = pasted.username ?? username
+        portText = pasted.port.map { String($0) } ?? portText
+        return pasted.droppedPassword
+            ? "Termex removed a password from the host field. Enter it under Password if this server needs it."
+            : nil
+    }
+}
+
+/// The keepalive override of a server. An empty field means the global setting.
+enum ServerKeepAliveInput {
+    static let range = 5 ... 3_600
+
+    /// `stored` is the value saved with the server. One from before this check can be outside the
+    /// range. It must not block other changes; `interval(_:)` makes it harmless.
+    static func message(_ text: String, stored: Int? = nil) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != stored.map({ String($0) }) else { return nil }
+        if let seconds = Int(trimmed), range.contains(seconds) { return nil }
+        return "Keepalive must be from 5 to 3600 seconds, or empty for the global setting."
+    }
+
+    /// A saved override as the connection uses it. An old 0 means no keepalive for this server.
+    static func interval(_ stored: Int) -> TimeInterval? {
+        guard stored > 0 else { return nil }
+        return TimeInterval(min(max(stored, range.lowerBound), range.upperBound))
+    }
+}
+
+enum ServerKeySelection {
+    /// The ticked keys only. Stored keys keep their order, and new ones follow in list order.
+    static func ordered(_ selected: Set<String>, stored: [String], listed: [String]) -> [String] {
+        var seen: Set<String> = []
+        return (stored + listed + selected.sorted()).filter { selected.contains($0) && seen.insert($0).inserted }
+    }
+}
+
+/// A server stores the ids and the texts of its startup snippets without a link between the two.
+/// An id without a snippet on this device (after an archive import, before a sync or after a
+/// deletion) stands for the stored texts that no snippet here accounts for.
+struct StartupSnippetSelection {
+    var storedIDs: Set<UUID>
+    var storedCommands: [String]
+    /// The snippets on this device in the order in which they run.
+    var local: [(id: UUID, command: String)]
+
+    func missingIDs(in selected: Set<UUID>) -> Set<UUID> {
+        selected.subtracting(local.map { $0.id })
+    }
+
+    func missingCommands(in selected: Set<UUID>) -> [String] {
+        guard !missingIDs(in: selected).isEmpty else { return [] }
+        let known = Set(local.filter { storedIDs.contains($0.id) }.map { trimmed($0.command) })
+        return storedCommands.filter { !known.contains(trimmed($0)) }
+    }
+
+    func commands(for selected: Set<UUID>) -> [String] {
+        let missing = missingCommands(in: selected)
+        if !missing.isEmpty, selected == storedIDs {
+            return storedCommands
+        }
+        return missing + local.filter { selected.contains($0.id) }.map { $0.command }
+    }
+
+    private func trimmed(_ command: String) -> String {
+        command.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// The form fields that an SSH config entry can fill in, shared by onboarding and Edit Server.
+struct SSHConfigFormFields: Equatable {
+    var name: String
+    var hostname: String
+    var port: String
+    var username: String
+    var authMode: AuthMode
+    var keyIDs: Set<String>
+    var identitiesOnly: Bool
+    var portForwards: [PortForwardConfig]
+    var jumpHostID: UUID?
+
+    /// Puts back each field that still holds the value which the last entry gave it.
+    fileprivate func undoing(before: SSHConfigFormFields, after: SSHConfigFormFields) -> SSHConfigFormFields {
+        var fields = self
+        func restore<Value: Equatable>(_ field: WritableKeyPath<SSHConfigFormFields, Value>) {
+            if fields[keyPath: field] == after[keyPath: field] {
+                fields[keyPath: field] = before[keyPath: field]
+            }
+        }
+        restore(\.name)
+        restore(\.hostname)
+        restore(\.port)
+        restore(\.username)
+        restore(\.authMode)
+        restore(\.identitiesOnly)
+        restore(\.portForwards)
+        restore(\.jumpHostID)
+        fields.keyIDs.subtract(after.keyIDs.subtracting(before.keyIDs))
+        return fields
+    }
+}
+
+/// Applies SSH config entries to a server form. What the last entry set is taken back first, so that
+/// the settings of two hosts never mix, while a value that the user entered stays.
+struct SSHConfigFormImport {
+    private var last: (before: SSHConfigFormFields, after: SSHConfigFormFields)?
+
+    /// Returns the new fields, and a message when the entry names a jump host that is not saved.
+    mutating func apply(
+        _ host: ResolvedHostConfig,
+        to current: SSHConfigFormFields,
+        availableServers: [ServerProfile],
+        keys: [KeyRecord]
+    ) -> (fields: SSHConfigFormFields, jumpHostMessage: String?) {
+        let before = last.map { current.undoing(before: $0.before, after: $0.after) } ?? current
+        var fields = before
+
+        let alias = host.hostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !alias.isEmpty {
+            fields.name = alias
+        }
+        fields.hostname = host.hostName
+        if let hostPort = host.port {
+            fields.port = String(hostPort)
+        }
+        if let hostUser = host.user {
+            fields.username = hostUser
+        }
+        if let configIdentitiesOnly = host.identitiesOnly {
+            fields.identitiesOnly = configIdentitiesOnly
+        }
+
+        let configForwards = SSHConfigImportSupport.portForwards(from: host)
+        if !configForwards.isEmpty {
+            fields.portForwards = configForwards
+        }
+
+        let jumpResolution = SSHConfigImportSupport.jumpHostResolution(
+            from: host.proxyJump,
+            availableServers: availableServers
+        )
+        switch jumpResolution {
+        case .resolved(let jumpID):
+            fields.jumpHostID = jumpID
+        case .unresolved:
+            // Never keep the previous jump host for a config that names another one.
+            fields.jumpHostID = nil
+        case .noProxyJump:
+            break
+        }
+
+        // Only for an explicit IdentityFile: the default names would tick a key that nobody chose.
+        if !host.identityFiles.isEmpty {
+            fields.keyIDs.formUnion(matchingImportedKeyIDs(for: host, records: keys))
+            if fields.authMode == .password {
+                fields.authMode = .key
+            }
+        }
+
+        last = (before: before, after: fields)
+        return (fields: fields, jumpHostMessage: jumpResolution.unresolvedMessage)
     }
 }
 

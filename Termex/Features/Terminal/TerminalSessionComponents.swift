@@ -25,20 +25,27 @@ extension TerminalSessionViewModel {
     }
 }
 
+extension TerminalSessionViewModel {
+    /// Disconnecting ends a plain remote shell and whatever runs in it. A persistent tmux session
+    /// keeps running on the server; local and demo terminals have no remote work to lose.
+    var disconnectStopsCommands: Bool {
+        isConnected && establishedSessionKind == .plainShell
+    }
+}
+
 struct TerminalSurfaceView: View {
     var viewModel: TerminalSessionViewModel
     @Environment(\.modelContext) private var modelContext
     private var settings = AppSettings.shared
-    @State private var localModifierState = TerminalInputModifierState()
     /// Set when a shared tray owns the Ctrl and Alt state, so typed input and tray keys agree.
     var sharedModifierState: Binding<TerminalInputModifierState>?
     private var modifierState: TerminalInputModifierState {
-        get { sharedModifierState?.wrappedValue ?? localModifierState }
+        get { sharedModifierState?.wrappedValue ?? viewModel.inputModifierState }
         nonmutating set {
             if let sharedModifierState {
                 sharedModifierState.wrappedValue = newValue
-            } else {
-                localModifierState = newValue
+            } else if viewModel.inputModifierState != newValue {
+                viewModel.inputModifierState = newValue
             }
         }
     }
@@ -167,7 +174,7 @@ struct TerminalSurfaceView: View {
                     optionAsMetaKey: runtimeSettings.optionAsMeta,
                     allowClipboardWriting: runtimeSettings.allowClipboardWriting,
                     onBell: handleBell,
-                    onOpenLink: handleOpenLink,
+                    onOpenLink: openLinkHandler,
                     onScroll: { _ in },
                     shouldForwardInput: viewModel.shouldForwardTerminalInput,
                     onPaste: handleTerminalPaste,
@@ -201,7 +208,8 @@ struct TerminalSurfaceView: View {
                 lineMode: ExtraKeyLineModeStatus(
                     isEnabled: runtimeSettings.forceLineMode,
                     isHolding: modifierState.isHoldingLine,
-                    droppedKeyHint: modifierState.droppedKeyWhileHoldingLine
+                    droppedKeyHint: modifierState.droppedKeyWhileHoldingLine,
+                    notSentHint: modifierState.keptLineWhileDisconnected
                 ),
                 onHideKeyboard: { viewModel.terminalController.resignFirstResponder() },
                 filesControl: filesControl
@@ -260,13 +268,23 @@ struct TerminalSurfaceView: View {
     }
 
     private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
-        guard let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &modifierState, settings: runtimeSettings),
-              !bytes.isEmpty else { return }
+        guard let bytes = TerminalInputRouter.applyExtraKey(
+            key,
+            lock: lock,
+            state: &modifierState,
+            settings: runtimeSettings,
+            applicationCursor: viewModel.terminalController.usesApplicationCursorKeys
+        ), !bytes.isEmpty else { return }
         viewModel.send(bytes)
     }
 
     private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
-        let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState, settings: runtimeSettings)
+        let transformed = TerminalInputRouter.applyTypedInput(
+            data,
+            state: &modifierState,
+            settings: runtimeSettings,
+            canSubmit: viewModel.isConnected
+        )
         viewModel.send(transformed)
         if modifierState.takeEncodedEnterSubmission() {
             viewModel.terminalController.noteLineSubmitted()
@@ -314,6 +332,12 @@ struct TerminalSurfaceView: View {
         }
     }
 
+    /// Nil when Links is off, so that a tap on an address goes to the program in the terminal.
+    private var openLinkHandler: ((String) -> Void)? {
+        guard settings.linkHandlingMode != .off else { return nil }
+        return { handleOpenLink($0) }
+    }
+
     private func handleOpenLink(_ link: String) {
         switch TerminalLinkPolicy.action(for: link, mode: terminalLinkHandlingMode) {
         case .ignore:
@@ -354,11 +378,12 @@ struct TerminalAlertsModifier: ViewModifier {
                 )
             ) {
                 if let error = viewModel.connectionError {
+                    let diagnostic = SSHDiagnostic.from(error)
                     SSHErrorView(
-                        diagnostic: SSHDiagnostic.from(error),
+                        diagnostic: diagnostic,
                         onReconnect: reconnect,
                         onAutoFix: { fix in
-                            handleAutoFix(fix)
+                            handleAutoFix(fix, keyChange: diagnostic.keyChange)
                         },
                         onDismiss: { viewModel.connectionError = nil }
                     )
@@ -397,12 +422,14 @@ struct TerminalAlertsModifier: ViewModifier {
             }
     }
 
-    private func handleAutoFix(_ fix: SSHDiagnostic.AutoFix) {
+    private func handleAutoFix(_ fix: SSHDiagnostic.AutoFix, keyChange: SSHDiagnostic.KeyChange?) {
         switch fix {
         case let .updateHostKey(hostname, port):
+            guard let approved = keyChange?.received else { return }
             Task {
                 do {
-                    try await KnownHostsStore.shared.removeEntry(
+                    try await KnownHostsStore.shared.replaceKey(
+                        with: approved,
                         hostname: hostname,
                         port: port,
                         container: modelContext.container
@@ -424,6 +451,31 @@ struct TerminalAlertsModifier: ViewModifier {
     }
 }
 
+extension KnownHostsStore {
+    /// Trusts exactly the key whose fingerprint the user has approved, in place of the stored one. Both
+    /// changes are one save, so the old key stays trusted until it succeeds and any other key is still
+    /// reported as changed. The next connection fills in the key type and the public key.
+    func replaceKey(with fingerprint: String, hostname: String, port: Int, container: ModelContainer) throws {
+        let context = ModelContext(container)
+        let endpointKey = KnownHostRecord.endpointKey(hostname: hostname, port: port)
+        do {
+            let descriptor = FetchDescriptor<KnownHostRecord>(
+                predicate: #Predicate { $0.port == port }
+            )
+            for record in try context.fetch(descriptor) where record.endpointKey == endpointKey {
+                context.delete(record)
+            }
+            context.insert(
+                KnownHostRecord(hostname: hostname, port: port, keyFingerprint: fingerprint, keyType: "Unknown")
+            )
+            try context.save()
+        } catch {
+            Log.sshError("KnownHostsStore update failed: \(String(describing: error))")
+            throw KnownHostsError.persistenceFailed(action: "update")
+        }
+    }
+}
+
 extension View {
     func terminalAlerts(_ viewModel: TerminalSessionViewModel) -> some View {
         modifier(TerminalAlertsModifier(viewModel: viewModel))
@@ -434,6 +486,7 @@ extension View {
 /// grouping and sizing; the leading item ends the session.
 struct TerminalSessionToolbar: ToolbarContent {
     let isConnected: Bool
+    let disconnectStopsCommands: Bool
     let onClose: () -> Void
     let onBackToLibrary: () -> Void
     let onForwards: () -> Void
@@ -458,10 +511,12 @@ struct TerminalSessionToolbar: ToolbarContent {
         }
 
         ToolbarItem(placement: .topBarLeading) {
-            Button(Self.closeTitle(isConnected: isConnected), systemImage: "xmark", action: onClose)
-                .tint(.red)
-                .accessibilityHint(Self.closeHint(isConnected: isConnected))
-                .accessibilityIdentifier("terminal.disconnect")
+            DisconnectButton(stopsCommands: disconnectStopsCommands, action: onClose) {
+                Label(Self.closeTitle(isConnected: isConnected), systemImage: "xmark")
+            }
+            .tint(.red)
+            .accessibilityHint(Self.closeHint(isConnected: isConnected))
+            .accessibilityIdentifier("terminal.disconnect")
         }
 
         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -471,6 +526,47 @@ struct TerminalSessionToolbar: ToolbarContent {
                 .accessibilityIdentifier("terminal.search")
             Button("Actions", systemImage: "slider.horizontal.3", action: onActions)
                 .accessibilityIdentifier("terminal.more")
+        }
+    }
+}
+
+/// Ends a session. Asks first when nothing keeps its commands running on the server.
+struct DisconnectButton<Label: View>: View {
+    let stopsCommands: Bool
+    let action: () -> Void
+    @ViewBuilder let label: Label
+    @State private var question: Bool?
+
+    var body: some View {
+        Button {
+            if stopsCommands {
+                question = true
+            } else {
+                action()
+            }
+        } label: {
+            label
+        }
+        .disconnectConfirmation(for: $question) { _ in action() }
+    }
+}
+
+extension View {
+    /// Asks while `value` is set, and hands it to `action` when the answer is yes.
+    func disconnectConfirmation<Value>(for value: Binding<Value?>, action: @escaping (Value) -> Void) -> some View {
+        confirmationDialog(
+            "Disconnect?",
+            isPresented: Binding(
+                get: { value.wrappedValue != nil },
+                set: { if !$0 { value.wrappedValue = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: value.wrappedValue
+        ) { value in
+            Button("Disconnect", role: .destructive) { action(value) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Running commands will stop.")
         }
     }
 }

@@ -44,11 +44,42 @@ protocol TerminalPasteReceiving: AnyObject {
 final class PasteSafeTerminalView: TerminalView {
     /// The pasteboard `paste(_:)` reads; nil means the general pasteboard. Tests set a named private one.
     var pasteboard: UIPasteboard?
+    /// Called after this view gained or lost the keyboard, also when a tap or long press inside SwiftTerm did it.
+    var onKeyboardFocusChange: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { onKeyboardFocusChange?() }
+        return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onKeyboardFocusChange?() }
+        return resigned
+    }
 
     override func paste(_ sender: Any?) {
         // Same side effects as SwiftTerm's own paste (both are public via a vendored patch).
         disableSelectionPanGesture()
         guard let text = (pasteboard ?? .general).string else { return }
+        deliverPaste(text)
+    }
+
+    /// A keyboard extension inserts a clipping from its own clipboard here, as if it were typed. Text of
+    /// several characters with a line break or another control character among them is a paste; a single
+    /// character (Return included) and composed text stay typed input.
+    override func insertText(_ text: String) {
+        guard text.count > 1, text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+            super.insertText(text)
+            return
+        }
+        // The insertion replaces text still being composed, which was never sent.
+        setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0))
+        deliverPaste(text)
+    }
+
+    private func deliverPaste(_ text: String) {
         let paste = TerminalPaste(text: text, bracketed: getTerminal().bracketedPasteMode)
         if let receiver = terminalDelegate as? TerminalPasteReceiving {
             let sentNow = receiver.receivePaste(paste)
@@ -312,6 +343,8 @@ public final class TerminalController {
     }
 
     fileprivate func reportGridChange(columns: Int, rows: Int, deliver: @escaping (Int, Int) -> Void) {
+        // A late layout pass must not store the session's closure again after the final close.
+        guard surfaceLifecycle.state != .disposed else { return }
         resizeDelivery = deliver
         let now = ProcessInfo.processInfo.systemUptime
         if let grid = resizeGate.submit(.init(columns: columns, rows: rows), now: now, throttled: isZooming) {
@@ -390,6 +423,11 @@ public final class TerminalController {
     /// the key went through `send(data:)`. Moves the prompt toward submitted only, never toward armed.
     public func noteLineSubmitted() {
         terminalView?.noteUserInput(sent: [0x0D][...])
+    }
+
+    /// True while the remote program has application cursor keys on (DECCKM), so arrows go out as SS3.
+    public var usesApplicationCursorKeys: Bool {
+        terminalView?.getTerminal().applicationCursor ?? false
     }
 
     public var isBracketedPasteModeActive: Bool {
@@ -593,7 +631,10 @@ public final class TerminalController {
             view = existing
             isReusingExistingView = true
         } else {
-            view = PasteSafeTerminalView(frame: .zero)
+            let created = PasteSafeTerminalView(frame: .zero)
+            // Deferred, because UIKit can take the keyboard away in the middle of a SwiftUI update.
+            created.onKeyboardFocusChange = { [weak self] in self?.syncKeyboardFocusSoon() }
+            view = created
             terminalView = view
             surfaceLifecycle.attach(view)
             observeRendererStatus(of: view)
@@ -660,7 +701,11 @@ public final class TerminalController {
     }
 
     public func reset() {
-        transcript.removeAll(keepingCapacity: true)
+        transcript.removeAll(keepingCapacity: false)
+        // The closure holds the session, which holds this controller. The next view's first grid sets it again.
+        resizeFlushWorkItem?.cancel()
+        resizeFlushWorkItem = nil
+        resizeDelivery = nil
         pendingRendererActivationWorkItem?.cancel()
         pendingRendererActivationAttempts = 0
         stopObservingRendererStatus()
@@ -760,6 +805,7 @@ public final class TerminalController {
         view.caretColor = uiColor(palette.cursor)
         view.caretTextColor = uiColor(palette.cursorText)
         view.selectedTextBackgroundColor = uiColor(palette.selectionBackground)
+        view.selectedTextForegroundColor = uiColor(palette.selectionForeground)
     }
 
     private func configureRenderingBackend(
@@ -1093,6 +1139,8 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: TerminalView, context: Context) {
+        // Without a handler a tap on an address belongs to the program in the terminal.
+        uiView.linkReporting = onOpenLink == nil ? .none : .implicit
         context.coordinator.updateCallbacks(
             onBell: onBell,
             onOpenLink: onOpenLink,

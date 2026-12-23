@@ -1,4 +1,4 @@
-# Architecture and local builds
+# Architecture
 
 ## Repository map
 
@@ -7,7 +7,9 @@
 - `Termex/Features/` - onboarding, terminal, servers, settings, keys, known hosts, snippets
 - `Termex/UI/` - shared design system and common UI
 - `TermexWidgets/` - Live Activity and widget extension
-- `Packages/SSHCore/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/` - local packages
+- `Packages/SSHCore/`, `Packages/SSHHybridKEX/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/`, `Packages/MoshCore/` - local packages
+- `Packages/SwiftTerm/`, `Packages/swift-nio-ssh/`, `Packages/magrathean-stats/` - vendored packages
+- `fuzz/` - parser fuzzing on Linux
 - `TermexTests/` - unit and integration coverage
 - `TermexUITests/` - UI and marketing screenshot flows
 - `scripts/` - live SSH, release, and gate helpers
@@ -23,18 +25,8 @@
 
 ## Local builds
 
-Local build and test commands use shared DerivedData and SwiftPM cache paths. Source the
-workstation-local environment file or override it with `TERMEX_BUILD_ENV`:
-
-```bash
-source "${TERMEX_BUILD_ENV:-./build-env.sh}"
-xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath "$XCODE_DERIVED_DATA_PATH" -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" build
-```
-
-See the [runbook](development/runbook.md) for the full build, test, and release
-workflow. The Xcode project records the build and version used by
-`scripts/release_to_asc.sh`; listing text is in
-[App Store metadata](../marketing/app-store/).
+The everyday commands are in [AGENTS.md](../AGENTS.md#build-and-test). The [runbook](development/runbook.md)
+covers setup, live tests and releases. The Xcode project records the version and build number.
 
 ## Authorised use
 

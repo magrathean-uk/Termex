@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
-import TerminalKit
+@preconcurrency import SwiftTerm
+@testable import TerminalKit
 @testable import Termex
 
 @MainActor
@@ -30,6 +31,39 @@ final class TerminalThemeTests: XCTestCase {
             let issues = palette.issues(foreground: scheme.foregroundRGB, background: scheme.backgroundRGB)
             XCTAssertTrue(issues.isEmpty, "\(scheme.rawValue): \(issues.map(\.description))")
         }
+    }
+
+    func testSelectedTextIsReadableInTheTerminalForEveryTheme() {
+        for scheme in TerminalColorScheme.allCases {
+            let controller = TerminalController()
+            let coordinator = TerminalEmulatorView(controller: controller, onInput: { _ in }, onResize: { _, _ in })
+                .makeCoordinator()
+            let view = controller.makeOrReuseView(
+                delegate: coordinator,
+                fontName: "Menlo",
+                fontSize: 14,
+                foregroundColor: scheme.foregroundColor,
+                backgroundColor: scheme.backgroundColor,
+                palette: scheme.terminalPalette,
+                rendererBackend: .swiftTerm,
+                allowMouseReporting: true,
+                optionAsMetaKey: true,
+                allowClipboardWriting: true
+            )
+            let contrast = rgb(view.selectedTextForegroundColor)
+                .contrastRatio(with: rgb(view.selectedTextBackgroundColor))
+            XCTAssertGreaterThanOrEqual(contrast, 3.0, scheme.rawValue)
+        }
+    }
+
+    private func rgb(_ color: UIColor) -> TerminalRGB {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        XCTAssertTrue(color.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+        return TerminalRGB(
+            red: UInt8((red * 255).rounded()),
+            green: UInt8((green * 255).rounded()),
+            blue: UInt8((blue * 255).rounded())
+        )
     }
 
     func testPaletteTablesAreDistinctBetweenLightAndDarkThemes() {

@@ -244,18 +244,166 @@ final class SFTPReplaceTests: XCTestCase {
         let sftp = SFTPClient(session: session)
 
         let task = Task { try await sftp.writeFile(path: "/d/file", contents: Data([1, 2, 3])) }
-        guard case .open(let o, _, _, _) = try await writer.nextPacket() else { return XCTFail("open") }
-        await session.receive(.handle(requestID: o, handle: Data([1])))
-        guard case .write(let w, _, _, _) = try await writer.nextPacket() else { return XCTFail("write") }
-        await session.receive(.status(requestID: w, code: .ok, message: "", language: ""))
-        guard case .close(let c, _) = try await writer.nextPacket() else { return XCTFail("close") }
-        await session.receive(.status(requestID: c, code: .ok, message: "", language: ""))
+        try await answerLstat(session, writer: writer, path: "/d/file", attrs: nil)
+        _ = try await answerOpenWriteClose(session, writer: writer)
         guard case .extended(let e, let name, _) = try await writer.nextPacket() else {
             return XCTFail("Expected posix-rename, not a v3 RENAME")
         }
         XCTAssertEqual(name, Self.posixRename)
         await session.receive(.status(requestID: e, code: .ok, message: "", language: ""))
         _ = try await task.value
+    }
+
+    func testWriteFileKeepsGroupAndPermissionsOfReplacedFile() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.writeFile(path: "/d/file", contents: Data([1, 2, 3])) }
+        try await answerLstat(
+            session, writer: writer, path: "/d/file",
+            attrs: SFTPFileAttributes(size: 1, uid: 1001, gid: 50, permissions: 0o102640)
+        )
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        XCTAssertEqual(staged.attrs.permissions, 0o600, "Other accounts must not read the staged file")
+        try await answerLstat(
+            session, writer: writer, path: staged.path,
+            attrs: SFTPFileAttributes(size: 3, uid: 1000, gid: 1000, permissions: 0o100600)
+        )
+        // Only root may keep the owner; the group and all mode bits still follow.
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 1001, gid: 50), code: .permissionDenied)
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 1000, gid: 50), code: .ok)
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(permissions: 0o2640), code: .ok)
+        try await answerPosixRename(session, writer: writer, from: staged.path, to: "/d/file")
+        _ = try await task.value
+    }
+
+    func testWriteFileLeavesTargetAloneWhenItsGroupCannotBeKept() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.writeFile(path: "/d/file", contents: Data([1, 2, 3])) }
+        try await answerLstat(
+            session, writer: writer, path: "/d/file",
+            attrs: SFTPFileAttributes(size: 1, uid: 1000, gid: 33, permissions: 0o100640)
+        )
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        try await answerLstat(
+            session, writer: writer, path: staged.path,
+            attrs: SFTPFileAttributes(size: 3, uid: 1000, gid: 1000, permissions: 0o100600)
+        )
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 1000, gid: 33), code: .permissionDenied)
+        guard case .remove(let rm, let removed) = try await writer.nextPacket() else {
+            return XCTFail("Expected the staged file to be removed, not renamed")
+        }
+        XCTAssertEqual(removed, staged.path)
+        await session.receive(.status(requestID: rm, code: .ok, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("Expected an error")
+        } catch SFTPError.serverFailure(let message) {
+            XCTAssertTrue(message.contains("group of /d/file"), message)
+        }
+    }
+
+    /// Everyone has the group's rights here, so the file is saved, but without the set-ID bits.
+    func testWriteFileDropsSetIDBitsWithTheOwnerAndGroup() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.writeFile(path: "/d/file", contents: Data([1, 2, 3])) }
+        try await answerLstat(
+            session, writer: writer, path: "/d/file",
+            attrs: SFTPFileAttributes(size: 1, uid: 0, gid: 0, permissions: 0o106755)
+        )
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        try await answerLstat(
+            session, writer: writer, path: staged.path,
+            attrs: SFTPFileAttributes(size: 3, uid: 1000, gid: 1000, permissions: 0o100600)
+        )
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 0, gid: 0), code: .permissionDenied)
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(uid: 1000, gid: 0), code: .permissionDenied)
+        try await answerSetstat(session, writer: writer, path: staged.path, attrs: .init(permissions: 0o755), code: .ok)
+        try await answerPosixRename(session, writer: writer, from: staged.path, to: "/d/file")
+        _ = try await task.value
+    }
+
+    func testWriteFileLeavesTargetAloneWhenPermissionsCannotBeKept() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.writeFile(path: "/d/file", contents: Data([1, 2, 3])) }
+        try await answerLstat(session, writer: writer, path: "/d/file", attrs: SFTPFileAttributes(permissions: 0o100600))
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        try await answerLstat(session, writer: writer, path: staged.path, attrs: SFTPFileAttributes(permissions: 0o100644))
+        try await answerSetstat(
+            session, writer: writer, path: staged.path, attrs: .init(permissions: 0o600), code: .operationUnsupported
+        )
+        guard case .remove(let rm, let removed) = try await writer.nextPacket() else {
+            return XCTFail("Expected the staged file to be removed, not renamed")
+        }
+        XCTAssertEqual(removed, staged.path)
+        await session.receive(.status(requestID: rm, code: .ok, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("Expected an error")
+        } catch SFTPError.serverFailure(let message) {
+            XCTAssertTrue(message.contains("/d/file"), message)
+        }
+    }
+
+    func testWriteFileWritesThroughSymbolicLink() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.writeFile(path: "/enabled/site", contents: Data([1, 2, 3])) }
+        try await answerLinkLookup(session, writer: writer, link: "/enabled/site", target: "/available/site")
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        XCTAssertTrue(staged.path.hasPrefix("/available/.termex-tmp-"), staged.path)
+        try await answerLstat(session, writer: writer, path: staged.path, attrs: SFTPFileAttributes(permissions: 0o100644))
+        try await answerPosixRename(session, writer: writer, from: staged.path, to: "/available/site")
+        _ = try await task.value
+    }
+
+    /// The transfer engine stages the upload itself and calls this at the end.
+    func testMoveIntoPlaceReplacesLinkTargetAndKeepsItsPermissions() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
+
+        let task = Task { try await session.moveIntoPlace(oldPath: "/enabled/.tmp", newPath: "/enabled/site", replacing: true) }
+        try await answerLinkLookup(session, writer: writer, link: "/enabled/site", target: "/available/site")
+        try await answerLstat(session, writer: writer, path: "/enabled/.tmp", attrs: SFTPFileAttributes(permissions: 0o100600))
+        try await answerSetstat(session, writer: writer, path: "/enabled/.tmp", attrs: .init(permissions: 0o644), code: .ok)
+        try await answerPosixRename(session, writer: writer, from: "/enabled/.tmp", to: "/available/site")
+        try await task.value
+    }
+
+    func testReplacementTargetRefusesLinkThatServerDoesNotResolve() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [:])
+
+        let task = Task { _ = try await session.replacementTarget(for: "/d/link") }
+        try await answerLstat(session, writer: writer, path: "/d/link", attrs: SFTPFileAttributes(permissions: 0o120777))
+        guard case .realpath(let r, "/d/link") = try await writer.nextPacket() else { return XCTFail("realpath") }
+        await session.receive(.name(requestID: r, items: [SFTPNameItem(filename: "/d/link", longname: "", attrs: .empty)]))
+        try await answerLstat(session, writer: writer, path: "/d/link", attrs: SFTPFileAttributes(permissions: 0o120777))
+        do {
+            try await task.value
+            XCTFail("Expected an error")
+        } catch SFTPError.serverFailure(let message) {
+            XCTAssertTrue(message.contains("/d/link"), message)
+        }
     }
 
     func testLostBackupRenameReplyNamesPossibleBackup() async throws {
@@ -287,7 +435,9 @@ final class SFTPReplaceTests: XCTestCase {
         let local = try makeLocalFile()
 
         let task = Task { try await sftp.upload(localURL: local, remotePath: "/d/file") }
-        try await answerOpenWriteClose(session, writer: writer)
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        XCTAssertEqual(staged.attrs, .empty, "A new file gets the server's default permissions")
+        try await answerLstat(session, writer: writer, path: "/d/file", attrs: nil)
         guard case .rename(let r, _, "/d/file") = try await writer.nextPacket() else {
             return XCTFail("Expected a no-clobber v3 RENAME, not posix-rename")
         }
@@ -303,12 +453,74 @@ final class SFTPReplaceTests: XCTestCase {
         let local = try makeLocalFile()
 
         let task = Task { try await sftp.upload(localURL: local, remotePath: "/d/file", overwrite: true) }
-        try await answerOpenWriteClose(session, writer: writer)
-        guard case .extended(let e, Self.posixRename, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected posix-rename for a consented overwrite")
-        }
-        await session.receive(.status(requestID: e, code: .ok, message: "", language: ""))
+        try await answerLstat(session, writer: writer, path: "/d/file", attrs: SFTPFileAttributes(permissions: 0o100755))
+        let staged = try await answerOpenWriteClose(session, writer: writer)
+        XCTAssertEqual(staged.attrs.permissions, 0o755)
+        try await answerLstat(session, writer: writer, path: staged.path, attrs: SFTPFileAttributes(permissions: 0o100755))
+        try await answerPosixRename(session, writer: writer, from: staged.path, to: "/d/file")
         _ = try await task.value
+    }
+
+    /// Some servers let RENAME replace the target, so the client must not send it.
+    func testRenameToTakenNameSendsNoRename() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [:])
+        let sftp = SFTPClient(session: session)
+
+        let task = Task { try await sftp.rename(oldPath: "/d/a", newPath: "/d/b") }
+        try await answerLstat(session, writer: writer, path: "/d/b", attrs: SFTPFileAttributes(size: 9, permissions: 0o100644, mtime: 5))
+        do {
+            try await task.value
+            XCTFail("Expected SFTPTargetExistsError")
+        } catch let error as SFTPTargetExistsError {
+            XCTAssertEqual(error.path, "/d/b")
+        }
+        let extra = await writer.pendingCount
+        XCTAssertEqual(extra, 0)
+    }
+
+    func testRenameThatOnlyChangesCaseIsSentWhenBothNamesAreOneFile() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [:])
+        let sftp = SFTPClient(session: session)
+        let attrs = SFTPFileAttributes(size: 9, permissions: 0o100644, mtime: 5)
+
+        let task = Task { try await sftp.rename(oldPath: "/d/readme", newPath: "/d/README") }
+        try await answerLstat(session, writer: writer, path: "/d/README", attrs: attrs)
+        try await answerLstat(session, writer: writer, path: "/d/readme", attrs: attrs)
+        // A server that ignores case finds both names but lists the file once.
+        try await answerListing(session, writer: writer, path: "/d", names: [".", "..", "readme", "other"])
+        guard case .rename(let r, "/d/readme", "/d/README") = try await writer.nextPacket() else {
+            return XCTFail("Expected RENAME")
+        }
+        await session.receive(.status(requestID: r, code: .ok, message: "", language: ""))
+        try await task.value
+    }
+
+    /// `cp -p` gives two files the same attributes, and some servers let RENAME replace the target.
+    func testRenameThatOnlyChangesCaseSendsNoRenameWhenBothNamesAreListed() async throws {
+        let writer = ReplaceWriter()
+        let session = SFTPSession(writer: writer)
+        try await initialize(session, writer: writer, extensions: [:])
+        let sftp = SFTPClient(session: session)
+        let attrs = SFTPFileAttributes(size: 9, uid: 1000, gid: 1000, permissions: 0o100644, atime: 5, mtime: 5)
+
+        let task = Task { try await sftp.rename(oldPath: "/d/readme", newPath: "/d/README") }
+        try await answerLstat(session, writer: writer, path: "/d/README", attrs: attrs)
+        try await answerLstat(session, writer: writer, path: "/d/readme", attrs: attrs)
+        try await answerListing(session, writer: writer, path: "/d", names: [".", "..", "README", "readme"])
+        if let sent = try? await writer.nextPacket(timeout: 300_000_000) {
+            task.cancel()
+            return XCTFail("a different file must not be replaced, got \(sent)")
+        }
+        do {
+            try await task.value
+            XCTFail("Expected SFTPTargetExistsError")
+        } catch let error as SFTPTargetExistsError {
+            XCTAssertEqual(error.path, "/d/README")
+        }
     }
 
     func testNoClobberRenameReportsLateCollisionAndTouchesNothing() async throws {
@@ -317,6 +529,7 @@ final class SFTPReplaceTests: XCTestCase {
         try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
 
         let task = Task { try await session.renameWithoutReplacing(oldPath: "/d/.tmp", newPath: "/d/file") }
+        try await answerLstat(session, writer: writer, path: "/d/file", attrs: nil)
         guard case .rename(let r1, "/d/.tmp", "/d/file") = try await writer.nextPacket() else { return XCTFail("rename") }
         await session.receive(.status(requestID: r1, code: .failure, message: "Failure", language: ""))
         guard case .lstat(let l1, "/d/file") = try await writer.nextPacket() else { return XCTFail("lstat") }
@@ -339,6 +552,7 @@ final class SFTPReplaceTests: XCTestCase {
         try await initialize(session, writer: writer, extensions: [:])
 
         let task = Task { try await session.renameWithoutReplacing(oldPath: "/d/.tmp", newPath: "/d/file") }
+        try await answerLstat(session, writer: writer, path: "/d/file", attrs: nil)
         guard case .rename(let r1, _, _) = try await writer.nextPacket() else { return XCTFail("rename") }
         await session.receive(.status(requestID: r1, code: .failure, message: "no dir", language: ""))
         guard case .lstat(let l1, _) = try await writer.nextPacket() else { return XCTFail("lstat") }
@@ -353,13 +567,120 @@ final class SFTPReplaceTests: XCTestCase {
         return url
     }
 
-    private func answerOpenWriteClose(_ session: SFTPSession, writer: ReplaceWriter) async throws {
-        guard case .open(let o, _, _, _) = try await writer.nextPacket() else { return XCTFail("open") }
+    /// Thrown after an XCTFail, so a wrong sequence ends the test.
+    private struct UnexpectedPacket: Error {}
+
+    /// Returns the path and the attributes that the staged file was opened with.
+    private func answerOpenWriteClose(
+        _ session: SFTPSession, writer: ReplaceWriter
+    ) async throws -> (path: String, attrs: SFTPFileAttributes) {
+        let open = try await writer.nextPacket()
+        guard case .open(let o, let path, _, let attrs) = open else {
+            XCTFail("Expected OPEN, got \(open)")
+            throw UnexpectedPacket()
+        }
         await session.receive(.handle(requestID: o, handle: Data([1])))
-        guard case .write(let w, _, _, _) = try await writer.nextPacket() else { return XCTFail("write") }
+        let write = try await writer.nextPacket()
+        guard case .write(let w, _, _, _) = write else {
+            XCTFail("Expected WRITE, got \(write)")
+            throw UnexpectedPacket()
+        }
         await session.receive(.status(requestID: w, code: .ok, message: "", language: ""))
-        guard case .close(let c, _) = try await writer.nextPacket() else { return XCTFail("close") }
+        let close = try await writer.nextPacket()
+        guard case .close(let c, _) = close else {
+            XCTFail("Expected CLOSE, got \(close)")
+            throw UnexpectedPacket()
+        }
         await session.receive(.status(requestID: c, code: .ok, message: "", language: ""))
+        return (path, attrs)
+    }
+
+    /// Answers one LSTAT; nil attributes mean that nothing is there.
+    private func answerLstat(
+        _ session: SFTPSession, writer: ReplaceWriter, path: String, attrs: SFTPFileAttributes?
+    ) async throws {
+        let packet = try await writer.nextPacket()
+        guard case .lstat(let id, path) = packet else {
+            XCTFail("Expected LSTAT of \(path), got \(packet)")
+            throw UnexpectedPacket()
+        }
+        if let attrs {
+            await session.receive(.attrs(requestID: id, attrs: attrs))
+        } else {
+            await session.receive(.status(requestID: id, code: .noSuchFile, message: "", language: ""))
+        }
+    }
+
+    /// Answers a whole directory listing: OPENDIR, READDIR until the end, CLOSE.
+    private func answerListing(
+        _ session: SFTPSession, writer: ReplaceWriter, path: String, names: [String]
+    ) async throws {
+        let open = try await writer.nextPacket()
+        guard case .opendir(let o, path) = open else {
+            XCTFail("Expected OPENDIR of \(path), got \(open)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.handle(requestID: o, handle: Data([2])))
+        let read = try await writer.nextPacket()
+        guard case .readdir(let r, _) = read else {
+            XCTFail("Expected READDIR, got \(read)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.name(requestID: r, items: names.map {
+            SFTPNameItem(filename: $0, longname: "", attrs: .empty)
+        }))
+        let end = try await writer.nextPacket()
+        guard case .readdir(let e, _) = end else {
+            XCTFail("Expected second READDIR, got \(end)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.status(requestID: e, code: .eof, message: "", language: ""))
+        let close = try await writer.nextPacket()
+        guard case .close(let c, _) = close else {
+            XCTFail("Expected CLOSE, got \(close)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.status(requestID: c, code: .ok, message: "", language: ""))
+    }
+
+    /// Answers the lookup of a symbolic link to a file with mode 0644.
+    private func answerLinkLookup(
+        _ session: SFTPSession, writer: ReplaceWriter, link: String, target: String
+    ) async throws {
+        try await answerLstat(session, writer: writer, path: link, attrs: SFTPFileAttributes(permissions: 0o120777))
+        let packet = try await writer.nextPacket()
+        guard case .realpath(let id, link) = packet else {
+            XCTFail("Expected REALPATH of \(link), got \(packet)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.name(requestID: id, items: [SFTPNameItem(filename: target, longname: "", attrs: .empty)]))
+        try await answerLstat(session, writer: writer, path: target, attrs: SFTPFileAttributes(permissions: 0o100644))
+    }
+
+    private func answerSetstat(
+        _ session: SFTPSession, writer: ReplaceWriter, path: String, attrs: SFTPFileAttributes, code: SFTPStatusCode
+    ) async throws {
+        let packet = try await writer.nextPacket()
+        guard case .setstat(let id, path, attrs) = packet else {
+            XCTFail("Expected SETSTAT of \(path) to \(attrs), got \(packet)")
+            throw UnexpectedPacket()
+        }
+        await session.receive(.status(requestID: id, code: code, message: "", language: ""))
+    }
+
+    private func answerPosixRename(
+        _ session: SFTPSession, writer: ReplaceWriter, from oldPath: String, to newPath: String
+    ) async throws {
+        let packet = try await writer.nextPacket()
+        guard case .extended(let id, Self.posixRename, let payload) = packet else {
+            XCTFail("Expected posix-rename, got \(packet)")
+            throw UnexpectedPacket()
+        }
+        var buffer = ByteBufferAllocator().buffer(capacity: payload.count)
+        buffer.writeBytes(payload)
+        XCTAssertEqual(try SFTPPacket.readString(from: &buffer), oldPath)
+        XCTAssertEqual(try SFTPPacket.readString(from: &buffer), newPath)
+        await session.receive(.status(requestID: id, code: .ok, message: "", language: ""))
     }
 
     private func initialize(_ session: SFTPSession, writer: ReplaceWriter, extensions: [String: String]) async throws {

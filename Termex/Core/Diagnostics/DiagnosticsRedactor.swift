@@ -24,6 +24,10 @@ import Foundation
 ///    unquoted key or option value also ends at whitespace when rule 3 holds.
 /// 5. A value is skipped as already redacted only when it is exactly a marker.
 ///
+/// Terminal output goes through `TerminalPlainText` first. It leaves U+001F where the cursor
+/// jumped, which is where a long value can continue on the next row, so names, values and
+/// tokens run on across it: rather mask the start of the next row than show half a secret.
+///
 /// Every replacement is a marker that no rule touches again, so redaction is idempotent.
 enum DiagnosticsRedactor {
     static let generic = "<redacted>"
@@ -36,7 +40,9 @@ enum DiagnosticsRedactor {
 
     /// The end of a key or header name: an optional closing quote (escaped to any JSON
     /// depth), then one of `marks` and spaces.
-    private static func separator(_ marks: String) -> String { #"\\*["']?[ \t]*"# + marks + #"[ \t]*"# }
+    private static func separator(_ marks: String) -> String {
+        #"\\*["']?[ \t\x1F]*"# + marks + #"[ \t\x1F]*"#
+    }
 
     private enum ValueKind {
         /// May be quoted; unquoted, ends at whitespace when certain (rule 3), else as a header.
@@ -65,27 +71,29 @@ enum DiagnosticsRedactor {
                  "$1\(generic)@"),
         // Authorization headers, keeping a plain scheme word.
         .value(regex(#"(?i)\b(?:proxy-)?authorization"# + separator(":") +
-                     #"(?:(?:bearer|basic|token|digest)[ \t]+)?"#), .header),
+                     #"(?:(?:bearer|basic|token|digest)[ \t\x1F]+)?"#), .header),
         .value(regex(#"(?i)\b(?:set-cookie|cookie|x-api-key|x-auth-token)"# + separator(":")), .header),
         // A bearer token anywhere else (must contain a digit, so "bearer of news" survives).
-        .pattern(regex(#"(?i)\b(bearer[ \t]+)(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{8,}"#), "$1\(generic)"),
+        .pattern(regex(#"(?i)\b(bearer[ \t\x1F]+)(?=[A-Za-z._~+/=\x1F-]*[0-9])[A-Za-z0-9._~+/=\x1F-]{8,}"#), "$1\(generic)"),
         // key=value, key: value, "key": "value", 'key' => 'value'. A name right after "/" is a file path
         // ("/etc/passwd: Permission denied"), not a key.
         .value(regex(#"(?i)(?<!/)(?:"# + secretKeyNames + ")" + separator("(?:=>|[:=])")), .word),
         // Options followed by a separate value: --password hunter2, --db-password x. A next
-        // option is not a value.
-        .value(regex(#"(?i)--[A-Za-z0-9_-]*?(?:"# + secretKeyNames + #")[ \t]+(?![-\s])"#), .word),
+        // option is not a value. A match starts at the first dash of a run, so that a long ruler
+        // of dashes is read once and not once for each dash.
+        .value(regex(#"(?i)(?<!-)--[A-Za-z0-9_-]*?(?:"# + secretKeyNames + #")[ \t\x1F]+(?![-\s\x1F])"#), .word),
         // Well-known token formats that are secrets on their own.
         .pattern(regex([
-            #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#,                          // AWS access key ID
-            #"\bgh[pousr]_[A-Za-z0-9]{36,}"#,                           // GitHub tokens
-            #"\bgithub_pat_[A-Za-z0-9_]{22,}"#,                         // GitHub fine-grained PAT
-            #"\bglpat-[A-Za-z0-9_-]{20,}"#,                             // GitLab PAT
-            #"\bxox[abposr]-[A-Za-z0-9-]{10,}"#,                        // Slack
-            #"\bsk-[A-Za-z0-9_-]{20,}"#,                                // OpenAI/Anthropic-style keys
-            #"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}"#,                 // Stripe
-            #"\bAIza[0-9A-Za-z_-]{35}"#,                                // Google API key
-            #"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"#, // JWT
+            #"\b(?:AKIA|ASIA)(?:\x1F?[0-9A-Z]){16}\b"#,                 // AWS access key ID
+            #"\bgh[pousr]_[A-Za-z0-9\x1F]{36,}"#,                       // GitHub tokens
+            #"\bgithub_pat_[A-Za-z0-9_\x1F]{22,}"#,                     // GitHub fine-grained PAT
+            #"\bglpat-[A-Za-z0-9_\x1F-]{20,}"#,                         // GitLab PAT
+            #"\bxox[abposr]-[A-Za-z0-9\x1F-]{10,}"#,                    // Slack
+            #"\bsk-[A-Za-z0-9_\x1F-]{20,}"#,                            // OpenAI/Anthropic-style keys
+            #"\b[rs]k_(?:live|test)_[A-Za-z0-9\x1F]{16,}"#,             // Stripe
+            #"\bAIza(?:\x1F?[0-9A-Za-z_-]){35}"#,                       // Google API key
+            #"\btskey-[A-Za-z0-9_\x1F-]{10,}"#,                         // Tailscale
+            #"\beyJ[A-Za-z0-9_\x1F-]{8,}\.\x1F?eyJ[A-Za-z0-9_\x1F-]{8,}\.[A-Za-z0-9_\x1F-]*"#, // JWT
         ].joined(separator: "|")), generic),
     ]
 
@@ -95,6 +103,12 @@ enum DiagnosticsRedactor {
     }
 
     static func redact(_ text: String) -> String {
+        guard TerminalPlainText.isNeeded(for: text) else { return applyRules(to: text) }
+        let plain = String(decoding: TerminalPlainText.units(of: text), as: UTF16.self)
+        return applyRules(to: plain).replacingOccurrences(of: "\u{1F}", with: "\n", options: .literal)
+    }
+
+    private static func applyRules(to text: String) -> String {
         rules.reduce(text) { output, rule in
             switch rule {
             case let .pattern(regex, template):
@@ -196,13 +210,14 @@ enum DiagnosticsRedactor {
 
     /// Whether the matched name is a quoted key: the separator holds a quote, and the same
     /// quote opens the name (skipping a longer-name prefix such as `"db_password"`) at a key
-    /// boundary: line start, whitespace, `{`, `[`, `(`, `,` or a backslash (an escaped key).
+    /// boundary: line or row start, whitespace, `{`, `[`, `(`, `,` or a backslash (an escaped key).
     private static func isQuotedName(_ s: [UInt16], from nameStart: Int, to end: Int) -> Bool {
         guard let quote = s[nameStart..<end].first(where: isQuote) else { return false }
         var k = nameStart - 1
         while k >= 0, isNameCharacter(s[k]) { k -= 1 }
         guard k >= 0, s[k] == quote else { return false }
-        return k == 0 || isSpace(s[k - 1]) || isNewline(s[k - 1]) || "{[(,\\".utf16.contains(s[k - 1])
+        return k == 0 || isSpace(s[k - 1]) || isNewline(s[k - 1]) || s[k - 1] == TerminalPlainText.softBreak
+            || "{[(,\\".utf16.contains(s[k - 1])
     }
 
     private static func parsesAsJSON(_ line: ArraySlice<UInt16>) -> Bool {

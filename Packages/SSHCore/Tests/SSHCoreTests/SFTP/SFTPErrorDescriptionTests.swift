@@ -18,7 +18,7 @@ final class SFTPErrorDescriptionTests: XCTestCase {
 
     func testEveryCaseHasItsOwnDescription() {
         let all: [SFTPError] = [
-            .invalidPacket, .unsupportedVersion(received: 4), .subsystemUnavailable, .unexpectedPacket,
+            .invalidPacket, .oversizedPacket(length: 300_000), .unsupportedVersion(received: 4), .subsystemUnavailable, .unexpectedPacket,
             .channelClosed, .endOfFile, .noSuchFile(path: nil), .noSuchFile(path: "/a"),
             .permissionDenied(path: nil), .permissionDenied(path: "/a"), .serverFailure(message: "m"),
             .serverFailure(message: ""), .badMessage, .noConnection, .connectionLost, .operationUnsupported,

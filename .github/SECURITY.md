@@ -20,7 +20,8 @@ it is not a security audit or a statement of data-retention terms.
 - Secret material must not be stored in SwiftData, diagnostics, logs, or syncable metadata.
 - Archive import must authenticate and validate its contents before applying them.
 - Forwarding, SOCKS5, SFTP, agent forwarding, and jump-host routing must not bypass the host-key or authentication boundary.
-- Diagnostic collection and transfer notifications are local. Do not add external crash telemetry.
+- Diagnostics and crash reports stay on the device until the user shares them, and transfer notifications are local. Do not add external crash telemetry.
+- Anonymous usage counts go to Magrathean's own statistics server. They must never contain host names, user names, commands, keys or identifiers.
 
 ## Reporting a vulnerability
 

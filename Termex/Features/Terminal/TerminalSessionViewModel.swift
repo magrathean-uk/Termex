@@ -10,6 +10,10 @@ final class TerminalSessionViewModel {
 
     private let engine: TerminalSessionEngine
 
+    /// Toolbar Ctrl and Alt, and the text Force Line Mode holds. It lives with the session, so leaving the
+    /// terminal keeps an unsent line, and in memory only, because the line can hold a password.
+    var inputModifierState = TerminalInputModifierState()
+
     init(server: ServerProfile) {
         self.engine = TerminalSessionEngine(server: server)
     }
@@ -100,6 +104,7 @@ final class TerminalSessionViewModel {
     }
 
     func disconnect() {
+        inputModifierState = TerminalInputModifierState()
         engine.disconnect()
     }
 
@@ -140,7 +145,7 @@ final class TerminalSessionViewModel {
     }
 
     func sendSnippetPayload(_ payload: String) {
-        let bytes = Array(payload.utf8)
+        let bytes = snippetBytes(for: payload, bracketedPaste: terminalController.isBracketedPasteModeActive)
         engine.send(bytes[bytes.startIndex...])
     }
 

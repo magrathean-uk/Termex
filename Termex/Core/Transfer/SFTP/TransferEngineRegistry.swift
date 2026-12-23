@@ -72,6 +72,10 @@ final class TransferEngineRegistry {
             notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) },
             downloadRoots: downloadRoots
         )
+        // Nothing else transfers yet, so no partial file can be in use.
+        if engines.isEmpty {
+            engine.removeAbandonedPartialDownloads()
+        }
         engines[id] = engine
         configureLivenessCallbacks()
         return engine
@@ -139,6 +143,27 @@ final class TransferEngineRegistry {
 
     func cancelAllActive() {
         engines.values.forEach { $0.cancelAll() }
+    }
+
+    /// Cancels every transfer and forgets every engine together with its login.
+    /// When it returns, no engine touches its records any more, so they can be
+    /// deleted.
+    func stopAndRemoveAllEngines() async {
+        let stopping = engineList
+        engines = [:]
+        for engine in stopping {
+            engine.shutDown()
+        }
+        for engine in stopping {
+            await engine.waitUntilStopped()
+        }
+    }
+
+    /// Forgets one engine whose transfers have already stopped, for example
+    /// after its server and its records were deleted.
+    func removeStoppedEngine(_ engine: TransferEngine) {
+        engines = engines.filter { $0.value !== engine }
+        engine.releaseAfterStop()
     }
 
     func pauseAllActiveForBackgroundExpiration() {

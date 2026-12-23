@@ -1,10 +1,10 @@
 # File transfer
 
-Termex uses SFTP with the server authentication, host trust, and routing settings from your SSH session. File transfer requires Termex Pro and an authenticated SSH connection.
+Termex uses SFTP with the server authentication, host trust, and routing settings from your SSH session. File transfer requires an authenticated SSH connection.
 
 ## Choose a destination
 
-Use **Upload** in the terminal transfer bar to choose local files. Use **Download** or **Remote Files** to open the remote browser.
+The **Files** menu beside the terminal keys has **Upload**, **Download**, **Folder** and **Queue**. **Upload** chooses local files. **Download** and **Folder** open the remote browser, and **Queue** shows the transfers.
 
 Termex uses OSC 7 current-directory updates from the remote shell to select the upload destination. Without a directory update, it falls back to the SFTP home directory resolved by `REALPATH(".")`. Check the displayed destination before uploading.
 
@@ -12,21 +12,21 @@ Termex uses OSC 7 current-directory updates from the remote shell to select the 
 
 Open a folder to browse it or a file to edit it. Row actions include download, rename, delete, and permission changes through **Mode**. The toolbar offers folder creation, upload, refresh, and selection controls.
 
-Selection mode supports bulk file downloads, deletion, and permission changes. Multi-select download skips folders and reports how many it skipped. A folder's individual **Download** row action can download its contents recursively. Recursive downloads skip symbolic links and entries whose type is unknown.
+**Edit** turns on selection for downloads, deletion, and permission changes of several items at once. A folder downloads with everything in it, on its own or as part of a selection. An item that cannot be downloaded stays selected, with the reason. Downloads of folders skip symbolic links and entries whose type is unknown.
 
 Folder transfers do not provide the same whole-transfer SHA-256 verification or saved byte-offset resume as individual files. For a single resumable, verifiable transfer of a directory, create an archive on the source system and transfer that file.
 
 ## Shell integration
 
-When no current-directory update is available, use **Enable shell integration** in the terminal transfer bar. Choose zsh, bash, or fish and review the remote shell configuration path. **Install** appends a marked snippet once so the shell reports its directory at the prompt. This changes the selected remote configuration file.
+When no current-directory update is available, use **Enable Shell Integration** in the **Files** menu. Choose zsh, bash, or fish and review the remote shell configuration path. **Install on Server** appends a marked snippet once so the shell reports its directory at the prompt. This changes the selected remote configuration file.
 
-Use **Uninstall** in the same sheet to remove the managed block, or remove the block between `# termex-osc7-v1` and `# /termex-osc7-v1` yourself. Reconnect after changing shell startup configuration. SFTP still works without this integration; automatic targeting of the shell's current directory is unavailable.
+Use **Remove from Server** in the same sheet to remove the managed block, or remove the block between `# termex-osc7-v1` and `# /termex-osc7-v1` yourself. Reconnect after changing shell startup configuration. SFTP still works without this integration; automatic targeting of the shell's current directory is unavailable.
 
 In a tmux session, check that the displayed directory follows your shell after changing folders. If it does not, choose the destination in the remote browser instead of relying on automatic current-directory tracking.
 
 ## Existing destinations
 
-When an upload or download would replace a file that already exists, Termex asks before the transfer starts, on top of Files, Transfers, or the terminal. **Overwrite** replaces the file, **Rename** keeps both by adding a number such as `report (1).txt`, and **Cancel** or swiping the prompt away cancels that transfer only; the rest of the queue continues. For a batch, **Apply to all** reuses the choice for the remaining files.
+When an upload or download would replace a file that already exists, Termex asks before the transfer starts, on top of Files, Transfers, or the terminal. **Replace This One** replaces the file, **Rename** keeps both by adding a number such as `report (1).txt`, and **Cancel** or swiping the prompt away cancels that transfer only; the rest of the queue continues. For a batch, a switch applies your choice to all remaining files.
 
 ## Resume and temporary files
 

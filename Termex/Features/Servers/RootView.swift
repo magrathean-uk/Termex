@@ -1,5 +1,6 @@
 import AppIntents
 import os
+import SSHCore
 import SwiftData
 import SwiftUI
 
@@ -49,12 +50,16 @@ struct RootView: View {
     @State private var serverDeletionError: String?
     @State private var rowActionError: String?
     @State private var serverPendingDeletion: ServerProfile?
+    @State private var serverIDPendingDisconnect: UUID?
     @State private var workplacePendingDeletion: Workplace?
     @State private var serverSearch = ""
     @State private var credentialHealth = CredentialHealthStore()
     #if DEBUG
     @State private var showingSettingsForTest = false
     #endif
+    /// Profiles of one-off sessions, shared by every window because a session outlives the
+    /// window that opened it.
+    private static var oneOffServers = OneOffServers()
     @AppStorage("termex.serverSort") private var serverSortRaw = ServerListSortKey.name.rawValue
     private let transferRegistry = TransferEngineRegistry.shared
     private let incomingURLRouter = IncomingURLRouter.shared
@@ -94,6 +99,7 @@ struct RootView: View {
 
                     switch dashboardContent {
                     case .empty:
+                        activeSessionsSection
                         emptyStateSection
                     case .search:
                         searchResultSections
@@ -315,8 +321,8 @@ struct RootView: View {
                     deleteServer(server)
                 }
                 Button("Cancel", role: .cancel) { serverPendingDeletion = nil }
-            } message: { _ in
-                Text("The saved server and its settings will be removed from Termex. This cannot be undone.")
+            } message: { server in
+                Text(deletionMessage(for: server))
             }
             .confirmationDialog(
                 "Delete \(workplacePendingDeletion?.name ?? "workplace")?",
@@ -335,6 +341,7 @@ struct RootView: View {
             } message: { _ in
                 Text("The workplace grouping is removed. Its servers are kept.")
             }
+            .disconnectConfirmation(for: $serverIDPendingDisconnect) { SessionStore.shared.remove(serverID: $0) }
             .alert("Quick Connect", isPresented: $showingQuickConnect) {
                 TextField("user@host:port", text: $quickConnectInput)
                     .textInputAutocapitalization(.never)
@@ -415,14 +422,13 @@ struct RootView: View {
                 return
             }
 
-            guard !shouldDelayInitialRouteRestore else { return }
-            restoreLastRoute()
-            didRestoreLastRoute = true
+            restoreLastRouteIfNeeded()
         }
         .onChange(of: sensitiveContentIsBlocked) { _, blocked in
             if !blocked {
                 consumeShortcutRequestIfNeeded()
                 schedulePendingAutoOpen()
+                restoreLastRouteIfNeeded()
             }
         }
         .onAppear { refreshCredentialHealth() }
@@ -434,13 +440,15 @@ struct RootView: View {
             refreshCredentialHealth()
         }
         .onChange(of: servers.map(\.id)) { _, _ in
-            if !didRestoreLastRoute, !servers.isEmpty, pendingAutoOpenServerID == nil {
-                restoreLastRoute()
-                didRestoreLastRoute = true
-            }
+            restoreLastRouteIfNeeded()
             schedulePendingAutoOpen()
             // Keep Siri's recognized server names current after adds/removes.
             TermexShortcuts.updateAppShortcutParameters()
+        }
+        .onChange(of: path.isEmpty) { _, isEmpty in
+            // Only an open route needs the cache; kept longer, it would hold one-off profiles
+            // after their session has ended.
+            if isEmpty { routeServerCache.removeAll() }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -454,6 +462,7 @@ struct RootView: View {
                 TransferEngineRegistry.shared.livenessGuard.handleAppWillEnterForeground()
                 if !appLock.isLocked {
                     sessionStore.sceneDidBecomeActive(sceneID, using: modelContext)
+                    resumeTransfersPausedInBackground()
                     consumeIncomingURLIfNeeded()
                     consumeShortcutRequestIfNeeded()
                 }
@@ -467,6 +476,7 @@ struct RootView: View {
             guard wasLocked, !isLocked, scenePhase == .active else { return }
             try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
             sessionStore.sceneDidBecomeActive(sceneID, using: modelContext)
+            resumeTransfersPausedInBackground()
             consumeIncomingURLIfNeeded()
             consumeShortcutRequestIfNeeded()
             schedulePendingAutoOpen()
@@ -603,17 +613,10 @@ struct RootView: View {
         )
         let colliding = ServerRowFormatter.collidingNames(servers)
         let ordered = filteredServers
-        let active = activeSessionServers
         let pinned = ordered.filter(\.isFavorite)
         let others = ordered.filter { !$0.isFavorite }
 
-        if !active.isEmpty {
-            Section("Active Sessions") {
-                ForEach(active) { server in
-                    serverRow(server, colliding: colliding, idPrefix: "root.active")
-                }
-            }
-        }
+        activeSessionsSection
 
         if !summaries.isEmpty {
             Section("Needs Attention") {
@@ -643,6 +646,23 @@ struct RootView: View {
             Section(pinned.isEmpty ? "Servers" : "All Servers") {
                 ForEach(others) { server in
                     serverRow(server, colliding: colliding, idPrefix: "root.server")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var activeSessionsSection: some View {
+        let active = activeSessionServers
+        let oneOff = oneOffSessionServers
+        if !active.isEmpty || !oneOff.isEmpty {
+            let colliding = ServerRowFormatter.collidingNames(servers + oneOff)
+            Section("Active Sessions") {
+                ForEach(active) { server in
+                    serverRow(server, colliding: colliding, idPrefix: "root.active")
+                }
+                ForEach(oneOff) { server in
+                    oneOffSessionRow(server, colliding: colliding)
                 }
             }
         }
@@ -762,10 +782,12 @@ struct RootView: View {
             } label: {
                 Label("Edit Server", systemImage: "pencil")
             }
-            Button {
-                SessionStore.shared.remove(serverID: server.id)
-            } label: {
-                Label("Disconnect Server", systemImage: "xmark")
+            if SessionStore.shared.hasSession(for: server.id) {
+                Button {
+                    disconnect(server.id)
+                } label: {
+                    Label("Disconnect Server", systemImage: "xmark")
+                }
             }
             Button(role: .destructive) {
                 serverPendingDeletion = server
@@ -794,13 +816,65 @@ struct RootView: View {
             } label: {
                 Label("Delete", systemImage: "trash")
             }
+            if SessionStore.shared.hasSession(for: server.id) {
+                Button {
+                    disconnect(server.id)
+                } label: {
+                    Label("Disconnect", systemImage: "xmark")
+                }
+                .tint(.orange)
+            }
+        }
+    }
+
+    /// A Quick Connect session that was not saved: there is no record to edit, pin or delete.
+    private func oneOffSessionRow(_ server: ServerProfile, colliding: Set<String>) -> some View {
+        Button {
+            openOneOffSession(server)
+        } label: {
+            ServerRowLabel(
+                name: server.displayName,
+                subtitle: "\(ServerRowFormatter.subtitle(for: server, collidingNames: colliding)) · Not saved",
+                state: rowState(for: server)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("root.oneOff.\(server.displayName)")
+        .contextMenu {
             Button {
-                SessionStore.shared.remove(serverID: server.id)
+                openOneOffSession(server)
+            } label: {
+                Label("Open", systemImage: "terminal")
+            }
+            Button {
+                disconnect(server.id)
+            } label: {
+                Label("Disconnect", systemImage: "xmark")
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                disconnect(server.id)
             } label: {
                 Label("Disconnect", systemImage: "xmark")
             }
             .tint(.orange)
         }
+    }
+
+    private func disconnect(_ serverID: UUID) {
+        if SessionStore.shared.disconnectStopsCommands(for: serverID) {
+            serverIDPendingDisconnect = serverID
+        } else {
+            SessionStore.shared.remove(serverID: serverID)
+        }
+    }
+
+    /// The profile is not in the library, so no route is saved for the next launch.
+    private func openOneOffSession(_ server: ServerProfile) {
+        routeServerCache[server.id] = server
+        path.append(Route.server(server.id))
     }
 
     private func openServer(_ server: ServerProfile) {
@@ -833,12 +907,18 @@ struct RootView: View {
 
     /// Connected sessions only; connecting ones are not yet live for the Live Activity.
     private var activeSessionCount: Int {
-        servers.filter { sessionStore.isConnected(serverID: $0.id) }.count
+        (servers + oneOffSessionServers).filter { sessionStore.isConnected(serverID: $0.id) }.count
     }
 
     /// Servers with a live session, or one that is connecting or reconnecting.
     private var activeSessionServers: [ServerProfile] {
         servers.filter { rowState(for: $0) != .idle }
+    }
+
+    /// Quick Connect sessions that were not saved, in the order they were opened. One that has
+    /// dropped stays listed, because no other screen leads back to it or can close it.
+    private var oneOffSessionServers: [ServerProfile] {
+        sessionStore.sessionServerIDs.compactMap { Self.oneOffServers[$0] }
     }
 
     private func rowState(for server: ServerProfile) -> ServerRowState {
@@ -922,7 +1002,8 @@ struct RootView: View {
     }
 
     /// One-off session: the profile is never inserted into the model context, so it
-    /// is not in the library and is not offered for route restoration.
+    /// is not in the library and is not offered for route restoration. Its row under
+    /// Active Sessions leads back to it.
     private func connectOnce(to target: QuickConnectTarget) {
         let server = ServerProfile(
             name: target.hostname,
@@ -931,8 +1012,8 @@ struct RootView: View {
             username: target.username,
             authModeRaw: AuthMode.auto.rawValue
         )
-        routeServerCache[server.id] = server
-        path.append(Route.server(server.id))
+        Self.oneOffServers.insert(server)
+        openOneOffSession(server)
     }
 
     /// Inserts only after the explicit Save & Connect action. Returns an error message on failure.
@@ -1021,17 +1102,51 @@ struct RootView: View {
         }
     }
 
+    /// The transfers of a server that is about to lose its last copy; another copy keeps them.
+    private func transferEngineEnding(with server: ServerProfile) -> TransferEngine? {
+        let serverID = server.id
+        let modelID = server.persistentModelID
+        guard !servers.contains(where: { $0.id == serverID && $0.persistentModelID != modelID }) else { return nil }
+        return transferRegistry.engineList.first { $0.serverID == serverID.uuidString }
+    }
+
+    private func deletionMessage(for server: ServerProfile) -> String {
+        let hasTransfers = transferEngineEnding(with: server)?.active.isEmpty == false
+        return "The saved server and its settings will be removed from Termex."
+            + (hasTransfers ? " Its unfinished transfers will be cancelled." : "")
+            + " This cannot be undone."
+    }
+
     private func deleteServer(_ server: ServerProfile) {
         let serverID = server.id
-        let deletionContext = ModelContext(modelContext.container)
-        do {
-            let removedLastCopy = try AppDataMaintenance.deleteServer(server.persistentModelID, in: deletionContext)
-            if removedLastCopy {
-                SessionStore.shared.remove(serverID: serverID)
+        let modelID = server.persistentModelID
+        let engine = transferEngineEnding(with: server)
+        Task { @MainActor in
+            // Before the records go: a queued file must not reach a server that was deleted, and a
+            // running transfer still writes to its record.
+            guard await engine?.cancelAllAndWait() ?? true else {
+                serverDeletionError =
+                    "A file transfer is still stopping. The server was not deleted. Wait a moment, then try again."
+                return
             }
-        } catch {
-            Log.general.error("Failed to delete server: \(error.localizedDescription, privacy: .private)")
-            serverDeletionError = error.localizedDescription
+            do {
+                let removedLastCopy = try AppDataMaintenance.deleteServer(
+                    modelID, in: ModelContext(modelContext.container)
+                )
+                if removedLastCopy {
+                    if let engine { transferRegistry.removeStoppedEngine(engine) }
+                    SessionStore.shared.remove(serverID: serverID)
+                }
+            } catch {
+                Log.general.error("Failed to delete server: \(error.localizedDescription, privacy: .private)")
+                serverDeletionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func resumeTransfersPausedInBackground() {
+        for engine in transferRegistry.engineList where engine.isPausedByBackgroundExpiry {
+            engine.retryResumableTransfersIfNetworkAvailable()
         }
     }
 
@@ -1049,7 +1164,7 @@ struct RootView: View {
 
     private func resolvedServer(for serverID: UUID) -> ServerProfile? {
         if let server = servers.first(where: { $0.id == serverID }) {
-            Log.sessionDebug("root resolved server from query id=\(serverID.uuidString) name=\(server.displayName)")
+            Log.sessionDebug("root resolved server from query id=\(serverID.uuidString)")
             return server
         }
 
@@ -1057,8 +1172,8 @@ struct RootView: View {
             predicate: #Predicate { $0.id == serverID }
         )
         let fetched = try? modelContext.fetch(descriptor).first
-        if let fetched {
-            Log.sessionDebug("root resolved server from fetch id=\(serverID.uuidString) name=\(fetched.displayName)")
+        if fetched != nil {
+            Log.sessionDebug("root resolved server from fetch id=\(serverID.uuidString)")
         } else {
             Log.sessionDebug("root failed to resolve server id=\(serverID.uuidString)")
         }
@@ -1144,6 +1259,16 @@ struct RootView: View {
         path = NavigationPath()
     }
 
+    /// A restored terminal connects as soon as it appears, so while App Lock is closed the
+    /// restore waits for the unlock. A pending shortcut or new server takes its place.
+    private func restoreLastRouteIfNeeded() {
+        guard !didRestoreLastRoute, !sensitiveContentIsBlocked,
+              pendingAutoOpenServerID == nil, !shouldDelayInitialRouteRestore
+        else { return }
+        didRestoreLastRoute = true
+        restoreLastRoute()
+    }
+
     private func restoreLastRoute() {
         let resumeTarget = sessionStore.persistedResumeTarget(validServers: servers)
         let persistedRoute = RootRoutePersistence.load(scene: sceneID)
@@ -1226,6 +1351,48 @@ struct RootView: View {
     }
 }
 
+/// Finds the profile of a one-off session by its ID. The session, or the route that opens it,
+/// owns the profile; the references here are weak, so it goes when they do, however they end.
+struct OneOffServers {
+    private struct Entry {
+        weak var server: ServerProfile?
+    }
+
+    private var entries: [UUID: Entry] = [:]
+
+    var count: Int { entries.count }
+
+    subscript(id: UUID) -> ServerProfile? { entries[id]?.server }
+
+    /// Also drops the entries whose profile is gone.
+    mutating func insert(_ server: ServerProfile) {
+        entries = entries.filter { $0.value.server != nil }
+        entries[server.id] = Entry(server: server)
+    }
+}
+
+extension TransferEngine {
+    /// Paused when background time ran out, and not started again since. A running worker means
+    /// that the queue moves on its own; a retry would then announce it as resuming.
+    var isPausedByBackgroundExpiry: Bool {
+        !isWorkerRunning && active.contains { $0.failureReason == "backgroundExpired" }
+    }
+
+    /// Cancels every transfer, paused ones included, and waits until the running one has let go
+    /// of its file and record. Returns false if it did not in time.
+    func cancelAllAndWait(timeout: TimeInterval = 5) async -> Bool {
+        for record in active { cancel(recordID: record.id) }
+        cancelAll()
+        // With nothing queued, the new worker only waits for the stopped one.
+        startQueuedTransfers()
+        let deadline = Date().addingTimeInterval(timeout)
+        while isWorkerRunning, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return !isWorkerRunning
+    }
+}
+
 private struct ServerRouteView: View {
     @Environment(\.modelContext) private var modelContext
 
@@ -1241,7 +1408,7 @@ private struct ServerRouteView: View {
             if let server {
                 TerminalScreen(server: server, closeNavigation: closeNavigation)
                     .onAppear {
-                        Log.sessionDebug("server route loaded server id=\(serverID.uuidString) name=\(server.displayName)")
+                        Log.sessionDebug("server route loaded server id=\(serverID.uuidString)")
                     }
             } else if didExhaustLookup {
                 ContentUnavailableView(
@@ -1270,7 +1437,7 @@ private struct ServerRouteView: View {
     @MainActor
     private func loadServer() async {
         if let initialServer {
-            Log.sessionDebug("server route using initial server cache id=\(serverID.uuidString) name=\(initialServer.displayName)")
+            Log.sessionDebug("server route using initial server cache id=\(serverID.uuidString)")
             server = initialServer
             didExhaustLookup = false
             return
@@ -1284,7 +1451,7 @@ private struct ServerRouteView: View {
 
         for attempt in 0 ..< 20 {
             if let resolved = try? modelContext.fetch(descriptor).first {
-                Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt) name=\(resolved.displayName)")
+                Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt)")
                 server = resolved
                 didExhaustLookup = false
                 return

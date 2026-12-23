@@ -10,6 +10,7 @@ struct RemoteCommandResult: Equatable, Sendable {
 
 protocol RemoteCommandExecuting: Sendable {
     func execute(_ command: String) async throws -> RemoteCommandResult
+    func execute(_ command: String, timeout: TimeInterval) async throws -> RemoteCommandResult
 }
 
 extension RemoteCommandExecuting {
@@ -74,7 +75,8 @@ struct IntegrityVerifier: Sendable {
     /// fully-transferred multi-GB uploads at the verification step.
     static func timeout(forSizeBytes bytes: UInt64?) -> TimeInterval {
         guard let bytes else { return 15 }
-        return 15 + TimeInterval(bytes / (50 * 1024 * 1024))
+        // The size can come from the server, so the wait has an upper limit.
+        return min(15 + TimeInterval(bytes / (50 * 1024 * 1024)), 3_600)
     }
 
     func verify(

@@ -1,3 +1,4 @@
+import TerminalKit
 import XCTest
 @testable import Termex
 
@@ -34,12 +35,64 @@ final class SnippetFeatureTests: XCTestCase {
         )
         XCTAssertEqual(
             snippetPayload(command: "ls", insertMode: .send, sendMode: .enter),
-            "ls\n"
+            "ls\r",
+            "Enter is the carriage return the Return key sends"
         )
         XCTAssertEqual(
             snippetPayload(command: "printf hi", insertMode: .send, sendMode: .controlM),
             "printf hi\r"
         )
+    }
+
+    func testTypedSnippetWithALineBreakGoesInsideAPasteBracket() {
+        let typedModes: [(SnippetInsertMode, SnippetSendMode)] = [(.insert, .enter), (.send, .none)]
+        for (insertMode, sendMode) in typedModes {
+            let payload = snippetPayload(command: "one\r\ntwo", insertMode: insertMode, sendMode: sendMode)
+            XCTAssertEqual(
+                snippetBytes(for: payload, bracketedPaste: true),
+                BracketedPaste.startSequence + Array("one\rtwo".utf8) + BracketedPaste.endSequence
+            )
+            XCTAssertEqual(snippetBytes(for: payload, bracketedPaste: false), Array("one\rtwo".utf8))
+        }
+    }
+
+    func testSnippetWithoutALineBreakOrWithEnterIsSentAsItIs() {
+        XCTAssertEqual(snippetBytes(for: "ls", bracketedPaste: true), Array("ls".utf8))
+        let run = snippetPayload(command: "one\ntwo", insertMode: .send, sendMode: .enter)
+        XCTAssertEqual(snippetBytes(for: run, bracketedPaste: true), Array("one\ntwo\r".utf8))
+    }
+
+    func testTypedSnippetCarriesNoControlCharacters() {
+        XCTAssertEqual(
+            snippetPayload(command: "a\u{03}b\u{1B}[Ac\td\r", insertMode: .insert, sendMode: .enter),
+            "abc\td\n"
+        )
+    }
+
+    func testPasteOrTypedSnippetClearsTheNotSentHintOfAKeptLine() {
+        let settings = TerminalRuntimeSettings(forceLineMode: true)
+        var kept = TerminalInputModifierState()
+        _ = TerminalInputRouter.applyTypedInput(Array("ls".utf8)[...], state: &kept, settings: settings)
+        _ = TerminalInputRouter.applyTypedInput([0x0D], state: &kept, settings: settings, canSubmit: false)
+        XCTAssertTrue(kept.keptLineWhileDisconnected)
+
+        var pasted = kept
+        let pasteOutput = TerminalInputRouter.applyPaste(
+            TerminalPaste(text: " -la", bracketed: false), state: &pasted, settings: settings
+        )
+        var typed = kept
+        let snippetOutput = TerminalInputRouter.applySnippet(
+            " -la", bracketedPaste: false, state: &typed, settings: settings
+        )
+        XCTAssertTrue(pasteOutput.isEmpty)
+        XCTAssertTrue(snippetOutput.isEmpty)
+
+        for var state in [pasted, typed] {
+            XCTAssertFalse(state.keptLineWhileDisconnected)
+            XCTAssertTrue(state.isHoldingLine)
+            let sent = TerminalInputRouter.applyTypedInput([0x0D], state: &state, settings: settings)
+            XCTAssertEqual(Array(sent), Array("ls -la\r".utf8))
+        }
     }
 
     func testReorderSnippetsRenumbersSortOrder() {

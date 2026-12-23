@@ -103,4 +103,44 @@ final class WorkspaceLayoutPlanTests: XCTestCase {
         XCTAssertEqual(WorkspaceFocusTarget.resolve(keyboardFocused: nil, lastFocused: c, members: [a, b]), a)
         XCTAssertNil(WorkspaceFocusTarget.resolve(keyboardFocused: nil, lastFocused: nil, members: []))
     }
+
+    func testPaneOwnedByAnotherWindowIsNoFocusTarget() {
+        let elsewhere = UUID(), here = UUID(), unclaimed = UUID()
+        let owners = [elsewhere: "window-1", here: "window-2"]
+        let reachable = WorkspaceFocusTarget.reachable([elsewhere, here, unclaimed], scene: "window-2") { owners[$0] }
+
+        XCTAssertEqual(reachable, [here, unclaimed])
+        XCTAssertEqual(
+            WorkspaceFocusTarget.resolve(keyboardFocused: nil, lastFocused: elsewhere, members: reachable),
+            here
+        )
+        XCTAssertEqual(WorkspaceFocusTarget.reachable([elsewhere], scene: "window-2") { owners[$0] }, [])
+    }
+
+    func testSnippetNeverMovesToTheOnlyOtherConnectedPane() {
+        let dropped = UUID(), other = UUID(), third = UUID()
+        XCTAssertTrue(WorkspaceFocusTarget.snippetWouldChangeTarget(focused: dropped, recipients: [other]))
+        XCTAssertFalse(WorkspaceFocusTarget.snippetWouldChangeTarget(focused: other, recipients: [other]))
+        XCTAssertFalse(WorkspaceFocusTarget.snippetWouldChangeTarget(focused: nil, recipients: [other]))
+        // With several recipients the sheet leaves the choice open.
+        XCTAssertFalse(WorkspaceFocusTarget.snippetWouldChangeTarget(focused: dropped, recipients: [other, third]))
+    }
+
+    func testPreferredMemberIsShownWhenThereAreMoreMembersThanPanes() {
+        let a = UUID(), b = UUID(), c = UUID()
+        XCTAssertEqual(WorkspacePaneLimit.shown(members: [a, b, c], preferred: c, limit: 2), [a, c])
+        XCTAssertEqual(WorkspacePaneLimit.shown(members: [a, b, c], preferred: b, limit: 2), [a, b])
+        XCTAssertEqual(WorkspacePaneLimit.shown(members: [a, b, c], preferred: nil, limit: 2), [a, b])
+        XCTAssertEqual(WorkspacePaneLimit.shown(members: [a, b], preferred: UUID(), limit: 2), [a, b])
+        XCTAssertEqual(WorkspacePaneLimit.shown(members: [a], preferred: a, limit: 2), [a])
+    }
+
+    func testSessionCountNamesHiddenAndUnavailableSessions() {
+        XCTAssertEqual(WorkspacePaneLimit.summary(members: 1, unavailable: 0, limit: 2), "1 of 2 sessions")
+        XCTAssertEqual(WorkspacePaneLimit.summary(members: 3, unavailable: 0, limit: 2), "2 of 3 sessions shown")
+        XCTAssertEqual(
+            WorkspacePaneLimit.summary(members: 3, unavailable: 1, limit: 2),
+            "2 of 3 sessions shown, 1 unavailable"
+        )
+    }
 }

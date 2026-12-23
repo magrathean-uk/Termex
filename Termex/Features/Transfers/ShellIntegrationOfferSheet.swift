@@ -34,11 +34,14 @@ enum ShellIntegrationOperation: Equatable {
     }
 
     func successMessage(destination: String, rcPath: String, output: String) -> String {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if self == .remove, trimmed == "Not installed" {
+            return "Shell integration is not installed in \(rcPath) on \(destination)."
+        }
         let prefix = switch self {
         case .install: "Installed in \(rcPath) on \(destination)."
         case .remove: "Removed from \(rcPath) on \(destination)."
         }
-        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? prefix : "\(prefix) \(trimmed)"
     }
 }

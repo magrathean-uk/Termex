@@ -13,6 +13,14 @@ class SixelDcsHandler : DcsHandler {
     var data: [UInt8]
     unowned var terminal: Terminal
 
+    // Termex patch: a few bytes of sixel data can ask for an image of any size, so an image that
+    // passes one of these limits is ignored. 4096 is more than the longest side of an iPad screen.
+    static let maximumDimension = 4096
+    // One for each pixel. Only an image that paints over itself again and again needs more.
+    static let maximumPaintedColumns = maximumDimension * maximumDimension
+    private var isTooLarge = false
+    private var paintedColumns = 0
+
     public init (terminal: Terminal)
     {
         self.terminal = terminal
@@ -22,9 +30,16 @@ class SixelDcsHandler : DcsHandler {
     func hook (collect: cstring, parameters: [Int],  flag: UInt8)
     {
         data = []
+        isTooLarge = false
     }
     
     func put (data : ArraySlice<UInt8>) {
+        // Termex patch: the parser keeps sending the rest of a refused image, up to its terminator.
+        if isTooLarge || self.data.count + data.count > EscapeSequenceParser.maximumImageStringLength {
+            isTooLarge = true
+            self.data = []
+            return
+        }
         for x in data {
             self.data.append(x)
         }
@@ -40,7 +55,7 @@ class SixelDcsHandler : DcsHandler {
             
             let digit = Int(c) - 48
             if let existing = result {
-                result = 10 * existing + digit
+                result = min (10 * existing + digit, EscapeSequenceParser.maximumParameterValue)
             } else {
                 result = digit
             }
@@ -62,7 +77,10 @@ class SixelDcsHandler : DcsHandler {
                 break
             }
             
-            result.append(next)
+            // Termex patch: a palette entry has five numbers.
+            if result.count < 5 {
+                result.append(next)
+            }
         }
         return result
     }
@@ -80,6 +98,10 @@ class SixelDcsHandler : DcsHandler {
     let poundChar: UInt8 = 0x23 /* # */
     
     func unhook () {
+        guard !isTooLarge else {
+            return
+        }
+        paintedColumns = 0
         var p = 0
         palette = [Int: UInt32]()
         x = 0
@@ -106,6 +128,9 @@ class SixelDcsHandler : DcsHandler {
             }
             let oldP = p
             sizePixels(&p, colorindex)
+            guard !isTooLarge else {
+                return
+            }
             // stop if there is no advancement
             if p <= oldP {
                 break
@@ -238,8 +263,18 @@ class SixelDcsHandler : DcsHandler {
                 x = 0
                 
             case 63...126:
-                for _ in 0..<reps {
+                // Termex patch: checks the whole run before the second pass draws it. Every column
+                // of a run has the same height, so the last one is enough for the size.
+                if reps > 0 {
+                    if c != 63 {
+                        paintedColumns += reps
+                    }
+                    x += reps - 1
                     write(sixel: Int(c) - 63)
+                    if x > Self.maximumDimension || maxY > Self.maximumDimension || paintedColumns > Self.maximumPaintedColumns {
+                        isTooLarge = true
+                        return
+                    }
                 }
                 // back to not repeating
                 reps = 1
@@ -311,8 +346,13 @@ class SixelDcsHandler : DcsHandler {
                 x = 0
                 
             case 63...126:
-                for _ in 0..<reps {
-                    write(sixel: Int(c) - 63)
+                // Termex patch: a run of empty sixels only moves the cursor.
+                if c == 63 {
+                    x += reps
+                } else {
+                    for _ in 0..<reps {
+                        write(sixel: Int(c) - 63)
+                    }
                 }
                 // back to not repeating
                 reps = 1

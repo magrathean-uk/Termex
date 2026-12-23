@@ -101,6 +101,8 @@ struct EditServerView: View {
     @State private var selectedJumpHostID: UUID?
     /// Set by an unresolved ProxyJump import; Save is refused until the user picks a jump host or Direct (D35).
     @State private var jumpHostChoiceMessage: String?
+    @State private var configImport = SSHConfigFormImport()
+    @State private var isStoredPasswordMissing = false
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
     @State private var showAdvancedTerminal = false
@@ -262,7 +264,7 @@ struct EditServerView: View {
                                 .onSubmit { focusedField = nil }
                                 .accessibilityIdentifier("editServer.password")
                             if server?.passwordKeychainID != nil {
-                                Text("Leave blank to keep existing password.")
+                                Text(storedPasswordHint)
                                     .font(TermexDesign.Typography.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -385,23 +387,11 @@ struct EditServerView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(snippets) { snippet in
-                            Button {
-                                toggleStartupSnippet(snippet.id)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(snippet.displayName)
-                                        Text(snippet.command)
-                                            .font(TermexDesign.Typography.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Image(systemName: startupSnippetIDs.contains(snippet.id) ? "checkmark.square.fill" : "square")
-                                }
-                            }
+                            startupSnippetRow(snippet)
                         }
                     }
+
+                    missingStartupSnippetRows
                 }
 
                 Section("Startup Environment") {
@@ -501,7 +491,7 @@ struct EditServerView: View {
                     Section("Jump Host") {
                         Picker("Connect via", selection: Binding(
                             get: { selectedJumpHostID },
-                            set: { selectedJumpHostID = $0; jumpHostChoiceMessage = nil }
+                            set: { selectedJumpHostID = $0; clearJumpHostChoice() }
                         )) {
                             Text("Direct Connection").tag(nil as UUID?)
                             ForEach(availableJumpHosts) { host in
@@ -513,7 +503,7 @@ struct EditServerView: View {
                             Label(choiceMessage, systemImage: "exclamationmark.triangle.fill")
                                 .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.orange)
-                            Button("Connect directly") { jumpHostChoiceMessage = nil }
+                            Button("Connect directly") { clearJumpHostChoice() }
                         }
 
                         if let jumpHostValidationMessage {
@@ -523,13 +513,19 @@ struct EditServerView: View {
                         }
                     }
                 }
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .foregroundStyle(.red)
-                }
             }
             .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(TermexDesign.Typography.badge)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(.bar)
+                        .accessibilityIdentifier("editServer.error")
+                }
+            }
             .navigationTitle(server == nil ? "Add Server" : "Edit Server")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -559,6 +555,10 @@ struct EditServerView: View {
             }
             .onAppear {
                 loadConfigHosts()
+                // Only .missing: a Keychain that cannot answer right now may still hold the password.
+                if let passwordID = server?.passwordKeychainID {
+                    isStoredPasswordMissing = SecureStoreAdapter.live.presenceStatus(passwordID) == .missing
+                }
             }
             .sheet(item: $activeDocumentImport) { request in
                 switch request {
@@ -598,6 +598,29 @@ struct EditServerView: View {
                     errorMessage = UserFacingMessage.config(error)
                 }
             }
+        }
+    }
+
+    private var storedPasswordHint: String {
+        isStoredPasswordMissing
+            ? "The password is not on this device. Enter it again."
+            : "Leave blank to keep existing password."
+    }
+
+    @ViewBuilder
+    private var missingStartupSnippetRows: some View {
+        let commands = startupSnippetSelection.missingCommands(in: startupSnippetIDs)
+        if !commands.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Commands from snippets that are not on this device")
+                Text(commands.joined(separator: "\n"))
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Remove These Commands", role: .destructive) {
+                startupSnippetIDs.subtract(startupSnippetSelection.missingIDs(in: startupSnippetIDs))
+            }
+            .accessibilityIdentifier("editServer.removeMissingSnippets")
         }
     }
 
@@ -653,8 +676,28 @@ struct EditServerView: View {
         }
 
         if capabilities.showsRemoteEndpoint {
+            var address = ServerAddressInput(hostname: hostname, username: username, portText: port)
+            let addressMessage = address.splitPastedDestination()
+            hostname = address.hostname
+            username = address.username
+            port = address.portText
+            if let addressMessage {
+                errorMessage = addressMessage
+                focusedField = .hostname
+                return
+            }
             if let message = ServerEssentialsValidation.message(hostname: hostname, username: username, port: port) {
+                let isBlank = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 errorMessage = message
+                focusedField = isBlank(hostname) ? .hostname : isBlank(username) ? .username : .port
+                return
+            }
+            if let message = ServerKeepAliveInput.message(
+                keepAliveIntervalOverride,
+                stored: server?.keepAliveIntervalOverride
+            ) {
+                errorMessage = message
+                showAdvancedTerminal = true
                 return
             }
             if let jumpHostChoiceMessage {
@@ -675,6 +718,9 @@ struct EditServerView: View {
             )
         } catch {
             errorMessage = error.localizedDescription
+            if case ServerProfileWriterError.missingPassword = error {
+                focusedField = .password
+            }
             return
         }
         dismiss()
@@ -682,7 +728,11 @@ struct EditServerView: View {
 
     private func serverDraft() -> OnboardingServerDraft {
         let portValue = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-        let keyIDs = Array(Set(selectedKeyIDs).union(resolvedConfigKeyIDs()))
+        let keyIDs = ServerKeySelection.ordered(
+            selectedKeyIDs,
+            stored: server?.preferredKeyIDs ?? [],
+            listed: keys.map(\.keychainID)
+        )
         return ServerProfileDraftBuilder(
             name: name,
             hostname: hostname,
@@ -699,7 +749,7 @@ struct EditServerView: View {
             tmuxWorkingDirectory: tmuxWorkingDirectory,
             startupCommand: startupCommand,
             startupSnippetIDs: Array(startupSnippetIDs),
-            startupSnippetCommands: selectedStartupSnippetCommands(),
+            startupSnippetCommands: startupSnippetSelection.commands(for: startupSnippetIDs),
             environmentVariables: StartupCommandPlan.parseEnvironmentLines(environmentText),
             connectionTransport: connectionTransport,
             terminalTypeOverride: terminalTypeOverride,
@@ -726,30 +776,9 @@ struct EditServerView: View {
             portForwards: portForwards,
             jumpHostID: selectedJumpHostID,
             startupSnippetIDs: Array(startupSnippetIDs),
-            startupSnippetCommands: selectedStartupSnippetCommands(),
+            startupSnippetCommands: startupSnippetSelection.commands(for: startupSnippetIDs),
             environmentVariables: StartupCommandPlan.parseEnvironmentLines(environmentText)
         )
-    }
-
-    private func resolvedConfigKeyIDs() -> [String] {
-        let snapshot = ServerSnapshot(
-            id: server?.id ?? UUID(),
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            hostname: hostname.trimmingCharacters(in: .whitespacesAndNewlines),
-            port: Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22,
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-            passwordKeychainID: server?.passwordKeychainID,
-            authMode: authMode,
-            preferredKeyIDs: Array(selectedKeyIDs),
-            preferredCertificateIDs: Array(selectedCertificateIDs),
-            identitiesOnly: identitiesOnly,
-            portForwards: portForwards,
-            jumpHostID: selectedJumpHostID
-        )
-        guard let config = try? resolveConfig(for: snapshot) else {
-            return []
-        }
-        return preferredKeyIDs(from: config, server: snapshot, records: keys)
     }
 
     private func loadConfigHosts() {
@@ -774,46 +803,40 @@ struct EditServerView: View {
     }
 
     private func applyConfigHost(_ host: ResolvedHostConfig) {
-        let alias = host.hostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !alias.isEmpty {
-            name = alias
-        }
-        hostname = host.hostName
-        if let hostPort = host.port {
-            port = String(hostPort)
-        }
-        if let hostUser = host.user {
-            username = hostUser
-        }
-        if let configIdentitiesOnly = host.identitiesOnly {
-            identitiesOnly = configIdentitiesOnly
-        }
-
-        let configForwards = SSHConfigImportSupport.portForwards(from: host)
-        if !configForwards.isEmpty {
-            portForwards = configForwards
-        }
-
-        let jumpResolution = SSHConfigImportSupport.jumpHostResolution(
-            from: host.proxyJump,
-            availableServers: availableJumpHosts
+        let result = configImport.apply(
+            host,
+            to: SSHConfigFormFields(
+                name: name,
+                hostname: hostname,
+                port: port,
+                username: username,
+                authMode: authMode,
+                keyIDs: selectedKeyIDs,
+                identitiesOnly: identitiesOnly,
+                portForwards: portForwards,
+                jumpHostID: selectedJumpHostID
+            ),
+            availableServers: availableJumpHosts,
+            keys: keys
         )
-        switch jumpResolution {
-        case .resolved(let jumpID):
-            selectedJumpHostID = jumpID
-            jumpHostChoiceMessage = nil
-        case .unresolved:
-            // Never keep the previous jump host for a config that names another one.
-            selectedJumpHostID = nil
-            errorMessage = jumpResolution.unresolvedMessage
-            jumpHostChoiceMessage = jumpResolution.unresolvedMessage
-        case .noProxyJump:
-            jumpHostChoiceMessage = nil
-        }
+        name = result.fields.name
+        hostname = result.fields.hostname
+        port = result.fields.port
+        username = result.fields.username
+        authMode = result.fields.authMode
+        selectedKeyIDs = result.fields.keyIDs
+        identitiesOnly = result.fields.identitiesOnly
+        portForwards = result.fields.portForwards
+        selectedJumpHostID = result.fields.jumpHostID
+        errorMessage = result.jumpHostMessage
+        jumpHostChoiceMessage = result.jumpHostMessage
+    }
 
-        if !host.identityFiles.isEmpty, authMode == .password {
-            authMode = .key
+    private func clearJumpHostChoice() {
+        if errorMessage == jumpHostChoiceMessage {
+            errorMessage = nil
         }
+        jumpHostChoiceMessage = nil
     }
 
     private func toggleKeySelection(_ id: String) {
@@ -832,6 +855,34 @@ struct EditServerView: View {
         }
     }
 
+    /// Startup cannot ask for `{{placeholder}}` values, so a snippet that needs them cannot be chosen.
+    /// One chosen earlier can still be cleared.
+    private func startupSnippetRow(_ snippet: Snippet) -> some View {
+        let isSelected = startupSnippetIDs.contains(snippet.id)
+        let placeholders = SnippetPlaceholders.names(in: snippet.command)
+        return Button {
+            toggleStartupSnippet(snippet.id)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(snippet.displayName)
+                    Text(snippet.command)
+                        .font(TermexDesign.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if !placeholders.isEmpty {
+                        Text("Not sent at startup: needs values for \(placeholders.joined(separator: ", ")). Enter the finished command above instead.")
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+            }
+        }
+        .disabled(!placeholders.isEmpty && !isSelected)
+    }
+
     private func toggleStartupSnippet(_ id: UUID) {
         if startupSnippetIDs.contains(id) {
             startupSnippetIDs.remove(id)
@@ -840,14 +891,17 @@ struct EditServerView: View {
         }
     }
 
-    private func selectedStartupSnippetCommands() -> [String] {
-        snippets
-            .filter { startupSnippetIDs.contains($0.id) }
-            .sorted {
-                if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
-                return $0.createdAt < $1.createdAt
-            }
-            .map(\.command)
+    private var startupSnippetSelection: StartupSnippetSelection {
+        StartupSnippetSelection(
+            storedIDs: Set(server?.startupSnippetIDs ?? []),
+            storedCommands: server?.startupSnippetCommands ?? [],
+            local: snippets
+                .sorted {
+                    if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
+                    return $0.createdAt < $1.createdAt
+                }
+                .map { (id: $0.id, command: $0.command) }
+        )
     }
 
     private static func environmentText(from variables: [ServerEnvironmentVariable]) -> String {

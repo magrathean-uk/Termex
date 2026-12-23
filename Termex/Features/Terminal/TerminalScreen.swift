@@ -64,6 +64,7 @@ struct TerminalSessionScreen: View {
     @State private var showingShellIntegrationOffer = false
     @State private var uploadCoordinator = UploadPickerCoordinator()
     @State private var exportURL: URL?
+    @State private var isPreparingDiagnostics = false
     @State private var webPreviewRequest: WebPreviewRequest?
     @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
@@ -76,7 +77,7 @@ struct TerminalSessionScreen: View {
     private var filesControl: ExtraKeysFilesControl {
         ExtraKeysFilesControl(
             transfersAvailable: transfersAvailable,
-            progress: TransferProgressSummary.fraction(engine: transferChromeEngine),
+            progress: transferProgress,
             showsShellIntegrationOffer: viewModel.terminalController.remoteCWD == nil,
             onUpload: { showingUploadImporter = true },
             // Folder opens the remote browser at the current folder, the same browser Download uses.
@@ -104,21 +105,18 @@ struct TerminalSessionScreen: View {
         )
     }
 
-    private var transferChromeEngine: TransferEngine {
-        if let context = viewModel.transferConnectionContext {
-            return transferEngine(for: context)
+    /// This server's transfer engine, if there is one. A view body only looks it up: a new engine starts
+    /// the transfers left over from last time, so it is created from a live connection, not before.
+    private var existingTransferEngine: TransferEngine? {
+        let serverID = viewModel.server.id.uuidString
+        return TransferEngineRegistry.shared.engineList.first { $0.serverID == serverID }
+    }
+
+    private var transferProgress: Double? {
+        guard let engine = existingTransferEngine else {
+            return TransferProgressSummary.fraction(for: TransferUITestFixtures.active)
         }
-        let snapshot = ServerSnapshot(server: viewModel.server)
-        return TransferEngineRegistry.shared.engine(
-            forServerID: viewModel.server.id.uuidString,
-            host: SSHHost(hostname: snapshot.hostname, port: snapshot.port, username: snapshot.username),
-            auth: .none,
-            proxyHops: [],
-            forwardAgent: false,
-            agentProvider: nil,
-            keepAliveInterval: nil,
-            modelContext: modelContext
-        )
+        return TransferProgressSummary.fraction(engine: engine)
     }
 
     private func currentTransferEngine() -> TransferEngine? {
@@ -150,7 +148,7 @@ struct TerminalSessionScreen: View {
             to: [SnippetDeliveryTarget(
                 id: viewModel.server.id,
                 label: viewModel.server.displayName,
-                target: viewModel
+                target: SessionSnippetTarget(viewModel)
             )]
         )
         if !report.isComplete {
@@ -234,6 +232,9 @@ struct TerminalSessionScreen: View {
                 VStack(spacing: 0) {
                     TerminalSurfaceView(viewModel: viewModel, filesControl: filesControl)
                 }
+                .onChange(of: transfersAvailable, initial: true) { _, available in
+                    if available { _ = currentTransferEngine() }
+                }
             }
         }
         .terminalNavigationChrome(
@@ -244,6 +245,7 @@ struct TerminalSessionScreen: View {
         .toolbar {
             TerminalSessionToolbar(
                 isConnected: viewModel.isConnected,
+                disconnectStopsCommands: viewModel.disconnectStopsCommands,
                 onClose: { disconnectAndClose() },
                 onBackToLibrary: { backToLibrary() },
                 // The screen's Forwards sheet can open the web preview.
@@ -257,7 +259,7 @@ struct TerminalSessionScreen: View {
             RootRoutePersistence.save(.server(viewModel.server.id), scene: sceneID)
             viewModel.connect(using: modelContext)
         }
-        .task {
+        .task(id: activeShortcutID) {
             await deliverPendingShortcutSnippet()
         }
         .terminalAlerts(viewModel)
@@ -393,7 +395,7 @@ struct TerminalSessionScreen: View {
             runPendingPaletteRoute()
         }) {
             CommandPaletteSheet(
-                transferEngine: transferChromeEngine,
+                transferEngine: existingTransferEngine,
                 server: viewModel.server,
                 isConnected: viewModel.isConnected,
                 onSnippet: { snippet in
@@ -410,6 +412,7 @@ struct TerminalSessionScreen: View {
                 server: viewModel.server
             )
         }
+        .overlay(alignment: .top) { diagnosticsProgress }
         .sheet(
             isPresented: Binding(
                 get: { exportURL != nil },
@@ -433,6 +436,16 @@ struct TerminalSessionScreen: View {
             }
         }
         .focusedSceneValue(\.terminalCommands, commandActions)
+    }
+
+    @ViewBuilder
+    private var diagnosticsProgress: some View {
+        if isPreparingDiagnostics {
+            ProgressView("Preparing diagnostics…")
+                .padding()
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding()
+        }
     }
 
     /// Any sheet, cover, importer or prompt this screen has up.
@@ -501,7 +514,7 @@ struct TerminalSessionScreen: View {
     }
 
     private func remoteFileBrowserViewModel() -> RemoteFileBrowserViewModel? {
-        guard let context = viewModel.transferConnectionContext else {
+        guard let context = viewModel.transferConnectionContext, let engine = existingTransferEngine else {
             return nil
         }
         return RemoteFileBrowserViewModel(
@@ -510,7 +523,7 @@ struct TerminalSessionScreen: View {
             backend: viewModel.isDemoSession
                 ? DemoRemoteFileBrowserBackend()
                 : LiveRemoteFileBrowserBackend(context: context),
-            transferEngine: transferEngine(for: context),
+            transferEngine: engine,
             defaultLocalDir: downloadsDirectory,
             serverName: viewModel.server.name
         )
@@ -540,6 +553,14 @@ struct TerminalSessionScreen: View {
                 keepAliveInterval: context.keepAliveInterval
             )
         )
+    }
+
+    /// The shortcut request handed over to a terminal. It is stored in user defaults, which a view does not
+    /// observe; its feedback changes right after the hand-over, so reading that first makes a terminal
+    /// already on screen notice the request.
+    private var activeShortcutID: UUID? {
+        guard ShortcutFeedbackCenter.shared.current != nil else { return nil }
+        return TermexShortcutRequestStore().activeEnvelope()?.id
     }
 
     /// Delivers the active shortcut snippet request, if it targets this
@@ -580,7 +601,13 @@ struct TerminalSessionScreen: View {
             feedback.show(.success, "\(snippetName) needs values before it can be sent to \(serverName).", requestID: envelope.id)
         } else {
             runSnippet(snippet)
-            feedback.show(.success, "Sent \(snippetName) to \(serverName). Check the terminal for the result.", requestID: envelope.id)
+            feedback.show(
+                .success,
+                viewModel.inputModifierState.isHoldingLine
+                    ? "\(snippetName) is waiting on the line for \(serverName). Press Return in the terminal to send it."
+                    : "Sent \(snippetName) to \(serverName). Check the terminal for the result.",
+                requestID: envelope.id
+            )
         }
     }
 
@@ -654,6 +681,8 @@ struct TerminalSessionScreen: View {
         guard !isClosing else { return }
         isClosing = true
         abandonPendingShortcut()
+        // Otherwise the next launch opens this server and connects again.
+        RootRoutePersistence.clear(scene: sceneID)
         let serverID = viewModel.server.id
         let dismissAction = dismiss
         let removeSession = {
@@ -694,17 +723,22 @@ struct TerminalSessionScreen: View {
     }
 
     private func prepareDiagnosticsExport() {
-        do {
-            exportURL = try DiagnosticsArchiveBuilder.buildArchive(
-                for: DiagnosticsArchiveRequest(
-                    scopeName: viewModel.server.displayName,
-                    serverID: viewModel.server.id,
-                    connectionReport: viewModel.connectionReport,
-                    transcript: viewModel.terminalController.exportTranscript()
+        guard !isPreparingDiagnostics else { return }
+        isPreparingDiagnostics = true
+        Task {
+            defer { isPreparingDiagnostics = false }
+            do {
+                exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+                    for: DiagnosticsArchiveRequest(
+                        scopeName: viewModel.server.displayName,
+                        serverID: viewModel.server.id,
+                        connectionReport: viewModel.connectionReport,
+                        transcript: viewModel.terminalController.exportTranscript()
+                    )
                 )
-            )
-        } catch {
-            viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
+            } catch {
+                viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -713,6 +747,56 @@ struct TerminalSessionScreen: View {
             try? FileManager.default.removeItem(at: exportURL)
         }
         exportURL = nil
+    }
+}
+
+extension TerminalInputRouter {
+    /// A snippet's payload (`snippetPayload`: it ends with CR only when the snippet presses Enter). In Force
+    /// Line Mode a snippet that is only typed joins the held line, and one that presses Enter sends the
+    /// held line together with its own text.
+    static func applySnippet(
+        _ payload: String,
+        bracketedPaste: Bool,
+        state: inout TerminalInputModifierState,
+        settings: TerminalRuntimeSettings
+    ) -> ArraySlice<UInt8> {
+        let bytes = snippetBytes(for: payload, bracketedPaste: bracketedPaste)
+        guard settings.forceLineMode else { return bytes[...] }
+        guard payload.utf8.last == 0x0D else {
+            state.appendLineModePaste(TerminalPaste(text: payload, bracketed: bracketedPaste && payload.utf8.contains(0x0A)))
+            return []
+        }
+        let heldLine = state.appendLineMode([0x0D]).dropLast()
+        return heldLine + bytes
+    }
+}
+
+/// Gives a snippet to a session along the route of typed input, so that it cannot overtake a held line.
+@MainActor
+final class SessionSnippetTarget: SnippetDispatchTarget {
+    private let viewModel: TerminalSessionViewModel
+
+    init(_ viewModel: TerminalSessionViewModel) {
+        self.viewModel = viewModel
+    }
+
+    var isConnected: Bool { viewModel.isConnected }
+
+    func sendSnippetPayload(_ payload: String) {
+        let settings = TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: viewModel.server),
+            settings: AppSettings.shared.runtimeDefaults,
+            keepAliveInterval: nil
+        )
+        var state = viewModel.inputModifierState
+        let bytes = TerminalInputRouter.applySnippet(
+            payload,
+            bracketedPaste: viewModel.terminalController.isBracketedPasteModeActive,
+            state: &state,
+            settings: settings
+        )
+        viewModel.inputModifierState = state
+        viewModel.send(bytes)
     }
 }
 
@@ -901,7 +985,8 @@ private struct CommandPaletteDestinationSheet: View {
                         registry: .shared,
                         record: record,
                         onCancel: { engine(for: record)?.cancel(recordID: record.id) },
-                        onRetry: { engine(for: record)?.retry(record) }
+                        onRetry: { engine(for: record)?.retry(record) },
+                        onRemove: { engine(for: record)?.remove(recordID: record.id) }
                     )
                 }
                 .navigationTitle("Transfer")
@@ -964,7 +1049,8 @@ private struct CommandPaletteSheet: View {
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     @Query(sort: [SortDescriptor(\Snippet.sortOrderValue), SortDescriptor(\Snippet.createdAt, order: .reverse)])
     private var snippets: [Snippet]
-    var transferEngine: TransferEngine
+    /// Nil until this server has connected once since launch.
+    var transferEngine: TransferEngine?
     let server: ServerProfile
     let isConnected: Bool
     let onSnippet: (Snippet) -> Void
@@ -1018,7 +1104,7 @@ private struct CommandPaletteSheet: View {
                 servers: servers,
                 snippets: snippets,
                 sessionEvents: SessionEventStore.shared.recentEvents(for: server.id, limit: 12),
-                transfers: (transferEngine.active + transferEngine.recent).filter { $0.serverID == server.id.uuidString },
+                transfers: (transferEngine.map { $0.active + $0.recent } ?? []).filter { $0.serverID == server.id.uuidString },
                 forwards: server.portForwards,
                 currentServerID: server.id,
                 currentServerConnected: isConnected

@@ -196,6 +196,8 @@ struct KeyResolutionResult: Sendable {
 struct AuthResolutionOutcome: Sendable {
     let auth: SSHAuthentication
     let unlockFailures: [KeyUnlockFailure]
+    /// Keys that were left out while another login method remained.
+    var readFailures: [KeyReadFailure] = []
 }
 
 struct KeyMaterialResolver {
@@ -286,10 +288,10 @@ struct KeyMaterialResolver {
                 )
                 continue
             }
-            let certIDs = preferredCertificateIDs.isEmpty
-                ? record.certificateIDs
-                : record.certificateIDs.filter { preferredCertificateIDs.contains($0) }
-            let certs = certIDs.compactMap { certificateLookup[$0] }
+            let certs = offeredCertificates(
+                from: record.certificateIDs.compactMap { certificateLookup[$0] },
+                preferredCertificateIDs: preferredCertificateIDs
+            )
             let certifiedKeys = certs.compactMap { certifiedKey(from: $0) }
 
             for privateKey in privateKeys {
@@ -345,10 +347,12 @@ struct KeyMaterialResolver {
                     KeyUnlockCache.shared.storePassphrase(storedPassphrase, for: prompt.keychainID)
                 }
                 return (parsedKeys, false, nil)
-            } catch {
+            } catch OpenSSHKeyParserError.invalidKeyData {
                 await MainActor.run {
                     KeyUnlockCache.shared.clear(id: prompt.keychainID)
                 }
+            } catch {
+                return ([], false, Self.readReason(error))
             }
         }
 
@@ -365,11 +369,20 @@ struct KeyMaterialResolver {
                 KeyUnlockCache.shared.storePassphrase(passphrase, for: prompt.keychainID)
             }
             return (parsedKeys, false, nil)
-        } catch {
+        } catch OpenSSHKeyParserError.invalidKeyData {
             await MainActor.run {
                 KeyUnlockCache.shared.clear(id: prompt.keychainID)
             }
             return ([], true, "the passphrase did not unlock it")
+        } catch {
+            // The prompt may have stored the passphrase already. One that opened nothing must not stay,
+            // or the next attempt uses it again without asking. An empty one fails in the key derivation.
+            await MainActor.run {
+                KeyUnlockCache.shared.clear(id: prompt.keychainID)
+            }
+            return passphrase.isEmpty
+                ? ([], true, "the passphrase did not unlock it")
+                : ([], false, Self.readReason(error))
         }
     }
 
@@ -449,6 +462,34 @@ struct KeyMaterialResolver {
         return KeyResolutionResult(materials: materials, unlockFailures: unlockFailures, readFailures: readFailures)
     }
 
+    /// Newest first and without the expired ones, because a server counts every refused offer. A
+    /// renewed certificate from the same authority stands in for an expired ticked one. If none is
+    /// valid the newest is still offered: the clock of the device may be wrong.
+    private func offeredCertificates(
+        from certificates: [CertificateRecord],
+        preferredCertificateIDs: [UUID]
+    ) -> [CertificateRecord] {
+        let now = Date()
+        func isValid(_ certificate: CertificateRecord) -> Bool {
+            (certificate.validAfter ?? .distantPast) <= now && now < (certificate.validBefore ?? .distantFuture)
+        }
+
+        let newestFirst = certificates.sorted {
+            ($0.validAfter ?? .distantPast) > ($1.validAfter ?? .distantPast)
+        }
+        let selected = preferredCertificateIDs.isEmpty
+            ? newestFirst
+            : newestFirst.filter { preferredCertificateIDs.contains($0.id) }
+        let valid = selected.filter(isValid)
+        guard valid.isEmpty else { return valid }
+
+        let signers = Set(selected.compactMap(\.signerKeyID))
+        let renewed = newestFirst.filter { certificate in
+            isValid(certificate) && certificate.signerKeyID.map { signers.contains($0) } == true
+        }
+        return renewed.isEmpty ? Array(selected.prefix(1)) : renewed
+    }
+
     private func certifiedKey(from record: CertificateRecord) -> NIOSSHCertifiedPublicKey? {
         let encoded = record.publicKeyData.base64EncodedString()
         let line = ([record.certType, encoded, record.comment].compactMap { $0 }).joined(separator: " ")
@@ -472,10 +513,28 @@ func resolveSavedConfig(
 
 func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
     do {
-        return try resolveSavedConfig(name: server.name, hostname: server.hostname, lookup: ConfigStore.resolveHost)
+        let config = try resolveSavedConfig(
+            name: server.name,
+            hostname: server.hostname,
+            lookup: { try ConfigStore.resolveHost($0, savedPort: server.port) }
+        )
+        return expandingLoginTokens(in: config, user: server.username, port: server.port)
     } catch ConfigStoreError.missingBookmark {
         return nil
     }
+}
+
+/// ConfigKit leaves `%r` and `%p` in an IdentityFile when the config sets no User or Port. When it
+/// sets one, ConfigKit has expanded that token already, so a remaining one is an escaped `%%`.
+private func expandingLoginTokens(in config: ResolvedHostConfig?, user: String, port: Int) -> ResolvedHostConfig? {
+    guard var config else { return nil }
+    if config.user == nil {
+        config.identityFiles = config.identityFiles.map { $0.replacingOccurrences(of: "%r", with: user) }
+    }
+    if config.port == nil {
+        config.identityFiles = config.identityFiles.map { $0.replacingOccurrences(of: "%p", with: String(port)) }
+    }
+    return config
 }
 
 func loadPassword(from server: ServerSnapshot, secureStore: SecureStoreAdapter = .live) -> String? {
@@ -502,8 +561,16 @@ func resolveAuthentication(
 ) async throws -> AuthResolutionOutcome {
     let password = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         ?? loadPassword(from: server, secureStore: secureStore)
+    if server.authMode == .password, let password {
+        // Before any key is read: unlocking one would ask for a passphrase that this login does not need.
+        return AuthResolutionOutcome(auth: .password(password), unlockFailures: [])
+    }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
+    // Without a saved password, only a stored key that the SSH config names for this server can stand in.
+    if server.authMode == .password, configuredKeyIDs(for: config, records: records).isEmpty {
+        throw AuthResolutionError.missingPassword
+    }
     let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
     let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let defaultKeyID = await MainActor.run { AppSettings.shared.defaultKeyID }
@@ -514,7 +581,7 @@ func resolveAuthentication(
         globalDefaultKeyID: defaultKeyID
     )
     let preferredCertificateIDs = server.preferredCertificateIDs
-    let identitiesOnly = config?.identitiesOnly ?? server.identitiesOnly
+    let identitiesOnly = server.identitiesOnly || config?.identitiesOnly ?? false
     let keyResult = await keyResolver.loadKeyMaterials(
         records: records,
         certificateLookup: certificateLookup,
@@ -527,6 +594,7 @@ func resolveAuthentication(
     // where a key lives in ~/.ssh but hasn't been explicitly imported into the app.
     let fsPaths = unmatchedIdentityFilePaths(config: config, records: records)
     let fsResult = await keyResolver.loadFilesystemKeyMaterials(from: fsPaths)
+    try Task.checkCancellation()
     let keyMaterials = keyResult.materials + fsResult.materials
     let unlockFailures = keyResult.unlockFailures + fsResult.unlockFailures
     let readFailures = keyResult.readFailures + fsResult.readFailures
@@ -534,26 +602,16 @@ func resolveAuthentication(
     // Keys were configured but none is usable: fail naming them rather than try `none`.
     let unusableKeysError: AuthResolutionError? = readFailures.isEmpty ? nil : .keyUnreadable(readFailures)
 
-    let forceKeys = !(config?.identityFiles.isEmpty ?? true)
-    if forceKeys {
-        guard !keyMaterials.isEmpty else {
-            if let unusableKeysError {
-                throw unusableKeysError
-            }
-            if let unlockFailureName {
-                throw AuthResolutionError.keyUnlockFailed(unlockFailureName)
-            }
-            throw AuthResolutionError.missingKeys
-        }
-        return AuthResolutionOutcome(auth: .keys(keyMaterials), unlockFailures: unlockFailures)
-    }
-
     switch server.authMode {
     case .password:
-        guard let password else {
-            throw AuthResolutionError.missingPassword
+        guard !keyMaterials.isEmpty else {
+            throw unusableKeysError ?? AuthResolutionError.missingPassword
         }
-        return AuthResolutionOutcome(auth: .password(password), unlockFailures: unlockFailures)
+        return AuthResolutionOutcome(
+            auth: .keys(keyMaterials),
+            unlockFailures: unlockFailures,
+            readFailures: readFailures
+        )
     case .key:
         guard !keyMaterials.isEmpty else {
             if let unusableKeysError {
@@ -564,19 +622,32 @@ func resolveAuthentication(
             }
             throw AuthResolutionError.missingKeys
         }
-        return AuthResolutionOutcome(auth: .keys(keyMaterials), unlockFailures: unlockFailures)
+        return AuthResolutionOutcome(
+            auth: .keys(keyMaterials),
+            unlockFailures: unlockFailures,
+            readFailures: readFailures
+        )
     case .auto:
         if !keyMaterials.isEmpty, let password {
             return AuthResolutionOutcome(
                 auth: .keysThenPassword(keys: keyMaterials, password: password),
-                unlockFailures: unlockFailures
+                unlockFailures: unlockFailures,
+                readFailures: readFailures
             )
         }
         if !keyMaterials.isEmpty {
-            return AuthResolutionOutcome(auth: .keys(keyMaterials), unlockFailures: unlockFailures)
+            return AuthResolutionOutcome(
+                auth: .keys(keyMaterials),
+                unlockFailures: unlockFailures,
+                readFailures: readFailures
+            )
         }
         if let password {
-            return AuthResolutionOutcome(auth: .password(password), unlockFailures: unlockFailures)
+            return AuthResolutionOutcome(
+                auth: .password(password),
+                unlockFailures: unlockFailures,
+                readFailures: readFailures
+            )
         }
         if let unusableKeysError {
             throw unusableKeysError
@@ -588,18 +659,141 @@ func resolveAuthentication(
     }
 }
 
+/// A password that the user types after a failed login goes to the destination only. So a jump host
+/// without one must not ask for it as the destination does: every retry would fail the same way.
+private func resolveJumpHostAuthentication(
+    server: ServerSnapshot,
+    config: ResolvedHostConfig?,
+    context: ModelContext,
+    keyResolver: KeyMaterialResolver,
+    secureStore: SecureStoreAdapter
+) async throws -> AuthResolutionOutcome {
+    do {
+        return try await resolveAuthentication(
+            server: server,
+            config: config,
+            context: context,
+            keyResolver: keyResolver,
+            secureStore: secureStore
+        )
+    } catch AuthResolutionError.missingPassword {
+        throw AuthResolutionError.missingProxyJumpCredentials(server.displayName)
+    }
+}
+
+/// Where a server is reached: the SSH config's values where it has any, else the saved ones.
+private func resolvedEndpoint(of server: ServerSnapshot, config: ResolvedHostConfig?) -> SSHHost {
+    SSHHost(
+        hostname: config?.hostName ?? server.hostname,
+        port: config?.port ?? server.port,
+        username: config?.user ?? server.username
+    )
+}
+
+private func isSameEndpoint(_ first: SSHHost, _ second: SSHHost) -> Bool {
+    first.port == second.port && first.hostname.caseInsensitiveCompare(second.hostname) == .orderedSame
+}
+
+/// A host that the SSH config names in ProxyJump.
+private struct ConfiguredJumpHost {
+    let host: SSHHost
+    let config: ResolvedHostConfig?
+    let server: ServerSnapshot
+    /// False for a host that only the SSH config knows; it has no credentials of its own.
+    let isSaved: Bool
+}
+
+private func resolveConfiguredJumpHost(
+    _ token: String,
+    profiles: [ServerProfile],
+    fallbackUsername: String
+) throws -> ConfiguredJumpHost {
+    let parsed = parseProxyJumpToken(token)
+    let configHost = try ConfigStore.resolveHost(parsed.host)
+    let username = parsed.user ?? configHost?.user
+    var host = SSHHost(
+        hostname: configHost?.hostName ?? parsed.host,
+        port: parsed.port ?? configHost?.port ?? 22,
+        username: username ?? fallbackUsername
+    )
+
+    let profilesAtEndpoint = profiles.filter {
+        isSameEndpoint(SSHHost(hostname: $0.hostname, port: $0.port, username: $0.username), host)
+    }
+    var profile = profilesAtEndpoint.first { $0.username == host.username }
+    if profile == nil, username == nil {
+        profile = profilesAtEndpoint.first
+    }
+    if let profile {
+        host.username = profile.username
+    } else if let id = SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: profiles),
+              let named = profiles.first(where: { $0.id == id }) {
+        // Linked as the import links it. It is reached where a login to that server goes, so its
+        // credentials are not offered to another host.
+        let server = ServerSnapshot(server: named)
+        let config = try resolveConfig(for: server)
+        return ConfiguredJumpHost(
+            host: resolvedEndpoint(of: server, config: config),
+            config: config,
+            server: server,
+            isSaved: true
+        )
+    }
+
+    var config = expandingLoginTokens(in: configHost, user: host.username, port: host.port)
+    config?.hostName = host.hostname
+    config?.port = host.port
+    config?.user = host.username
+    return ConfiguredJumpHost(
+        host: host,
+        config: config,
+        server: profile.map { ServerSnapshot(server: $0) } ?? ServerSnapshot(
+            id: UUID(),
+            name: "",
+            hostname: host.hostname,
+            port: host.port,
+            username: host.username,
+            passwordKeychainID: nil,
+            authMode: .key,
+            preferredKeyIDs: [],
+            preferredCertificateIDs: [],
+            identitiesOnly: true,
+            portForwards: [],
+            jumpHostID: nil
+        ),
+        isSaved: profile != nil
+    )
+}
+
+/// The jump host saved with the server decides the route. Without one the SSH config does, as in
+/// ssh: the first ProxyJump host is reached through its own jump host, each later one through the
+/// one before it.
 func resolveProxyHops(
     from config: ResolvedHostConfig?,
     server: ServerSnapshot,
     context: ModelContext,
     keyResolver: KeyMaterialResolver,
     secureStore: SecureStoreAdapter = .live,
-    visited: Set<UUID> = []
-) async throws -> (hops: [SSHProxyHop], unlockFailures: [KeyUnlockFailure]) {
+    visited: Set<UUID> = [],
+    visitedEndpoints: [SSHHost] = []
+) async throws -> (hops: [SSHProxyHop], unlockFailures: [KeyUnlockFailure], readFailures: [KeyReadFailure]) {
     var hops: [SSHProxyHop] = []
     var failures: [KeyUnlockFailure] = []
+    var readFailures: [KeyReadFailure] = []
     var visited = visited
     visited.insert(server.id)
+    let ownEndpoint = resolvedEndpoint(of: server, config: config)
+    let visitedEndpoints = visitedEndpoints + [ownEndpoint]
+
+    let tokens = config?.proxyJump ?? []
+    let profiles = tokens.isEmpty ? [] : (try? context.fetch(FetchDescriptor<ServerProfile>())) ?? []
+    var jumpHosts = try tokens.map {
+        try resolveConfiguredJumpHost($0, profiles: profiles, fallbackUsername: server.username)
+    }
+    // `Host *` with `ProxyJump bastion` also names the bastion for itself: the list ends there.
+    if let own = jumpHosts.firstIndex(where: { isSameEndpoint($0.host, ownEndpoint) }) {
+        jumpHosts.removeSubrange(own...)
+    }
 
     if let jumpHostID = server.jumpHostID {
         if visited.contains(jumpHostID) {
@@ -612,25 +806,22 @@ func resolveProxyHops(
         }
 
         let jumpSnapshot = ServerSnapshot(server: jumpServer)
-        let jumpConfig = try? resolveConfig(for: jumpSnapshot)
+        let jumpConfig = try resolveConfig(for: jumpSnapshot)
         let jumpProxyOutcome = try await resolveProxyHops(
             from: jumpConfig,
             server: jumpSnapshot,
             context: context,
             keyResolver: keyResolver,
             secureStore: secureStore,
-            visited: visited
+            visited: visited,
+            visitedEndpoints: visitedEndpoints
         )
         failures.append(contentsOf: jumpProxyOutcome.unlockFailures)
+        readFailures.append(contentsOf: jumpProxyOutcome.readFailures)
         hops.append(contentsOf: jumpProxyOutcome.hops)
 
-        let jumpHost = SSHHost(
-            hostname: jumpConfig?.hostName ?? jumpSnapshot.hostname,
-            port: jumpConfig?.port ?? jumpSnapshot.port,
-            username: jumpConfig?.user ?? jumpSnapshot.username
-        )
-
-        let jumpOutcome = try await resolveAuthentication(
+        let jumpHost = resolvedEndpoint(of: jumpSnapshot, config: jumpConfig)
+        let jumpOutcome = try await resolveJumpHostAuthentication(
             server: jumpSnapshot,
             config: jumpConfig,
             context: context,
@@ -638,72 +829,97 @@ func resolveProxyHops(
             secureStore: secureStore
         )
         failures.append(contentsOf: jumpOutcome.unlockFailures)
+        readFailures.append(contentsOf: jumpOutcome.readFailures)
         // Hops only carry direct-tcpip channels, so the agent is never offered to a jump host (#33 review M1).
         hops.append(SSHProxyHop(host: jumpHost, authentication: jumpOutcome.auth, forwardAgent: false))
+
+        // The import saves only the first ProxyJump host, so the hosts after the saved one still count.
+        if let saved = jumpHosts.firstIndex(where: {
+            $0.server.id == jumpHostID || isSameEndpoint($0.host, jumpHost)
+        }) {
+            jumpHosts.removeSubrange(...saved)
+        } else {
+            jumpHosts.removeAll()
+        }
+    } else if config?.proxyCommand != nil {
+        throw SSHConfigError.invalidConfig(
+            "The SSH config reaches \(server.displayName) with ProxyCommand, which Termex cannot run. Edit the server and choose a jump host, or import a config without ProxyCommand."
+        )
     }
 
-    guard let config, !config.proxyJump.isEmpty else { return (hops, failures) }
+    guard !jumpHosts.isEmpty else { return (hops, failures, readFailures) }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let configRecords = (try? context.fetch(descriptor)) ?? []
-    let hopDescriptor = FetchDescriptor<ServerProfile>()
-    let hopProfiles = (try? context.fetch(hopDescriptor)) ?? []
+    let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
+    let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
-    for token in config.proxyJump {
-        let parsed = parseProxyJumpToken(token)
-        let configHost = try ConfigStore.resolveHost(parsed.host)
-        let hostname = configHost?.hostName ?? parsed.host
-        let username = parsed.user ?? configHost?.user ?? server.username
-        let port = parsed.port ?? configHost?.port ?? 22
+    for jumpHost in jumpHosts {
+        if hops.isEmpty {
+            if visited.contains(jumpHost.server.id)
+                || visitedEndpoints.contains(where: { isSameEndpoint($0, jumpHost.host) }) {
+                throw AuthResolutionError.jumpHostCycle(server.displayName)
+            }
+            let routeOutcome = try await resolveProxyHops(
+                from: jumpHost.config,
+                server: jumpHost.server,
+                context: context,
+                keyResolver: keyResolver,
+                secureStore: secureStore,
+                visited: visited,
+                visitedEndpoints: visitedEndpoints
+            )
+            failures.append(contentsOf: routeOutcome.unlockFailures)
+            readFailures.append(contentsOf: routeOutcome.readFailures)
+            hops.append(contentsOf: routeOutcome.hops)
+        }
 
-        if let hopProfile = hopProfiles.first(where: { $0.hostname == hostname && $0.port == port && $0.username == username }) {
-            let hopSnapshot = ServerSnapshot(server: hopProfile)
-            let hopConfig = configHost ?? (try? resolveConfig(for: hopSnapshot))
-            let hopOutcome = try await resolveAuthentication(
-                server: hopSnapshot,
-                config: hopConfig,
+        if jumpHost.isSaved {
+            let hopOutcome = try await resolveJumpHostAuthentication(
+                server: jumpHost.server,
+                config: jumpHost.config,
                 context: context,
                 keyResolver: keyResolver,
                 secureStore: secureStore
             )
             failures.append(contentsOf: hopOutcome.unlockFailures)
-            let host = SSHHost(hostname: hostname, port: port, username: username)
-            hops.append(SSHProxyHop(host: host, authentication: hopOutcome.auth, forwardAgent: false))
+            readFailures.append(contentsOf: hopOutcome.readFailures)
+            hops.append(SSHProxyHop(host: jumpHost.host, authentication: hopOutcome.auth, forwardAgent: false))
             continue
         }
 
         // OpenSSH's default identity names apply when no IdentityFile is set (#33).
-        let hasIdentityFiles = !(configHost?.identityFilesForKeyMatching.isEmpty ?? true)
+        let hasIdentityFiles = !(jumpHost.config?.identityFilesForKeyMatching.isEmpty ?? true)
         guard hasIdentityFiles else {
-            throw AuthResolutionError.missingProxyJumpCredentials(hostname)
+            throw AuthResolutionError.missingProxyJumpCredentials(jumpHost.host.hostname)
         }
 
-        let preferredIDs = preferredKeyIDs(from: configHost, records: configRecords)
+        let preferredIDs = preferredKeyIDs(from: jumpHost.config, records: configRecords)
         let keyResult = await keyResolver.loadKeyMaterials(
             records: configRecords,
-            certificateLookup: [:],
+            certificateLookup: certificateLookup,
             identitiesOnly: true,
             preferredKeyIDs: preferredIDs,
             preferredCertificateIDs: []
         )
         failures.append(contentsOf: keyResult.unlockFailures)
-        let hopFsPaths = unmatchedIdentityFilePaths(config: configHost, records: configRecords)
+        let hopFsPaths = unmatchedIdentityFilePaths(config: jumpHost.config, records: configRecords)
         let hopFsResult = await keyResolver.loadFilesystemKeyMaterials(from: hopFsPaths)
         failures.append(contentsOf: hopFsResult.unlockFailures)
         let hopMaterials = keyResult.materials + hopFsResult.materials
+        let hopReadFailures = keyResult.readFailures + hopFsResult.readFailures
 
         if !hopMaterials.isEmpty {
+            readFailures.append(contentsOf: hopReadFailures)
             let auth: SSHAuthentication = .keys(hopMaterials)
-            let host = SSHHost(hostname: hostname, port: port, username: username)
-            hops.append(SSHProxyHop(host: host, authentication: auth, forwardAgent: false))
+            hops.append(SSHProxyHop(host: jumpHost.host, authentication: auth, forwardAgent: false))
             continue
         }
-        let hopReadFailures = keyResult.readFailures + hopFsResult.readFailures
         if !hopReadFailures.isEmpty {
             throw AuthResolutionError.keyUnreadable(hopReadFailures)
         }
-        throw AuthResolutionError.missingProxyJumpCredentials(hostname)
+        throw AuthResolutionError.missingProxyJumpCredentials(jumpHost.host.hostname)
     }
-    return (hops, failures)
+    return (hops, failures, readFailures)
 }
 
 func preferredKeyIDs(
@@ -712,21 +928,21 @@ func preferredKeyIDs(
     records: [KeyRecord],
     globalDefaultKeyID: String? = nil
 ) -> [String] {
-    let matchedKeyIDs = matchingImportedKeyIDs(for: config, records: records)
-    guard !matchedKeyIDs.isEmpty else {
-        if server.preferredKeyIDs.isEmpty,
-           let globalDefaultKeyID,
-           records.contains(where: { $0.keychainID == globalDefaultKeyID }) {
-            return [globalDefaultKeyID]
-        }
-        return server.preferredKeyIDs
-    }
-    return effectivePreferredKeyIDs(
+    let preferredIDs = effectivePreferredKeyIDs(
         manuallySelected: server.preferredKeyIDs,
         config: config,
         server: server,
         records: records
     )
+    // Nothing is chosen for this server, so the Default Key goes before a key that merely has one
+    // of OpenSSH's default names.
+    guard server.preferredKeyIDs.isEmpty,
+          configuredKeyIDs(for: config, records: records).isEmpty,
+          let globalDefaultKeyID,
+          records.contains(where: { $0.keychainID == globalDefaultKeyID }) else {
+        return preferredIDs
+    }
+    return [globalDefaultKeyID] + preferredIDs.filter { $0 != globalDefaultKeyID }
 }
 
 func preferredKeyIDs(
@@ -740,11 +956,24 @@ func preferredKeyIDs(
 /// (matched by filename). These paths are candidates for direct filesystem loading.
 func unmatchedIdentityFilePaths(config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
     guard let config, !config.identityFiles.isEmpty else { return [] }
-    let importedBasenames = Set(records.flatMap { [$0.name, $0.displayName] })
+    // `IdentityFile none` names no file.
     return config.identityFiles.filter { path in
-        let basename = URL(fileURLWithPath: path).lastPathComponent
-        return !importedBasenames.contains(basename)
+        path.lowercased() != "none" && importedKeyRecords(matchingIdentityFile: path, in: records).isEmpty
     }
+}
+
+/// Imports name a key after its file without the extension, so that form counts when no key has the
+/// full file name. A default name never does: `id_ed25519.work` is not the key `id_ed25519`.
+private func importedKeyRecords(matchingIdentityFile path: String, in records: [KeyRecord]) -> [KeyRecord] {
+    let fileName = URL(fileURLWithPath: path).lastPathComponent
+    let exactMatches = records.filter { $0.name == fileName || $0.displayName == fileName }
+    guard exactMatches.isEmpty else { return exactMatches }
+
+    let stem = (fileName as NSString).deletingPathExtension
+    let isDefaultName = ResolvedHostConfig.openSSHDefaultIdentityFiles.contains {
+        ($0 as NSString).lastPathComponent == stem
+    }
+    return isDefaultName ? [] : records.filter { $0.name == stem || $0.displayName == stem }
 }
 
 func orderedKeyRecords(
@@ -781,13 +1010,16 @@ func orderedKeyRecords(
 func matchingImportedKeyIDs(for config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
     // Explicit IdentityFile entries, else OpenSSH's default names, as ssh does (#33).
     guard let config, !config.identityFilesForKeyMatching.isEmpty else { return [] }
-    let basenames = Set(config.identityFilesForKeyMatching.map { URL(fileURLWithPath: $0).lastPathComponent })
-    return records.compactMap { record in
-        if basenames.contains(record.name) || basenames.contains(record.displayName) {
-            return record.keychainID
-        }
-        return nil
-    }
+    let matchedIDs = Set(config.identityFilesForKeyMatching.flatMap {
+        importedKeyRecords(matchingIdentityFile: $0, in: records).map(\.keychainID)
+    })
+    return records.map(\.keychainID).filter { matchedIDs.contains($0) }
+}
+
+/// The stored keys that an explicit IdentityFile names, without OpenSSH's default names.
+private func configuredKeyIDs(for config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
+    guard let config, !config.identityFiles.isEmpty else { return [] }
+    return matchingImportedKeyIDs(for: config, records: records)
 }
 
 func effectivePreferredKeyIDs(
@@ -796,14 +1028,16 @@ func effectivePreferredKeyIDs(
     server: ServerSnapshot,
     records: [KeyRecord]
 ) -> [String] {
-    let matched = matchingImportedKeyIDs(for: config, records: records)
-    if !matched.isEmpty {
-        return matched
+    let selected = manuallySelected.isEmpty ? server.preferredKeyIDs : manuallySelected
+    guard !selected.isEmpty else {
+        return matchingImportedKeyIDs(for: config, records: records)
     }
-    if !manuallySelected.isEmpty {
-        return manuallySelected
-    }
-    return server.preferredKeyIDs
+    // The keys ticked for the server come first, led by those that the config names too. A default
+    // name is only a guess and never joins them.
+    let configured = configuredKeyIDs(for: config, records: records)
+    let confirmed = selected.filter { configured.contains($0) }
+    let others = selected.filter { !configured.contains($0) }
+    return confirmed + others + configured.filter { !selected.contains($0) }
 }
 
 func parseProxyJumpToken(_ token: String) -> (user: String?, host: String, port: Int?) {

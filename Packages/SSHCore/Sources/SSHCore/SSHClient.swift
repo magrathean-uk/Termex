@@ -567,7 +567,11 @@ public actor SSHClient {
             .connectTimeout(timeoutAmount)
             .channelInitializer { channel in
                 let channelID = ObjectIdentifier(channel)
-                let authDelegate = makeAuthDelegate(for: host, resolved: resolvedAuth) {
+                let authDelegate = makeAuthDelegate(
+                    for: host,
+                    resolved: resolvedAuth,
+                    onRejection: { authBox.noteRejection(for: channelID) }
+                ) {
                     authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
@@ -596,6 +600,7 @@ public actor SSHClient {
                 let authHandler = AuthCompletionHandler(channelID: channelID, authBox: authBox)
 
                 do {
+                    try channel.pipeline.syncOperations.addHandler(InboundActivityHandler(connection: connection))
                     try channel.pipeline.syncOperations.addHandler(handler)
                     try channel.pipeline.syncOperations.addHandler(authHandler)
                     return channel.eventLoop.makeSucceededFuture(())
@@ -676,7 +681,11 @@ public actor SSHClient {
                 }
 
                 let channelID = ObjectIdentifier(childChannel)
-                let authDelegate = makeAuthDelegate(for: host, resolved: resolvedAuth) {
+                let authDelegate = makeAuthDelegate(
+                    for: host,
+                    resolved: resolvedAuth,
+                    onRejection: { authBox.noteRejection(for: channelID) }
+                ) {
                     authBox.failIfNeeded(channelID: channelID, SSHCoreError.authenticationFailed)
                 }
                 let serverAuth = HostKeyValidationDelegate(host: host, validator: validator)
@@ -703,6 +712,7 @@ public actor SSHClient {
 
                 do {
                     try childChannel.pipeline.syncOperations.addHandler(SSHWrapperHandler())
+                    try childChannel.pipeline.syncOperations.addHandler(InboundActivityHandler(connection: connection))
                     try childChannel.pipeline.syncOperations.addHandler(handler)
                     try childChannel.pipeline.syncOperations.addHandler(authHandler)
                     return childChannel.eventLoop.makeSucceededFuture(())
@@ -728,11 +738,12 @@ public actor SSHClient {
                 }
             } catch {
                 authBox.failIfNeeded(channelID: channelID, error)
-                try? await channel.close(mode: .all).get()
+                // Not awaited: this close completes only when the jump host answers it.
+                channel.close(mode: .all, promise: nil)
                 throw error
             }
         } else {
-            try? await channel.close(mode: .all).get()
+            channel.close(mode: .all, promise: nil)
             throw SSHCoreError.connectionLost
         }
         return (channel, authBox.bannerMessage)
@@ -800,9 +811,8 @@ public actor SSHClient {
                     let promise = channel.eventLoop.makePromise(of: Channel.self)
                     
                     nonisolated(unsafe) var outputContinuation: AsyncStream<[UInt8]>.Continuation?
-                    // Built by the initializer, handed out only once NIOSSH
-                    // activates the child, i.e. the peer confirmed CHANNEL_OPEN.
-                    // Both run on the parent's event loop.
+                    // Built by the initializer, handed out only once the server
+                    // has started the shell. Both run on the parent's event loop.
                     nonisolated(unsafe) var built: SSHShellSession?
 
                     sshHandler.createChannel(promise, channelType: .session) { childChannel, channelType in
@@ -828,7 +838,20 @@ public actor SSHClient {
                             initialColumns: initialColumns,
                             initialRows: initialRows,
                             requestAgentForwarding: requestAgentForwarding
-                        )
+                        ) { opened in
+                            let session = built
+                            built = nil
+                            switch opened {
+                            case .success:
+                                guard let session else {
+                                    resumeOnce(.failure(SSHCoreError.invalidChannel))
+                                    return
+                                }
+                                resumeOnce(.success(session))
+                            case .failure(let error):
+                                resumeOnce(.failure(error))
+                            }
+                        }
 
                         return childChannel.pipeline.addHandler(handler).map {
                             built = SSHShellSession(
@@ -841,16 +864,12 @@ public actor SSHClient {
                             return childChannel.eventLoop.makeFailedFuture(error)
                         }
                     }
-                    // Success is the activation (CHANNEL_OPEN_CONFIRMATION), not
-                    // the initializer finishing: a late or missing confirmation
+                    // Only a failed open ends here. Success is the handler's
+                    // report, so a late or missing confirmation or shell reply
                     // stays inside the open's timeout.
-                    return promise.futureResult.flatMapThrowing { _ -> SSHShellSession in
-                        guard let session = built else { throw SSHCoreError.invalidChannel }
-                        built = nil
-                        return session
-                    }
-                }.whenComplete { result in
-                    resumeOnce(result)
+                    return promise.futureResult
+                }.whenFailure { error in
+                    resumeOnce(.failure(error))
                 }
             }
     }
@@ -1221,9 +1240,9 @@ public actor SSHClient {
             log.info("SSH: operation timed out on a shared connection to \(connection.host.hostname) that answered a probe; keeping it for its other holders")
             return false
         }
-        // Whatever made it false (its own deadline after a periodic probe took
-        // the pending slot included), close now so the invalidate below never
-        // waits on a black-holed transport. Keepalive state stays loop-owned.
+        // Whatever made it false (the stalled-loop backstop included), close now
+        // so the invalidate below never waits on a black-holed transport.
+        // Keepalive state stays loop-owned.
         channel.close(mode: .all, promise: nil)
         log.info("SSH: operation timed out on a shared connection to \(connection.host.hostname) that did not answer a probe; reconnecting")
         return true
@@ -1575,8 +1594,8 @@ final class SSHConnection: @unchecked Sendable {
     var requestsAgentForwarding: Bool { forwardAgent && agentProvider != nil }
     private var keepAliveTask: RepeatedTask?
     private var keepAliveMissCount: Int = 0
-    private var keepAliveProbeID: UInt64 = 0
-    private var keepAlivePendingProbe: UInt64?
+    /// Reads seen on this connection's own channel. Event loop only.
+    var inboundReads: UInt64 = 0
 
     init(
         host: SSHHost,
@@ -1607,9 +1626,16 @@ final class SSHConnection: @unchecked Sendable {
     func close() async {
         stopKeepAlive()
         await forwardManager.stopAll()
-        try? await channel?.close(mode: .all).get()
+        guard let parent else {
+            try? await channel?.close(mode: .all).get()
+            channel = nil
+            return
+        }
+        // Behind a jump host the close completes only when that host answers it.
+        // Closing the jump connection ends both, so it does not wait for that.
+        channel?.close(mode: .all, promise: nil)
         channel = nil
-        await parent?.close()
+        await parent.close()
     }
 
     func applyKeepAlive(interval: TimeInterval?) {
@@ -1632,17 +1658,21 @@ final class SSHConnection: @unchecked Sendable {
                 return
             }
 
-            self.keepAliveProbeID &+= 1
-            let probeID = self.keepAliveProbeID
-            self.keepAlivePendingProbe = probeID
+            let probe = KeepAliveProbe(inboundReads: self.inboundReads)
 
             // A black-holed path (NAT timeout, dead Wi-Fi) never fails the
             // keepalive promise — it just stays pending. The deadline is what
             // turns silence into a counted miss, like OpenSSH ServerAlive.
+            // Any data since the probe counts as an answer: behind a slow
+            // upload the reply itself can take longer than the deadline.
             let responseDeadline = TimeAmount.nanoseconds(Int64(min(clampedInterval, 10) * 1_000_000_000))
             channel.eventLoop.scheduleTask(in: responseDeadline) { [weak self] in
-                guard let self, self.keepAlivePendingProbe == probeID else { return }
-                self.keepAlivePendingProbe = nil
+                guard let self, !probe.isDecided else { return }
+                probe.isDecided = true
+                guard self.inboundReads == probe.inboundReads else {
+                    self.recordProofOfLife()
+                    return
+                }
                 self.registerKeepAliveMiss(
                     detail: "no response within \(Int(min(clampedInterval, 10)))s",
                     task: task,
@@ -1652,13 +1682,14 @@ final class SSHConnection: @unchecked Sendable {
 
             channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
                 handler.sendKeepAlive().whenComplete { result in
-                    guard self.keepAlivePendingProbe == probeID else { return }
-                    self.keepAlivePendingProbe = nil
                     switch result {
                     case .success:
-                        self.keepAliveMissCount = 0
-                        self.lastActivity = Date()
+                        // Proof of life even when it comes after the deadline.
+                        probe.isDecided = true
+                        self.recordProofOfLife()
                     case .failure(let error):
+                        guard !probe.isDecided else { return }
+                        probe.isDecided = true
                         self.registerKeepAliveMiss(detail: "\(error)", task: task, channel: channel)
                     }
                 }
@@ -1668,7 +1699,7 @@ final class SSHConnection: @unchecked Sendable {
 
     /// Fires one immediate keepalive probe with a short deadline. A connection
     /// whose underlying path just changed (Wi-Fi → cellular) cannot migrate a
-    /// BSD socket, so a silent probe means the path is dead — close the channel
+    /// BSD socket, so silence after the probe means the path is dead — close the channel
     /// now so session-level reconnect/tmux-resume runs instead of waiting for
     /// the OS TCP timeout.
     func probeLiveness(deadline seconds: TimeInterval = 5) {
@@ -1677,8 +1708,9 @@ final class SSHConnection: @unchecked Sendable {
     }
 
     /// The same probe on `channel` (read by the caller on the SSHClient
-    /// actor), awaited: true when the keepalive is answered within `seconds`;
-    /// false on failure, timeout, no live channel or the caller's cancel.
+    /// actor), awaited: true when the keepalive is answered or other data
+    /// arrives within `seconds`; false on failure, timeout, no live channel
+    /// or the caller's cancel.
     /// Failure and timeout still close the channel. A Swift-side backstop
     /// resolves false when the loop has not started the probe `seconds + 1`
     /// after the call (loop shut down or dropped the closure), or when a
@@ -1710,8 +1742,8 @@ final class SSHConnection: @unchecked Sendable {
         }
     }
 
-    /// `outcome` is resolved once whichever way the probe ends, even when a
-    /// newer probe has taken over the pending-probe bookkeeping.
+    /// `outcome` is resolved once whichever way the probe ends. Each probe
+    /// decides for itself, whatever other probes run at the same time.
     private func probeLiveness(on channel: Channel, deadline seconds: TimeInterval, outcome: LivenessOutcome?) {
         guard channel.isActive else {
             outcome?.resolve(false)
@@ -1723,14 +1755,27 @@ final class SSHConnection: @unchecked Sendable {
                 outcome?.resolve(false)
                 return
             }
-            self.keepAliveProbeID &+= 1
-            let probeID = self.keepAliveProbeID
-            self.keepAlivePendingProbe = probeID
+            let probe = KeepAliveProbe(inboundReads: self.inboundReads)
+            // Data that reached the socket before the path died is read in the
+            // first moments of the probe, so it does not count as an answer.
+            channel.eventLoop.scheduleTask(in: .nanoseconds(Int64(seconds * 100_000_000))) { [weak self] in
+                guard let self else { return }
+                probe.inboundReads = self.inboundReads
+            }
 
             let deadline = channel.eventLoop.scheduleTask(in: .nanoseconds(Int64(seconds * 1_000_000_000))) { [weak self] in
+                guard !probe.isDecided else { return }
+                probe.isDecided = true
+                guard let self else {
+                    outcome?.resolve(false)
+                    return
+                }
+                guard self.inboundReads == probe.inboundReads else {
+                    self.recordProofOfLife()
+                    outcome?.resolve(true)
+                    return
+                }
                 outcome?.resolve(false)
-                guard let self, self.keepAlivePendingProbe == probeID else { return }
-                self.keepAlivePendingProbe = nil
                 log.error("SSH: Liveness probe to \(self.host.hostname) timed out after \(Int(seconds))s; closing connection.")
                 channel.close(mode: .all, promise: nil)
             }
@@ -1739,20 +1784,27 @@ final class SSHConnection: @unchecked Sendable {
 
             channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
                 handler.sendKeepAlive().whenComplete { result in
-                    if case .success = result { outcome?.resolve(true) } else { outcome?.resolve(false) }
-                    guard self.keepAlivePendingProbe == probeID else { return }
-                    self.keepAlivePendingProbe = nil
                     switch result {
                     case .success:
-                        self.keepAliveMissCount = 0
-                        self.lastActivity = Date()
+                        probe.isDecided = true
+                        self.recordProofOfLife()
+                        outcome?.resolve(true)
                     case .failure(let error):
+                        guard !probe.isDecided else { return }
+                        probe.isDecided = true
+                        outcome?.resolve(false)
                         log.error("SSH: Liveness probe to \(self.host.hostname) failed: \(error); closing connection.")
                         channel.close(mode: .all, promise: nil)
                     }
                 }
             }
         }
+    }
+
+    /// Runs on the connection's event loop, like every probe callback.
+    private func recordProofOfLife() {
+        keepAliveMissCount = 0
+        lastActivity = Date()
     }
 
     /// Runs on the connection's event loop (both call sites are loop-scheduled).
@@ -1906,6 +1958,50 @@ final class SSHConnection: @unchecked Sendable {
             }
         default:
             return child.eventLoop.makeSucceededFuture(())
+        }
+    }
+}
+
+/// One keepalive request's own state. Event loop only.
+private final class KeepAliveProbe: @unchecked Sendable {
+    var isDecided = false
+    /// The connection's read count when this probe began to listen.
+    var inboundReads: UInt64
+
+    init(inboundReads: UInt64) {
+        self.inboundReads = inboundReads
+    }
+}
+
+/// Sits in front of NIOSSHHandler and counts what arrives, so that the liveness
+/// checks also see data other than the replies to their own requests.
+final class InboundActivityHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private let connection: SSHConnection
+
+    init(connection: SSHConnection) {
+        self.connection = connection
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        connection.inboundReads &+= 1
+        context.fireChannelRead(data)
+    }
+}
+
+/// The server answered, but refused what was asked of it. The connection is
+/// healthy, so this never leads to a retry or a reconnect.
+public enum SSHRequestRefusedError: LocalizedError, Equatable {
+    case command
+    case shell
+
+    public var errorDescription: String? {
+        switch self {
+        case .command:
+            return "The server does not allow commands to be run for this account."
+        case .shell:
+            return "The server refused to start a shell for this account."
         }
     }
 }
@@ -2075,6 +2171,8 @@ private final class KeyAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @un
 // NIO EventLoop guarantees single-threaded callback access
 private final class KeysThenPasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
     private let keyOffers: [NIOSSHUserAuthenticationOffer]
+    /// How many of `keyOffers` go before the password; the rest follow it.
+    private let firstVariants: Int
     private let passwordOffer: NIOSSHUserAuthenticationOffer
     private let onExhausted: @Sendable () -> Void
     private var keyIndex = 0
@@ -2082,10 +2180,12 @@ private final class KeysThenPasswordAuthDelegate: NIOSSHClientUserAuthentication
 
     init(
         keyOffers: [NIOSSHUserAuthenticationOffer],
+        firstVariants: Int,
         passwordOffer: NIOSSHUserAuthenticationOffer,
         onExhausted: @escaping @Sendable () -> Void
     ) {
         self.keyOffers = keyOffers
+        self.firstVariants = firstVariants
         self.passwordOffer = passwordOffer
         self.onExhausted = onExhausted
     }
@@ -2095,13 +2195,15 @@ private final class KeysThenPasswordAuthDelegate: NIOSSHClientUserAuthentication
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
         nextChallengePromise.futureResult.eventLoop.execute {
-            if availableMethods.contains(.publicKey), self.keyIndex < self.keyOffers.count {
+            let canOfferPassword = availableMethods.contains(.password) && !self.passwordTried
+            if availableMethods.contains(.publicKey), self.keyIndex < self.keyOffers.count,
+               self.keyIndex < self.firstVariants || !canOfferPassword {
                 let offer = self.keyOffers[self.keyIndex]
                 self.keyIndex += 1
                 nextChallengePromise.succeed(offer)
                 return
             }
-            if availableMethods.contains(.password), !self.passwordTried {
+            if canOfferPassword {
                 self.passwordTried = true
                 nextChallengePromise.succeed(self.passwordOffer)
                 return
@@ -2143,13 +2245,38 @@ private final class NoAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unc
     }
 }
 
+// NIOSSH asks for another offer only after the server turned down the one before,
+// so every request after the first reports a rejection.
+// NIO EventLoop guarantees single-threaded callback access
+private final class RejectionNotingAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
+    private let delegate: NIOSSHClientUserAuthenticationDelegate
+    private let onRejection: @Sendable () -> Void
+    private var hasOffered = false
+
+    init(delegate: NIOSSHClientUserAuthenticationDelegate, onRejection: @escaping @Sendable () -> Void) {
+        self.delegate = delegate
+        self.onRejection = onRejection
+    }
+
+    func nextAuthenticationType(
+        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
+    ) {
+        if hasOffered {
+            onRejection()
+        }
+        hasOffered = true
+        delegate.nextAuthenticationType(availableMethods: availableMethods, nextChallengePromise: nextChallengePromise)
+    }
+}
+
 /// Credentials with every key already parsed and decrypted, so building the
 /// delegate on the event loop does no CPU-bound work and cannot fail.
 struct ResolvedAuthentication: @unchecked Sendable {
     enum Kind {
         case password(NIOSSHUserAuthenticationOffer)
         case keys([NIOSSHUserAuthenticationOffer])
-        case keysThenPassword([NIOSSHUserAuthenticationOffer], NIOSSHUserAuthenticationOffer)
+        case keysThenPassword([NIOSSHUserAuthenticationOffer], firstVariants: Int, NIOSSHUserAuthenticationOffer)
         case none(username: String)
     }
 
@@ -2200,7 +2327,7 @@ func resolveAuthentication(for host: SSHHost, auth: SSHAuthentication) async thr
             return ResolvedAuthentication(kind: .password(passwordOffer(password)), skippedKeys: result.skipped)
         }
         return ResolvedAuthentication(
-            kind: .keysThenPassword(result.offers, passwordOffer(password)),
+            kind: .keysThenPassword(result.offers, firstVariants: result.firstVariants, passwordOffer(password)),
             skippedKeys: result.skipped
         )
     }
@@ -2265,11 +2392,14 @@ private func runOffEventLoop<T>(_ work: @escaping @Sendable () throws -> T) asyn
     }
 }
 
+/// An RSA key has several variants and each one uses up a login attempt, so the
+/// first variant of every key comes before the second variant of any.
 private func keyOffers(
     for materials: [SSHKeyMaterial],
     username: String
-) throws -> (offers: [NIOSSHUserAuthenticationOffer], skipped: [String]) {
-    var offers: [NIOSSHUserAuthenticationOffer] = []
+) throws -> (offers: [NIOSSHUserAuthenticationOffer], firstVariants: Int, skipped: [String]) {
+    var firstVariants: [NIOSSHUserAuthenticationOffer] = []
+    var otherVariants: [NIOSSHUserAuthenticationOffer] = []
     var skipped: [String] = []
     for (index, material) in materials.enumerated() {
         try Task.checkCancellation()
@@ -2293,38 +2423,47 @@ private func keyOffers(
             continue
         }
 
-        for privateKey in privateKeys {
+        for (variant, privateKey) in privateKeys.enumerated() {
             let method: NIOSSHUserAuthenticationOffer.Offer
             if let certifiedKey = material.certifiedKey {
                 method = .privateKey(.init(privateKey: privateKey, certifiedKey: certifiedKey))
             } else {
                 method = .privateKey(.init(privateKey: privateKey))
             }
-            offers.append(NIOSSHUserAuthenticationOffer(username: username, serviceName: "ssh-connection", offer: method))
+            let offer = NIOSSHUserAuthenticationOffer(username: username, serviceName: "ssh-connection", offer: method)
+            if variant == 0 {
+                firstVariants.append(offer)
+            } else {
+                otherVariants.append(offer)
+            }
         }
     }
-    return (offers, skipped)
+    return (firstVariants + otherVariants, firstVariants.count, skipped)
 }
 
-private func makeAuthDelegate(
+func makeAuthDelegate(
     for host: SSHHost,
     resolved: ResolvedAuthentication,
+    onRejection: @escaping @Sendable () -> Void,
     onExhausted: @escaping @Sendable () -> Void
 ) -> NIOSSHClientUserAuthenticationDelegate {
+    let delegate: NIOSSHClientUserAuthenticationDelegate
     switch resolved.kind {
     case .password(let offer):
-        return PasswordAuthDelegate(offer: offer, onExhausted: onExhausted)
+        delegate = PasswordAuthDelegate(offer: offer, onExhausted: onExhausted)
     case .keys(let offers):
-        return KeyAuthDelegate(offers: offers, onExhausted: onExhausted)
-    case .keysThenPassword(let offers, let passwordOffer):
-        return KeysThenPasswordAuthDelegate(
+        delegate = KeyAuthDelegate(offers: offers, onExhausted: onExhausted)
+    case .keysThenPassword(let offers, let firstVariants, let passwordOffer):
+        delegate = KeysThenPasswordAuthDelegate(
             keyOffers: offers,
+            firstVariants: firstVariants,
             passwordOffer: passwordOffer,
             onExhausted: onExhausted
         )
     case .none(let username):
-        return NoAuthDelegate(username: username, onExhausted: onExhausted)
+        delegate = NoAuthDelegate(username: username, onExhausted: onExhausted)
     }
+    return RejectionNotingAuthDelegate(delegate: delegate, onRejection: onRejection)
 }
 
 private func authLogLabel(_ auth: SSHAuthentication) -> String {
@@ -2341,9 +2480,11 @@ private func authLogLabel(_ auth: SSHAuthentication) -> String {
 }
 
 /// Tracks auth promises for every connection attempt NIO may start.
-private final class AuthPromiseBox: @unchecked Sendable {
+/// Internal (not private) so @testable can reach it from AuthPromiseBoxTests.
+final class AuthPromiseBox: @unchecked Sendable {
     private let lock = NSLock()
     private var promises: [ObjectIdentifier: EventLoopPromise<Void>] = [:]
+    private var rejected: Set<ObjectIdentifier> = []
     private var _bannerMessage: String?
 
     var bannerMessage: String? {
@@ -2354,6 +2495,8 @@ private final class AuthPromiseBox: @unchecked Sendable {
 
     func register(_ promise: EventLoopPromise<Void>, for channelID: ObjectIdentifier) {
         lock.lock()
+        // A new channel can get the identifier of one that is gone, but not its rejection.
+        rejected.remove(channelID)
         let oldPromise = promises.updateValue(promise, forKey: channelID)
         lock.unlock()
         oldPromise?.fail(SSHCoreError.connectionLost)
@@ -2363,6 +2506,18 @@ private final class AuthPromiseBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return promises[channelID]
+    }
+
+    func noteRejection(for channelID: ObjectIdentifier) {
+        lock.lock()
+        rejected.insert(channelID)
+        lock.unlock()
+    }
+
+    func wasRejected(_ channelID: ObjectIdentifier) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return rejected.contains(channelID)
     }
 
     func setBannerMessage(_ message: String) {
@@ -2460,7 +2615,10 @@ private final class AuthCompletionHandler: ChannelInboundHandler, @unchecked Sen
     func handlerRemoved(context: ChannelHandlerContext) {
         guard !completed else { return }
         completed = true
-        authBox.failIfNeeded(channelID: channelID, SSHCoreError.connectionLost)
+        // NIOSSHHandler does not forward channelInactive, so a server that hangs up
+        // during login ends here. Only a rejected offer makes that a failed login.
+        let error: SSHCoreError = authBox.wasRejected(channelID) ? .authenticationFailed : .connectionLost
+        authBox.failIfNeeded(channelID: channelID, error)
     }
 }
 
@@ -2473,20 +2631,27 @@ final class ShellChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     private let initialColumns: Int
     private let initialRows: Int
     private let requestAgentForwarding: Bool
+    private let onOpen: @Sendable (Result<Void, Error>) -> Void
     private var sentRequests = false
+    private var answeredRequests = 0
+    private var reportedOpen = false
 
+    /// `onOpen` is called once: with success when the server has started the
+    /// shell, or with the reason why there is none.
     init(
         output: AsyncStream<[UInt8]>.Continuation,
         terminal: String,
         initialColumns: Int,
         initialRows: Int,
-        requestAgentForwarding: Bool
+        requestAgentForwarding: Bool,
+        onOpen: @escaping @Sendable (Result<Void, Error>) -> Void = { _ in }
     ) {
         self.output = output
         self.terminal = terminal
         self.initialColumns = initialColumns
         self.initialRows = initialRows
         self.requestAgentForwarding = requestAgentForwarding
+        self.onOpen = onOpen
     }
 
     func channelActive(context: ChannelHandlerContext) {
@@ -2498,7 +2663,7 @@ final class ShellChannelHandler: ChannelInboundHandler, @unchecked Sendable {
         }
 
         let ptyRequest = SSHChannelRequestEvent.PseudoTerminalRequest(
-            wantReply: false,
+            wantReply: true,
             term: terminal,
             terminalCharacterWidth: initialColumns,
             terminalRowHeight: initialRows,
@@ -2507,10 +2672,35 @@ final class ShellChannelHandler: ChannelInboundHandler, @unchecked Sendable {
             terminalModes: SSHTerminalModes([:])
         )
         context.triggerUserOutboundEvent(ptyRequest, promise: nil)
-        context.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: false), promise: nil)
+        context.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: true), promise: nil)
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        switch event {
+        case is ChannelSuccessEvent:
+            answeredRequests += 1
+            if answeredRequests == 2 {
+                reportOpen(.success(()))
+            }
+        case is ChannelFailureEvent:
+            // The replies come in the order of the requests: terminal, then shell.
+            answeredRequests += 1
+            if answeredRequests == 1 {
+                // A shell without a terminal is still usable.
+                log.warning("SSH: The server refused a terminal, continuing without one.")
+                output.yield(Array("The server refused to provide a terminal. The shell runs without one.\r\n".utf8))
+            } else if answeredRequests == 2 {
+                reportOpen(.failure(SSHRequestRefusedError.shell))
+                context.close(promise: nil)
+            }
+        default:
+            context.fireUserInboundEventTriggered(event)
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        // Output shows that the shell runs, even if the server never answers the request.
+        reportOpen(.success(()))
         let channelData = unwrapInboundIn(data)
         switch channelData.data {
         case .byteBuffer(var buffer):
@@ -2523,13 +2713,25 @@ final class ShellChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        if context.channel.parent?.isActive == true {
+            reportOpen(.failure(SSHRequestRefusedError.shell))
+        } else {
+            reportOpen(.failure(SSHCoreError.connectionLost))
+        }
         output.finish()
         context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        reportOpen(.failure(error))
         output.finish()
         context.close(promise: nil)
+    }
+
+    private func reportOpen(_ result: Result<Void, Error>) {
+        guard !reportedOpen else { return }
+        reportedOpen = true
+        onOpen(result)
     }
 }
 
@@ -2583,10 +2785,11 @@ final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sendable {
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         switch event {
         case is ChannelFailureEvent:
-            complete(.failure(SSHCoreError.invalidChannel))
+            complete(.failure(SSHRequestRefusedError.command))
             context.close(promise: nil)
         case let status as SSHChannelRequestEvent.ExitStatus:
-            exitStatus = Int32(status.exitStatus)
+            // The server sends 32 unsigned bits; Windows uses all of them.
+            exitStatus = Int32(truncatingIfNeeded: status.exitStatus)
         default:
             context.fireUserInboundEventTriggered(event)
         }
@@ -2658,7 +2861,7 @@ struct SFTPInboundFramer {
     }
 }
 
-private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendable {
+final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
 
     private let session: SFTPSession
@@ -2710,6 +2913,10 @@ private final class SFTPChannelHandler: ChannelInboundHandler, @unchecked Sendab
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let channelData = unwrapInboundIn(data)
         guard case .byteBuffer(var incoming) = channelData.data else {
+            return
+        }
+        guard channelData.type == .channel else {
+            log.warning("SSH: SFTP server wrote to stderr: \(String(buffer: incoming), privacy: .private)")
             return
         }
 

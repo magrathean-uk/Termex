@@ -121,7 +121,7 @@ final class TmuxSessionPlanTests: XCTestCase {
 
         func resolve(_ requested: String) throws -> (status: Int32, output: String) {
             let script = TmuxSessionPlan.workingDirectorySetup(for: requested)
-                + "\nprintf '%s' \"$session_dir\"\n"
+                + "\ntermex_require_session_dir\nprintf '%s' \"$session_dir\"\n"
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", script]
@@ -229,9 +229,25 @@ final class TmuxSessionPlanTests: XCTestCase {
 
         let script = TmuxSessionPlan.attachCommand(for: config)
 
-        XCTAssertTrue(script.contains("if [ \\$? -ne 0 ]; then"))
+        XCTAssertTrue(script.contains("STARTUP_COMMAND_FAILED__"))
         XCTAssertFalse(script.contains(TmuxAttachResult.startupCommandFailed.marker))
-        XCTAssertTrue(script.contains("$termex_tmux_marker_startup_failed"))
+    }
+
+    /// The script is typed at a prompt: nothing before this line may reach the shell history.
+    func testAttachCommandTurnsHistoryOffBeforeAnythingElse() {
+        let config = TmuxSessionConfig(
+            id: UUID(uuidString: "abababab-0000-1111-2222-333333333333")!,
+            name: "Workspace",
+            username: "tester",
+            hostname: "example.com",
+            environment: ["EXAMPLE_VALUE": "synthetic"]
+        )
+
+        for intent in [TmuxAttachIntent.initial, .restore, .startNew] {
+            let script = TmuxSessionPlan.attachCommand(for: config, intent: intent)
+            XCTAssertTrue(script.hasPrefix("unset HISTFILE\n"))
+            XCTAssertTrue(script.contains("export EXAMPLE_VALUE='synthetic'"))
+        }
     }
 
     func testAttachCommandDoesNotContainRawRuntimeMarkers() {
@@ -270,12 +286,17 @@ final class TmuxSessionPlanTests: XCTestCase {
 
     // MARK: - Restore safety (#57)
 
-    private func decisionConfig() -> TmuxSessionConfig {
+    private func decisionConfig(
+        username: String = "bolyki",
+        hostname: String = "example.com",
+        workingDirectory: String? = nil
+    ) -> TmuxSessionConfig {
         TmuxSessionConfig(
             id: UUID(uuidString: "57575757-0000-1111-2222-333333333333")!,
             name: "Workspace",
-            username: "bolyki",
-            hostname: "example.com"
+            username: username,
+            hostname: hostname,
+            workingDirectory: workingDirectory
         )
     }
 
@@ -303,6 +324,16 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertFalse(initial.contains(#""$termex_tmux_marker_session_gone""#))
         XCTAssertFalse(restore.contains("tmux kill-session"), "restore must never kill a session")
         XCTAssertTrue(initial.contains("tmux kill-session"))
+    }
+
+    func testScriptLooksForEarlierSessionByIDSuffixBeforeCreatingOne() throws {
+        for intent in [TmuxAttachIntent.initial, .restore, .startNew] {
+            let script = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: intent)
+            XCTAssertTrue(script.contains("grep -e '-57575757$'"))
+            let rename = try XCTUnwrap(script.range(of: "tmux rename-session"))
+            let create = try XCTUnwrap(script.range(of: "tmux new-session"))
+            XCTAssertLessThan(rename.lowerBound, create.lowerBound)
+        }
     }
 
     // MARK: Real tmux
@@ -361,6 +392,9 @@ final class TmuxSessionPlanTests: XCTestCase {
                 .split(separator: "\n").map(String.init)
         }
 
+        /// The visible text, with lines that tmux wrapped joined again.
+        func paneText(_ name: String) -> String { tmuxRun("capture-pane", "-p", "-J", "-t", name).out }
+
         func waitUntil(_ condition: () -> Bool) -> Bool {
             for _ in 0..<100 {
                 if condition() { return true }
@@ -403,8 +437,94 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertEqual(sandbox.paneDeadFlags(name), ["1", "0"])
     }
 
-    private func probe(_ sandbox: TmuxSandbox, _ intent: TmuxAttachIntent) -> (status: Int32, out: String) {
-        sandbox.script(TmuxSessionPlan.decisionProbeScript(for: decisionConfig(), intent: intent))
+    private func probe(
+        _ sandbox: TmuxSandbox,
+        _ intent: TmuxAttachIntent,
+        config: TmuxSessionConfig? = nil
+    ) -> (status: Int32, out: String) {
+        sandbox.script(TmuxSessionPlan.decisionProbeScript(for: config ?? decisionConfig(), intent: intent))
+    }
+
+    private func sessionNames(_ sandbox: TmuxSandbox) -> Set<String> {
+        Set(sandbox.tmuxRun("list-sessions", "-F", "#{session_name}").out.split(separator: "\n").map(String.init))
+    }
+
+    /// Session with one pane, which is dead when `dead` is set.
+    private func makeSinglePaneSession(_ sandbox: TmuxSandbox, name: String, dead: Bool = false) {
+        XCTAssertEqual(sandbox.tmuxRun("new-session", "-d", "-s", name, "-x", "80", "-y", "24", "sleep 600").status, 0)
+        guard dead else { return }
+        sandbox.tmuxRun("set-option", "-t", name, "remain-on-exit", "on")
+        sandbox.killPaneProcess(session: name, paneIndexes: [0])
+        XCTAssertTrue(sandbox.waitUntil { sandbox.paneDeadFlags(name) == ["1"] })
+    }
+
+    /// Editing the host or user name must reach the session that is already running.
+    func testRealTmuxKeepsRunningSessionAfterHostOrUserNameEdit() throws {
+        let sandbox = try makeSandbox()
+        let original = TmuxSessionPlan.sessionName(for: decisionConfig())
+        makeSinglePaneSession(sandbox, name: original)
+        let pid = sandbox.tmuxRun("list-panes", "-s", "-t", original, "-F", "#{pane_pid}").out
+
+        let edits = [
+            decisionConfig(hostname: "192.0.2.10"),
+            decisionConfig(username: "corrected", hostname: "192.0.2.10"),
+            decisionConfig(hostname: "a-much-longer-host-name.internal.example.com"),
+        ]
+        for intent in [TmuxAttachIntent.restore, .initial, .startNew] {
+            for edited in edits {
+                let name = TmuxSessionPlan.sessionName(for: edited)
+                XCTAssertFalse(sandbox.hasSession(name), "the edit must change the session name")
+
+                let result = probe(sandbox, intent, config: edited)
+                XCTAssertEqual(result.status, 0, result.out)
+                XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), "\(intent): \(result.out)")
+                XCTAssertEqual(sessionNames(sandbox), [name], "no second session may be left behind")
+                XCTAssertEqual(sandbox.tmuxRun("list-panes", "-s", "-t", name, "-F", "#{pane_pid}").out, pid)
+            }
+        }
+    }
+
+    /// A login shell can stop at the first failed command. Finding no earlier session is not one.
+    func testRealTmuxCreatesSessionInAShellThatStopsOnErrors() throws {
+        let sandbox = try makeSandbox()
+        let script = TmuxSessionPlan.decisionProbeScript(for: decisionConfig(), intent: .initial)
+        let result = sandbox.run("/bin/bash", ["-c", "set -eo pipefail\n" + script])
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
+    }
+
+    func testRealTmuxHostEditPicksLatestLiveSessionAndLeavesOthersAlone() throws {
+        let sandbox = try makeSandbox()
+        let older = TmuxSessionPlan.sessionName(for: decisionConfig(hostname: "older.example.com"))
+        let newer = TmuxSessionPlan.sessionName(for: decisionConfig(hostname: "newer.example.com"))
+        let dead = TmuxSessionPlan.sessionName(for: decisionConfig(hostname: "dead.example.com"))
+        let otherServer = "bolyki-example-com-tmux-58585858"
+        makeSinglePaneSession(sandbox, name: older)
+        // tmux records session activity in whole seconds.
+        Thread.sleep(forTimeInterval: 1.1)
+        makeSinglePaneSession(sandbox, name: newer)
+        Thread.sleep(forTimeInterval: 1.1)
+        makeSinglePaneSession(sandbox, name: dead, dead: true)
+        makeSinglePaneSession(sandbox, name: otherServer)
+
+        let result = probe(sandbox, .restore)
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
+        let current = TmuxSessionPlan.sessionName(for: decisionConfig())
+        XCTAssertEqual(sessionNames(sandbox), [older, current, dead, otherServer])
+        XCTAssertEqual(sandbox.paneDeadFlags(current), ["0"])
+    }
+
+    func testRealTmuxRestoreAfterHostEditStillReportsGoneWhenEveryPaneIsDead() throws {
+        let sandbox = try makeSandbox()
+        makeSinglePaneSession(sandbox, name: TmuxSessionPlan.sessionName(for: decisionConfig()), dead: true)
+
+        let edited = decisionConfig(hostname: "192.0.2.10")
+        let result = probe(sandbox, .restore, config: edited)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.sessionGone.marker), result.out)
+        XCTAssertEqual(sessionNames(sandbox).count, 1, "restore must neither kill nor create a session")
+        XCTAssertEqual(sandbox.paneDeadFlags(TmuxSessionPlan.sessionName(for: edited)), ["1"])
     }
 
     func testRealTmuxKeepsSessionWhenFirstPaneDeadButAnotherLiveOnRestoreAndInitial() throws {
@@ -504,6 +624,77 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertTrue(sandbox.hasSession(name))
     }
 
+    // MARK: Missing start directory
+
+    func testRealTmuxReattachesToLiveSessionWhenStartDirectoryIsMissing() throws {
+        let sandbox = try makeSandbox()
+        let config = decisionConfig(workingDirectory: "~/does-not-exist")
+        let name = TmuxSessionPlan.sessionName(for: config)
+        XCTAssertEqual(sandbox.tmuxRun("new-session", "-d", "-s", name, "sleep 600").status, 0)
+
+        for intent in [TmuxAttachIntent.restore, .initial] {
+            let result = sandbox.script(TmuxSessionPlan.decisionProbeScript(for: config, intent: intent))
+            XCTAssertEqual(result.status, 0, result.out)
+            XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), "\(intent): \(result.out)")
+        }
+    }
+
+    func testRealTmuxMissingStartDirectoryKeepsFinishedSessionAndCreatesNothing() throws {
+        let sandbox = try makeSandbox()
+        let config = decisionConfig(workingDirectory: "~/does-not-exist")
+        let name = TmuxSessionPlan.sessionName(for: config)
+
+        let missing = sandbox.script(TmuxSessionPlan.decisionProbeScript(for: config, intent: .initial))
+        XCTAssertNotEqual(missing.status, 0)
+        XCTAssertTrue(missing.out.contains("Working directory does not exist"), missing.out)
+        XCTAssertFalse(sandbox.hasSession(name))
+
+        try makeSplitSession(sandbox, name: name)
+        sandbox.killPaneProcess(session: name, paneIndexes: [1])
+        XCTAssertTrue(sandbox.waitUntil { sandbox.paneDeadFlags(name) == ["1", "1"] })
+
+        let finished = sandbox.script(TmuxSessionPlan.decisionProbeScript(for: config, intent: .initial))
+        XCTAssertNotEqual(finished.status, 0)
+        XCTAssertTrue(finished.out.contains("Working directory does not exist"), finished.out)
+        XCTAssertEqual(sandbox.paneDeadFlags(name), ["1", "1"], "the finished panes were lost for nothing")
+    }
+
+    // MARK: Session that cannot be created
+
+    /// `tmux new-session` that fails, or that fails although the session is there
+    /// because another device made it at the same moment.
+    private func probeWithFailingNewSession(_ sandbox: TmuxSandbox, sessionAppears: Bool) -> (status: Int32, out: String) {
+        let create = sessionAppears ? "command tmux \"$@\";" : ""
+        let failingTmux = """
+        tmux() {
+            case "$1" in
+                new-session) \(create) return 1 ;;
+                *) command tmux "$@" ;;
+            esac
+        }
+
+        """
+        return sandbox.script(
+            failingTmux + TmuxSessionPlan.decisionProbeScript(for: decisionConfig(), intent: .initial)
+        )
+    }
+
+    func testRealTmuxReportsAttachFailedWhenSessionCannotBeCreated() throws {
+        let sandbox = try makeSandbox()
+        let result = probeWithFailingNewSession(sandbox, sessionAppears: false)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.attachFailed.marker), result.out)
+        XCTAssertFalse(result.out.contains(TmuxAttachResult.created.marker), result.out)
+    }
+
+    func testRealTmuxAttachesWhenAnotherDeviceCreatedTheSessionFirst() throws {
+        let sandbox = try makeSandbox()
+        let result = probeWithFailingNewSession(sandbox, sessionAppears: true)
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
+        XCTAssertFalse(result.out.contains(TmuxAttachResult.attachFailed.marker), result.out)
+    }
+
     // MARK: Startup keys (#47)
 
     private func startupConfig(_ command: String) -> TmuxSessionConfig {
@@ -544,7 +735,40 @@ final class TmuxSessionPlanTests: XCTestCase {
         let result = sandbox.script(TmuxSessionPlan.startupProbeScript(for: config, intent: .initial))
         XCTAssertEqual(result.status, 0, result.out)
         XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
-        XCTAssertTrue(sandbox.waitUntil { sandbox.tmuxRun("capture-pane", "-p", "-t", name).out.contains("STARTUP_RAN") })
+        XCTAssertTrue(sandbox.waitUntil {
+            sandbox.paneText(name).split(separator: "\n")
+                .contains { $0.trimmingCharacters(in: .whitespaces) == "STARTUP_RAN" }
+        })
         XCTAssertTrue(sandbox.tmuxRun("show-options", "-t", name, "-v", "@termexStartupCommand").out.contains("STARTUP_RAN"))
+        Thread.sleep(forTimeInterval: 0.5)
+        let pane = sandbox.paneText(name)
+        XCTAssertFalse(pane.contains(TmuxAttachResult.startupCommandFailed.marker), "success looks like a failure: \(pane)")
+    }
+
+    func testRealTmuxFailedStartupCommandPrintsMarker() throws {
+        let sandbox = try makeSandbox()
+        let config = startupConfig("# two lines, the last one fails\nfalse")
+        let name = TmuxSessionPlan.sessionName(for: config)
+
+        let result = sandbox.script(TmuxSessionPlan.startupProbeScript(for: config, intent: .initial))
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(sandbox.waitUntil {
+            sandbox.paneText(name).contains(TmuxAttachResult.startupCommandFailed.marker)
+        })
+    }
+
+    /// A startup command that reads its terminal must not receive anything else as input.
+    func testRealTmuxStartupProgramReceivesNoExtraInput() throws {
+        let sandbox = try makeSandbox()
+        let typed = sandbox.dir + "/typed"
+        let config = startupConfig("cat > '\(typed)'")
+        let name = TmuxSessionPlan.sessionName(for: config)
+
+        let result = sandbox.script(TmuxSessionPlan.startupProbeScript(for: config, intent: .initial))
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(sandbox.waitUntil { FileManager.default.fileExists(atPath: typed) })
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(try String(contentsOfFile: typed, encoding: .utf8), "")
+        XCTAssertFalse(sandbox.paneText(name).contains(TmuxAttachResult.startupCommandFailed.marker))
     }
 }

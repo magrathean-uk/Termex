@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added the AES-CTR transport protection schemes.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added the AES-CTR transport protection schemes and the mustHoldConnectionMessages and canSendDisconnect properties.
 
 import NIOCore
 
@@ -1133,6 +1133,29 @@ extension SSHConnectionStateMachine {
              .rekeyingSentNewKeysState, .receivedDisconnect, .sentDisconnect:
             return true
         case .idle, .sentVersion, .keyExchange, .receivedNewKeys, .sentNewKeys, .userAuthentication:
+            return false
+        }
+    }
+
+    /// Whether messages of the connection protocol have to wait for a running key re-exchange. RFC 4253 section 7.1 forbids
+    /// them between our key exchange message and our newKeys message.
+    var mustHoldConnectionMessages: Bool {
+        switch self.state {
+        case .receivedKexInitWhenActive, .sentKexInitWhenActive, .rekeying, .rekeyingReceivedNewKeysState:
+            return true
+        case .idle, .sentVersion, .keyExchange, .receivedNewKeys, .sentNewKeys, .userAuthentication, .active,
+             .rekeyingSentNewKeysState, .receivedDisconnect, .sentDisconnect:
+            return false
+        }
+    }
+
+    /// Whether a disconnect message can be sent: the versions have been exchanged and nobody has disconnected yet.
+    var canSendDisconnect: Bool {
+        switch self.state {
+        case .keyExchange, .receivedNewKeys, .sentNewKeys, .userAuthentication, .active, .receivedKexInitWhenActive,
+             .sentKexInitWhenActive, .rekeying, .rekeyingReceivedNewKeysState, .rekeyingSentNewKeysState:
+            return true
+        case .idle, .sentVersion, .receivedDisconnect, .sentDisconnect:
             return false
         }
     }

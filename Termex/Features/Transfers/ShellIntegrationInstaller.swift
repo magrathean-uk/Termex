@@ -13,7 +13,7 @@ struct ShellIntegrationInstaller {
     var keepAliveInterval: TimeInterval?
 
     func installIdempotent(rcPath: String, snippet: String) async throws -> String {
-        let command = Self.installCommand(rcPath: rcPath, snippet: snippet)
+        let command = Self.loginShellCommand(Self.installCommand(rcPath: rcPath, snippet: snippet))
         let result = try await client.executeCommand(
             command,
             on: host,
@@ -32,7 +32,7 @@ struct ShellIntegrationInstaller {
     }
 
     func uninstall(rcPath: String) async throws -> String {
-        let command = Self.uninstallCommand(rcPath: rcPath)
+        let command = Self.loginShellCommand(Self.uninstallCommand(rcPath: rcPath))
         let result = try await client.executeCommand(
             command,
             on: host,
@@ -66,6 +66,9 @@ struct ShellIntegrationInstaller {
         """
     }
 
+    /// Removes only complete blocks. The first versions wrote no end marker, and without one the rest of the file
+    /// can't be told from the block. The result is written into the existing file, which keeps its mode and any
+    /// symbolic link that leads to it.
     static func uninstallCommand(rcPath: String) -> String {
         """
         set -e
@@ -76,15 +79,50 @@ struct ShellIntegrationInstaller {
           echo "Not installed"
           exit 0
         fi
+        grep -Fq "$START_MARKER" "$TARGET_EXPANDED" || {
+          [ $? -eq 1 ] || exit 2
+          echo "Not installed"
+          exit 0
+        }
+        without_block() {
+          LC_ALL=C awk -v start="$START_MARKER" -v end="$END_MARKER" '
+            $0 == start { if (skip) broken = 1; skip = 1; found = 1; next }
+            skip { if ($0 == end) skip = 0; next }
+            { print }
+            END { if (skip || broken || !found) exit 3 }
+          ' "$TARGET_EXPANDED"
+        }
+        if ! without_block > /dev/null; then
+          echo "Nothing was changed. The end marker of the Termex block is missing, so Termex can't tell where the block ends. Delete the block that starts with $START_MARKER by hand." >&2
+          exit 3
+        fi
+        if [ ! -w "$TARGET_EXPANDED" ]; then
+          echo "Nothing was changed. The file is read-only." >&2
+          exit 1
+        fi
+        umask 077
         TMP="$TARGET_EXPANDED.termex.$$"
-        awk -v start="$START_MARKER" -v end="$END_MARKER" '
-          $0 == start { skip=1; next }
-          skip && $0 == end { skip=0; next }
-          !skip { print }
-        ' "$TARGET_EXPANDED" > "$TMP"
-        mv "$TMP" "$TARGET_EXPANDED"
+        if ! without_block > "$TMP" || [ $(without_block | wc -c) -ne $(wc -c < "$TMP") ]; then
+          rm -f "$TMP"
+          echo "Nothing was changed. The server could not write a copy beside the file." >&2
+          exit 1
+        fi
+        if ! cat "$TMP" > "$TARGET_EXPANDED"; then
+          echo "The file could not be written in full. Its complete contents without the Termex block are in $TMP." >&2
+          exit 1
+        fi
+        rm -f "$TMP"
         echo "Removed"
         """
+    }
+
+    /// Hands a script to `/bin/sh` whatever the account's login shell is. Inside single quotes fish treats `\\` and
+    /// `\'` as escapes and a POSIX shell does not, so both characters are written outside the quotes.
+    static func loginShellCommand(_ script: String) -> String {
+        let quoted = script.unicodeScalars.map { scalar in
+            scalar == "'" || scalar == "\\" ? "'\\\(scalar)'" : String(scalar)
+        }.joined()
+        return "/bin/sh -c '\(quoted)'"
     }
 
     /// Assigns the user-typed rc path to `TARGET` as one single-quoted literal and

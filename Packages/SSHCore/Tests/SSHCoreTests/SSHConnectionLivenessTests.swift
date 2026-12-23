@@ -1,0 +1,120 @@
+import Foundation
+import NIOCore
+import NIOEmbedded
+@preconcurrency import NIOSSH
+@testable import SSHCore
+import XCTest
+
+/// Keepalives and liveness probes on a transport that never answers one: a
+/// real client NIOSSHHandler whose handshake does not complete. The loop's
+/// clock only moves when a test moves it.
+final class SSHConnectionLivenessTests: XCTestCase {
+    func testPeriodicKeepAliveInsideTheWindowDoesNotStopTheProbe() async throws {
+        let (connection, channel) = try await silentTransport()
+        connection.applyKeepAlive(interval: 2)
+        connection.probeLiveness(deadline: 5)
+
+        await channel.testingEventLoop.advanceTime(by: .milliseconds(4900))
+        XCTAssertTrue(channel.isActive)
+        await channel.testingEventLoop.advanceTime(by: .milliseconds(100))
+        XCTAssertFalse(channel.isActive, "the unanswered probe must close the connection at its deadline")
+        await end(connection, channel)
+    }
+
+    func testOverlappingProbesEachKeepTheirDeadline() async throws {
+        let (connection, channel) = try await silentTransport()
+        connection.probeLiveness(deadline: 5)
+        await channel.testingEventLoop.advanceTime(by: .seconds(3))
+        connection.probeLiveness(deadline: 5)
+
+        await channel.testingEventLoop.advanceTime(by: .seconds(2))
+        XCTAssertFalse(channel.isActive, "the first probe must not wait for the second one")
+        await end(connection, channel)
+    }
+
+    func testDataDuringTheProbeAnswersIt() async throws {
+        let (connection, channel) = try await silentTransport()
+        let server = Task {
+            while !Task.isCancelled {
+                try await channel.writeInbound(ByteBuffer(string: "S"))
+                await channel.testingEventLoop.advanceTime(by: .seconds(1))
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+        }
+
+        let alive = await connection.checkLiveness(on: channel, deadline: 5)
+        server.cancel()
+        _ = await server.result
+
+        XCTAssertTrue(alive, "a server that still sends is alive, even without a reply to the keepalive")
+        XCTAssertTrue(channel.isActive)
+        await end(connection, channel)
+    }
+
+    /// What a dead path delivered earlier can still wait in the socket.
+    func testDataReadAsTheProbeStartsDoesNotAnswerIt() async throws {
+        let (connection, channel) = try await silentTransport()
+        connection.probeLiveness(deadline: 5)
+        try await channel.writeInbound(ByteBuffer(string: "S"))
+
+        await channel.testingEventLoop.advanceTime(by: .seconds(5))
+        XCTAssertFalse(channel.isActive)
+        await end(connection, channel)
+    }
+
+    func testPeriodicKeepAliveClosesOnlyASilentConnection() async throws {
+        let (connection, channel) = try await silentTransport()
+        connection.applyKeepAlive(interval: 30)
+
+        // Ticks at 30, 60, 90 and 120 s; data follows each within its 10 s.
+        await channel.testingEventLoop.advanceTime(by: .seconds(1))
+        for _ in 0..<4 {
+            await channel.testingEventLoop.advanceTime(by: .seconds(30))
+            try await channel.writeInbound(ByteBuffer(string: "S"))
+        }
+        await channel.testingEventLoop.advanceTime(by: .seconds(9))
+        XCTAssertTrue(channel.isActive, "data after a keepalive counts as its answer")
+
+        // Then silence: the ticks at 150, 180 and 210 s are missed.
+        await channel.testingEventLoop.advanceTime(by: .seconds(89))
+        XCTAssertTrue(channel.isActive)
+        await channel.testingEventLoop.advanceTime(by: .seconds(1))
+        XCTAssertFalse(channel.isActive, "three misses in a row close the connection")
+        await end(connection, channel)
+    }
+
+    private func silentTransport() async throws -> (SSHConnection, NIOAsyncTestingChannel) {
+        let channel = NIOAsyncTestingChannel()
+        let connection = SSHConnection(host: SSHHost(hostname: "quiet.example", port: 22, username: "u"), group: channel.eventLoop)
+        let handler = NIOSSHHandler(
+            role: .client(SSHClientConfiguration(userAuthDelegate: NoOffer(), serverAuthDelegate: AnyHostKey())),
+            allocator: channel.allocator,
+            inboundChildChannelInitializer: nil
+        )
+        try await channel.pipeline.addHandler(InboundActivityHandler(connection: connection))
+        try await channel.pipeline.addHandler(handler)
+        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
+        connection.channel = channel
+        return (connection, channel)
+    }
+
+    private func end(_ connection: SSHConnection, _ channel: NIOAsyncTestingChannel) async {
+        await connection.close()
+        _ = try? await channel.finish(acceptAlreadyClosed: true)
+    }
+}
+
+private final class NoOffer: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
+    func nextAuthenticationType(
+        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
+    ) {
+        nextChallengePromise.succeed(nil)
+    }
+}
+
+private final class AnyHostKey: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+        validationCompletePromise.succeed(())
+    }
+}
