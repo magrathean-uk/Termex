@@ -78,7 +78,7 @@ Both outputs are committed under `fuzz/seeds/`.
 
 ## aarch64 (AIRR Isambard-AI) in a container
 
-Harness code is architecture-neutral. Use the official multi-arch Swift image, same release as the Linux/x86_64 smoke:
+Harness code is architecture-neutral. Use the official multi-arch Swift image (6.4.4; the last smoke run on Linux/x86_64 used 6.4.3):
 
 ```
 apptainer build termex-fuzz.sif fuzz/apptainer.def          # From: swift:6.4.4-noble  (or: podman build -f fuzz/Containerfile)
