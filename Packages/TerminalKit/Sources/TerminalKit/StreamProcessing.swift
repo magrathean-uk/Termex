@@ -145,9 +145,48 @@ public enum ANSITextSanitizer {
 /// - Clear the screen to hide malicious commands
 /// - Set the terminal title to spoof prompts
 /// - Manipulate cursor position for visual spoofing
+///
+/// Other control characters go too, except tab and line ends: the remote terminal driver acts on a pasted
+/// Ctrl+C or Ctrl+D even inside a bracketed paste, and the shell then reads the rest as typed input.
 public enum PasteSanitizer {
     public static func sanitize(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
-        ANSITextSanitizer.stripEscapeSequences(from: bytes)
+        droppingControls(ANSITextSanitizer.stripEscapeSequences(from: bytes))
+    }
+
+    /// Pasted text as it goes to the session: sanitised, with each line end (CRLF, LF or CR) as the single
+    /// CR the Return key sends.
+    static func payload(for text: String) -> [UInt8] {
+        var output: [UInt8] = []
+        var previous: UInt8 = 0
+        for byte in sanitize(Array(text.utf8)[...]) {
+            if byte != 0x0A {
+                output.append(byte)
+            } else if previous != 0x0D {
+                output.append(0x0D)
+            }
+            previous = byte
+        }
+        return output
+    }
+
+    /// Drops C0 except tab, LF and CR, then DEL and C1. C1 is matched as its UTF-8 pair (C2 80 to C2 9F),
+    /// because the bytes 80 to 9F on their own are also parts of other characters.
+    private static func droppingControls(_ bytes: [UInt8]) -> [UInt8] {
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count)
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            let byte = bytes[i]
+            if byte == 0xC2, i + 1 < bytes.endIndex, (0x80 ... 0x9F).contains(bytes[i + 1]) {
+                i += 2
+                continue
+            }
+            if (byte >= 0x20 && byte != 0x7F) || byte == 0x09 || byte == 0x0A || byte == 0x0D {
+                output.append(byte)
+            }
+            i += 1
+        }
+        return output
     }
 }
 
@@ -159,12 +198,13 @@ public enum BracketedPaste {
     public static let startSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x30, 0x7E] // ESC [ 200 ~
     public static let endSequence: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x31, 0x7E]   // ESC [ 201 ~
 
-    /// Encodes pasted text for the session. Escape sequences are always stripped, so the paste can
-    /// neither end the bracket early (`ESC[201~`) nor inject control sequences, bracketed or not.
+    /// Encodes pasted text for the session. Escape sequences and control characters are always stripped,
+    /// so the paste can neither end the bracket early (`ESC[201~`, Ctrl+C) nor inject control sequences,
+    /// bracketed or not. Line ends go out as CR in both modes, as in xterm.
     /// Pass `bracketed` from the terminal's current bracketed-paste mode.
     public static func encodePaste(_ text: String, bracketed: Bool) -> [UInt8] {
-        let bytes = Array(text.utf8)
-        return bracketed ? wrap(bytes[...]) : PasteSanitizer.sanitize(bytes[...])
+        let payload = PasteSanitizer.payload(for: text)
+        return bracketed ? wrap(payload[...], sanitize: false) : payload
     }
 
     public static func wrap(_ bytes: ArraySlice<UInt8>, sanitize: Bool = true) -> [UInt8] {
@@ -190,9 +230,10 @@ public struct TerminalPaste: Equatable, Sendable {
         self.bracketed = bracketed
     }
 
-    /// The pasted text with every escape sequence stripped (no ESC byte survives).
+    /// The pasted text with escape sequences and control characters stripped (no ESC byte survives) and
+    /// each line end as one CR.
     public var sanitizedBytes: [UInt8] {
-        PasteSanitizer.sanitize(Array(text.utf8)[...])
+        PasteSanitizer.payload(for: text)
     }
 
     /// The bytes to send to the session right away: sanitised, and bracketed when `bracketed`.

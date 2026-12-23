@@ -18,6 +18,8 @@ struct TerminalWorkspaceView: View {
     @State private var paneIDs: [UUID]
     @State private var lastFocusedPaneID: UUID?
     @State private var pendingFocusPaneID: UUID?
+    /// A member that must be among the shown panes when there are more members than panes.
+    @State private var promotedPaneID: UUID?
     @State private var showingPicker = false
     @State private var showingAddServer = false
     @State private var showingSnippets = false
@@ -28,8 +30,6 @@ struct TerminalWorkspaceView: View {
     @State private var snippetToConfirm: Snippet?
     @State private var snippetRecipients: [SnippetRecipient] = []
     @State private var selectionError: String?
-    /// Ctrl and Alt state per pane; the shared tray edits the focused pane's entry.
-    @State private var modifierStates: [UUID: TerminalInputModifierState] = [:]
     /// Window size measured without the keyboard inset, so the keyboard never changes the arrangement.
     @State private var stableSize: CGSize = .zero
     @State private var hardwareKeyboardConnected = GCKeyboard.coalesced != nil
@@ -51,18 +51,37 @@ struct TerminalWorkspaceView: View {
         initialMemberIDs: [UUID]? = nil,
         initialFocusedPaneID: UUID? = nil
     ) {
-        _paneIDs = State(initialValue: initialMemberIDs ?? initialServers.map(\.id))
+        let memberIDs = initialMemberIDs ?? initialServers.map(\.id)
+        _paneIDs = State(initialValue: memberIDs)
+        // Of restored sessions, the one opened last is the one the user expects to see.
+        let restoresTooMany = !workplaceBacked && memberIDs.count > Self.maxPanes
+        _promotedPaneID = State(
+            initialValue: initialFocusedPaneID ?? (restoresTooMany ? SessionResumeStore.load()?.primaryServerID : nil)
+        )
         _lastFocusedPaneID = State(initialValue: initialFocusedPaneID)
         _pendingFocusPaneID = State(initialValue: initialFocusedPaneID)
         isWorkplaceBacked = workplaceBacked
         self.workplaceID = workplaceID
     }
 
-    private var maxPanes: Int {
+    private static var maxPanes: Int {
         UIDevice.current.userInterfaceIdiom == .pad ? 4 : 2
     }
 
-    /// Panes whose profile is available, in pane order.
+    private var maxPanes: Int { Self.maxPanes }
+
+    /// Members that have a pane. The others stay in `paneIDs`, so the route keeps them, and in a menu.
+    private var shownPaneIDs: [UUID] {
+        WorkspacePaneLimit.shown(members: paneIDs, preferred: promotedPaneID, limit: maxPanes)
+    }
+
+    private var hiddenServers: [ServerProfile] {
+        guard paneIDs.count > maxPanes else { return [] }
+        let shown = shownPaneIDs
+        return activeServers.filter { !shown.contains($0.id) }
+    }
+
+    /// Members whose profile is available, in pane order.
     private var activeServers: [ServerProfile] {
         paneIDs.compactMap { resolveServer($0) }
     }
@@ -109,17 +128,43 @@ struct TerminalWorkspaceView: View {
         )
     }
 
-    /// Panes that can take keystrokes, in order.
-    private var visibleServerIDs: [UUID] {
-        paneIDs.prefix(maxPanes).compactMap { resolveServer($0)?.id }
+    private var visibleServers: [ServerProfile] {
+        shownPaneIDs.compactMap { resolveServer($0) }
     }
 
-    /// The pane that receives tray keys and shows the focus rule. Set by keyboard focus only.
-    private var trayTargetID: UUID? {
+    private var visibleServerIDs: [UUID] {
+        visibleServers.map(\.id)
+    }
+
+    /// Panes that can take keystrokes in this window, in order.
+    private var reachableServers: [ServerProfile] {
+        let servers = visibleServers
+        let reachable = WorkspaceFocusTarget.reachable(servers.map(\.id), scene: sceneID) {
+            SessionStore.shared.ownerScene(of: $0)
+        }
+        return servers.filter { reachable.contains($0.id) }
+    }
+
+    /// The pane in front when only one fits. It can be one that is open in another window, so that the
+    /// user reaches its "Move Here".
+    private var frontPaneID: UUID? {
         WorkspaceFocusTarget.resolve(
             keyboardFocused: focusedPaneID(),
             lastFocused: lastFocusedPaneID,
             members: visibleServerIDs
+        )
+    }
+
+    /// The pane that receives tray keys and shows the focus rule. Set by keyboard focus only.
+    private var trayTargetID: UUID? {
+        let reachable = reachableServers.map(\.id)
+        if switcherIsNeeded {
+            return frontPaneID.flatMap { reachable.contains($0) ? $0 : nil }
+        }
+        return WorkspaceFocusTarget.resolve(
+            keyboardFocused: focusedPaneID(),
+            lastFocused: lastFocusedPaneID,
+            members: reachable
         )
     }
 
@@ -146,8 +191,8 @@ struct TerminalWorkspaceView: View {
 
             if !paneIDs.isEmpty, trayVisible, let id = trayTargetID,
                let server = activeServers.first(where: { $0.id == id }),
-               SessionStore.shared.viewModel(for: server) != nil {
-                sharedTray(for: server)
+               let viewModel = SessionStore.shared.viewModel(for: server) {
+                sharedTray(for: viewModel)
             }
         }
         .background {
@@ -181,6 +226,19 @@ struct TerminalWorkspaceView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                let hidden = hiddenServers
+                if !hidden.isEmpty {
+                    Menu("Other Sessions", systemImage: "rectangle.stack") {
+                        ForEach(hidden) { server in
+                            Button(server.displayName) {
+                                promotedPaneID = server.id
+                                lastFocusedPaneID = server.id
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("workspace.otherSessions")
+                }
+
                 if !paneIDs.isEmpty {
                     Button("Snippets", systemImage: "text.badge.plus") {
                         snippetFocusedPaneID = focusedPaneID()
@@ -295,11 +353,11 @@ struct TerminalWorkspaceView: View {
         if shouldShowDemoBanner {
             return "Demo mode"
         }
-        let missing = paneIDs.count - activeServers.count
-        if missing > 0 {
-            return "\(paneIDs.count) of \(maxPanes) sessions, \(missing) unavailable"
-        }
-        return "\(paneIDs.count) of \(maxPanes) sessions"
+        return WorkspacePaneLimit.summary(
+            members: paneIDs.count,
+            unavailable: paneIDs.count - activeServers.count,
+            limit: maxPanes
+        )
     }
 
     private var shouldShowDemoBanner: Bool {
@@ -308,18 +366,19 @@ struct TerminalWorkspaceView: View {
 
     @ViewBuilder
     private func panes(plan: WorkspaceLayoutPlan) -> some View {
-        let slots = workspaceSlots(maxPanes: maxPanes)
+        let slots = workspaceSlots()
         let targetID = trayTargetID
-        let shownIndex = slots.first { $0.server?.id == targetID }?.id ?? 0
+        let frontID = frontPaneID
+        let shownIndex = slots.first { $0.server?.id == frontID }?.index ?? 0
         let showsRule = slots.count > 1 && !plan.isFocusedPresentation
 
         ForEach(slots) { slot in
-            let frame = plan.frames.indices.contains(slot.id) ? plan.frames[slot.id] : .zero
-            let isShown = !plan.isFocusedPresentation || slot.id == shownIndex
+            let frame = plan.frames.indices.contains(slot.index) ? plan.frames[slot.index] : .zero
+            let isShown = !plan.isFocusedPresentation || slot.index == shownIndex
 
             Group {
                 if let server = slot.server {
-                    TerminalPaneView(server: server, modifierState: modifierBinding(for: server.id)) {
+                    TerminalPaneView(server: server) {
                         remove(server)
                     }
                     .id(server.id)
@@ -347,42 +406,45 @@ struct TerminalWorkspaceView: View {
         }
     }
 
-    private func modifierBinding(for id: UUID) -> Binding<TerminalInputModifierState> {
-        Binding(
-            get: { modifierStates[id] ?? TerminalInputModifierState() },
-            set: { modifierStates[id] = $0 }
-        )
-    }
-
     /// The one accessory tray, bound to the focused pane.
-    private func sharedTray(for server: ServerProfile) -> some View {
-        let binding = modifierBinding(for: server.id)
+    private func sharedTray(for viewModel: TerminalSessionViewModel) -> some View {
         let settings = TerminalRuntimeSettingsResolver.resolve(
-            server: ServerSnapshot(server: server),
+            server: ServerSnapshot(server: viewModel.server),
             settings: AppSettings.shared.runtimeDefaults,
             keepAliveInterval: nil
         )
-        let state = binding.wrappedValue
+        let state = viewModel.inputModifierState
         return ExtraKeysView(
             ctrlMode: state.ctrlMode,
             altMode: state.altMode,
-            lineMode: ExtraKeyLineModeStatus(isEnabled: settings.forceLineMode, isHolding: state.isHoldingLine),
-            onHideKeyboard: { SessionStore.shared.viewModel(for: server)?.terminalController.resignFirstResponder() }
+            lineMode: ExtraKeyLineModeStatus(
+                isEnabled: settings.forceLineMode,
+                isHolding: state.isHoldingLine,
+                droppedKeyHint: state.droppedKeyWhileHoldingLine,
+                notSentHint: state.keptLineWhileDisconnected
+            ),
+            onHideKeyboard: { viewModel.terminalController.resignFirstResponder() }
         ) { key, lock in
-            var current = binding.wrappedValue
-            let bytes = TerminalInputRouter.applyExtraKey(key, lock: lock, state: &current, settings: settings)
-            binding.wrappedValue = current
+            var current = viewModel.inputModifierState
+            let bytes = TerminalInputRouter.applyExtraKey(
+                key,
+                lock: lock,
+                state: &current,
+                settings: settings,
+                applicationCursor: viewModel.terminalController.usesApplicationCursorKeys
+            )
+            viewModel.inputModifierState = current
             if let bytes, !bytes.isEmpty {
-                SessionStore.shared.viewModel(for: server)?.send(bytes)
+                viewModel.send(bytes)
             }
         }
-        .id(server.id)
+        .id(viewModel.server.id)
     }
 
     /// Chooses the visible pane when the window is too small for side-by-side terminals.
     private var paneSwitcher: some View {
         Picker("Pane", selection: Binding<UUID?>(
-            get: { trayTargetID },
+            get: { frontPaneID },
             set: { newID in
                 guard let newID, let server = activeServers.first(where: { $0.id == newID }) else { return }
                 let keyboardWasUp = focusedPaneID() != nil
@@ -390,11 +452,12 @@ struct TerminalWorkspaceView: View {
                 guard keyboardWasUp else { return }
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard reachableServers.contains(where: { $0.id == newID }) else { return }
                     SessionStore.shared.viewModel(for: server)?.terminalController.becomeFirstResponder()
                 }
             }
         )) {
-            ForEach(activeServers.filter { visibleServerIDs.contains($0.id) }) { server in
+            ForEach(visibleServers) { server in
                 Text(server.displayName).tag(UUID?.some(server.id))
             }
         }
@@ -403,19 +466,21 @@ struct TerminalWorkspaceView: View {
     }
 
     private struct WorkspaceSlot: Identifiable {
-        let id: Int
+        /// The member's id, not its place, so a pane keeps its view when another one closes.
+        let id: UUID
+        let index: Int
         let server: ServerProfile?
         let missingID: UUID?
     }
 
-    private func workspaceSlots(maxPanes: Int) -> [WorkspaceSlot] {
+    private func workspaceSlots() -> [WorkspaceSlot] {
         // Extra members beyond the pane limit stay saved; the subtitle and route keep them.
         var slots: [WorkspaceSlot] = []
-        for (i, id) in paneIDs.prefix(maxPanes).enumerated() {
+        for (i, id) in shownPaneIDs.enumerated() {
             if let server = resolveServer(id) {
-                slots.append(WorkspaceSlot(id: i, server: server, missingID: nil))
+                slots.append(WorkspaceSlot(id: id, index: i, server: server, missingID: nil))
             } else {
-                slots.append(WorkspaceSlot(id: i, server: nil, missingID: id))
+                slots.append(WorkspaceSlot(id: id, index: i, server: nil, missingID: id))
             }
         }
         return slots
@@ -424,8 +489,12 @@ struct TerminalWorkspaceView: View {
     private func remove(_ server: ServerProfile) {
         lastFocusedPaneID = focusedPaneID() ?? lastFocusedPaneID
         SessionStore.shared.remove(serverID: server.id)
-        modifierStates[server.id] = nil
-        paneIDs = WorkplaceMembers.removing(server.id, from: paneIDs)
+        let remaining = WorkplaceMembers.removing(server.id, from: paneIDs)
+        paneIDs = remaining
+        if remaining.isEmpty, !isWorkplaceBacked {
+            // Otherwise the next launch opens the server just disconnected and connects again.
+            RootRoutePersistence.clear(scene: sceneID)
+        }
     }
 
     /// Removes an unavailable member from the layout and from the saved workplace.
@@ -453,6 +522,7 @@ struct TerminalWorkspaceView: View {
         guard let server = resolveServer(id) else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 500_000_000)
+            guard reachableServers.contains(where: { $0.id == id }) else { return }
             SessionStore.shared.viewModel(for: server)?.terminalController.becomeFirstResponder()
         }
     }
@@ -484,9 +554,9 @@ struct TerminalWorkspaceView: View {
         ])
     }
 
-    /// The pane whose terminal has keyboard focus, if exactly one does.
+    /// The pane whose terminal has keyboard focus in this window, if exactly one does.
     private func focusedPaneID() -> UUID? {
-        let focused = activeServers.filter {
+        let focused = reachableServers.filter {
             SessionStore.shared.viewModel(for: $0)?.terminalController.isKeyboardFocused == true
         }
         return focused.count == 1 ? focused[0].id : nil
@@ -494,7 +564,7 @@ struct TerminalWorkspaceView: View {
 
     /// Pane labels; a repeated name gets its pane number so recipients stay distinguishable.
     private func paneLabel(for server: ServerProfile, at index: Int) -> String {
-        let duplicated = activeServers.filter { $0.displayName == server.displayName }.count > 1
+        let duplicated = visibleServers.filter { $0.displayName == server.displayName }.count > 1
         return duplicated ? "\(server.displayName) (pane \(index + 1))" : server.displayName
     }
 
@@ -503,12 +573,25 @@ struct TerminalWorkspaceView: View {
         guard let snippet = pendingSnippet else { return }
         pendingSnippet = nil
         TermexTelemetry.feature("snippets")
-        let connected = activeServers.enumerated().compactMap { index, server -> SnippetRecipient? in
+        // Only panes this window shows: a snippet must not run in a session the user cannot see here.
+        let shown = visibleServers
+        let reachable = Set(reachableServers.map(\.id))
+        let connected = shown.enumerated().compactMap { index, server -> SnippetRecipient? in
+            guard reachable.contains(server.id) else { return nil }
             guard SessionStore.shared.viewModel(for: server)?.isConnected == true else { return nil }
             return SnippetRecipient(id: server.id, label: paneLabel(for: server, at: index))
         }
         guard !connected.isEmpty else {
             selectionError = "No sessions are connected, so nothing can receive the snippet. Reconnect a pane and try again."
+            return
+        }
+        if WorkspaceFocusTarget.snippetWouldChangeTarget(
+            focused: snippetFocusedPaneID,
+            recipients: connected.map(\.id)
+        ) {
+            let index = shown.firstIndex { $0.id == snippetFocusedPaneID }
+            let label = index.map { paneLabel(for: shown[$0], at: $0) } ?? "The pane you were using"
+            selectionError = "\(label) is not connected, so the snippet was not sent. Reconnect it, or tap another pane and try again."
             return
         }
         snippetRecipients = connected
@@ -536,7 +619,7 @@ struct TerminalWorkspaceView: View {
             targets.append(SnippetDeliveryTarget(
                 id: id,
                 label: snippetRecipients.first { $0.id == id }?.label ?? activeServers[index].displayName,
-                target: viewModel
+                target: SessionSnippetTarget(viewModel)
             ))
         }
         let report = deliverSnippetPayload(payload, to: targets)

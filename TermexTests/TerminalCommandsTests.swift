@@ -59,6 +59,65 @@ final class TerminalCommandsTests: XCTestCase {
         XCTAssertEqual(TerminalEscapeRoute.route(modalActive: false), .passToTerminal)
     }
 
+    // MARK: Final close and keyboard focus
+
+    func testFinalCloseReleasesTheResizeHandler() {
+        final class Session {}
+        let controller = TerminalController()
+        weak var held: Session?
+        autoreleasepool {
+            let session = Session()
+            held = session
+            let coordinator = TerminalEmulatorView(
+                controller: controller,
+                onInput: { _ in },
+                onResize: { _, _ in _ = session }
+            ).makeCoordinator()
+            coordinator.sizeChanged(source: TerminalView(frame: .zero), newCols: 80, newRows: 24)
+        }
+        XCTAssertNotNil(held, "the resize handler was not kept, so this test proves nothing")
+
+        controller.dispose()
+
+        XCTAssertNil(held)
+    }
+
+    func testTouchingAnotherTerminalMovesTheKeyboardFocusFlag() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("The app-hosted test did not provide a window scene.")
+        }
+        let (first, firstView) = makeAttachedController()
+        let firstCoordinator = coordinator
+        let (second, secondView) = makeAttachedController()
+        let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            first.dispose()
+            second.dispose()
+            window.isHidden = true
+            window.rootViewController = nil
+            originalKeyWindow?.makeKey()
+        }
+        for (index, view) in [firstView, secondView].enumerated() {
+            view.frame = CGRect(x: 0, y: CGFloat(index) * 200, width: 300, height: 200)
+            host.view.addSubview(view)
+        }
+        first.becomeFirstResponder()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(first.isKeyboardFocused)
+
+        // SwiftTerm's own tap handling calls the view, not the controller.
+        XCTAssertTrue(secondView.becomeFirstResponder())
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertTrue(second.isKeyboardFocused)
+        XCTAssertFalse(first.isKeyboardFocused)
+        withExtendedLifetime(firstCoordinator) {}
+    }
+
     // MARK: Clear and reset keep the view
 
     /// The view's delegate is held weakly, so the test keeps it alive.
