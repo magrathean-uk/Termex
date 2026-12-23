@@ -4,10 +4,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FZ="${FZ:-/work/fuzz-termex}"
-if ! command -v swiftc >/dev/null 2>&1; then
-  FUZZ_SWIFT_ROOT="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}" bash "$HERE/install-toolchain.sh"
-  export PATH="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}/current/usr/bin:$PATH"
-fi
+. "$HERE/toolchain.sh"
 mkdir -p "$FZ/build-plain" "$FZ/cache" "$FZ/tmp"
 export TMPDIR="${TMPDIR:-$FZ/tmp}"
 bash "$HERE/make-links.sh"
