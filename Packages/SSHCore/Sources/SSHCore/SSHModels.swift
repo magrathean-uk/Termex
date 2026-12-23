@@ -94,6 +94,19 @@ public enum SSHConnectionProgress: Sendable {
 
 public protocol SSHHostKeyValidating: Sendable {
     func validate(host: SSHHost, key: NIOSSHPublicKey) async throws
+    /// `jumpHosts` are the hosts that the connection goes through, in order; empty when direct.
+    func validate(host: SSHHost, jumpHosts: [SSHHost], key: NIOSSHPublicKey) async throws
+    /// The host key types that are trusted for this host, such as "ssh-rsa". They are offered first,
+    /// because a server has one key for each type and another type would look like a changed key.
+    func trustedKeyTypes(for host: SSHHost) async -> [String]
+}
+
+public extension SSHHostKeyValidating {
+    func validate(host: SSHHost, jumpHosts: [SSHHost], key: NIOSSHPublicKey) async throws {
+        try await validate(host: host, key: key)
+    }
+
+    func trustedKeyTypes(for host: SSHHost) async -> [String] { [] }
 }
 
 /// A jump host on the way to the destination. `index` is its place in the

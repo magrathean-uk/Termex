@@ -6,8 +6,8 @@ import NIOPosix
 @testable import SSHCore
 
 /// A small SSH server on 127.0.0.1 with a host key of its own. It accepts one
-/// password, runs nothing, and forwards direct-tcpip channels, so it can also
-/// stand in for a jump host.
+/// password, runs nothing, has no subsystems, and forwards ports both ways, so
+/// it can also stand in for a jump host.
 final class LoopbackSSHServer: @unchecked Sendable {
     /// What happens after the server has accepted a shell or a command.
     enum Reply: Sendable {
@@ -31,6 +31,24 @@ final class LoopbackSSHServer: @unchecked Sendable {
     var loginAttempts: Int { activity.loginAttempts }
     var commands: [String] { activity.commands }
 
+    /// Asks the client of the newest connection for a channel, as a server does
+    /// for an agent. Throws when the client refuses it.
+    func openChannelToClient(_ type: SSHChannelType) async throws -> Channel {
+        guard let connection = activity.newestConnection else { throw SSHCoreError.connectionLost }
+        let promise = connection.eventLoop.makePromise(of: Channel.self)
+        connection.eventLoop.execute {
+            do {
+                let handler = try connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                handler.createChannel(promise, channelType: type) { child, _ in
+                    child.eventLoop.makeSucceededFuture(())
+                }
+            } catch {
+                promise.fail(error)
+            }
+        }
+        return try await promise.futureResult.get()
+    }
+
     /// From now on the server receives nothing, like the far end of a dead path.
     func goSilent() { activity.goSilent() }
 
@@ -41,19 +59,27 @@ final class LoopbackSSHServer: @unchecked Sendable {
         self.activity = activity
     }
 
-    static func start(reply: Reply = .keepRunning, banner: String? = nil) async throws -> LoopbackSSHServer {
+    /// The banner goes out with the first answer to a login, also with a refusal.
+    /// `hostKey` stays the Ed25519 key when there are `otherHostKeys`.
+    static func start(
+        reply: Reply = .keepRunning,
+        banner: String? = nil,
+        otherHostKeys: [NIOSSHPrivateKey] = []
+    ) async throws -> LoopbackSSHServer {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let activity = LoopbackActivity()
         let hostKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey())
         let listener = try await ServerBootstrap(group: group)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    activity.noteConnection()
-                    let configuration = SSHServerConfiguration(
-                        hostKeys: [hostKey],
+                    activity.noteConnection(channel)
+                    var configuration = SSHServerConfiguration(
+                        hostKeys: [hostKey] + otherHostKeys,
                         userAuthDelegate: OnePassword(activity: activity),
+                        globalRequestDelegate: LoopbackListeners(),
                         banner: banner.map { SSHServerConfiguration.UserAuthBanner(message: $0, languageTag: "") }
                     )
+                    configuration.sendsBannerWithFirstAnswer = true
                     try channel.pipeline.syncOperations.addHandler(SilenceHandler(activity: activity))
                     try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
                         role: .server(configuration),
@@ -131,17 +157,18 @@ func waitUntil(seconds: TimeInterval = 5, _ condition: () async -> Bool) async t
 
 private final class LoopbackActivity: @unchecked Sendable {
     private let lock = NSLock()
-    private var connectionCount = 0
+    private var acceptedConnections: [Channel] = []
     private var loginCount = 0
     private var startedCommands: [String] = []
     private var silent = false
 
-    var connections: Int { lock.withLock { connectionCount } }
+    var connections: Int { lock.withLock { acceptedConnections.count } }
+    var newestConnection: Channel? { lock.withLock { acceptedConnections.last } }
     var loginAttempts: Int { lock.withLock { loginCount } }
     var commands: [String] { lock.withLock { startedCommands } }
     var isSilent: Bool { lock.withLock { silent } }
 
-    func noteConnection() { lock.withLock { connectionCount += 1 } }
+    func noteConnection(_ channel: Channel) { lock.withLock { acceptedConnections.append(channel) } }
     func noteLogin() { lock.withLock { loginCount += 1 } }
     func noteCommand(_ command: String) { lock.withLock { startedCommands.append(command) } }
     func goSilent() { lock.withLock { silent = true } }
@@ -179,6 +206,51 @@ private final class OnePassword: NIOSSHServerUserAuthenticationDelegate, @unchec
     }
 }
 
+/// Listens for the client and forwards what connects to it. Event loop only.
+private final class LoopbackListeners: GlobalRequestDelegate, @unchecked Sendable {
+    private var listeners: [Int: Channel] = [:]
+
+    func tcpForwardingRequest(
+        _ request: GlobalRequest.TCPForwardingRequest,
+        handler: NIOSSHHandler,
+        promise: EventLoopPromise<GlobalRequest.TCPForwardingResponse>
+    ) {
+        switch request {
+        case .listen(let host, let port):
+            nonisolated(unsafe) let handler = handler
+            ServerBootstrap(group: promise.futureResult.eventLoop)
+                .childChannelInitializer { local in
+                    guard let address = local.localAddress, let listeningPort = address.port else {
+                        return local.eventLoop.makeFailedFuture(SSHCoreError.connectionLost)
+                    }
+                    let (localSide, sshSide) = GlueHandler.matchedPair()
+                    let opened = local.eventLoop.makePromise(of: Channel.self)
+                    let type = SSHChannelType.forwardedTCPIP(.init(
+                        listeningHost: host,
+                        listeningPort: listeningPort,
+                        originatorAddress: local.remoteAddress ?? address
+                    ))
+                    handler.createChannel(opened, channelType: type) { child, _ in
+                        child.pipeline.addHandlers([SSHWrapperHandler(), sshSide])
+                    }
+                    return local.pipeline.addHandler(localSide).flatMap {
+                        opened.futureResult.map { _ in }
+                    }
+                }
+                .bind(host: host, port: port)
+                .map { listener in
+                    let bound = listener.localAddress?.port ?? port
+                    self.listeners[bound] = listener
+                    return GlobalRequest.TCPForwardingResponse(boundPort: port == 0 ? bound : nil)
+                }
+                .cascade(to: promise)
+        case .cancel(_, let port):
+            listeners.removeValue(forKey: port)?.close(promise: nil)
+            promise.succeed(GlobalRequest.TCPForwardingResponse(boundPort: nil))
+        }
+    }
+}
+
 private final class LoopbackSession: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
@@ -200,6 +272,8 @@ private final class LoopbackSession: ChannelInboundHandler, @unchecked Sendable 
         case let request as SSHChannelRequestEvent.ExecRequest:
             activity.noteCommand(request.command)
             start(context: context)
+        case is SSHChannelRequestEvent.SubsystemRequest:
+            context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
         default:
             break
         }

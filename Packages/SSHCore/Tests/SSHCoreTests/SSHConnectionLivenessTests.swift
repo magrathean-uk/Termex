@@ -83,6 +83,26 @@ final class SSHConnectionLivenessTests: XCTestCase {
         await end(connection, channel)
     }
 
+    /// Two profiles for one server can ask for different intervals, and a login test asks for none.
+    func testAnotherUserOfTheConnectionDoesNotWeakenTheKeepAlive() async throws {
+        let (connection, channel) = try await silentTransport()
+        connection.applyKeepAlive(interval: 60)
+        let client = SSHClient()
+        let key = ConnectionKey(host: connection.host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let intervals: [TimeInterval?] = [60, 30, nil, 90]
+        for interval in intervals {
+            _ = try await client.pooledConnection(for: key, keepAliveInterval: interval) { connection }
+        }
+
+        // With 30 s, the ticks at 30, 60 and 90 s are missed, each after 10 s.
+        await channel.testingEventLoop.advanceTime(by: .seconds(99))
+        XCTAssertTrue(channel.isActive)
+        await channel.testingEventLoop.advanceTime(by: .seconds(1))
+        XCTAssertFalse(channel.isActive, "the shortest interval that was asked for must stay")
+        try await client.shutdown()
+        await end(connection, channel)
+    }
+
     /// The other tests use a server that never replies. This one answers, as a real one does.
     func testAnsweredKeepAlivesKeepTheConnectionOpen() async throws {
         let server = try await LoopbackSSHServer.start()
@@ -116,8 +136,9 @@ final class SSHConnectionLivenessTests: XCTestCase {
         dead.goSilent()
         await client.probeAllConnections()
 
-        let closed = try await waitUntil(seconds: 10) { !deadConnection.isActive && deadShell.end != nil }
-        XCTAssertTrue(closed)
+        XCTAssertFalse(deadConnection.isActive, "the result is known when the call returns")
+        let ended = try await waitUntil { deadShell.end != nil }
+        XCTAssertTrue(ended)
         XCTAssertEqual(deadShell.end, .connectionLost)
         XCTAssertTrue(healthyConnection.isActive)
         XCTAssertNil(healthyShell.end)

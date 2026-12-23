@@ -1,5 +1,7 @@
+import Crypto
 import Foundation
 import NIOCore
+@preconcurrency import NIOSSH
 @testable import SSHCore
 import XCTest
 
@@ -81,6 +83,91 @@ final class SSHClientRouteTests: XCTestCase {
             return XCTFail("\(String(describing: error))")
         }
         XCTAssertEqual(server.loginAttempts, 0)
+        try await end(client, server)
+    }
+
+    func testTheCheckLearnsTheWayToTheHost() async throws {
+        let jump = try await LoopbackSSHServer.start()
+        let target = try await LoopbackSSHServer.start()
+        let checks = RecordedChecks()
+        let client = await makeClient(checks)
+
+        let shell = try await client.openShell(on: target.host, auth: password, proxyHops: [jump.hop], timeouts: timeouts)
+
+        XCTAssertEqual(checks.all.map(\.host.port), [jump.port, target.port])
+        XCTAssertEqual(checks.all.map(\.jumpHosts), [[], [jump.host]])
+        await shell.close()
+        try await end(client, jump, target)
+    }
+
+    /// Both servers have a key of each type. Asked for another type than the
+    /// trusted one, they would look like servers with a changed key.
+    func testAServerIsAskedForTheKeyTypeThatIsTrusted() async throws {
+        let jump = try await LoopbackSSHServer.start(otherHostKeys: [NIOSSHPrivateKey(p256Key: P256.Signing.PrivateKey())])
+        let target = try await LoopbackSSHServer.start(otherHostKeys: [NIOSSHPrivateKey(p256Key: P256.Signing.PrivateKey())])
+        let trusted: [([String], String)] = [([], "ssh-ed25519"), (["ecdsa-sha2-nistp256"], "ecdsa-sha2-nistp256")]
+        for (types, expected) in trusted {
+            let checks = RecordedChecks(trustedKeyTypes: types)
+            let client = await makeClient(checks)
+
+            let shell = try await client.openShell(on: target.host, auth: password, proxyHops: [jump.hop], timeouts: timeouts)
+
+            XCTAssertEqual(checks.all.map(\.keyType), [expected, expected])
+            await shell.close()
+            try await client.shutdown()
+        }
+        try await jump.stop()
+        try await target.stop()
+    }
+
+    // MARK: Withdrawn trust
+
+    func testARetiredServerIsCheckedAgainWhileItsOpenSessionGoesOn() async throws {
+        let jump = try await LoopbackSSHServer.start()
+        let target = try await LoopbackSSHServer.start()
+        let checks = RecordedChecks()
+        let client = await makeClient(checks)
+        let first = try await client.openShell(on: target.host, auth: password, proxyHops: [jump.hop], timeouts: timeouts)
+
+        // Another server changes nothing.
+        await client.retireConnections(hostname: "192.0.2.1", port: jump.port)
+        let shared = try await client.openShell(on: target.host, auth: password, proxyHops: [jump.hop], timeouts: timeouts)
+        XCTAssertEqual(checks.all.count, 2)
+
+        await client.retireConnections(hostname: "127.0.0.1", port: jump.port)
+        let second = try await client.openShell(on: target.host, auth: password, proxyHops: [jump.hop], timeouts: timeouts)
+
+        XCTAssertEqual(checks.all.map(\.host.port), [jump.port, target.port, jump.port, target.port])
+        XCTAssertNil(first.end, "an open session keeps its connection")
+        for shell in [first, shared, second] {
+            await shell.close()
+        }
+        try await end(client, jump, target)
+    }
+
+    // MARK: Channels that the server opens
+
+    func testTheClientRefusesChannelsThatOnlyAClientOpens() async throws {
+        let server = try await LoopbackSSHServer.start()
+        let client = await makeClient(PinnedHostKeys(server))
+        let shell = try await client.openShell(on: server.host, auth: password, timeouts: timeouts)
+        let address = try SocketAddress(ipAddress: "127.0.0.1", port: 1)
+
+        let types: [SSHChannelType] = [
+            .session,
+            .directTCPIP(.init(targetHost: "127.0.0.1", targetPort: 1, originatorAddress: address)),
+        ]
+        for type in types {
+            do {
+                _ = try await server.openChannelToClient(type)
+                XCTFail("\(type) must be refused")
+            } catch {
+                XCTAssertEqual((error as? NIOSSHError)?.type, .channelSetupRejected, "\(error)")
+            }
+        }
+
+        XCTAssertNil(shell.end, "a refused channel does not end the session")
+        await shell.close()
         try await end(client, server)
     }
 
@@ -244,6 +331,15 @@ final class SSHClientRouteTests: XCTestCase {
         XCTAssertFalse("\(key(.password("open-sesame")))".contains("open-sesame"))
     }
 
+    func testTheDNSCheckNeedsAConnectionOfItsOwn() {
+        func key(sshfpCheck: Bool) -> ConnectionKey {
+            let host = SSHHost(hostname: "pool.example", port: 22, username: "u", sshfpCheck: sshfpCheck)
+            return ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        }
+        XCTAssertEqual(key(sshfpCheck: true), key(sshfpCheck: true))
+        XCTAssertNotEqual(key(sshfpCheck: true), key(sshfpCheck: false))
+    }
+
     // MARK: Commands
 
     func testACommandThatTakesTooLongIsNotStartedAgain() async throws {
@@ -382,7 +478,11 @@ final class SSHClientRouteTests: XCTestCase {
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { throw SSHCoreError.connectionLost }
 
         do {
-            _ = try await connection.openDirectTCPIP(targetHost: "127.0.0.1", targetPort: 70_000)
+            _ = try await connection.openDirectTCPIPChannel(
+                targetHost: "127.0.0.1",
+                targetPort: 70_000,
+                originatorAddress: nil
+            ).get()
             XCTFail("the channel must be refused")
         } catch {
             XCTAssertEqual(error as? SSHInvalidPortError, SSHInvalidPortError(port: 70_000))
@@ -397,6 +497,33 @@ final class SSHClientRouteTests: XCTestCase {
         await shell.close()
         try await end(client, server)
     }
+}
+
+/// Trusts every server and writes down what it was asked.
+private final class RecordedChecks: SSHHostKeyValidating, @unchecked Sendable {
+    struct Check {
+        let host: SSHHost
+        let jumpHosts: [SSHHost]
+        let keyType: String
+    }
+
+    private let lock = NSLock()
+    private let trusted: [String]
+    private var checks: [Check] = []
+    var all: [Check] { lock.withLock { checks } }
+
+    init(trustedKeyTypes: [String] = []) { trusted = trustedKeyTypes }
+
+    func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
+        XCTFail("the way to the host is missing")
+    }
+
+    func validate(host: SSHHost, jumpHosts: [SSHHost], key: NIOSSHPublicKey) async throws {
+        let keyType = String(String(openSSHPublicKey: key).prefix { $0 != " " })
+        lock.withLock { checks.append(Check(host: host, jumpHosts: jumpHosts, keyType: keyType)) }
+    }
+
+    func trustedKeyTypes(for host: SSHHost) async -> [String] { trusted }
 }
 
 private final class Banners: @unchecked Sendable {

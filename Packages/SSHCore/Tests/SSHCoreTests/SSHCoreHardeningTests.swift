@@ -196,18 +196,37 @@ final class SSHCoreHardeningTests: XCTestCase {
         }
     }
 
-    func testResolutionHonoursCallerCancellation() async {
-        let host = host
-        let task = Task { try await resolveAuthentication(for: host, auth: .keys([SSHKeyMaterial(keyData: Data("x".utf8))])) }
+    /// Decrypting a key can take seconds and cannot be interrupted, so the caller must not wait for it.
+    func testACancelledCallerDoesNotWaitForTheKey() async throws {
+        let work = BlockedWork()
+        let task = Task { try await runOffEventLoop { work.run() } }
+        let began = try await waitUntil { work.hasBegun }
+        XCTAssertTrue(began)
+
         task.cancel()
+
         do {
             _ = try await task.value
-            XCTFail("expected failure")
+            XCTFail("the work goes on, but nobody waits for it")
         } catch is CancellationError {
-        } catch SSHCoreError.invalidKey {
-            // The detached parse won the race against the cancel: still a failure, never none.
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
+        work.finish()
     }
+}
+
+/// Work that has begun and goes on until `finish()`, or for ten seconds if that never comes.
+private final class BlockedWork: @unchecked Sendable {
+    private let lock = NSLock()
+    private let mayEnd = DispatchSemaphore(value: 0)
+    private var begun = false
+    var hasBegun: Bool { lock.withLock { begun } }
+
+    func run() {
+        lock.withLock { begun = true }
+        _ = mayEnd.wait(timeout: .now() + 10)
+    }
+
+    func finish() { mayEnd.signal() }
 }

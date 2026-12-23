@@ -72,6 +72,8 @@ private struct OpenSSHEd25519SecurityPrivateKey: NIOSSHPrivateKeyProtocol {
 
     let keyInfo: OpenSSHSecurityKeyInfo
     let provider: any OpenSSHSecurityKeySignProvider
+    /// The user has to touch the key, so it must not sign on the event loop.
+    var signingMayBlock: Bool { true }
 
     var publicKey: any NIOSSHPublicKeyProtocol {
         OpenSSHEd25519SecurityPublicKey(publicKey: keyInfo.publicKey, application: keyInfo.application)
@@ -88,6 +90,8 @@ private struct OpenSSHECDSAP256SecurityPrivateKey: NIOSSHPrivateKeyProtocol {
 
     let keyInfo: OpenSSHSecurityKeyInfo
     let provider: any OpenSSHSecurityKeySignProvider
+    /// The user has to touch the key, so it must not sign on the event loop.
+    var signingMayBlock: Bool { true }
 
     var publicKey: any NIOSSHPublicKeyProtocol {
         OpenSSHECDSAP256SecurityPublicKey(

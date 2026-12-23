@@ -137,6 +137,41 @@ final class AgentForwardingRequestTests: XCTestCase {
         XCTAssertEqual(seen, ["exec", "failure"])
     }
 
+    // MARK: Channels for the agent
+
+    /// Each channel can hold requests in memory, so a server gets only some at a time.
+    func testTheServerGetsALimitedNumberOfAgentChannels() async throws {
+        let server = try await LoopbackSSHServer.start()
+        let client = SSHClient()
+        await client.setHostKeyValidator(PinnedHostKeys(server))
+        let shell = try await client.openShell(
+            on: server.host,
+            auth: .password(LoopbackSSHServer.password),
+            forwardAgent: true,
+            agentProvider: StubProvider()
+        )
+
+        var channels: [Channel] = []
+        for _ in 0..<SSHConnection.maximumAgentChannels {
+            channels.append(try await server.openChannelToClient(.authAgent))
+        }
+        do {
+            _ = try await server.openChannelToClient(.authAgent)
+            XCTFail("one channel too many")
+        } catch {
+            XCTAssertEqual((error as? NIOSSHError)?.type, .channelSetupRejected, "\(error)")
+        }
+
+        // A closed channel makes room for another one.
+        try await channels.removeFirst().close()
+        let opened = try await waitUntil { (try? await server.openChannelToClient(.authAgent)) != nil }
+        XCTAssertTrue(opened)
+        XCTAssertNil(shell.end)
+        await shell.close()
+        try await client.shutdown()
+        try await server.stop()
+    }
+
     // MARK: Helpers
 
     private func outboundEvents(_ make: () -> ChannelHandler) throws -> [String] {

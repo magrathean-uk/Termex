@@ -8,8 +8,10 @@ Usage: run-job --timeout 2400 OUTDIR -- scripts/check_ssh_peer.sh [--app]
 
 Creates two loopback-only OpenSSH servers and disposable keys under TMPDIR,
 runs the SSHCore client and SFTP peer checks, and removes the fixture. The
-injected shared-transport timeout test is run as a separate lane. --app runs
-the saved-profile resolver and known-host validation on a clean simulator.
+target accepts only the hybrid post-quantum key exchange, which needs OpenSSH
+9.9 or later, and the jump host only the classical one. The injected
+shared-transport timeout test is run as a separate lane. --app runs the
+saved-profile resolver and known-host validation on a clean simulator.
 
 The simulator is an iPhone 17 Pro on the newest installed iOS runtime. Set
 TERMEX_PEER_SIM_RUNTIME or TERMEX_PEER_SIM_DEVICE_TYPE to a simctl identifier
@@ -93,6 +95,7 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
         run('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(root / name), stdout=subprocess.DEVNULL)
     user = getpass.getuser()
     ports = {'jump': choose_port(), 'target': choose_port()}
+    key_exchanges = {'jump': 'curve25519-sha256', 'target': 'mlkem768x25519-sha256'}
     while ports['jump'] == ports['target']:
         ports['target'] = choose_port()
     processes = []
@@ -106,6 +109,8 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
                 f'StrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n'
                 f'UsePAM no\nAllowUsers {user}\nAllowAgentForwarding yes\n'
                 'AllowTcpForwarding yes\nSubsystem sftp internal-sftp\n'
+                # Each daemon allows one key exchange, so the client has to be able to do both.
+                f'KexAlgorithms {key_exchanges[name]}\n'
             )
             output = open(root / (name + '.log'), 'wb')
             process = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', str(config)],

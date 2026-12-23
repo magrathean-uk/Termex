@@ -161,7 +161,7 @@ z00jQkHg==
         count: Int
     ) throws -> [NIOSSHPublicKey?] {
         let loop = EmbeddedEventLoop()
-        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: {})
+        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: { _ in })
         var offers: [NIOSSHPublicKey?] = []
         for _ in 0..<count {
             let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
@@ -177,6 +177,96 @@ z00jQkHg==
             }
         }
         return offers
+    }
+
+    func testKeyIsOfferedAgainAfterThePasswordWasTheFirstStep() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let key = SSHKeyMaterial(privateKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()))
+        let resolved = try await resolveAuthentication(for: host, auth: .keysThenPassword(keys: [key], password: "bar"))
+        try assertOffers(for: host, resolved: resolved)
+    }
+
+    private func assertOffers(for host: SSHHost, resolved: ResolvedAuthentication) throws {
+        let loop = EmbeddedEventLoop()
+        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: { _ in XCTFail("There is an offer left") })
+        let steps: [(NIOSSHUserAuthenticationProgress, isKey: Bool)] = [
+            (.init(lastStep: .started, availableMethods: .all, serverMethodNames: []), true),
+            (.init(lastStep: .rejected, availableMethods: .password, serverMethodNames: ["password"]), false),
+            (.init(lastStep: .partialSuccess, availableMethods: .publicKey, serverMethodNames: ["publickey"]), true),
+        ]
+        for (progress, isKey) in steps {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
+            delegate.nextAuthenticationType(after: progress, nextChallengePromise: promise)
+            loop.run()
+            let offer = try XCTUnwrap(try promise.futureResult.wait())
+            if case .privateKey = offer.offer {
+                XCTAssertTrue(isKey)
+            } else {
+                XCTAssertFalse(isKey)
+            }
+        }
+    }
+
+    func testMissingKeyboardInteractiveIsNamedAsTheReason() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let resolved = try await resolveAuthentication(for: host, auth: .password("bar"))
+        XCTAssertEqual(
+            try failure(for: host, resolved: resolved, serverMethods: ["publickey", "keyboard-interactive"]) as? SSHLoginMethodUnavailableError,
+            SSHLoginMethodUnavailableError(hostname: "example.com", serverMethods: ["publickey", "keyboard-interactive"], isSecondStep: false)
+        )
+    }
+
+    /// The server would take another key, and the user has no password that could be asked for.
+    func testARefusedKeyIsAFailedLoginEvenIfTheServerOffersKeyboardInteractive() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let key = SSHKeyMaterial(privateKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()))
+        let resolved = try await resolveAuthentication(for: host, auth: .keys([key]))
+        let error = try failure(for: host, resolved: resolved, serverMethods: ["publickey", "keyboard-interactive"], offersBefore: 1)
+        guard case .authenticationFailed? = error as? SSHCoreError else {
+            return XCTFail("Unexpected error: \(String(describing: error))")
+        }
+    }
+
+    func testAKeyThatCouldNotSignIsNotARefusedLogin() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let key = SSHKeyMaterial(privateKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()))
+        let resolved = try await resolveAuthentication(for: host, auth: .keys([key]))
+        let error = try failure(
+            for: host,
+            resolved: resolved,
+            serverMethods: [],
+            offersBefore: 1,
+            lastStep: .signingFailed(CancellationError())
+        )
+        XCTAssertTrue(error is SSHKeySigningError, "\(String(describing: error))")
+    }
+
+    /// Why the login failed when the delegate has nothing left after `offersBefore` offers.
+    private func failure(
+        for host: SSHHost,
+        resolved: ResolvedAuthentication,
+        serverMethods: [String],
+        offersBefore: Int = 0,
+        lastStep: NIOSSHUserAuthenticationProgress.LastStep = .rejected
+    ) throws -> Error? {
+        let loop = EmbeddedEventLoop()
+        let recorded = RecordedErrors()
+        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: { recorded.add($0) })
+        for index in 0...offersBefore {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
+            delegate.nextAuthenticationType(
+                after: .init(
+                    lastStep: index == 0 && offersBefore > 0 ? .started : lastStep,
+                    availableMethods: .publicKey,
+                    serverMethodNames: serverMethods
+                ),
+                nextChallengePromise: promise
+            )
+            loop.run()
+            let offer = try promise.futureResult.wait()
+            XCTAssertEqual(offer == nil, index == offersBefore)
+        }
+        return recorded.first
     }
 
     func testSecurityKeyInfoParsesEd25519KeyHandleAndApplication() throws {
@@ -762,6 +852,13 @@ private struct SSHTestWireReader {
     mutating func readUInt32() -> UInt32? {
         buffer.readInteger(as: UInt32.self)
     }
+}
+
+private final class RecordedErrors: @unchecked Sendable {
+    private let lock = NSLock()
+    private var errors: [Error] = []
+    var first: Error? { lock.withLock { errors.first } }
+    func add(_ error: Error) { lock.withLock { errors.append(error) } }
 }
 
 private extension Data {

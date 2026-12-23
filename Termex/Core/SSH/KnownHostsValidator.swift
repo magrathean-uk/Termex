@@ -17,10 +17,6 @@ struct KnownHostsValidator: SSHHostKeyValidating {
         self.sshfpResolver = sshfpResolver
     }
 
-    var usesLiveSSHFPResolver: Bool {
-        sshfpResolver is DNSOverHTTPSSSHFPResolver
-    }
-
     func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
         try await validate(host: host, jumpHosts: [], key: key)
     }

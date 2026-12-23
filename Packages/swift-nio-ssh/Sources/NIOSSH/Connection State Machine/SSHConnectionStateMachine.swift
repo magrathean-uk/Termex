@@ -62,6 +62,9 @@ struct SSHConnectionStateMachine {
     class Attributes {
         var username: String? = nil
 
+        /// Whether this server has sent its banner. A client gets it once.
+        var hasSentBanner = false
+
         /// Whether both sides announced strict key exchange in their first key exchange messages. It then applies to the
         /// whole connection, including every key re-exchange.
         var usesStrictKeyExchange = false

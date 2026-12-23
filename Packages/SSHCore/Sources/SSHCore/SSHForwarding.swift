@@ -191,17 +191,13 @@ actor SSHForwardManager {
     }
 
     func isForwardActive(_ handle: SSHForwardHandle) -> Bool {
-        if let server = localServers[handle.id] {
+        // The listener on this device stays open when the connection behind it is
+        // lost, and then closes everything that connects to it.
+        guard connection?.isActive == true else { return false }
+        if let server = localServers[handle.id] ?? dynamicServers[handle.id] {
             return server.isRunning
         }
-        if let server = dynamicServers[handle.id] {
-            return server.isRunning
-        }
-        if remoteForwards[handle.id] != nil {
-            // For remote forwards, we check if the connection is still active.
-            return connection?.isActive ?? false
-        }
-        return false
+        return remoteForwards[handle.id] != nil
     }
 }
 
@@ -210,8 +206,6 @@ actor SSHForwardManager {
 enum SSHForwardError: LocalizedError {
     case invalidTarget
     case socksInvalidRequest
-    case socksUnsupportedCommand
-    case socksUnsupportedAddress
 
     var errorDescription: String? {
         switch self {
@@ -219,10 +213,6 @@ enum SSHForwardError: LocalizedError {
             return "Forward target host/port is required."
         case .socksInvalidRequest:
             return "Invalid SOCKS5 request."
-        case .socksUnsupportedCommand:
-            return "Unsupported SOCKS5 command."
-        case .socksUnsupportedAddress:
-            return "Unsupported SOCKS5 address type."
         }
     }
 }

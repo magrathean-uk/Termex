@@ -12,7 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 // Modified by MAGRATHEAN UK LTD for Termex, 2026: adjusted the oversized request to exceed the fork’s encrypted packet limit and
-// added tests for key re-exchange, transport errors, AES-CTR with SHA-512 and custom keys that share a blob format.
+// added tests for key re-exchange, transport errors, AES-CTR with SHA-512, a banner with a refusal and custom keys that share a blob format.
 
 import Crypto
 import NIOCore
@@ -456,6 +456,7 @@ class BackToBackEmbeddedChannel {
     func configureWithHarness(_ harness: TestHarness, maximumPacketSize: Int? = nil) throws {
         var clientConfiguration = SSHClientConfiguration(userAuthDelegate: harness.clientAuthDelegate, serverAuthDelegate: harness.clientServerAuthDelegate, globalRequestDelegate: harness.clientGlobalRequestDelegate)
         var serverConfiguration = SSHServerConfiguration(hostKeys: harness.serverHostKeys, userAuthDelegate: harness.serverAuthDelegate, globalRequestDelegate: harness.serverGlobalRequestDelegate, banner: harness.serverAuthBanner)
+        serverConfiguration.sendsBannerWithFirstAnswer = harness.serverSendsBannerWithFirstAnswer
 
         if let maximumPacketSize = maximumPacketSize {
             clientConfiguration.maximumPacketSize = maximumPacketSize
@@ -529,6 +530,8 @@ struct TestHarness {
     var maximumPacketSize: Int?
 
     var serverAuthBanner: SSHServerConfiguration.UserAuthBanner?
+
+    var serverSendsBannerWithFirstAnswer = false
 }
 
 final class UserEventExpecter: ChannelInboundHandler {
@@ -538,6 +541,46 @@ final class UserEventExpecter: ChannelInboundHandler {
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         self.userEvents.append(event)
+        context.fireUserInboundEventTriggered(event)
+    }
+}
+
+/// Writes down in which order the client learned about banners and refusals.
+private final class AnswerLog: NIOSSHClientUserAuthenticationDelegate {
+    var answers: [String] = []
+    private let delegate: NIOSSHClientUserAuthenticationDelegate
+
+    init(delegate: NIOSSHClientUserAuthenticationDelegate) {
+        self.delegate = delegate
+    }
+
+    func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods, nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
+        self.delegate.nextAuthenticationType(availableMethods: availableMethods, nextChallengePromise: nextChallengePromise)
+    }
+
+    func nextAuthenticationType(after progress: NIOSSHUserAuthenticationProgress, nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
+        if case .rejected = progress.lastStep {
+            self.answers.append("failure")
+        }
+        self.nextAuthenticationType(availableMethods: progress.availableMethods, nextChallengePromise: nextChallengePromise)
+    }
+}
+
+private final class AnswerLogHandler: ChannelInboundHandler {
+    typealias InboundIn = Any
+
+    private let log: AnswerLog
+
+    init(_ log: AnswerLog) {
+        self.log = log
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is NIOUserAuthBannerEvent {
+            self.log.answers.append("banner")
+        } else if event is UserAuthSuccessEvent {
+            self.log.answers.append("success")
+        }
         context.fireUserInboundEventTriggered(event)
     }
 }
@@ -1557,6 +1600,26 @@ class EndToEndTests: XCTestCase {
         XCTAssertNoThrow(banner = try promise.futureResult.wait())
         XCTAssertEqual(banner.0, ClientHandshakeHandler.expectedAuthBannerMessage)
         XCTAssertEqual(banner.1, ClientHandshakeHandler.expectedAuthBannerLanguageTag)
+    }
+
+    func testBannerWithTheFirstAnswerIsSentOnceAndOnlyWhenAskedFor() throws {
+        for (sendsWithFirstAnswer, expected) in [(false, ["failure", "banner", "success"]), (true, ["banner", "failure", "success"])] {
+            let channel = BackToBackEmbeddedChannel()
+            var harness = TestHarness()
+            harness.serverAuthDelegate = DenyThenAcceptDelegate(messagesToDeny: 1)
+            harness.serverAuthBanner = .init(message: "Welcome", languageTag: "en")
+            harness.serverSendsBannerWithFirstAnswer = sendsWithFirstAnswer
+            let log = AnswerLog(delegate: InfinitePasswordDelegate())
+            harness.clientAuthDelegate = log
+
+            XCTAssertNoThrow(try channel.configureWithHarness(harness))
+            XCTAssertNoThrow(try channel.client.pipeline.addHandler(AnswerLogHandler(log)).wait())
+            XCTAssertNoThrow(try channel.activate())
+            XCTAssertNoThrow(try channel.interactInMemory())
+
+            XCTAssertEqual(log.answers, expected)
+            XCTAssertNoThrow(try channel.finish())
+        }
     }
 
     func testHandshakeFailure() throws {

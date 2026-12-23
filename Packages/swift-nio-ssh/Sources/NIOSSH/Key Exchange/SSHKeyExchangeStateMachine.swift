@@ -11,8 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts ssh-rsa host keys for RSA SHA-2 signatures, prefers Curve25519 key exchange, negotiates no MAC for a cipher that brings its own
-// and announces strict key exchange.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts ssh-rsa host keys for RSA SHA-2 signatures, prefers Curve25519 key exchange, negotiates no MAC for a cipher that brings its own,
+// announces strict key exchange, offers the preferred host key algorithms first and accepts only a signature of the negotiated algorithm.
 
 import Crypto
 import NIOCore
@@ -282,6 +282,12 @@ struct SSHKeyExchangeStateMachine {
                                                                    got: message.hostKey.keyPrefix)
                 }
 
+                // An RSA key can sign with SHA-1 as well. The server has to use the algorithm that was agreed on.
+                guard message.signature.algorithmName.elementsEqual(negotiatedAlg.utf8) else {
+                    throw NIOSSHError.invalidHostKeyForKeyExchange(expected: negotiatedAlg,
+                                                                   got: message.signature.algorithmName)
+                }
+
                 let result = try exchanger.receiveServerKeyExchangePayload(
                     serverKeyExchangeMessage: .init(
                         hostKey: message.hostKey,
@@ -515,8 +521,10 @@ struct SSHKeyExchangeStateMachine {
     // The host key algorithms supported by this peer, in order of preference.
     private var supportedHostKeyAlgorithms: [Substring] {
         switch self.role {
-        case .client:
-            return Self.supportedServerHostKeyAlgorithms
+        case .client(let configuration):
+            let supported = Self.supportedServerHostKeyAlgorithms
+            let preferred = configuration.preferredHostKeyAlgorithms.map { Substring($0) }.filter { supported.contains($0) }
+            return preferred + supported.filter { !preferred.contains($0) }
         case .server(let configuration):
             return configuration.hostKeys.flatMap { $0.hostKeyAlgorithms }
         }

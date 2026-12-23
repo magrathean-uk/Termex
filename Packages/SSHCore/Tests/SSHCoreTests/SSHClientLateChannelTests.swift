@@ -28,7 +28,7 @@ final class SSHClientLateChannelTests: XCTestCase {
     func testShellThatOpensAfterTimeoutIsClosedAndHoldsNoLease() async throws {
         let client = SSHClient()
         let connection = try await sharedConnection(client)
-        let late = LateShell(delay: 0.4)
+        let late = LateShell()
 
         do {
             _ = try await client.openLeasedShell(on: connection, key: key(), timeout: 0.1, slot: late.slot) { try await late.open() }
@@ -38,9 +38,10 @@ final class SSHClientLateChannelTests: XCTestCase {
 
         // The child channel exists but the open is still pending: the timeout closes it now.
         let child = try await late.waitForChannel()
-        let closedAtTimeout = try await eventually(seconds: 0.25) { !child.isActive }
+        let closedAtTimeout = try await eventually { !child.isActive }
         XCTAssertTrue(closedAtTimeout, "a pending child channel must be closed when the open times out")
         // Then the open completes late: the session is closed and never registered.
+        late.finish()
         let session = try await late.waitForSession()
         XCTAssertNil(session.leaseHolder, "a late shell must never be registered")
         let leases = await client.leaseCount(for: connection)
@@ -52,14 +53,13 @@ final class SSHClientLateChannelTests: XCTestCase {
     func testShellThatOpensAfterCallerCancelIsClosedAndHoldsNoLease() async throws {
         let client = SSHClient()
         let connection = try await sharedConnection(client)
-        let late = LateShell(delay: 1.0)
+        let late = LateShell()
         let key = key()
 
-        let started = Date()
         let open = Task {
             try await client.openLeasedShell(on: connection, key: key, timeout: 10, slot: late.slot) { try await late.open() }
         }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let child = try await late.waitForChannel()
         open.cancel()
         do {
             let shell = try await open.value
@@ -67,11 +67,12 @@ final class SSHClientLateChannelTests: XCTestCase {
             XCTFail("a cancelled caller must not get a shell")
         } catch is CancellationError {
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.8, "cancel must end the open before the channel opens")
-
-        let child = try await late.waitForChannel()
+        // The open itself is still pending here, so the cancel alone has ended the wait.
         let closed = try await eventually { !child.isActive }
-        XCTAssertTrue(closed, "a shell that opens after the cancel must be closed at once")
+        XCTAssertTrue(closed, "a pending child channel must be closed when the caller cancels")
+        late.finish()
+        let session = try await late.waitForSession()
+        XCTAssertNil(session.leaseHolder, "a late shell must never be registered")
         let leases = await client.leaseCount(for: connection)
         XCTAssertEqual(leases, 1, "only the other holder's lease may remain")
         XCTAssertTrue(connection.isActive)
@@ -81,7 +82,8 @@ final class SSHClientLateChannelTests: XCTestCase {
     func testShellThatOpensInTimeIsRegisteredAndKeepsItsLease() async throws {
         let client = SSHClient()
         let connection = try await sharedConnection(client)
-        let late = LateShell(delay: 0)
+        let late = LateShell()
+        late.finish()
 
         let shell = try await client.openLeasedShell(on: connection, key: key(), timeout: 5, slot: late.slot) { try await late.open() }
         let child = try await late.waitForChannel()
@@ -119,16 +121,22 @@ final class SSHClientLateChannelTests: XCTestCase {
 }
 
 /// A shell open that, like the real one, adopts its child channel into the
-/// open's slot first, then ignores cancellation and finishes after `delay`.
+/// open's slot first, then ignores cancellation and ends when `finish()` was called.
 private final class LateShell: @unchecked Sendable {
     let slot = ChildChannelSlot()
-    private let delay: TimeInterval
     private let lock = NSLock()
+    private var mayFinish = false
+    private var pending: CheckedContinuation<Void, Never>?
     private var channel: Channel?
     private var session: SSHShellSession?
 
-    init(delay: TimeInterval) {
-        self.delay = delay
+    func finish() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            mayFinish = true
+            defer { self.pending = nil }
+            return self.pending
+        }
+        pending?.resume()
     }
 
     func open() async throws -> SSHShellSession {
@@ -137,7 +145,11 @@ private final class LateShell: @unchecked Sendable {
         _ = slot.adopt(channel)
         lock.withLock { self.channel = channel }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { continuation.resume() }
+            let isFinished = lock.withLock { () -> Bool in
+                if !mayFinish { pending = continuation }
+                return mayFinish
+            }
+            if isFinished { continuation.resume() }
         }
         let session = SSHShellSession(channel: channel, output: ShellOutputQueue())
         lock.withLock { self.session = session }
@@ -169,8 +181,8 @@ private func makeConnection(_ host: SSHHost) async throws -> SSHConnection {
     return connection
 }
 
-private func eventually(seconds: TimeInterval = 2, _ condition: () async -> Bool) async throws -> Bool {
-    for _ in 0..<Int(seconds * 100) {
+private func eventually(_ condition: () async -> Bool) async throws -> Bool {
+    for _ in 0..<200 {
         if await condition() { return true }
         try await Task.sleep(nanoseconds: 10_000_000)
     }

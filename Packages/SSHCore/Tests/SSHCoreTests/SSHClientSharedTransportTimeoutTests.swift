@@ -66,6 +66,24 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         try await client.shutdown()
     }
 
+    /// The file session never opens and its channel never closes, so only the
+    /// failed open itself can give back the lease of each of its two attempts.
+    func testFailedSFTPOpenReleasesItsLeaseOnlyOnce() async throws {
+        let client = makeClient(probe: ProbeStub(answers: true))
+        let (connection, _) = try await holderA(client)
+
+        do {
+            _ = try await client.openSFTP(on: host, auth: .none, timeouts: timeouts)
+            XCTFail("the file session must time out")
+        } catch SSHCoreError.timeout {
+        }
+
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "A's lease must stay and no other")
+        XCTAssertTrue(connection.isActive)
+        try await client.shutdown()
+    }
+
     /// Finding 1: a transport that still reports active but whose probe goes
     /// unanswered (black-holed path) must be dropped and reconnected on retry.
     func testUnansweredProbeInvalidatesLiveLookingTransportAndReconnects() async throws {

@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: rejects ECDSA signature components wider than the curve point size.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: rejects ECDSA signature components wider than the curve point size and names the algorithm of a signature.
 
 import Crypto
 import Foundation
@@ -56,6 +56,22 @@ extension NIOSSHSignature {
 
     /// The prefix of a P521 ECDSA public key.
     fileprivate static let ecdsaP521SignaturePrefix = "ecdsa-sha2-nistp521".utf8
+
+    /// The name of the algorithm that made this signature, as the wire format states it.
+    internal var algorithmName: String.UTF8View {
+        switch self.backingSignature {
+        case .ed25519:
+            return Self.ed25519SignaturePrefix
+        case .ecdsaP256:
+            return Self.ecdsaP256SignaturePrefix
+        case .ecdsaP384:
+            return Self.ecdsaP384SignaturePrefix
+        case .ecdsaP521:
+            return Self.ecdsaP521SignaturePrefix
+        case .custom(let signature):
+            return signature.signaturePrefix.utf8
+        }
+    }
 }
 
 extension NIOSSHSignature.BackingSignature.RawBytes: Equatable {

@@ -38,7 +38,6 @@ final class SFTPBestEffortTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 100_000_000)
                 await outcome.markCompleted()
             }
-            await outcome.markBestEffortReturned()
         }
 
         await outcome.waitUntilOperationStarted()
@@ -68,12 +67,10 @@ private actor BestEffortOutcomeBox {
     enum Phase {
         case pending
         case started
-        case cancelled
         case completed
     }
 
     private(set) var phase: Phase = .pending
-    private(set) var bestEffortReturned = false
     private var startContinuation: CheckedContinuation<Void, Never>?
 
     func markStarted() {
@@ -82,16 +79,8 @@ private actor BestEffortOutcomeBox {
         startContinuation = nil
     }
 
-    func markCancelled() {
-        phase = .cancelled
-    }
-
     func markCompleted() {
-        if phase != .cancelled { phase = .completed }
-    }
-
-    func markBestEffortReturned() {
-        bestEffortReturned = true
+        phase = .completed
     }
 
     func waitUntilOperationStarted() async {

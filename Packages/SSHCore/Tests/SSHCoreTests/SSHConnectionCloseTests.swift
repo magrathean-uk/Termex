@@ -71,6 +71,39 @@ final class SSHConnectionCloseTests: XCTestCase {
         try await client.shutdown()
     }
 
+    func testOneConnectionThatDoesNotCloseDoesNotKeepTheOthersOpen() async throws {
+        let client = SSHClient()
+        let peer = SilentPeer()
+        let stuck = try await connectedChannel(behind: peer)
+        var others: [NIOAsyncTestingChannel] = []
+        for _ in 0..<8 {
+            others.append(try await connectedChannel())
+        }
+        for (index, channel) in ([stuck] + others).enumerated() {
+            let host = SSHHost(hostname: "close.example", port: 1000 + index, username: "u")
+            let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
+            _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) {
+                let connection = SSHConnection(host: host, group: channel.eventLoop)
+                connection.channel = channel
+                return connection
+            }
+        }
+
+        let done = Flag()
+        Task {
+            await client.setNetworkConnectionsAllowed(false)
+            done.set()
+        }
+
+        let closed = try await eventually { others.allSatisfy { !$0.isActive } }
+        XCTAssertTrue(closed, "Demo Mode promises that no connection stays open")
+        XCTAssertFalse(done.isSet)
+        try await answer(peer, on: stuck)
+        let returned = try await eventually { done.isSet }
+        XCTAssertTrue(returned)
+        try await client.shutdown()
+    }
+
     private func connectedChannel(behind peer: SilentPeer? = nil) async throws -> NIOAsyncTestingChannel {
         let channel = NIOAsyncTestingChannel()
         if let peer {
