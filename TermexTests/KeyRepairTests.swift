@@ -44,14 +44,14 @@ final class KeyRepairTests: XCTestCase {
     }
 
     func testImportChecksThePassphraseBeforeTheKeyIsSaved() async throws {
-        let keyText = ThrowawayKeyFixtures.encryptedEd25519FixturePass
+        let fixture = ThrowawayKeyFixtures.encryptedEd25519FixturePass
         do {
-            try await KeyImportService.checkPassphrase("wrong", keyText: keyText)
+            try await KeyImportService.checkPassphrase("wrong", keyText: fixture)
             XCTFail("A wrong passphrase must be refused")
         } catch {
             XCTAssertEqual(error as? KeyRepairError, .wrongPassphrase)
         }
-        try await KeyImportService.checkPassphrase("fixture-pass", keyText: "\n\(keyText)\n")
+        try await KeyImportService.checkPassphrase("fixture-pass", keyText: "\n\(fixture)\n")
     }
 
     func testFailedSaveKeepsThePreviousPassphrase() throws {
