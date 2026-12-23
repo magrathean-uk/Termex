@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SSHCore
 import SwiftData
 import SwiftUI
 
@@ -12,6 +13,12 @@ final class ServerConnectionTestModel {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var passphraseRequestID: UUID?
     @ObservationIgnored private var passphraseContinuation: CheckedContinuation<String?, Never>?
+    @ObservationIgnored private var hasClosedPrompt = false
+
+    private static var usesFastUITestFailure: Bool {
+        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE"] == "1"
+            || ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
+    }
 
     func status(for current: OnboardingProbeFingerprint?) -> OnboardingSSHProbeStatus {
         tracker.visibleStatus(for: current)
@@ -25,7 +32,7 @@ final class ServerConnectionTestModel {
     ) {
         task?.cancel()
         let token = tracker.begin(for: OnboardingProbeFingerprint(draft))
-        if OnboardingSSHProbe.usesFastUITestProbeFailure {
+        if Self.usesFastUITestFailure {
             tracker.complete(
                 generation: token,
                 status: .failure("Connection test failed. UI test simulated failure.")
@@ -72,6 +79,9 @@ final class ServerConnectionTestModel {
         if let passphrase, let prompt = passphrasePrompt {
             KeyUnlockCache.shared.storePassphrase(passphrase, for: prompt.keychainID)
         }
+        if passphrasePrompt != nil {
+            hasClosedPrompt = true
+        }
         passphrasePrompt = nil
         passphraseRequestID = nil
         let continuation = passphraseContinuation
@@ -79,9 +89,14 @@ final class ServerConnectionTestModel {
         continuation?.resume(returning: passphrase)
     }
 
-    private func requestPassphrase(for key: KeyPrompt) async -> String? {
+    func requestPassphrase(for key: KeyPrompt) async -> String? {
         if let cached = KeyUnlockCache.shared.passphrase(for: key.keychainID) {
             return cached
+        }
+        if hasClosedPrompt {
+            // The next alert only appears when the one for the previous key has left the screen.
+            hasClosedPrompt = false
+            try? await Task.sleep(for: .milliseconds(600))
         }
         let requestID = UUID()
         return await withTaskCancellationHandler {
@@ -179,5 +194,8 @@ private struct ConnectionTestPassphrasePrompt: ViewModifier {
         } message: { prompt in
             Text(prompt.message)
         }
+        // A cancelled test closes its prompt without a button: what was typed must not wait there
+        // for the next key.
+        .onChange(of: model.passphrasePrompt?.keychainID) { _, _ in entry = "" }
     }
 }

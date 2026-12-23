@@ -109,27 +109,6 @@ enum ServerKeySelection {
     }
 }
 
-/// The startup environment of a server form, one NAME=value per line.
-enum ServerEnvironmentInput {
-    /// Names the first line that saving would drop. Empty lines and lines that start with # are
-    /// comments. The value is left out, because it can be a secret.
-    static func message(_ text: String) -> String? {
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        for (index, rawLine) in lines.enumerated() {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-            guard let separator = line.firstIndex(of: "=") else {
-                return "Environment line \(index + 1) has no “=”. Write it as NAME=value."
-            }
-            let name = String(line[..<separator])
-            if !StartupCommandPlan.isValidEnvironmentName(name) {
-                return "Environment line \(index + 1): “\(name)” is not a valid name. Write it as NAME=value, without “export”."
-            }
-        }
-        return nil
-    }
-}
-
 /// A server stores the ids and the texts of its startup snippets without a link between the two.
 /// An id without a snippet on this device (after an archive import, before a sync or after a
 /// deletion) stands for the stored texts that no snippet here accounts for.

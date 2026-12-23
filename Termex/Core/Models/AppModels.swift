@@ -337,13 +337,6 @@ final class ServerProfile {
         }
         return removed
     }
-
-    @discardableResult
-    func clearJumpHost(matching serverID: UUID) -> Bool {
-        guard jumpHostID == serverID else { return false }
-        jumpHostID = nil
-        return true
-    }
 }
 
 enum AuthMode: String, CaseIterable, Identifiable {

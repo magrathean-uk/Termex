@@ -80,6 +80,9 @@ enum CertificateImportService {
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = OpenSSHPublicKeyParser.parseCertificate(trimmed) else {
+            if let type = OpenSSHPublicKeyParser.unsupportedCertificateType(trimmed) {
+                throw UnsupportedCertificateTypeError(type: type)
+            }
             throw CertificateImportError.invalidFormat
         }
 

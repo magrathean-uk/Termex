@@ -25,7 +25,19 @@ enum ServerConnectionTest {
         let underlying: any Error
 
         var errorDescription: String? {
-            "\(step.failureText) \(UserFacingMessage.ssh(underlying))"
+            "\(step.failureText) \(explanation)"
+        }
+
+        /// An unreadable key names its reason, because a missing passphrase needs no new import.
+        private var explanation: String {
+            let jumpHost = underlying as? JumpHostCredentialsError
+            let reason = jumpHost?.reason ?? (underlying as? AuthResolutionError)
+            guard case let .keyUnreadable(failures)? = reason else {
+                return UserFacingMessage.ssh(underlying)
+            }
+            return (jumpHost.map { "Jump host \($0.name): " } ?? "")
+                + failures.map(\.message).joined(separator: " ")
+                + " If the key has a passphrase, test again and enter it. Import the key again only if its file is damaged."
         }
     }
 
@@ -150,7 +162,7 @@ enum ServerConnectionTest {
             return .hostKey
         case AuthResolutionError.jumpHostNotFound, AuthResolutionError.jumpHostCycle:
             return .host
-        case is AuthResolutionError, SSHCoreError.authenticationFailed, SSHCoreError.invalidKey:
+        case is AuthResolutionError, is JumpHostCredentialsError, SSHCoreError.authenticationFailed, SSHCoreError.invalidKey:
             return .signIn
         default:
             switch reached {

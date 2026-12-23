@@ -50,40 +50,48 @@ struct ForwardsView: View {
                         Text("Remote").tag(SSHForwardKind.remote)
                         Text("Dynamic (SOCKS5)").tag(SSHForwardKind.dynamic)
                     }
-                    TextField("Bind Address", text: $bindAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textContentType(.none)
-                        .focused($focusedField, equals: .bindAddress)
-                        .simultaneousGesture(TapGesture().onEnded { focusedField = .bindAddress })
-                        .accessibilityIdentifier("forwards.bindAddress")
+                    LabeledContent("Bind Address") {
+                        TextField("127.0.0.1", text: $bindAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textContentType(.none)
+                            .focused($focusedField, equals: .bindAddress)
+                            .simultaneousGesture(TapGesture().onEnded { focusedField = .bindAddress })
+                            .accessibilityIdentifier("forwards.bindAddress")
+                    }
                     // Simulated forwards open nothing to the network.
                     if !viewModel.isDemoSession {
                         ForwardExposureWarning(bindAddress: bindAddress, listensOnServer: kind == .remote)
                     }
-                    TextField("Bind Port", text: $bindPort)
-                        .keyboardType(.numberPad)
-                        .textContentType(.none)
-                        .focused($focusedField, equals: .bindPort)
-                        .simultaneousGesture(TapGesture().onEnded { focusedField = .bindPort })
-                        .accessibilityIdentifier("forwards.bindPort")
-
-                    if kind != .dynamic {
-                        TextField("Target Host", text: $targetHost)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .textContentType(.none)
-                            .submitLabel(.next)
-                            .focused($focusedField, equals: .targetHost)
-                            .onSubmit { focusedField = .targetPort }
-                            .simultaneousGesture(TapGesture().onEnded { focusedField = .targetHost })
-                            .accessibilityIdentifier("forwards.targetHost")
-                        TextField("Target Port", text: $targetPort)
+                    LabeledContent("Bind Port") {
+                        TextField("Port", text: $bindPort)
                             .keyboardType(.numberPad)
                             .textContentType(.none)
-                            .focused($focusedField, equals: .targetPort)
-                            .simultaneousGesture(TapGesture().onEnded { focusedField = .targetPort })
-                            .accessibilityIdentifier("forwards.targetPort")
+                            .focused($focusedField, equals: .bindPort)
+                            .simultaneousGesture(TapGesture().onEnded { focusedField = .bindPort })
+                            .accessibilityIdentifier("forwards.bindPort")
+                    }
+
+                    if kind != .dynamic {
+                        LabeledContent("Target Host") {
+                            TextField("127.0.0.1", text: $targetHost)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .textContentType(.none)
+                                .submitLabel(.next)
+                                .focused($focusedField, equals: .targetHost)
+                                .onSubmit { focusedField = .targetPort }
+                                .simultaneousGesture(TapGesture().onEnded { focusedField = .targetHost })
+                                .accessibilityIdentifier("forwards.targetHost")
+                        }
+                        LabeledContent("Target Port") {
+                            TextField("Port", text: $targetPort)
+                                .keyboardType(.numberPad)
+                                .textContentType(.none)
+                                .focused($focusedField, equals: .targetPort)
+                                .simultaneousGesture(TapGesture().onEnded { focusedField = .targetPort })
+                                .accessibilityIdentifier("forwards.targetPort")
+                        }
                     }
 
                     Button {

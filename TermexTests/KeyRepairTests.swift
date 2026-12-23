@@ -43,6 +43,17 @@ final class KeyRepairTests: XCTestCase {
         XCTAssertFalse(context.hasChanges, "the record is saved with the secret")
     }
 
+    func testImportChecksThePassphraseBeforeTheKeyIsSaved() async throws {
+        let keyText = ThrowawayKeyFixtures.encryptedEd25519FixturePass
+        do {
+            try await KeyImportService.checkPassphrase("wrong", keyText: keyText)
+            XCTFail("A wrong passphrase must be refused")
+        } catch {
+            XCTAssertEqual(error as? KeyRepairError, .wrongPassphrase)
+        }
+        try await KeyImportService.checkPassphrase("fixture-pass", keyText: "\n\(keyText)\n")
+    }
+
     func testFailedSaveKeepsThePreviousPassphrase() throws {
         for previousID in ["phrase-id", nil] {
             let context = try ArchiveImportFixture.makeContext()

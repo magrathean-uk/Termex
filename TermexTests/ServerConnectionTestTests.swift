@@ -13,6 +13,14 @@ final class ServerConnectionTestTests: XCTestCase {
         }
     }
 
+    private actor PromptRecorder {
+        private(set) var keychainIDs: [String] = []
+
+        func record(_ keychainID: String) {
+            keychainIDs.append(keychainID)
+        }
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema([
             ServerProfile.self, KeyRecord.self, CertificateRecord.self,
@@ -120,6 +128,116 @@ final class ServerConnectionTestTests: XCTestCase {
         )
         XCTAssertEqual(ServerConnectionTest.failedStep(for: AuthResolutionError.missingPassword, reached: nil), .signIn)
         XCTAssertEqual(ServerConnectionTest.failedStep(for: AuthResolutionError.jumpHostNotFound("Prod"), reached: nil), .host)
+    }
+
+    func testPassphrasesOfTheServerKeyAndTheJumpHostKeyAreAskedFor() async throws {
+        KeyUnlockCache.shared.clearAll()
+        defer { KeyUnlockCache.shared.clearAll() }
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        for id in ["server-key", "jump-key"] {
+            context.insert(KeyRecord(name: id, keyType: "ssh-ed25519", keychainID: id))
+        }
+        try context.save()
+        var form = draft(password: "", jump: OnboardingJumpHostDraft(
+            name: "", hostname: "jump.example.com", port: 22, username: "ops", password: "",
+            authMode: .key, preferredKeyIDs: ["jump-key"], preferredCertificateIDs: [], identitiesOnly: false
+        ))
+        form.authMode = .key
+        form.preferredKeyIDs = ["server-key"]
+        let key = Data(ThrowawayKeyFixtures.encryptedEd25519FixturePass.utf8)
+        let recorder = LoginRecorder()
+        let prompts = PromptRecorder()
+
+        _ = try await ServerConnectionTest.run(
+            draft: form,
+            container: container,
+            secureStore: SecureStoreAdapter(
+                read: { ["server-key", "jump-key"].contains($0) ? key : nil },
+                presenceStatus: { ["server-key", "jump-key"].contains($0) ? .present : .missing },
+                save: { _, _ in }, saveSensitive: { _, _ in }, delete: { _ in }
+            ),
+            login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
+            requestPassphrase: { prompt in
+                await prompts.record(prompt.keychainID)
+                return "fixture-pass"
+            }
+        )
+
+        let asked = await prompts.keychainIDs
+        XCTAssertEqual(asked, ["server-key", "jump-key"])
+        let logins = await recorder.logins
+        guard case .keys = logins.first?.authentication else {
+            return XCTFail("The server key was not offered")
+        }
+        guard case .keys = logins.first?.hops.first?.authentication else {
+            return XCTFail("The jump host key was not offered")
+        }
+    }
+
+    /// The saved server uses its own jump host and not the one of the SSH config.
+    func testJumpHostOfTheFormReplacesTheRouteOfTheConfig() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try """
+        Host prod.example.com
+          ProxyJump other
+        Host other
+          HostName other.example.com
+          User ops
+        """.write(to: config, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(at: config)
+            ConfigStore.clearBookmark()
+        }
+        try ConfigStore.saveBookmark(for: config)
+        let recorder = LoginRecorder()
+
+        _ = try await ServerConnectionTest.run(
+            draft: draft(password: "typed", jump: OnboardingJumpHostDraft(
+                name: "Jump", hostname: "jump.example.com", port: 2222, username: "ops", password: "jump-secret",
+                authMode: .password, preferredKeyIDs: [], preferredCertificateIDs: [], identitiesOnly: false
+            )),
+            container: try makeContainer(),
+            secureStore: storeWithSavedPassword,
+            login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
+            requestPassphrase: { _ in nil }
+        )
+
+        let logins = await recorder.logins
+        XCTAssertEqual(logins.first?.hops.map(\.host.hostname), ["jump.example.com"])
+        XCTAssertEqual(logins.first?.hops.map(\.host.port), [2222])
+    }
+
+    func testKeyThatStaysLockedIsNamedWithTheReason() {
+        let locked = AuthResolutionError.keyUnreadable([
+            KeyReadFailure(keychainID: "key", displayName: "Work", reason: "it is encrypted and no passphrase was entered")
+        ])
+        let ofJumpHost = JumpHostCredentialsError(
+            name: "Bastion", host: SSHHost(hostname: "jump.example.com", port: 22, username: "ops"), reason: locked
+        )
+        for error in [locked, ofJumpHost] as [any Error] {
+            let step = ServerConnectionTest.failedStep(for: error, reached: nil)
+            XCTAssertEqual(step, .signIn)
+            let message = ServerConnectionTest.Failure(step: step, underlying: error).localizedDescription
+            XCTAssertTrue(message.contains("Work"), message)
+            XCTAssertTrue(message.contains("no passphrase was entered"), message)
+        }
+    }
+
+    func testCancelledTestClosesItsPassphrasePrompt() async {
+        let model = ServerConnectionTestModel()
+        let key = KeyPrompt(keychainID: "connection-test-\(UUID().uuidString)", displayName: "Work")
+        let request = Task { await model.requestPassphrase(for: key) }
+        for _ in 0..<1_000 where model.passphrasePrompt == nil {
+            await Task.yield()
+        }
+        XCTAssertNotNil(model.passphrasePrompt)
+
+        request.cancel()
+        let answer = await request.value
+
+        XCTAssertNil(answer)
+        XCTAssertNil(model.passphrasePrompt)
     }
 
     private var storeWithSavedPassword: SecureStoreAdapter {

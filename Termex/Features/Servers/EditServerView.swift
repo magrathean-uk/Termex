@@ -94,7 +94,8 @@ struct EditServerView: View {
     @State private var optionAsMeta: Bool
     @State private var deleteSendsBackspace: Bool
     @State private var forceLineMode: Bool
-    @State private var allowClipboardWriting: Bool
+    /// Nil follows the default in Settings.
+    @State private var allowClipboardWriting: Bool?
     @State private var keepAliveIntervalOverride: String
     @State private var sshfpCheck: Bool
     @State private var agentForwarding: Bool
@@ -132,7 +133,7 @@ struct EditServerView: View {
         _tmuxWorkingDirectory = State(initialValue: server?.tmuxWorkingDirectory ?? "")
         _startupCommand = State(initialValue: server?.startupCommand ?? "")
         _startupSnippetIDs = State(initialValue: Set(server?.startupSnippetIDs ?? []))
-        _environmentText = State(initialValue: Self.environmentText(from: server?.environmentVariables ?? []))
+        _environmentText = State(initialValue: StartupCommandPlan.environmentText(from: server?.environmentVariables ?? []))
         _connectionTransport = State(initialValue: server?.connectionTransport ?? .ssh)
         _terminalTypeOverride = State(initialValue: server?.terminalTypeOverride ?? "")
         _textEncoding = State(initialValue: server?.textEncoding)
@@ -140,7 +141,7 @@ struct EditServerView: View {
         _optionAsMeta = State(initialValue: server?.optionAsMetaOverride ?? true)
         _deleteSendsBackspace = State(initialValue: server?.deleteSendsBackspaceOverride ?? false)
         _forceLineMode = State(initialValue: server?.forceLineModeOverride ?? false)
-        _allowClipboardWriting = State(initialValue: server?.allowClipboardWritingOverride ?? true)
+        _allowClipboardWriting = State(initialValue: server?.allowClipboardWritingOverride)
         _keepAliveIntervalOverride = State(initialValue: server?.keepAliveIntervalOverride.map(String.init) ?? "")
         _sshfpCheck = State(initialValue: server?.sshfpCheckOverride ?? false)
         _agentForwarding = State(initialValue: server?.agentForwardingOverride ?? false)
@@ -154,7 +155,7 @@ struct EditServerView: View {
 
                 Section("Connection") {
                     Picker("Transport", selection: $connectionTransport) {
-                        ForEach(ConnectionTransport.allCases) { transport in
+                        ForEach(ConnectionTransport.offered(savedTransport: server?.connectionTransport)) { transport in
                             Text(transportLabel(for: transport))
                                 .tag(transport)
                                 .disabled(!transport.isSelectable())
@@ -162,12 +163,10 @@ struct EditServerView: View {
                     }
                     .accessibilityIdentifier("editServer.transport")
 
-                    ForEach(unavailableTransports) { transport in
-                        if let reason = transport.unavailableReason() {
-                            Text("\(transport.displayName) is unavailable. \(reason)")
-                                .font(TermexDesign.Typography.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                    if let transportUnavailableMessage {
+                        Text(transportUnavailableMessage)
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.secondary)
                     }
                     if !capabilities.showsRemoteEndpoint {
                         Text("Local runs on this device. It has no host, login, jump host, port forwarding or tmux.")
@@ -186,7 +185,7 @@ struct EditServerView: View {
 
                 if capabilities.showsPersistentTmux {
                     Section("Persistent tmux Session") {
-                        Toggle("Keep one session alive", isOn: $usePersistentTmux)
+                        Toggle("Keep One Session Alive", isOn: $usePersistentTmux)
                             .accessibilityIdentifier("editServer.tmux.enabled")
 
                         if usePersistentTmux {
@@ -231,7 +230,7 @@ struct EditServerView: View {
                     missingStartupSnippetRows
                 }
 
-                Section("Startup Environment") {
+                Section {
                     TextEditor(text: $environmentText)
                         .font(TermexDesign.Typography.body.monospaced())
                         .frame(minHeight: 86)
@@ -244,6 +243,10 @@ struct EditServerView: View {
                             .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.orange)
                     }
+                } header: {
+                    Text("Startup Environment")
+                } footer: {
+                    Text("One NAME=value for each line. A # in front switches a variable off. A tmux session gets these values when it is created. A session that already runs keeps its old ones.")
                 }
 
                 Section {
@@ -255,25 +258,35 @@ struct EditServerView: View {
                                 .accessibilityIdentifier("editServer.terminalType")
                         }
 
-                        Picker("Encoding", selection: $textEncoding) {
-                            Text("Default").tag(nil as TerminalTextEncoding?)
-                            ForEach(TerminalTextEncoding.allCases) { encoding in
-                                Text(encoding.displayName).tag(encoding as TerminalTextEncoding?)
+                        // The local shell runs inside the app and always uses UTF-8.
+                        if capabilities.showsSSHOnlyTerminalOptions {
+                            Picker("Encoding", selection: $textEncoding) {
+                                Text("Default").tag(nil as TerminalTextEncoding?)
+                                ForEach(TerminalTextEncoding.allCases) { encoding in
+                                    Text(encoding.displayName).tag(encoding as TerminalTextEncoding?)
+                                }
                             }
                         }
 
                         Toggle("Mouse Reporting", isOn: $mouseReporting)
                         Toggle("Option as Meta", isOn: $optionAsMeta)
-                        Toggle("Delete sends ^H", isOn: $deleteSendsBackspace)
+                        Toggle("Delete Sends ^H", isOn: $deleteSendsBackspace)
                         Toggle("Force Line Mode", isOn: $forceLineMode)
-                        Toggle("Allow Clipboard Writing", isOn: $allowClipboardWriting)
+                        Picker("Allow Clipboard Writing", selection: $allowClipboardWriting) {
+                            Text("Default").tag(nil as Bool?)
+                            Text("On").tag(true as Bool?)
+                            Text("Off").tag(false as Bool?)
+                        }
 
                         if capabilities.showsSSHOnlyTerminalOptions {
                             Toggle("SSHFP Check", isOn: $sshfpCheck)
+                            Text("Before Termex asks you to trust a new host key, it compares the key with the server's SSHFP record in DNS and tells you the result. You still decide. The lookup sends the server's host name to Cloudflare's DNS service (cloudflare-dns.com).")
+                                .font(TermexDesign.Typography.caption)
+                                .foregroundStyle(.secondary)
                         }
                         if capabilities.showsAgentForwarding {
                             Toggle("Agent Forwarding", isOn: $agentForwarding)
-                            Text("When on, the server can ask this device to sign with your keys. Forwarded-agent requests are signed without asking you each time, so only enable it for servers you trust.")
+                            Text("When on, the server can ask this device to sign with your keys. Forwarded-agent requests are signed without asking you each time, so only enable it for servers you trust. Secure Enclave keys are never forwarded. The connection report lists the forwarded keys.")
                                 .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -341,16 +354,25 @@ struct EditServerView: View {
                             set: { selectedJumpHostID = $0; clearJumpHostChoice() }
                         )) {
                             Text("Direct Connection").tag(nil as UUID?)
+                            if let missingID = missingJumpHostID {
+                                Text("Missing Server").tag(missingID as UUID?)
+                            }
                             ForEach(availableJumpHosts) { host in
                                 Text(host.displayName).tag(host.id as UUID?)
                             }
+                        }
+
+                        if connectionTransport == .mosh, selectedJumpHostID != nil {
+                            Text("Mosh cannot go through a jump host. Set the transport to SSH to use one.")
+                                .font(TermexDesign.Typography.caption)
+                                .foregroundStyle(.secondary)
                         }
 
                         if let choiceMessage = jumpHostChoiceMessage {
                             Label(choiceMessage, systemImage: "exclamationmark.triangle.fill")
                                 .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.orange)
-                            Button("Connect directly") { clearJumpHostChoice() }
+                            Button("Connect Directly") { clearJumpHostChoice() }
                         }
 
                         if let jumpHostValidationMessage {
@@ -454,7 +476,8 @@ struct EditServerView: View {
                 case .success(let urls):
                     guard let url = urls.first else { return }
                     do {
-                        try ConfigStore.saveBookmark(for: url)
+                        // Names what the config changes for saved servers and what Termex does not use.
+                        errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
                         loadConfigHosts()
                     } catch {
                         errorMessage = UserFacingMessage.config(error)
@@ -535,6 +558,9 @@ struct EditServerView: View {
                 SSHConfigHostPicker(hosts: configHosts, onSelect: applyConfigHost)
             }
             .accessibilityIdentifier("editServer.sshConfig")
+            Text("These values win over an imported SSH config. The config is used for the port while it is 22 here, for the address when the host is one of its aliases, and for the jump host when none is chosen.")
+                .font(TermexDesign.Typography.caption)
+                .foregroundStyle(.secondary)
         } else if let configError {
             Text(configError)
                 .font(TermexDesign.Typography.caption)
@@ -577,6 +603,9 @@ struct EditServerView: View {
 
             if authMode != .password {
                 Toggle("IdentitiesOnly", isOn: $identitiesOnly)
+                Text("When on, only the keys selected here are offered. When off and no key is selected, Termex offers up to four of your keys.")
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
                 ForEach(keys) { key in
                     selectionToggle(
                         title: key.displayName,
@@ -676,7 +705,7 @@ struct EditServerView: View {
         values += [selectedKeyIDs, selectedCertificateIDs, identitiesOnly, portForwards] as [AnyHashable]
         values += [usePersistentTmux, tmuxWorkingDirectory, startupCommand, startupSnippetIDs, environmentText] as [AnyHashable]
         values += [connectionTransport, terminalTypeOverride, AnyHashable(textEncoding), mouseReporting] as [AnyHashable]
-        values += [optionAsMeta, deleteSendsBackspace, forceLineMode, allowClipboardWriting] as [AnyHashable]
+        values += [optionAsMeta, deleteSendsBackspace, forceLineMode, AnyHashable(allowClipboardWriting)] as [AnyHashable]
         values += [keepAliveIntervalOverride, sshfpCheck, agentForwarding, AnyHashable(selectedJumpHostID)] as [AnyHashable]
         return values
     }
@@ -732,10 +761,6 @@ struct EditServerView: View {
 
     private var capabilities: ServerTransportCapabilities {
         ServerTransportCapabilities(connectionTransport)
-    }
-
-    private var unavailableTransports: [ConnectionTransport] {
-        ConnectionTransport.allCases.filter { !$0.isSelectable() }
     }
 
     private var transportUnavailableMessage: String? {
@@ -796,15 +821,16 @@ struct EditServerView: View {
 
     private func save() {
         guard validateFields() else { return }
-        if let message = ServerEnvironmentInput.message(environmentText) {
+        if let message = StartupCommandPlan.environmentProblem(in: environmentText) {
             environmentMessage = message
             errorMessage = message
             return
         }
 
+        guard let draft = serverDraft() else { return }
         do {
             try ServerProfileWriter.save(
-                serverDraft(),
+                draft,
                 mode: server.map(ServerProfileWriterMode.update) ?? .insert,
                 context: modelContext
             )
@@ -818,8 +844,8 @@ struct EditServerView: View {
         dismiss()
     }
 
-    private func serverDraft() -> OnboardingServerDraft {
-        let portValue = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    /// Nil while the host or the user name of a remote server is empty.
+    private func serverDraft() -> OnboardingServerDraft? {
         let keyIDs = ServerKeySelection.ordered(
             selectedKeyIDs,
             stored: server?.preferredKeyIDs ?? [],
@@ -828,7 +854,7 @@ struct EditServerView: View {
         return ServerProfileDraftBuilder(
             name: name,
             hostname: hostname,
-            port: String(portValue),
+            port: port,
             username: username,
             password: password,
             authMode: authMode,
@@ -855,33 +881,18 @@ struct EditServerView: View {
             keepAliveIntervalOverride: Int(keepAliveIntervalOverride.trimmingCharacters(in: .whitespacesAndNewlines)),
             sshfpCheckOverride: sshfpCheck,
             agentForwardingOverride: agentForwarding
-        ).makeDraft() ?? OnboardingServerDraft(
-            name: name,
-            hostname: hostname,
-            port: portValue,
-            username: username,
-            password: password,
-            authMode: authMode,
-            preferredKeyIDs: keyIDs,
-            preferredCertificateIDs: Array(selectedCertificateIDs),
-            identitiesOnly: identitiesOnly,
-            portForwards: portForwards,
-            jumpHostID: selectedJumpHostID,
-            startupSnippetIDs: Array(startupSnippetIDs),
-            startupSnippetCommands: startupSnippetSelection.commands(for: startupSnippetIDs),
-            environmentVariables: StartupCommandPlan.parseEnvironmentLines(environmentText)
-        )
+        ).makeDraft()
     }
 
     private var testFingerprint: OnboardingProbeFingerprint? {
-        capabilities.showsRemoteEndpoint ? OnboardingProbeFingerprint(serverDraft()) : nil
+        capabilities.showsRemoteEndpoint ? serverDraft().map(OnboardingProbeFingerprint.init) : nil
     }
 
     private func testConnection() {
-        guard validateFields() else { return }
+        guard validateFields(), let draft = serverDraft() else { return }
         dismissKeyboard()
         connectionTest.start(
-            serverDraft(),
+            draft,
             serverID: server?.id,
             savedPasswordID: server?.passwordKeychainID,
             container: modelContext.container
@@ -982,13 +993,6 @@ struct EditServerView: View {
                 }
                 .map { (id: $0.id, command: $0.command) }
         )
-    }
-
-    private static func environmentText(from variables: [ServerEnvironmentVariable]) -> String {
-        variables
-            .filter(\.enabled)
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: "\n")
     }
 
     private var selectedKeys: [KeyRecord] {
@@ -1099,8 +1103,17 @@ struct EditServerView: View {
         allServers.filter { $0.id != server?.id }
     }
 
+    /// The selected jump host when no saved server has its identifier any more.
+    private var missingJumpHostID: UUID? {
+        guard let selectedJumpHostID, !allServers.contains(where: { $0.id == selectedJumpHostID }) else { return nil }
+        return selectedJumpHostID
+    }
+
     private var jumpHostValidationMessage: String? {
         guard selectedJumpHostID != nil else { return nil }
+        if missingJumpHostID != nil {
+            return ServerGraphValidator.missingJumpHostMessage
+        }
         if ServerGraphValidator.createsCycle(serverID: server?.id, selectedJumpHostID: selectedJumpHostID, in: allServers) {
             return "This jump host creates a connection loop."
         }
@@ -1122,10 +1135,17 @@ struct PortForwardRow: View {
 
             addressRow("Bind Address", text: $forward.bindAddress)
             portRow("Bind Port", value: $forward.bindPort)
+            ForwardExposureWarning(bindAddress: forward.bindAddress, listensOnServer: forward.type == .remote)
 
             if forward.type != .dynamic {
                 addressRow("Target Address", text: $forward.targetAddress)
                 portRow("Target Port", value: $forward.targetPort)
+            }
+
+            if forward.type == .dynamic {
+                Text(ForwardsView.socksHint(bindAddress: forward.bindAddress, bindPort: String(forward.bindPort)))
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Text(forward.summary)

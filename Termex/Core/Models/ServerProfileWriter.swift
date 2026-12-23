@@ -185,9 +185,9 @@ enum ServerProfileWriter {
 
             apply(draft, to: server, passwordKeychainID: passwordKeychainID, jumpHostID: resolvedJumpHostID)
             try validateJumpHostSelection(serverID: server.id, selectedJumpHostID: resolvedJumpHostID, context: context)
-            try commit(context)
-
-            oldSecureIDsToDeleteAfterCommit.forEach { secureStore.delete($0) }
+            try AppDataMaintenance.commitRemovingSecrets(
+                Set(oldSecureIDsToDeleteAfterCommit), in: context, secureStore: secureStore
+            ) { try commit(context) }
             return server.id
         } catch {
             original.restore(to: server)

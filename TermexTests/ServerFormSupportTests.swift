@@ -203,17 +203,6 @@ final class ServerFormSupportTests: XCTestCase {
         XCTAssertEqual(ticked(defaultKeyID: "deleted"), [])
     }
 
-    func testEnvironmentLineThatWouldBeDroppedIsNamed() throws {
-        XCTAssertNil(ServerEnvironmentInput.message(""))
-        XCTAssertNil(ServerEnvironmentInput.message("# comment\n\nLANG=C\r\nEMPTY=\n_A1 = x=y"))
-        let export = try XCTUnwrap(ServerEnvironmentInput.message("LANG=C\nexport TOKEN=secret"))
-        XCTAssertTrue(export.contains("line 2"))
-        XCTAssertTrue(export.contains("export TOKEN"))
-        XCTAssertFalse(export.contains("secret"))
-        XCTAssertNotNil(ServerEnvironmentInput.message("LANG"))
-        XCTAssertNotNil(ServerEnvironmentInput.message("1A=x"))
-    }
-
     func testCommandsOfSnippetsMissingOnThisDeviceAreKept() {
         let missing = UUID()
         let present = UUID()
@@ -390,9 +379,5 @@ final class ServerFormSupportTests: XCTestCase {
         var ssh = builder
         ssh.connectionTransport = .ssh
         XCTAssertNil(ssh.makeDraft())
-    }
-
-    func testFormAndFooterShareOneColumn() {
-        XCTAssertEqual(OnboardingLayoutMetrics.maxContentWidth, TermexDesign.contentMaxWidth)
     }
 }

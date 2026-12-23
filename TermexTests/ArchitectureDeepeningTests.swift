@@ -349,7 +349,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         sourceStore.seed(id: passwordID, value: "adapter-secret")
         let archiveURL = try TermexArchiveTransfer.exportArchive(
             from: sourceContext,
-            password: "secret",
+            password: "archive-secret",
             secureStore: sourceStore.adapter
         )
 
@@ -358,7 +358,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         let targetStore = RecordingSecureStore()
         _ = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
-            password: "secret",
+            password: "archive-secret",
             into: targetContext,
             secureStore: targetStore.adapter
         )
@@ -504,7 +504,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         ) { error in
             XCTAssertEqual(
                 error as? ServerProfileWriterError,
-                .unavailableTransport("Eternal Terminal needs a bundled client core before it can be used.")
+                .unavailableTransport("Termex does not support Eternal Terminal. Choose SSH or Mosh for this server.")
             )
         }
         XCTAssertTrue(store.savedIDs.isEmpty)
@@ -894,6 +894,46 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertNil(store.savedPayloads["old-password"])
     }
 
+    func testSwitchingToKeyAuthKeepsAPasswordThatAnotherRecordUses() throws {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        store.seed(id: "shared-password", value: "secret")
+        // A sync can bring a second record of the same server, with the same identifiers.
+        let servers = (0..<2).map { _ in
+            ServerProfile(
+                name: "Prod",
+                hostname: "prod.example.com",
+                username: "deploy",
+                passwordKeychainID: "shared-password"
+            )
+        }
+        servers.forEach { context.insert($0) }
+        try context.save()
+
+        try ServerProfileWriter.save(
+            OnboardingServerDraft(
+                name: "Prod",
+                hostname: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                password: "",
+                authMode: .key,
+                preferredKeyIDs: ["key-id"],
+                preferredCertificateIDs: [],
+                identitiesOnly: false,
+                portForwards: [],
+                jumpHostID: nil
+            ),
+            mode: .update(servers[0]),
+            context: context,
+            secureStore: store.adapter
+        )
+
+        XCTAssertNil(servers[0].passwordKeychainID)
+        XCTAssertTrue(store.deletedIDs.isEmpty)
+        XCTAssertEqual(store.savedPayloads["shared-password"], Data("secret".utf8))
+    }
+
     func testServerProfileWriterRollsBackEditedPasswordWhenCommitFails() throws {
         let container = try makeContainer()
         let context = ModelContext(container)
@@ -1161,7 +1201,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
     func testCredentialRepairReimportsPrivateKeyIntoSameKeyRecord() throws {
         let store = RecordingSecureStore()
         let oldID = "key-id"
-        let key = KeyRecord(name: "Deploy", keyType: "old", keychainID: oldID, publicKeyData: Data("old".utf8))
+        let key = KeyRecord(name: "Deploy", keyType: "old", keychainID: oldID)
         let generated = KeyGenerator.generateEd25519(name: "deploy")
         let expectedPublic = try OpenSSHPrivateKeyParser.publicKeyInfo(generated.privateKey)
 

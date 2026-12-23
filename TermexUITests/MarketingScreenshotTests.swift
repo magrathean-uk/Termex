@@ -76,7 +76,7 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "04-demo-terminal", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
-        openRootButton(label: "Multi-Terminal", in: rootApp)
+        openRootButton(label: "Workspace", in: rootApp)
         waitFor(rootApp.buttons["workspace.addSessionToolbar"], timeout: 10)
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
@@ -273,6 +273,10 @@ final class MarketingScreenshotTests: XCTestCase {
         XCTAssertEqual(rootApp.switches["editServer.tmux.enabled"].value as? String, "1")
         try saveScreenshot(named: "03-tmux-session-resume", to: outputDirectory)
         tap(editBar.buttons["Cancel"])
+        let discardChanges = rootApp.buttons["Discard Changes"].firstMatch
+        if discardChanges.waitForExistence(timeout: 2) {
+            tap(discardChanges)
+        }
 
         let workspaceRow = rootApp.buttons
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Demo Workspace"))

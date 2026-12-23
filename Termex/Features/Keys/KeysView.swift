@@ -72,11 +72,22 @@ final class KeyImportViewModel {
 }
 
 enum KeyImportService {
+    /// Opens the key with its passphrase away from the main actor, which can take seconds.
+    @concurrent
+    static func checkPassphrase(_ passphrase: String, keyText: String) async throws {
+        let keyData = Data(keyText.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        guard !passphrase.isEmpty, (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) == true else { return }
+        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
+        try PrivateKeyCheck.verify(keyData, keyType: publicInfo.type, passphrase: passphrase)
+    }
+
+    /// `isPassphraseChecked` is true when `checkPassphrase` has opened this key already.
     static func importKey(
         name: String,
         keyText: String,
         passphrase: String = "",
         savePassphrase: Bool = false,
+        isPassphraseChecked: Bool = false,
         nativeCoreAvailability: NativeCoreAvailability = .current,
         secureStore: SecureStoreAdapter = .live,
         modelContext: ModelContext,
@@ -107,7 +118,9 @@ enum KeyImportService {
         if !isEncrypted {
             try PrivateKeyCheck.verify(keyData, keyType: publicInfo.type, passphrase: nil)
         } else if !passphrase.isEmpty {
-            try PrivateKeyCheck.verify(keyData, keyType: publicInfo.type, passphrase: passphrase)
+            if !isPassphraseChecked {
+                try PrivateKeyCheck.verify(keyData, keyType: publicInfo.type, passphrase: passphrase)
+            }
             if savePassphrase {
                 passphraseToSave = Data(passphrase.utf8)
             }
@@ -412,17 +425,6 @@ struct KeysView: View {
         case missingPassphrase
         case missingKeyAndPassphrase
 
-        var badgeText: String {
-            switch self {
-            case .missingKey:
-                return "Key Missing"
-            case .missingPassphrase:
-                return "PP Missing"
-            case .missingKeyAndPassphrase:
-                return "Needs Re-import"
-            }
-        }
-
         var detail: String {
             switch self {
             case .missingKey:
@@ -474,6 +476,8 @@ struct KeyImportView: View {
 
     @State private var viewModel = KeyImportViewModel()
     @State private var showingFileImporter = false
+    @State private var isSaving = false
+    @State private var saveTask: Task<Void, Never>?
     private let onImported: ((KeyRecord) -> Void)?
 
     init(onImported: ((KeyRecord) -> Void)? = nil) {
@@ -502,7 +506,7 @@ struct KeyImportView: View {
             if self.viewModel.isEncrypted {
                 Section("Passphrase") {
                     SecureField("Passphrase", text: $viewModel.passphrase)
-                        .textContentType(.oneTimeCode)
+                        .textContentType(.password)
                         .autocorrectionDisabled()
                     Toggle("Save passphrase", isOn: $viewModel.savePassphrase)
                 }
@@ -518,6 +522,7 @@ struct KeyImportView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { save() }
+                    .disabled(isSaving)
             }
         }
         .fileImporter(
@@ -529,29 +534,43 @@ struct KeyImportView: View {
                 viewModel.loadFile(url: url)
             }
         }
+        // Leaving the screen while the key is still being opened must not import it afterwards.
+        .onDisappear { saveTask?.cancel() }
     }
 
     private func save() {
+        guard !isSaving else { return }
         Log.keyImport.debug(" save() called")
         viewModel.errorMessage = nil
         let trimmed = viewModel.keyText.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = viewModel.name.trimmingCharacters(in: .whitespacesAndNewlines)
         Log.keyImport.debug(" saving key with name=\(name), text length=\(trimmed.count)")
 
-        do {
-            let record = try KeyImportService.importKey(
-                name: name,
-                keyText: trimmed,
-                passphrase: viewModel.passphrase,
-                savePassphrase: viewModel.savePassphrase,
-                modelContext: modelContext
-            )
-            Log.keyImport.debug(" SUCCESS - key saved to database")
-            onImported?(record)
-            dismiss()
-        } catch {
-            Log.keyImport.debug(" ERROR - \(error)")
-            viewModel.errorMessage = UserFacingMessage.keyImport(error)
+        let passphrase = viewModel.passphrase
+        let savePassphrase = viewModel.savePassphrase
+        isSaving = true
+        saveTask = Task {
+            defer { isSaving = false }
+            do {
+                try await KeyImportService.checkPassphrase(passphrase, keyText: trimmed)
+                try Task.checkCancellation()
+                let record = try KeyImportService.importKey(
+                    name: name,
+                    keyText: trimmed,
+                    passphrase: passphrase,
+                    savePassphrase: savePassphrase,
+                    isPassphraseChecked: true,
+                    modelContext: modelContext
+                )
+                Log.keyImport.debug(" SUCCESS - key saved to database")
+                onImported?(record)
+                dismiss()
+            } catch is CancellationError {
+                Log.keyImport.debug(" cancelled")
+            } catch {
+                Log.keyImport.debug(" ERROR - \(error)")
+                viewModel.errorMessage = UserFacingMessage.keyImport(error)
+            }
         }
     }
 }
