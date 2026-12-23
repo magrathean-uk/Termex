@@ -1515,6 +1515,11 @@ final class TermexUITests: XCTestCase {
 
     @MainActor
     private func clearAndType(_ text: String, in field: XCUIElement, app: XCUIApplication) {
+        // The number pad of the port field keeps the focus, and a tap on the next
+        // field does not take it. Dismiss that keyboard before the next field.
+        if app.keyboards.element.exists {
+            dismissOnboardingKeyboard(in: app)
+        }
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         if !app.keyboards.element.waitForExistence(timeout: 1) {
             field.tap()
