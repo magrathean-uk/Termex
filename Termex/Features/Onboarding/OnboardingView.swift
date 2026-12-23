@@ -1847,6 +1847,7 @@ enum OnboardingSSHProbe {
             nil,
             80,
             24,
+            nil,
             nil
         )
         await session.close()
