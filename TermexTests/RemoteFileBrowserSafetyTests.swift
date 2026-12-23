@@ -21,7 +21,7 @@ final class RemoteFileBrowserSafetyTests: XCTestCase {
         var paths: Set<String> = ["/srv/old", "/srv/other"]
         model.pendingDeletion = .selection(paths)
         paths.removeAll()
-        XCTAssertEqual(model.pendingDeletion?.title, "Delete 2 selected item(s)?")
+        XCTAssertEqual(model.pendingDeletion?.title, "Delete 2 selected items?")
         model.pendingDeletion = nil
         let calls = await backend.calls
         XCTAssertEqual(calls, [])

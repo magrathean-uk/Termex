@@ -79,17 +79,32 @@ struct IntegrityVerifier: Sendable {
         return min(15 + TimeInterval(bytes / (50 * 1024 * 1024)), 3_600)
     }
 
+    /// `firstBytes` limits the check to the start of the remote file.
     func verify(
         remotePath: String,
         expectedLocalHex: String,
-        expectedSizeBytes: UInt64? = nil
+        expectedSizeBytes: UInt64? = nil,
+        firstBytes: UInt64? = nil
     ) async throws -> Outcome {
-        let escapedPath = shellEscape(remotePath)
-        let command = "sha256sum -- \(escapedPath) 2>/dev/null || shasum -a 256 -- \(escapedPath) 2>/dev/null"
-        let result = try await commandExecutor.execute(
-            command,
-            timeout: Self.timeout(forSizeBytes: expectedSizeBytes)
-        )
+        let escapedPath = ShellQuoting.quote(remotePath)
+        let command: String
+        if let firstBytes {
+            // Only the part that was downloaded, for a file that has grown since.
+            let start = "head -c \(firstBytes) -- \(escapedPath) 2>/dev/null"
+            command = "\(start) | sha256sum 2>/dev/null || \(start) | shasum -a 256 2>/dev/null"
+        } else {
+            command = "sha256sum -- \(escapedPath) 2>/dev/null || shasum -a 256 -- \(escapedPath) 2>/dev/null"
+        }
+        let result: RemoteCommandResult
+        do {
+            result = try await commandExecutor.execute(
+                command,
+                timeout: Self.timeout(forSizeBytes: expectedSizeBytes)
+            )
+        } catch is SSHRequestRefusedError {
+            // An account for file transfers only.
+            return .toolUnavailable
+        }
         guard result.exitStatus == 0,
               let output = String(data: result.stdout, encoding: .utf8),
               let token = output.split(whereSeparator: \.isWhitespace).first
@@ -105,26 +120,35 @@ struct IntegrityVerifier: Sendable {
             return .toolUnavailable
         }
         let remoteHex = String(digest)
+        // Without `head`, the tool hashes no bytes at all and still succeeds.
+        if firstBytes != nil, remoteHex.lowercased() == Self.digestOfNothing {
+            return .toolUnavailable
+        }
         if remoteHex.lowercased() == expectedLocalHex.lowercased() {
             return .verified
         }
         return .mismatch(local: expectedLocalHex, remote: remoteHex)
     }
 
+    private static let digestOfNothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
     /// Whether `verify` can work for this path. The server needs a hash tool,
     /// and its shell has to see the path that SFTP shows.
     func canVerify(remotePath: String) async throws -> Bool {
-        for tool in ["sha256sum", "shasum -a 256"] {
-            let result = try await commandExecutor.execute(
-                "test -r \(shellEscape(remotePath)) && \(tool) /dev/null",
-                timeout: 5
-            )
-            if result.exitStatus == 0 { return true }
+        do {
+            for tool in ["sha256sum", "shasum -a 256"] {
+                let result = try await commandExecutor.execute(
+                    "test -r \(ShellQuoting.quote(remotePath)) && \(tool) /dev/null",
+                    timeout: 5
+                )
+                if result.exitStatus == 0 { return true }
+            }
+        } catch is SSHRequestRefusedError {
+            return false
+        } catch SSHCoreError.timeout {
+            // An account for file transfers only can also take the command and never answer it.
+            return false
         }
         return false
-    }
-
-    private func shellEscape(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 }

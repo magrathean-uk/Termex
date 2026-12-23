@@ -6,6 +6,7 @@ import Foundation
 struct TransferMemos {
     private static let overwriteKey = "TermexTransferOverwriteConsents"
     private static let leftoversKey = "TermexTransferRemoteLeftovers"
+    private static let demoKey = "TermexDemoTransfers"
 
     let defaults: UserDefaults
 
@@ -25,15 +26,37 @@ struct TransferMemos {
         defaults.set(overwriteConsents.filter { $0 != id.uuidString }, forKey: Self.overwriteKey)
     }
 
-    /// Drops the answers of records that no longer exist.
-    func keepOverwriteConsents(of ids: Set<UUID>) {
-        let kept = overwriteConsents.filter { UUID(uuidString: $0).map(ids.contains) == true }
-        guard kept.count != overwriteConsents.count else { return }
-        defaults.set(kept, forKey: Self.overwriteKey)
+    /// Drops what was noted for records that no longer exist.
+    func keepNotes(of ids: Set<UUID>) {
+        for key in [Self.overwriteKey, Self.demoKey] {
+            let noted = defaults.stringArray(forKey: key) ?? []
+            let kept = noted.filter { UUID(uuidString: $0).map(ids.contains) == true }
+            guard kept.count != noted.count else { continue }
+            defaults.set(kept, forKey: key)
+        }
     }
 
     private var overwriteConsents: [String] {
         defaults.stringArray(forKey: Self.overwriteKey) ?? []
+    }
+
+    // MARK: Transfers of demo mode
+
+    /// Such a transfer names files that no real server has, so it must never
+    /// run, or be shown, outside demo mode.
+    var demoTransfers: Set<UUID> {
+        Set((defaults.stringArray(forKey: Self.demoKey) ?? []).compactMap { UUID(uuidString: $0) })
+    }
+
+    func rememberDemoTransfer(_ id: UUID) {
+        let known = defaults.stringArray(forKey: Self.demoKey) ?? []
+        guard !known.contains(id.uuidString) else { return }
+        defaults.set(known + [id.uuidString], forKey: Self.demoKey)
+    }
+
+    func forgetDemoTransfer(_ id: UUID) {
+        guard let known = defaults.stringArray(forKey: Self.demoKey), known.contains(id.uuidString) else { return }
+        defaults.set(known.filter { $0 != id.uuidString }, forKey: Self.demoKey)
     }
 
     // MARK: Unfinished uploads that still have to be removed from a server

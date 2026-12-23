@@ -275,23 +275,6 @@ public struct SFTPClient: Sendable {
     }
 
     @discardableResult
-    public func upload(
-        local: URL,
-        remoteFinal: String,
-        chunkSize: Int = Self.defaultChunkSize,
-        inFlightWindow: Int = Self.defaultInFlightWindow,
-        progress: @Sendable (Progress) -> Void = { _ in }
-    ) async throws -> String {
-        try await upload(
-            localURL: local,
-            remotePath: remoteFinal,
-            chunkSize: chunkSize,
-            inFlightWindow: inFlightWindow,
-            progress: progress
-        )
-    }
-
-    @discardableResult
     public func download(
         remotePath: String,
         localURL: URL,
@@ -533,37 +516,6 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    @discardableResult
-    public func downloadResumable(
-        remotePath: String,
-        localURL: URL,
-        temporaryLocalURL: URL,
-        resumeOffset: UInt64,
-        resumeFingerprint: SFTPResumeFingerprint? = nil,
-        chunkSize: Int = Self.defaultChunkSize,
-        inFlightWindow: Int = Self.defaultInFlightWindow,
-        progress: @Sendable (Progress) -> Void = { _ in },
-        // After `progress`, so a trailing closure still binds to `progress`.
-        onOpened: (SFTPFileAttributes) -> Void = { _ in }
-    ) async throws -> String {
-        guard localURL.standardizedFileURL != temporaryLocalURL.standardizedFileURL else {
-            throw CocoaError(.fileWriteInvalidFileName)
-        }
-        let staged = try await stageResumableDownload(
-            remotePath: remotePath,
-            temporaryLocalURL: temporaryLocalURL,
-            resumeOffset: resumeOffset,
-            resumeFingerprint: resumeFingerprint,
-            chunkSize: chunkSize,
-            inFlightWindow: inFlightWindow,
-            progress: progress,
-            onOpened: onOpened
-        )
-        try Task.checkCancellation()
-        try Self.publishStagedDownload(temporaryLocalURL: temporaryLocalURL, localURL: localURL, overwrite: true)
-        return staged.sha256
-    }
-
     /// Downloads into a caller-owned partial file and hashes it after closing.
     /// The caller verifies the digest before publishing the staged file.
     public func stageResumableDownload(
@@ -670,16 +622,6 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    @discardableResult
-    public func download(
-        remote: String,
-        localFinal: URL,
-        chunkSize: Int = Self.defaultChunkSize,
-        progress: @Sendable (Progress) -> Void = { _ in }
-    ) async throws -> String {
-        try await download(remotePath: remote, localURL: localFinal, chunkSize: chunkSize, progress: progress)
-    }
-
     public func stat(path: String) async throws -> SFTPFileAttributes {
         try await session.stat(path: path)
     }
@@ -778,40 +720,6 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    /// `uploadFolder` for callers that need a complete copy: an item that could
-    /// not be copied is an error, but only after the others were tried. A file
-    /// at `localURL` is uploaded as it is.
-    @discardableResult
-    public func uploadDirectory(
-        localURL: URL,
-        remotePath: String,
-        chunkSize: Int = Self.defaultChunkSize,
-        overwrite: Bool = false,
-        progress: @Sendable (Progress) -> Void = { _ in }
-    ) async throws -> String {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return try await upload(
-                localURL: localURL,
-                remotePath: remotePath,
-                chunkSize: chunkSize,
-                overwrite: overwrite,
-                progress: progress
-            )
-        }
-        let result = try await uploadFolder(
-            localURL: localURL,
-            remotePath: remotePath,
-            chunkSize: chunkSize,
-            overwrite: overwrite,
-            progress: progress
-        )
-        if let failure = result.failed.first {
-            throw SFTPError.serverFailure(message: failure.message)
-        }
-        return result.manifestHash
-    }
-
     /// Uploads a folder, several files at a time. What cannot be copied is
     /// named in the result while the rest goes on; a lost connection or a
     /// cancellation ends the transfer.
@@ -902,30 +810,11 @@ public struct SFTPClient: Sendable {
         )
     }
 
-    /// `downloadFolder` for callers that need a complete copy: an item that
-    /// could not be copied is an error, but only after the others were tried.
-    @discardableResult
-    public func downloadDirectory(
-        remotePath: String,
-        localURL: URL,
-        chunkSize: Int = Self.defaultChunkSize,
-        progress: @Sendable (Progress) -> Void = { _ in }
-    ) async throws -> String {
-        let result = try await downloadFolder(
-            remotePath: remotePath,
-            localURL: localURL,
-            chunkSize: chunkSize,
-            progress: progress
-        )
-        if let failure = result.failed.first {
-            throw SFTPError.serverFailure(message: failure.message)
-        }
-        return result.manifestHash
-    }
-
     /// Downloads a folder, several files at a time. What cannot be copied is
     /// named in the result while the rest goes on; a lost connection, a
-    /// cancellation or a full disk ends the transfer.
+    /// cancellation or a full disk ends the transfer. Each file gets the time
+    /// that the server names, so that another run into the same folder goes on
+    /// with what is missing or has changed.
     ///
     /// The size of the folder is not known before its end, so `progress`
     /// reports a total of 0 until then.
@@ -976,12 +865,25 @@ public struct SFTPClient: Sendable {
                         try FileManager.default.createDirectory(at: item.local, withIntermediateDirectories: true)
                         return .listed(item, listing)
                     }
-                    let hash = try await client.download(
-                        remotePath: item.entry.path,
-                        localURL: item.local,
-                        chunkSize: chunkSize
-                    ) { update in
-                        counter.update(item.entry.path, bytes: update.bytesTransferred)
+                    let hash: String
+                    if Self.isUnchangedCopy(item.local, of: item.entry.attrs) {
+                        // An interrupted run of the same folder has this file already.
+                        try Task.checkCancellation()
+                        hash = try client.hashLocalFile(item.local)
+                    } else {
+                        hash = try await client.download(
+                            remotePath: item.entry.path,
+                            localURL: item.local,
+                            chunkSize: chunkSize
+                        ) { update in
+                            counter.update(item.entry.path, bytes: update.bytesTransferred)
+                        }
+                        if let modified = item.entry.attrs.mtime {
+                            try? FileManager.default.setAttributes(
+                                [.modificationDate: Date(timeIntervalSince1970: TimeInterval(modified))],
+                                ofItemAtPath: item.local.path
+                            )
+                        }
                     }
                     let size = try client.localByteCount(item.local)
                     counter.finish(item.entry.path, bytes: size)
@@ -1049,6 +951,17 @@ public struct SFTPClient: Sendable {
     private enum FolderUploadOutcome: Sendable {
         case copied(FolderUpload, bytes: UInt64)
         case failed(FolderUpload, message: String)
+    }
+
+    /// Same size and modification time as the remote file.
+    private static func isUnchangedCopy(_ local: URL, of remote: SFTPFileAttributes) -> Bool {
+        guard let size = remote.size, let modified = remote.mtime,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: local.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              (attributes[.size] as? NSNumber)?.uint64Value == size,
+              let date = attributes[.modificationDate] as? Date
+        else { return false }
+        return Int64(date.timeIntervalSince1970) == Int64(modified)
     }
 
     private func sharingRequestLimit() -> SFTPClient {

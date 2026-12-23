@@ -1,8 +1,8 @@
 import UserNotifications
 
 /// Local-only notification for transfers resuming in the background. It is the
-/// only notice the engine raises: there are no completion or failure notices. Nothing leaves the
-/// device — consistent with the no-external-telemetry invariant. Provisional
+/// only notice the engine raises: there are no completion or failure notices. The notice and its
+/// contents stay on the device. Provisional
 /// authorization keeps delivery quiet and avoids a permission dialog.
 enum TransferNotifier {
     static func notifyBackgroundRetry(count: Int) {

@@ -72,6 +72,24 @@ final class TransferRecord {
     }
 }
 
+extension TransferRecord.State {
+    /// Waiting for its turn, running or reconnecting: the queue has it.
+    var isInProgress: Bool {
+        switch self {
+        case .queued, .running, .retrying: true
+        case .paused, .resumable, .completedVerified, .completedUnverified, .failed, .cancelled: false
+        }
+    }
+
+    /// In progress, or paused with work left.
+    var isUnfinished: Bool {
+        switch self {
+        case .queued, .running, .retrying, .paused, .resumable: true
+        case .completedVerified, .completedUnverified, .failed, .cancelled: false
+        }
+    }
+}
+
 extension TransferRecord {
     /// `failureReason` of a download that is complete but could not be checked.
     static let uncheckedReason = "This server has no tool to check the copy with."
@@ -85,6 +103,12 @@ extension TransferRecord {
         guard kind == .download else { return FileManager.default.fileExists(atPath: localPath) }
         return state != .completedUnverified
             || (failureReason != Self.uncheckedReason && failureReason != Self.keptBothReason)
+    }
+
+    /// A finished folder that left something out; `failureReason` says what.
+    var isIncompleteCopy: Bool {
+        guard state == .completedUnverified, let failureReason else { return false }
+        return failureReason != Self.uncheckedReason && failureReason != Self.keptBothReason
     }
 
     /// The finished download, a file or a folder. Nil when the transfer is not

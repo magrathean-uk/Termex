@@ -113,7 +113,7 @@ enum RemoteBrowserPendingDeletion {
     var title: String {
         switch self {
         case .single(let entry): return "Delete \(RemoteNameDisplay.name(entry.filename))?"
-        case .selection(let paths): return "Delete \(paths.count) selected item(s)?"
+        case .selection(let paths): return "Delete \(TermexDesign.plural(paths.count, "selected item"))?"
         }
     }
 }
@@ -138,6 +138,7 @@ final class RemoteFileBrowserViewModel {
     /// Reasons for items left selected after a partial batch action.
     private(set) var itemFailures: [String: String] = [:]
     private var loadGeneration = 0
+    @ObservationIgnored private var snapshotWrite: Task<Void, Never>?
     var errorMessage: String?
     var pendingDeletion: RemoteBrowserPendingDeletion?
     /// Confirms queued uploads and downloads (progress lives in Transfers), and a save whose editor was closed.
@@ -162,8 +163,7 @@ final class RemoteFileBrowserViewModel {
         initialPath: String,
         backend: any RemoteFileBrowserBackend,
         transferEngine: TransferEngine? = nil,
-        defaultLocalDir: URL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory,
+        defaultLocalDir: URL = TransferEngine.downloadsFolder,
         offlineCache: OfflineRemoteFileCache = .live,
         draftStore: RemoteEditorDraftStore = .live,
         serverName: String? = nil,
@@ -184,6 +184,11 @@ final class RemoteFileBrowserViewModel {
     /// Reloads the folder on screen, or the one being navigated to so a refresh never undoes navigation.
     func load() async {
         await load(path: isLoading ? requestedPath : currentPath)
+    }
+
+    /// Reads the folder again after a change, without hiding the list.
+    private func refresh() async {
+        await load(path: isLoading ? requestedPath : currentPath, quietly: true)
     }
 
     /// Retries the folder that failed to open.
@@ -240,7 +245,7 @@ final class RemoteFileBrowserViewModel {
         guard await ensureConfirmedMetadata(action: "Creating a folder") else { return }
         do {
             try await backend.createDirectory(path: join(currentPath, trimmed))
-            await load()
+            await refresh()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -255,7 +260,7 @@ final class RemoteFileBrowserViewModel {
         }
         do {
             try await backend.rename(oldPath: entry.path, newPath: join(currentPath, trimmed))
-            await load()
+            await refresh()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -274,7 +279,8 @@ final class RemoteFileBrowserViewModel {
             } else {
                 try await backend.removeFile(path: entry.path)
             }
-            await load()
+            entries.removeAll { $0.path == entry.path }
+            await refresh()
         } catch {
             errorMessage = deletionFailure(error, isDirectory: current.isDirectory)
         }
@@ -351,13 +357,14 @@ final class RemoteFileBrowserViewModel {
             }
         }
 
-        await load()
+        entries.removeAll { deletedPaths.contains($0.path) }
+        await refresh()
         itemFailures = reasons
 
-        let goneNote = goneCount > 0 ? " \(goneCount) selected item(s) were no longer in this folder." : ""
+        let goneNote = goneCount > 0 ? " \(TermexDesign.plural(goneCount, "selected item")) \(goneCount == 1 ? "was" : "were") no longer in this folder." : ""
         guard failureCount > 0 else {
             if goneCount > 0 {
-                errorMessage = "Deleted \(deletedCount) item(s).\(goneNote)"
+                errorMessage = "Deleted \(TermexDesign.plural(deletedCount, "item")).\(goneNote)"
             }
             return RemoteBrowserDeleteResult(
                 deletedPaths: deletedPaths,
@@ -367,9 +374,9 @@ final class RemoteFileBrowserViewModel {
             )
         }
         if deletedCount > 0 {
-            errorMessage = "Deleted \(deletedCount) item(s).\(goneNote) Failed to delete \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+            errorMessage = "Deleted \(TermexDesign.plural(deletedCount, "item")).\(goneNote) Failed to delete \(TermexDesign.plural(failureCount, "item")). First failure: \(firstFailure ?? "Unknown error.")"
         } else {
-            errorMessage = "Failed to delete \(failureCount) item(s).\(goneNote) First failure: \(firstFailure ?? "Unknown error.")"
+            errorMessage = "Failed to delete \(TermexDesign.plural(failureCount, "item")).\(goneNote) First failure: \(firstFailure ?? "Unknown error.")"
         }
         return RemoteBrowserDeleteResult(
             deletedPaths: deletedPaths,
@@ -565,7 +572,7 @@ final class RemoteFileBrowserViewModel {
         guard await ensureConfirmedMetadata(action: "Changing the mode") else { return }
         do {
             try await backend.chmod(path: entry.path, permissions: permissions)
-            await load()
+            await refresh()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -626,7 +633,7 @@ final class RemoteFileBrowserViewModel {
             }
         }
 
-        await load()
+        await refresh()
         itemFailures = reasons
 
         guard failureCount > 0 else {
@@ -638,9 +645,9 @@ final class RemoteFileBrowserViewModel {
             )
         }
         if updatedCount > 0 {
-            errorMessage = "Updated mode for \(updatedCount) item(s). Failed for \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+            errorMessage = "Updated mode for \(TermexDesign.plural(updatedCount, "item")). Failed for \(TermexDesign.plural(failureCount, "item")). First failure: \(firstFailure ?? "Unknown error.")"
         } else {
-            errorMessage = "Failed to update mode for \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+            errorMessage = "Failed to update mode for \(TermexDesign.plural(failureCount, "item")). First failure: \(firstFailure ?? "Unknown error.")"
         }
         return RemoteBrowserChmodResult(
             updatedPaths: updatedPaths,
@@ -764,12 +771,13 @@ final class RemoteFileBrowserViewModel {
         await backend.close()
     }
 
-    func load(path: String) async {
+    func load(path: String, quietly: Bool = false) async {
         // Only the most recently requested load may publish; earlier, slower ones are dropped.
         loadGeneration &+= 1
         let generation = loadGeneration
         requestedPath = path
-        isLoading = true
+        // After a change the list stays on screen while it is read again.
+        if !quietly { isLoading = true }
         errorMessage = nil
         var resolvedPath = path
         do {
@@ -781,8 +789,11 @@ final class RemoteFileBrowserViewModel {
             currentPath = resolvedPath
             requestedPath = resolvedPath
             listingState = .live
-            saveOfflineSnapshot(path: resolvedPath, entries: listed)
+            isLoading = false
             if path == "~" { saveOfflineHome(resolvedPath) }
+            // A newer load can have started when this is done, so it is the last step.
+            await saveOfflineSnapshot(path: resolvedPath, entries: listed)
+            return
         } catch {
             guard generation == loadGeneration else { return }
             if error is CancellationError || Task.isCancelled {
@@ -799,21 +810,29 @@ final class RemoteFileBrowserViewModel {
         isLoading = false
     }
 
-    private func saveOfflineSnapshot(path: String, entries: [SFTPClient.DirectoryEntry]) {
-        let snapshot = OfflineRemoteDirectorySnapshot(
-            serverID: serverID,
-            remotePath: path,
-            capturedAt: Date(),
-            entries: entries.map { entry in
-                OfflineRemoteDirectoryEntry(
-                    filename: entry.filename,
-                    path: entry.path,
-                    kindRaw: kindRawValue(for: entry.kind),
-                    size: entry.attrs.size
-                )
-            }
-        )
-        try? offlineCache.save(snapshot)
+    /// Encodes and writes away from the main actor, one after the other, so that an older listing cannot overwrite a
+    /// newer one.
+    private func saveOfflineSnapshot(path: String, entries: [SFTPClient.DirectoryEntry]) async {
+        let previous = snapshotWrite
+        let write = Task.detached(priority: .utility) { [serverID, offlineCache, capturedAt = Date()] in
+            await previous?.value
+            let snapshot = OfflineRemoteDirectorySnapshot(
+                serverID: serverID,
+                remotePath: path,
+                capturedAt: capturedAt,
+                entries: entries.map { entry in
+                    OfflineRemoteDirectoryEntry(
+                        filename: entry.filename,
+                        path: entry.path,
+                        kindRaw: Self.kindRawValue(for: entry.kind),
+                        size: entry.attrs.size
+                    )
+                }
+            )
+            try? offlineCache.save(snapshot)
+        }
+        snapshotWrite = write
+        await write.value
     }
 
     /// Notes where "~" leads, as a listing of "~" that holds nothing but the home folder.
@@ -849,7 +868,7 @@ final class RemoteFileBrowserViewModel {
         return true
     }
 
-    private func kindRawValue(for kind: SFTPClient.DirectoryEntry.Kind) -> String {
+    nonisolated private static func kindRawValue(for kind: SFTPClient.DirectoryEntry.Kind) -> String {
         switch kind {
         case .directory: return "directory"
         case .file: return "file"
@@ -899,11 +918,7 @@ final class RemoteFileBrowserViewModel {
 final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked Sendable {
     private let context: TransferConnectionContext
     private let client: SSHClient
-    // A3b: previously `private var session: SFTPSession?` lazy-init'd in
-    // `sftpSession()` without synchronization — concurrent SwiftUI surfaces
-    // (Files browser tabs, drag-drop) racing on the same SSHClient could
-    // both observe nil, both open SFTP, leak one of the sessions. Same
-    // hazard as A3a in TransferEngine; same fix via `SFTPSessionGate`.
+    // Concurrent callers must share one session; see `SFTPSessionGate`.
     private let sessionGate = SFTPSessionGate()
 
     init(context: TransferConnectionContext, client: SSHClient = .shared) {

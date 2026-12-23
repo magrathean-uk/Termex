@@ -90,7 +90,7 @@ final class SFTPClientTests: XCTestCase {
         try original.write(to: destination)
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin", localURL: destination,
                 temporaryLocalURL: temporary, resumeOffset: 0
             )
@@ -413,7 +413,7 @@ final class SFTPClientTests: XCTestCase {
         try Data([0, 1, 2]).write(to: temporary)
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -451,7 +451,7 @@ final class SFTPClientTests: XCTestCase {
         let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -480,7 +480,7 @@ final class SFTPClientTests: XCTestCase {
         let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -507,7 +507,7 @@ final class SFTPClientTests: XCTestCase {
         let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -543,7 +543,7 @@ final class SFTPClientTests: XCTestCase {
         let opened = OpenedLog()
 
         let first = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -575,7 +575,7 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: temporary), Data([2, 2, 2, 2]))
 
         let second = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -608,7 +608,7 @@ final class SFTPClientTests: XCTestCase {
         let opened = OpenedLog()
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -645,7 +645,7 @@ final class SFTPClientTests: XCTestCase {
         let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -675,7 +675,7 @@ final class SFTPClientTests: XCTestCase {
         let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -712,7 +712,7 @@ final class SFTPClientTests: XCTestCase {
         sftp.cleanupTimeoutNanoseconds = 200_000_000
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -782,7 +782,7 @@ final class SFTPClientTests: XCTestCase {
         try Data([9, 9, 9]).write(to: temporary)
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -820,7 +820,7 @@ final class SFTPClientTests: XCTestCase {
         let temporary = directory.appendingPathComponent(".download.bin.tmp")
 
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -928,7 +928,7 @@ final class SFTPClientTests: XCTestCase {
     func testResumableDownloadEarlyEOFKeepsPartialAndPublishesNothing() async throws {
         let (sftp, session, writer, destination, temporary) = try await makeResumableDownloadFixture()
         let task = Task {
-            try await sftp.downloadResumable(
+            try await sftp.stageAndPublish(
                 remotePath: "/remote/source.bin",
                 localURL: destination,
                 temporaryLocalURL: temporary,
@@ -1170,6 +1170,33 @@ private final class ProgressRecorder: @unchecked Sendable {
         lock.lock()
         recordedEvents.append(event)
         lock.unlock()
+    }
+}
+
+private extension SFTPClient {
+    /// The two steps of the transfer engine, without the check in between.
+    func stageAndPublish(
+        remotePath: String,
+        localURL: URL,
+        temporaryLocalURL: URL,
+        resumeOffset: UInt64,
+        resumeFingerprint: SFTPResumeFingerprint? = nil,
+        chunkSize: Int = SFTPClient.defaultChunkSize,
+        inFlightWindow: Int = SFTPClient.defaultInFlightWindow,
+        onOpened: (SFTPFileAttributes) -> Void = { _ in }
+    ) async throws -> String {
+        let staged = try await stageResumableDownload(
+            remotePath: remotePath,
+            temporaryLocalURL: temporaryLocalURL,
+            resumeOffset: resumeOffset,
+            resumeFingerprint: resumeFingerprint,
+            chunkSize: chunkSize,
+            inFlightWindow: inFlightWindow,
+            onOpened: onOpened
+        )
+        try Task.checkCancellation()
+        try Self.publishStagedDownload(temporaryLocalURL: temporaryLocalURL, localURL: localURL, overwrite: true)
+        return staged.sha256
     }
 }
 

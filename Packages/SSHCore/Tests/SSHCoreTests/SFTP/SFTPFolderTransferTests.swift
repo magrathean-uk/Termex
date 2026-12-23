@@ -40,21 +40,29 @@ final class SFTPFolderTransferTests: XCTestCase {
         XCTAssertEqual(open, 0)
     }
 
-    func testDownloadThatNeedsACompleteCopyFailsAfterTheOthersArrived() async throws {
+    func testSecondRunFetchesOnlyWhatIsMissingOrHasChanged() async throws {
         let server = FolderServer(
-            files: ["/data/a": Data("1".utf8), "/data/b": Data("2".utf8)],
-            folders: ["/data": [.file("a"), .file("b")]],
-            refused: ["/data/a"]
+            files: ["/data/kept": Data("one".utf8), "/data/newer": Data("two".utf8), "/data/timeless": Data("abc".utf8)],
+            folders: ["/data": [
+                .file("kept", size: 3, mtime: 1_000), .file("newer", size: 3, mtime: 1_000), .file("timeless")
+            ]]
         )
         let sftp = await server.client()
-        let destination = try scratchFolder().appendingPathComponent("data", isDirectory: true)
-        do {
-            _ = try await sftp.downloadDirectory(remotePath: "/data", localURL: destination)
-            XCTFail("An incomplete folder was reported as complete")
-        } catch {
-            XCTAssertEqual(error as? SFTPError, .serverFailure(message: "Permission denied: /data/a"))
-        }
-        XCTAssertEqual(try files(in: destination), ["b": "2"])
+        let destination = try scratchFolder()
+        let first = try await sftp.downloadFolder(remotePath: "/data", localURL: destination)
+
+        await server.replace("/data/newer", with: Data("TWO".utf8), listing: "/data", as: [
+            .file("kept", size: 3, mtime: 1_000), .file("newer", size: 3, mtime: 2_000), .file("timeless")
+        ])
+        let second = try await sftp.downloadFolder(remotePath: "/data", localURL: destination)
+
+        let opened = await server.openedFiles
+        XCTAssertEqual(opened.filter { $0 == "/data/kept" }.count, 1, "An unchanged file was fetched again")
+        XCTAssertEqual(opened.filter { $0 == "/data/newer" }.count, 2)
+        XCTAssertEqual(opened.filter { $0 == "/data/timeless" }.count, 2, "Without a time it can have changed")
+        XCTAssertEqual(try files(in: destination), ["kept": "one", "newer": "TWO", "timeless": "abc"])
+        XCTAssertEqual(second.filesTransferred, 3)
+        XCTAssertEqual(second.bytesTransferred, first.bytesTransferred)
     }
 
     /// 20 files of 40 chunks each: several are open at a time, and together
@@ -183,7 +191,7 @@ final class SFTPFolderTransferTests: XCTestCase {
         let server = FolderServer(files: [:], folders: [:], refused: ["/root/new"])
         let sftp = await server.client()
         do {
-            _ = try await sftp.uploadDirectory(localURL: scratchFolder(), remotePath: "/root/new")
+            _ = try await sftp.uploadFolder(localURL: scratchFolder(), remotePath: "/root/new")
             XCTFail("Expected an error")
         } catch {
             XCTAssertEqual(error as? SFTPError, .permissionDenied(path: "/root/new"))
@@ -256,8 +264,12 @@ private actor FolderServer: SFTPWriter {
     struct Entry: Sendable {
         let name: String
         let permissions: UInt32?
+        var size: UInt64?
+        var mtime: UInt32?
 
-        static func file(_ name: String) -> Entry { .init(name: name, permissions: 0o100644) }
+        static func file(_ name: String, size: UInt64? = nil, mtime: UInt32? = nil) -> Entry {
+            .init(name: name, permissions: 0o100644, size: size, mtime: mtime)
+        }
         static func folder(_ name: String) -> Entry { .init(name: name, permissions: 0o040755) }
         static func link(_ name: String) -> Entry { .init(name: name, permissions: 0o120777) }
     }
@@ -272,6 +284,7 @@ private actor FolderServer: SFTPWriter {
     private var nextHandle: UInt32 = 0
     private var dataRequests = 0
     private(set) var mostOpenHandles = 0
+    private(set) var openedFiles: [String] = []
     private(set) var mostDataRequests = 0
 
     var openHandles: Int { handles.count }
@@ -294,6 +307,11 @@ private actor FolderServer: SFTPWriter {
         let session = SFTPSession(writer: self)
         self.session = session
         return SFTPClient(session: session)
+    }
+
+    func replace(_ path: String, with data: Data, listing folder: String, as entries: [Entry]) {
+        files[path] = data
+        folders[folder] = entries
     }
 
     func write(_ packet: SFTPPacket) async throws {
@@ -339,7 +357,7 @@ private actor FolderServer: SFTPWriter {
             guard !listed, let entries = folders[path] else { return status(id, .eof) }
             handles[handle] = (path, true)
             return .name(requestID: id, items: entries.map {
-                SFTPNameItem(filename: $0.name, longname: "", attrs: .init(permissions: $0.permissions))
+                SFTPNameItem(filename: $0.name, longname: "", attrs: .init(size: $0.size, permissions: $0.permissions, mtime: $0.mtime))
             })
         case .open(let id, let path, let flags, _):
             guard path != lostPath else { return status(id, .connectionLost) }
@@ -350,6 +368,7 @@ private actor FolderServer: SFTPWriter {
             } else if files[path] == nil {
                 return status(id, .noSuchFile)
             }
+            openedFiles.append(path)
             return open(id, path)
         case .fstat(let id, let handle):
             guard let path = handles[handle]?.path, let data = files[path] else { return status(id, .failure) }

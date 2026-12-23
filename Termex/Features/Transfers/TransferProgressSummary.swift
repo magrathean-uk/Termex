@@ -33,11 +33,6 @@ enum TransferProgressSummary {
 
     /// No work is left for the transfer, whatever its result.
     private static func isSettled(_ record: TransferRecord) -> Bool {
-        switch record.state {
-        case .completedVerified, .completedUnverified, .failed, .cancelled:
-            return true
-        case .queued, .running, .paused, .resumable, .retrying:
-            return false
-        }
+        !record.state.isUnfinished
     }
 }

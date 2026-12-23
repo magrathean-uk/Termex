@@ -15,7 +15,7 @@ struct TransferRowView: View {
                     .font(TermexDesign.Typography.rowTitle)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text(fileName)
+                Text(Self.fileName(of: record))
                     .font(TermexDesign.Typography.rowTitle)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -39,8 +39,14 @@ struct TransferRowView: View {
             }
 
             if record.state == .running || record.state == .retrying {
-                ProgressView(value: Double(record.bytesTransferred), total: max(1, Double(record.bytesTotal)))
+                // The size of a folder download is not known before its end.
+                if record.bytesTotal > 0 {
+                    ProgressView(
+                        value: min(Double(record.bytesTransferred), Double(record.bytesTotal)),
+                        total: Double(record.bytesTotal)
+                    )
                     .animation(nil, value: record.bytesTransferred)
+                }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(byteSummary)
@@ -84,7 +90,7 @@ struct TransferRowView: View {
         .animation(TermexDesign.Motion.standard, value: record.state)
     }
 
-    private var fileName: String {
+    static func fileName(of record: TransferRecord) -> String {
         let path = record.kind == .upload ? record.localPath : record.remotePath
         let name = (path as NSString).lastPathComponent
         return RemoteNameDisplay.name(name.isEmpty ? path : name)
@@ -96,7 +102,7 @@ struct TransferRowView: View {
         case .queued:
             statusChip("Queued", tint: .secondary)
         case .running:
-            statusChip("\(Int(percent * 100))%", tint: .primary)
+            statusChip(record.bytesTotal > 0 ? "\(Int(percent * 100))%" : "Running", tint: .primary)
                 .monospacedDigit()
         case .paused:
             statusChip("Paused", tint: .secondary)
@@ -111,7 +117,7 @@ struct TransferRowView: View {
             statusChip("Verified", tint: .green, systemImage: "checkmark")
         case .completedUnverified:
             HStack(spacing: 8) {
-                statusChip("Unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
+                statusChip(record.isIncompleteCopy ? "Incomplete" : "Unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
                 if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         case .failed:
@@ -130,7 +136,7 @@ struct TransferRowView: View {
     /// Failure detail wraps on its own line so a long reason cannot push the
     /// Retry button off-screen.
     private var failureExplanation: String? {
-        // An unverified download can say why it could not be checked.
+        // An unverified transfer can say why it could not be checked, or what an incomplete folder left out.
         guard record.state == .failed || record.state == .completedUnverified else { return nil }
         let reason = record.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return reason.isEmpty ? nil : Self.failureText(for: reason)
@@ -205,6 +211,7 @@ struct TransferRowView: View {
 
     private var byteSummary: String {
         let done = ByteCountFormatter.string(fromByteCount: record.bytesTransferred, countStyle: .file)
+        guard record.bytesTotal > 0 else { return done }
         let total = ByteCountFormatter.string(fromByteCount: record.bytesTotal, countStyle: .file)
         return "\(done) of \(total)"
     }

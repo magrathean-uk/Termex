@@ -72,4 +72,22 @@ final class OverwritePolicyTests: XCTestCase {
         XCTAssertEqual(decision, .overwrite)
         XCTAssertEqual(asked, ["/a"])
     }
+
+    func testSkipAllIsRememberedForTheBatchButNotForARetry() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        var calls = 0
+        policy.uiPresenter = { _, _, _ in
+            calls += 1
+            return .skipAll
+        }
+        let first = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
+        let second = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3)
+        XCTAssertEqual([first, second], [.cancel, .cancel])
+        XCTAssertEqual(calls, 1)
+
+        policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: false) }
+        let retried = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3, reusesStickySkip: false)
+        XCTAssertEqual(retried, .overwrite)
+    }
 }

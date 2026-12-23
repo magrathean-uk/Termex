@@ -40,8 +40,8 @@ struct OverwriteSheet: View {
                 Toggle("Apply my choice to all \(batchSize) files in this batch", isOn: $applyAll)
             }
             HStack(spacing: 12) {
-                Button("Skip") {
-                    onResolve(.cancel)
+                Button(applyAll ? "Skip All \(batchSize)" : "Skip") {
+                    onResolve(applyAll ? .skipAll : .cancel)
                 }
                 .accessibilityIdentifier("transfers.overwrite.cancel")
                 Spacer()

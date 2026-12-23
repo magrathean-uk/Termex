@@ -150,7 +150,9 @@ private final class OverwritePromptController: UIHostingController<OverwriteShee
     init(prompt: OverwritePrompt, onResolve: @escaping (OverwritePolicy.UIDecision) -> Void) {
         promptID = prompt.id
         self.onResolve = onResolve
-        super.init(rootView: OverwriteSheet(path: prompt.path, batchSize: prompt.batchSize, onResolve: onResolve))
+        super.init(rootView: OverwriteSheet(
+            path: prompt.path, batchSize: prompt.batchSize, canReplace: prompt.canReplace, onResolve: onResolve
+        ))
         modalPresentationStyle = .pageSheet
         if let sheet = sheetPresentationController {
             sheet.detents = [.medium(), .large()]

@@ -28,6 +28,7 @@ final class TransferEngineRegistry {
     private var engines: [String: TransferEngine] = [:]
     /// Where new engines allow downloads to land; tests point it at a scratch folder.
     @ObservationIgnored var downloadRoots: [URL] = TransferEngine.defaultDownloadRoots
+    @ObservationIgnored private var followsAppMode = false
 
     init() {
         configureLivenessCallbacks()
@@ -43,6 +44,11 @@ final class TransferEngineRegistry {
         keepAliveInterval: TimeInterval? = nil,
         modelContext: ModelContext
     ) -> TransferEngine {
+        if !followsAppMode {
+            followsAppMode = true
+            followAppMode()
+        }
+        dropEnginesOfOtherMode()
         if let engine = engines[id] {
             engine.updateConnection(
                 host: host,
@@ -59,6 +65,7 @@ final class TransferEngineRegistry {
             guard let self else { return .cancel }
             return await self.presentOverwritePrompt(path: path, batchSize: batchSize, canReplace: canReplace)
         }
+        let isDemo = AppModeManager.isDemoModeEnabled()
         let engine = TransferEngine(
             serverID: id,
             host: host,
@@ -68,12 +75,14 @@ final class TransferEngineRegistry {
             agentProvider: agentProvider,
             keepAliveInterval: keepAliveInterval,
             modelContext: modelContext,
+            backendFactory: isDemo ? TransferEngine.demoBackend : TransferEngine.liveBackend,
             overwritePolicy: overwritePolicy,
             livenessGuard: livenessGuard,
             isNetworkAvailable: { NetworkMonitor.shared.isConnected },
             notificationsEnabled: { true },
             notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) },
-            downloadRoots: downloadRoots
+            downloadRoots: downloadRoots,
+            isDemo: isDemo
         )
         // Nothing else transfers yet, so no partial file can be in use.
         if engines.isEmpty {
@@ -115,27 +124,9 @@ final class TransferEngineRegistry {
         TransferClassification.needsAttention(engines.values.flatMap { $0.active + $0.recent })
     }
 
-    var runningTransferCount: Int {
-        engines.values.reduce(0) { total, engine in
-            total + engine.active.reduce(0) { $1.state == .running ? $0 + 1 : $0 }
-        }
-    }
-
-    /// The oldest running transfer, matching the head of the sorted list.
-    var firstRunningTransfer: TransferRecord? {
-        var best: TransferRecord?
-        for engine in engines.values {
-            for record in engine.active where record.state == .running {
-                if let current = best, current.createdAt <= record.createdAt { continue }
-                best = record
-            }
-        }
-        return best
-    }
-
     var hasUnfinishedTransfers: Bool {
         engines.values.contains { engine in
-            engine.active.contains { $0.state == .queued || $0.state == .running || $0.state == .retrying }
+            engine.active.contains(where: \.state.isInProgress)
         }
     }
 
@@ -167,6 +158,48 @@ final class TransferEngineRegistry {
     func removeStoppedEngine(_ engine: TransferEngine) {
         engines = engines.filter { $0.value !== engine }
         engine.releaseAfterStop()
+    }
+
+    /// Demo mode was switched on or off since the last call. Its transfers must
+    /// not reach a real server, and real ones must not run against the demo.
+    private func dropEnginesOfOtherMode() {
+        let isDemo = AppModeManager.isDemoModeEnabled()
+        for (id, engine) in engines where engine.isDemo != isDemo {
+            engines[id] = nil
+            Task {
+                if engine.isDemo {
+                    await engine.endDemo()
+                } else {
+                    await engine.standDown()
+                }
+            }
+        }
+    }
+
+    private func followAppMode() {
+        withObservationTracking {
+            _ = AppModeManager.shared.isDemoMode
+        } onChange: { [weak self] in
+            guard let self else { return }
+            // This comes before the change, the task after it.
+            Task { @MainActor in
+                self.dropEnginesOfOtherMode()
+                self.followAppMode()
+            }
+        }
+    }
+
+    /// The unfinished and failed transfers of servers that were not opened since
+    /// the launch. An engine starts what it loads, so only an open connection
+    /// makes one, and `saved` has to come from the store.
+    func transfersWithoutEngine(in saved: [TransferRecord], defaults: UserDefaults = .standard) -> [TransferRecord] {
+        let demoTransfers = TransferMemos(defaults: defaults).demoTransfers
+        let isDemo = AppModeManager.isDemoModeEnabled(in: defaults)
+        return saved.filter { record in
+            (record.state.isUnfinished || record.state == .failed)
+                && engines[record.serverID] == nil
+                && demoTransfers.contains(record.id) == isDemo
+        }
     }
 
     func pauseAllActiveForBackgroundExpiration() {

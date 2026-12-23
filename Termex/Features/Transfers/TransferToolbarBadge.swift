@@ -13,7 +13,8 @@ struct TransferToolbarBadge: View {
         if active.isEmpty {
             EmptyView()
         } else {
-            let label = active.count == 1 ? "\(Int(progress * 100))%" : "\(active.count)"
+            // A folder download has no known size until it ends.
+            let label = active.count == 1 && active[0].bytesTotal > 0 ? "\(Int(progress * 100))%" : "\(active.count)"
             HStack(spacing: 6) {
                 ProgressView(value: progress)
                     .progressViewStyle(.circular)

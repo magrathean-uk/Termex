@@ -27,6 +27,7 @@ protocol TransferBackend: Sendable {
         overwrite: Bool,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult
+    /// Only the default implementations of the two functions below call this.
     func downloadFile(
         remote: String,
         localFinal: URL,
@@ -44,8 +45,10 @@ protocol TransferBackend: Sendable {
         remote: String,
         local: URL,
         progress: @Sendable (UInt64, UInt64) -> Void
-    ) async throws -> String
+    ) async throws -> SFTPFolderTransferResult
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome
+    /// As `verify`, but for the first `length` bytes of the remote file.
+    func verifyStart(of remotePath: String, length: UInt64, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome
     /// Where an upload that replaces `path` really goes: the file behind a
     /// symbolic link. The unfinished file has to be on the same filesystem.
     func replacementPath(for path: String) async throws -> String
@@ -67,18 +70,31 @@ extension TransferBackend {
         return true
     }
     func canVerify(remotePath: String) async throws -> Bool { true }
+    func verifyStart(of remotePath: String, length: UInt64, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {
+        .toolUnavailable
+    }
     func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? { nil }
     func downloadDirectory(
         remote: String,
         local: URL,
         progress: @Sendable (UInt64, UInt64) -> Void
-    ) async throws -> String {
+    ) async throws -> SFTPFolderTransferResult {
         guard try await remoteIsDirectory(remote) else { throw CocoaError(.fileReadUnknown) }
-        return try await downloadFile(
+        let hash = try await downloadFile(
             remote: remote, localFinal: local,
             temporaryLocal: local.appendingPathExtension("staging"),
             resumeOffset: 0, progress: progress
         )
+        return SFTPFolderTransferResult(manifestHash: hash, filesTransferred: 0, bytesTransferred: 0)
+    }
+    func downloadFile(
+        remote: String,
+        localFinal: URL,
+        temporaryLocal: URL,
+        resumeOffset: UInt64,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> String {
+        throw CocoaError(.featureUnsupported)
     }
     // Backends without resumable staging can still download to an isolated
     // destination. Never offer their partial bytes as a verified resume.
@@ -115,23 +131,40 @@ private struct TransferFolderError: Error, CustomStringConvertible {
     }
 }
 
+/// A folder of which nothing could be copied is a failure, not an incomplete copy.
+struct EmptyFolderCopyError: Error, CustomStringConvertible {
+    let description: String
+
+    static func check(_ result: SFTPFolderTransferResult) throws {
+        guard result.filesTransferred == 0, !result.failed.isEmpty else { return }
+        throw EmptyFolderCopyError(description: result.leftOutSummary ?? "Nothing could be copied.")
+    }
+}
+
+/// Replacing a folder would put a file where the other copy has a folder.
+private struct FolderMergeError: Error, CustomStringConvertible {
+    let name: String
+
+    var description: String {
+        "“\(name)” is a file in one copy and a folder in the other, so the existing folder was not changed. Retry and choose Rename."
+    }
+}
+
+struct RemoteFileChangedError: Error, CustomStringConvertible {
+    var description: String { "The file changed on the server during the download. Try again." }
+}
+
 struct UploadTransferResult: Sendable {
     let localHash: String
     let verification: IntegrityVerifier.Outcome
+    /// What a folder transfer left out, for the row.
+    var leftOut: String?
 }
 
-struct TransferBackendContext: Sendable {
-    let host: SSHHost
-    let auth: SSHAuthentication
-    let proxyHops: [SSHProxyHop]
-    let forwardAgent: Bool
-    let agentProvider: AgentIdentityProvider?
-    let keepAliveInterval: TimeInterval?
-}
+typealias TransferBackendFactory = @MainActor @Sendable (TransferConnectionContext) -> any TransferBackend
 
-typealias TransferBackendFactory = @MainActor @Sendable (TransferBackendContext) -> any TransferBackend
-
-struct TransferConnectionContext {
+/// How the engine and the file browser reach a server.
+struct TransferConnectionContext: Sendable {
     let host: SSHHost
     let auth: SSHAuthentication
     let proxyHops: [SSHProxyHop]
@@ -146,7 +179,8 @@ private struct TransferExecutionResult: Sendable {
     let progress: TransferProgressEmissionGate.Progress
     /// Where a download went; its name can have been taken meanwhile.
     var savedAs: URL?
-    /// Why a finished download is unverified, when another try cannot help.
+    /// Why a finished transfer is unverified: it could not be checked, or a
+    /// folder is incomplete.
     var note: String?
 }
 
@@ -200,7 +234,7 @@ final class TransferProgressEmissionGate: @unchecked Sendable {
 
         lastProgress = Progress(transferred: transferred, total: total)
         let firstProgress = transferred > 0 && lastEmitBytes == 0
-        // A folder download reports its total as reached after every file.
+        // A folder download can report a total that later files still raise.
         let reachedEnd = !isFolderDownload && total > 0 && transferred >= total
 
         let shouldEmit = firstProgress
@@ -228,6 +262,9 @@ final class TransferEngine {
     var serverName: String { host.hostname }
 
     let serverID: String
+    /// Made in demo mode: its transfers never leave the sandbox of the demo
+    /// server, and no engine outside demo mode loads them.
+    let isDemo: Bool
     private(set) var host: SSHHost
     private(set) var auth: SSHAuthentication
     private(set) var proxyHops: [SSHProxyHop]
@@ -302,8 +339,15 @@ final class TransferEngine {
         var passedOverwriteCheck = false
         /// The furthest byte that any run reached.
         var furthestBytes: Int64 = 0
+        /// The user pressed Retry, so an earlier Skip All does not apply to
+        /// this record any more.
+        var retriedByUser = false
     }
     private var runMemory: [UUID: RunMemory] = [:]
+
+    nonisolated static let liveBackend: TransferBackendFactory = { LiveTransferBackend(context: $0) }
+    /// Demo mode has no network; transfers run against the demo server sandbox.
+    nonisolated static let demoBackend: TransferBackendFactory = { _ in DemoTransferBackend() }
 
     var protectedUploadPaths: [String] {
         active.filter { $0.kind == .upload }.map(\.localPath)
@@ -319,20 +363,7 @@ final class TransferEngine {
         agentProvider: AgentIdentityProvider? = nil,
         keepAliveInterval: TimeInterval? = nil,
         modelContext: ModelContext,
-        backendFactory: @escaping TransferBackendFactory = { context in
-            // Demo mode has no network; transfers run against the demo server sandbox.
-            if AppModeManager.isDemoModeEnabled() {
-                return DemoTransferBackend()
-            }
-            return LiveTransferBackend(
-                host: context.host,
-                auth: context.auth,
-                proxyHops: context.proxyHops,
-                forwardAgent: context.forwardAgent,
-                agentProvider: context.agentProvider,
-                keepAliveInterval: context.keepAliveInterval
-            )
-        },
+        backendFactory: @escaping TransferBackendFactory = TransferEngine.liveBackend,
         overwritePolicy: OverwritePolicy = OverwritePolicy(),
         livenessGuard: LivenessGuard,
         autoStart: Bool = true,
@@ -342,6 +373,7 @@ final class TransferEngine {
         notifyBackgroundRetry: @escaping @MainActor (Int) -> Void = { _ in },
         downloadRoots: [URL] = TransferEngine.defaultDownloadRoots,
         downloadStagingRoot: URL = TransferEngine.defaultDownloadStagingRoot,
+        isDemo: Bool = false,
         defaults: UserDefaults = .standard,
         saveContext: @escaping (ModelContext) throws -> Void = { try $0.save() }
     ) {
@@ -364,6 +396,7 @@ final class TransferEngine {
         self.notifyBackgroundRetry = notifyBackgroundRetry
         self.downloadRoots = downloadRoots
         self.downloadStagingRoot = downloadStagingRoot
+        self.isDemo = isDemo
         memos = TransferMemos(defaults: defaults)
         livenessGuard.cancelAllActive = { [weak self] in
             self?.cancelAll()
@@ -375,7 +408,7 @@ final class TransferEngine {
         excludeFromBackup(uploadStagingRoot())
         reloadPersistedRecords()
         guard autoStart else { return }
-        if active.contains(where: { $0.state == .queued || $0.state == .retrying }) {
+        if active.contains(where: \.state.isInProgress) {
             startQueuedTransfers()
         } else {
             cleanUpRemoteLeftovers(thenClose: nil)
@@ -414,7 +447,7 @@ final class TransferEngine {
     }
 
     private func apply(_ connection: TransferConnectionContext) {
-        if Self.serverKey(connection.host) != serverKey {
+        if Self.serverKey(connection.host) != Self.serverKey(host) {
             stopTransfersForOldServer()
         }
         if connection.host != host
@@ -463,7 +496,7 @@ final class TransferEngine {
         "\(host.username)@\(host.hostname.lowercased()):\(host.port)"
     }
 
-    private var serverKey: String { Self.serverKey(host) }
+    private var serverKey: String { isDemo ? "demo" : Self.serverKey(host) }
 
     func enqueueUpload(localFiles: [URL], to remoteDir: String, batchID: UUID = UUID()) {
         guard !isShutDown else { return }
@@ -551,9 +584,7 @@ final class TransferEngine {
     func remove(recordID: UUID) {
         guard recordID != currentRecordID,
               let record = (active + recent).first(where: { $0.id == recordID }),
-              record.state != .queued,
-              record.state != .running,
-              record.state != .retrying
+              !record.state.isInProgress
         else { return }
         if record.state != .completedVerified, record.state != .completedUnverified {
             removeRemoteTemporary(of: record)
@@ -576,15 +607,10 @@ final class TransferEngine {
             startQueuedTransfers()
             return
         }
-        guard record.state != .queued,
-            record.state != .running,
-            record.state != .retrying,
-            record.state != .resumable,
-            record.state != .paused,
-            record.canRetry
-        else { return }
+        guard !record.state.isUnfinished, record.canRetry else { return }
         guard !active.contains(where: { $0.id == record.id }) else { return }
         recent.removeAll { $0.id == record.id }
+        runMemory[record.id, default: RunMemory()].retriedByUser = true
         // Ask again: when Overwrite failed, the user may prefer to keep both.
         // A transfer that only ended with the app keeps its answer.
         if record.failureReason != "appTerminated" {
@@ -605,8 +631,7 @@ final class TransferEngine {
     }
 
     func cancelAll() {
-        let records = active.filter { $0.state == .queued || $0.state == .running || $0.state == .retrying }
-        for record in records {
+        for record in active.filter(\.state.isInProgress) {
             finish(record, state: .cancelled, reason: "userCancelled")
             moveToRecentIfFinal(record)
         }
@@ -616,8 +641,7 @@ final class TransferEngine {
     }
 
     func pauseForBackgroundExpiration() {
-        let records = active.filter { $0.state == .queued || $0.state == .running || $0.state == .retrying }
-        for record in records {
+        for record in active.filter(\.state.isInProgress) {
             if record.state == .queued {
                 continue
             }
@@ -679,9 +703,42 @@ final class TransferEngine {
         updateLivenessCount()
     }
 
+    /// Pauses every transfer and lets go of it, for a later engine to go on
+    /// with. This one cannot be used again.
+    func standDown() async {
+        pauseForBackgroundExpiration()
+        isShutDown = true
+        backgroundRetryWorkItem?.cancel()
+        backgroundRetryWorkItem = nil
+        await stoppingWorker?.value
+        // A file that is still being copied belongs to a transfer that stays.
+        while !uploadStagings.isEmpty {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        releaseAfterStop()
+    }
+
+    /// Cancels every transfer of a demo and deletes its records, because
+    /// nothing outside the demo can continue or repeat them.
+    func endDemo() async {
+        shutDown()
+        await stoppingWorker?.value
+        for staging in uploadStagings.values {
+            _ = await staging.result
+        }
+        for record in active + recent {
+            discard(record)
+        }
+        save()
+        releaseAfterStop()
+    }
+
     private func enqueue(_ record: TransferRecord, batchID: UUID, batchSize: Int) {
         record.batchID = batchID
         record.batchSize = batchSize
+        if isDemo {
+            memos.rememberDemoTransfer(record.id)
+        }
         modelContext.insert(record)
         active.append(record)
         updateLivenessCount()
@@ -796,21 +853,22 @@ final class TransferEngine {
             var overwriteConsented = false
             if try await shouldPromptForOverwrite(record, backend: transferBackend) {
                 let memory = runMemory[record.id] ?? RunMemory()
+                var canReplace = true
+                if record.kind == .download, !isDirectoryDownload {
+                    canReplace = await serverCanVerify(record.remotePath, backend: transferBackend)
+                    try ensureStillWanted(record)
+                }
                 let decision: OverwritePolicy.Decision
                 if memory.overwriteConsented {
                     // Chosen before a reconnect or a pause; do not stop to ask again.
                     decision = .overwrite
                 } else {
-                    var canReplace = true
-                    if record.kind == .download, !isDirectoryDownload {
-                        canReplace = await serverCanVerify(record.remotePath, backend: transferBackend)
-                        try ensureStillWanted(record)
-                    }
                     decision = await overwritePolicy.resolve(
                         path: record.kind == .upload ? record.remotePath : record.localPath,
                         batchID: record.batchID,
                         batchSize: record.batchSize,
                         reusesStickyRename: !memory.passedOverwriteCheck,
+                        reusesStickySkip: !memory.retriedByUser,
                         canReplace: canReplace
                     )
                 }
@@ -989,7 +1047,7 @@ final class TransferEngine {
     }
 
     private func makeBackend() -> any TransferBackend {
-        backendFactory(TransferBackendContext(
+        backendFactory(TransferConnectionContext(
             host: host,
             auth: auth,
             proxyHops: proxyHops,
@@ -1033,11 +1091,14 @@ final class TransferEngine {
         }
     }
 
-    /// The row shows this text. A short remote file reads as plain English; the
-    /// record stays resumable, so Retry continues from the saved partial.
+    /// The row shows this text, so an error that has a readable description gives that one.
     nonisolated private static func failureReason(for error: Error) -> String {
-        if let sftpError = error as? SFTPError, case .unexpectedEndOfFile = sftpError {
-            return sftpError.localizedDescription
+        if let text = (error as? any LocalizedError)?.errorDescription { return text }
+        // What is left of these comes from the network library, in its own words.
+        if isConnectionError(error) { return SFTPError.connectionLost.localizedDescription }
+        let systemError = error as NSError
+        if [NSCocoaErrorDomain, NSPOSIXErrorDomain, NSURLErrorDomain].contains(systemError.domain) {
+            return systemError.localizedDescription
         }
         return String(describing: error)
     }
@@ -1051,7 +1112,7 @@ final class TransferEngine {
                 return false
             }
         }
-        if let coreError = error as? SSHCoreError {
+        if let coreError = SSHCoreError.reason(of: error) {
             switch coreError {
             case .connectionLost, .timeout, .invalidChannel:
                 return true
@@ -1261,7 +1322,7 @@ final class TransferEngine {
     }
 
     private func moveToRecentIfFinal(_ record: TransferRecord) {
-        guard record.state != .queued, record.state != .running, record.state != .retrying else { return }
+        guard !record.state.isInProgress else { return }
         active.removeAll { $0.id == record.id }
         recent.removeAll { $0.id == record.id }
         recent.insert(record, at: 0)
@@ -1334,7 +1395,8 @@ final class TransferEngine {
                 return TransferExecutionResult(
                     localHash: uploadResult.localHash,
                     verification: uploadResult.verification,
-                    progress: gate.latest
+                    progress: gate.latest,
+                    note: uploadResult.leftOut
                 )
             }
         case .download:
@@ -1358,26 +1420,30 @@ final class TransferEngine {
                 )
             }
             let remotePath = record.remotePath
+            // Where the check cannot work, as the question about this file said, nothing is replaced.
+            let mustBeChecked = overwrite && canVerifyDownloads != false
             let gate = TransferProgressEmissionGate(isFolderDownload: isDirectoryDownload)
             let progress = progressUpdater(for: record, gate: gate)
             return Task {
                 if isDirectoryDownload {
-                    if overwrite {
-                        var isDirectory: ObjCBool = false
-                        if FileManager.default.fileExists(atPath: localFinal.path, isDirectory: &isDirectory),
-                           !isDirectory.boolValue {
-                            throw CocoaError(.fileWriteFileExists)
-                        }
-                        let hash = try await backend.downloadDirectory(remote: remotePath, local: localFinal, progress: progress)
-                        return TransferExecutionResult(localHash: hash, verification: .toolUnavailable, progress: gate.latest)
+                    if overwrite, FileManager.default.fileExists(atPath: localFinal.path), !TransferEngine.isFolder(localFinal) {
+                        throw FolderMergeError(name: localFinal.lastPathComponent)
                     }
                     // Kept when the run is interrupted, so that the next one finds the files that arrived.
                     try await Task.detached { try TransferEngine.prepareFolderStaging(temporaryLocal) }.value
-                    let hash = try await backend.downloadDirectory(remote: remotePath, local: temporaryLocal, progress: progress)
+                    let result = try await backend.downloadDirectory(remote: remotePath, local: temporaryLocal, progress: progress)
+                    try EmptyFolderCopyError.check(result)
                     try Task.checkCancellation()
-                    let savedAs = try TransferEngine.publish(temporaryLocal, to: localFinal, overwrite: false)
+                    // Only now, so that a download that ends early leaves an existing folder as it was.
+                    let savedAs = try await Task.detached {
+                        try TransferEngine.publishFolder(temporaryLocal, to: localFinal, overwrite: overwrite)
+                    }.value
                     return TransferExecutionResult(
-                        localHash: hash, verification: .toolUnavailable, progress: gate.latest, savedAs: savedAs
+                        localHash: result.manifestHash,
+                        verification: .toolUnavailable,
+                        progress: gate.latest,
+                        savedAs: savedAs,
+                        note: result.leftOutSummary
                     )
                 }
 
@@ -1385,17 +1451,25 @@ final class TransferEngine {
                     remote: remotePath, temporaryLocal: temporaryLocal,
                     resumeOffset: resumeOffset, progress: progress
                 )
-                let verification = try await TransferEngine.checkDownload(
-                    staged, remotePath: remotePath, backend: backend, overwrite: overwrite
+                var verification = try await TransferEngine.checkDownload(
+                    staged, remotePath: remotePath, backend: backend, mustBeChecked: mustBeChecked
                 )
+                if case .mismatch(let local, let remote)? = verification {
+                    verification = try await TransferEngine.checkChangedFile(
+                        TransferIntegrityMismatch(local: local, remote: remote),
+                        remotePath: remotePath, temporaryLocal: temporaryLocal, backend: backend
+                    )
+                }
                 var replaces = overwrite
                 var note: String?
                 switch verification {
-                case .verified?, nil:
+                case .verified?:
+                    break
+                case nil where !overwrite:
                     break
                 case .mismatch(let local, let remote)?:
                     throw TransferIntegrityMismatch(local: local, remote: remote)
-                case .toolUnavailable?:
+                case .toolUnavailable?, nil:
                     // Only a checked copy may replace a file, but the download is complete and stays.
                     // A resumed one also counts: size and modification time of the source were compared.
                     replaces = false
@@ -1440,6 +1514,42 @@ final class TransferEngine {
         }
     }
 
+    /// Moves a finished folder into place. With `overwrite` its files replace
+    /// those of an existing folder, and whatever else is there stays.
+    nonisolated private static func publishFolder(_ staged: URL, to destination: URL, overwrite: Bool) throws -> URL {
+        guard overwrite, isFolder(destination) else {
+            return try publish(staged, to: destination, overwrite: false)
+        }
+        // Before the first file is moved: half a merge would be worse than none.
+        if let name = try mergeConflict(between: staged, and: destination) {
+            throw FolderMergeError(name: name)
+        }
+        try moveContents(of: staged, into: destination)
+        try? FileManager.default.removeItem(at: staged)
+        return destination
+    }
+
+    nonisolated private static func mergeConflict(between staged: URL, and destination: URL) throws -> String? {
+        for item in try FileManager.default.contentsOfDirectory(at: staged, includingPropertiesForKeys: nil) {
+            let target = destination.appendingPathComponent(item.lastPathComponent)
+            guard FileManager.default.fileExists(atPath: target.path) else { continue }
+            guard isFolder(item) == isFolder(target) else { return item.lastPathComponent }
+            if isFolder(item), let name = try mergeConflict(between: item, and: target) { return name }
+        }
+        return nil
+    }
+
+    nonisolated private static func moveContents(of staged: URL, into destination: URL) throws {
+        for item in try FileManager.default.contentsOfDirectory(at: staged, includingPropertiesForKeys: nil) {
+            let target = destination.appendingPathComponent(item.lastPathComponent)
+            if isFolder(item), isFolder(target) {
+                try moveContents(of: item, into: target)
+            } else {
+                try SFTPClient.publishStagedDownload(temporaryLocalURL: item, localURL: target, overwrite: true)
+            }
+        }
+    }
+
     /// Moves a finished download into place and returns where it is now. A
     /// name that was taken meanwhile, for example by a download from another
     /// server, gives way to the next free one.
@@ -1461,28 +1571,66 @@ final class TransferEngine {
     }
 
     /// nil when the check could not run, for example because it took too long.
-    /// The caller then keeps a new file as unverified. Where an existing file
-    /// would be replaced, the error is thrown instead.
+    /// The caller then keeps the new file as unverified. With `mustBeChecked`,
+    /// where an existing file would be replaced, the error is thrown instead.
     nonisolated private static func checkDownload(
         _ staged: StagedTransferDownload,
         remotePath: String,
         backend: any TransferBackend,
-        overwrite: Bool
+        mustBeChecked: Bool
     ) async throws -> IntegrityVerifier.Outcome? {
         do {
             return try await backend.verify(remotePath: remotePath, expectedLocalHex: staged.localHash)
         } catch {
             try Task.checkCancellation()
-            if overwrite || error is CancellationError { throw error }
+            if mustBeChecked || error is CancellationError { throw error }
             return nil
         }
+    }
+
+    /// A mismatch can also mean that the remote file changed after it was
+    /// opened. One that has only grown, such as a live log, is compared up to
+    /// the length that was downloaded.
+    nonisolated private static func checkChangedFile(
+        _ mismatch: TransferIntegrityMismatch,
+        remotePath: String,
+        temporaryLocal: URL,
+        backend: any TransferBackend
+    ) async throws -> IntegrityVerifier.Outcome {
+        let size = (try? FileManager.default.attributesOfItem(atPath: temporaryLocal.path)[.size] as? NSNumber)?.uint64Value ?? 0
+        guard size > 0, let current = try await backend.remoteFileMetadata(remotePath) else { throw mismatch }
+        if current.size > size {
+            let outcome: IntegrityVerifier.Outcome
+            do {
+                outcome = try await backend.verifyStart(of: remotePath, length: size, expectedLocalHex: mismatch.local)
+            } catch {
+                try Task.checkCancellation()
+                // A reconnect would download a file that keeps growing again and again.
+                throw RemoteFileChangedError()
+            }
+            if case .mismatch = outcome { throw RemoteFileChangedError() }
+            return outcome
+        }
+        // Same size and time as the opened file, or no time to compare: the data itself differs.
+        let opened = PartialDownloadFingerprint.read(at: temporaryLocal)
+        if current.size == size, opened == nil || opened == current { throw mismatch }
+        throw RemoteFileChangedError()
     }
 
     private func reloadPersistedRecords() {
         let descriptor = FetchDescriptor<TransferRecord>(
             predicate: #Predicate { $0.serverID == serverID }
         )
-        guard let records = try? modelContext.fetch(descriptor) else { return }
+        guard let stored = try? modelContext.fetch(descriptor) else { return }
+        let demoTransfers = memos.demoTransfers
+        let records = stored.filter { demoTransfers.contains($0.id) == isDemo }
+        if !isDemo, records.count < stored.count {
+            // The app closed in demo mode before it could remove these.
+            for record in stored where demoTransfers.contains(record.id) {
+                discard(record)
+            }
+            save()
+        }
         var hasMoved = false
         for record in records {
             hasMoved = moveToCurrentContainer(record) || hasMoved
@@ -1491,8 +1639,12 @@ final class TransferEngine {
             }
         }
         active = records
-            .filter { $0.state == .queued || $0.state == .running || $0.state == .retrying || $0.state == .paused || $0.state == .resumable }
+            .filter(\.state.isUnfinished)
             .sorted { $0.createdAt < $1.createdAt }
+        // Only an earlier version saved this state; it had no way to go on.
+        for record in active where record.state == .paused {
+            record.state = .resumable
+        }
         for record in active where record.state == .running || record.state == .retrying {
             record.state = pausedState(of: record)
             record.retryCount = 0
@@ -1506,7 +1658,7 @@ final class TransferEngine {
             save()
         }
         recent = records
-            .filter { $0.state != .queued && $0.state != .running && $0.state != .retrying && $0.state != .paused && $0.state != .resumable }
+            .filter { !$0.state.isUnfinished }
             .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
         pruneRecent()
         updateLivenessCount()
@@ -1549,7 +1701,7 @@ final class TransferEngine {
         // Matched by the id in the file name: the path in a record can still
         // name the app container of an earlier installation.
         let neededIDs = Set(records.filter(Self.mayNeedPartial).map(\.id))
-        memos.keepOverwriteConsents(of: Set(records.map(\.id)))
+        memos.keepNotes(of: Set(records.map(\.id)))
         var abandoned: [URL] = []
         // Nothing is staged in the present downloads folder, so all of it is the user's.
         for root in downloadRoots.dropFirst() + [downloadStagingRoot] {
@@ -1575,18 +1727,11 @@ final class TransferEngine {
     }
 
     nonisolated private static func mayNeedPartial(_ record: TransferRecord) -> Bool {
-        switch record.state {
-        case .queued, .running, .paused, .resumable, .retrying:
-            return true
-        case .failed:
-            return record.isResumable
-        case .completedVerified, .completedUnverified, .cancelled:
-            return false
-        }
+        record.state.isUnfinished || (record.state == .failed && record.isResumable)
     }
 
     private func updateLivenessCount() {
-        livenessGuard.activeTransferCount = active.filter { $0.state == .queued || $0.state == .running || $0.state == .retrying }.count
+        livenessGuard.activeTransferCount = active.filter(\.state.isInProgress).count
     }
 
     /// Saves once, without retrying. A failure is logged and returned so
@@ -1706,7 +1851,7 @@ final class TransferEngine {
 
     private func stableRemoteTemporaryPath(for remotePath: String, id: UUID) -> String {
         let filename = remotePath.split(separator: "/").last.map(String.init) ?? "upload"
-        let tmpName = "\(Self.temporaryPrefix)\(id.uuidString)-\(filename)"
+        let tmpName = SFTPClient.temporaryFileName(for: filename, id: id)
         guard let slash = remotePath.lastIndex(of: "/") else {
             return tmpName
         }
@@ -1814,6 +1959,7 @@ final class TransferEngine {
         removePartialDownload(record)
         runMemory[record.id] = nil
         memos.forgetOverwriteConsent(for: record.id)
+        memos.forgetDemoTransfer(record.id)
         modelContext.delete(record)
     }
 
@@ -1909,273 +2055,6 @@ final class TransferEngine {
         !FileManager.default.fileExists(atPath: candidate)
             && !active.contains(where: { $0.localPath == candidate })
     }
-}
-
-private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
-    private let host: SSHHost
-    private let auth: SSHAuthentication
-    private let proxyHops: [SSHProxyHop]
-    private let forwardAgent: Bool
-    private let agentProvider: AgentIdentityProvider?
-    private let keepAliveInterval: TimeInterval?
-    private let client: SSHClient
-    // A3a: previously `private var session: SFTPSession?` lazy-init'd in
-    // `sftpSession()` without synchronization — concurrent callers (Transfers
-    // sheet + Files browser racing on the same SSHClient) could both observe
-    // nil, both open SFTP, and leak one of the two sessions. The gate
-    // serializes the lazy open via in-flight Task tracking; verified by
-    // `SFTPSessionGateTests.testGateInvokesOpenerExactlyOnceUnderConcurrentCallers`.
-    private let sessionGate = SFTPSessionGate()
-
-    init(
-        host: SSHHost,
-        auth: SSHAuthentication,
-        proxyHops: [SSHProxyHop] = [],
-        forwardAgent: Bool = false,
-        agentProvider: AgentIdentityProvider? = nil,
-        keepAliveInterval: TimeInterval? = nil,
-        client: SSHClient = .shared
-    ) {
-        self.host = host
-        self.auth = auth
-        self.proxyHops = proxyHops
-        self.forwardAgent = forwardAgent
-        self.agentProvider = agentProvider
-        self.keepAliveInterval = keepAliveInterval
-        self.client = client
-    }
-
-    func homeDirectory() async throws -> String {
-        try await sftp().realpath(".")
-    }
-
-    func remoteExists(_ path: String) async throws -> Bool {
-        do {
-            let client = try await sftp()
-            _ = try await client.stat(path: path)
-            return true
-        } catch SFTPError.noSuchFile {
-            return false
-        }
-    }
-
-    func remoteIsDirectory(_ path: String) async throws -> Bool {
-        let attrs = try await sftp().stat(path: path)
-        guard let permissions = attrs.permissions else { return false }
-        return (permissions & 0o170000) == 0o040000
-    }
-
-    func remoteFileSize(_ path: String) async throws -> UInt64? {
-        try await remoteFileMetadata(path)?.size
-    }
-
-    func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? {
-        do {
-            let attributes = try await sftp().stat(path: path)
-            guard let size = attributes.size else { return nil }
-            return RemoteFileMetadata(size: size, modifiedTime: attributes.mtime)
-        } catch SFTPError.noSuchFile {
-            return nil
-        }
-    }
-
-    func replacementPath(for path: String) async throws -> String {
-        try await sftpSession().replacementTarget(for: path).path
-    }
-
-    func uploadFile(
-        local: URL,
-        remoteFinal: String,
-        temporaryRemote: String,
-        resumeOffset: UInt64,
-        overwrite: Bool,
-        progress: @Sendable (UInt64, UInt64) -> Void
-    ) async throws -> UploadTransferResult {
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: local.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            let hash = try await sftp().uploadDirectory(localURL: local, remotePath: remoteFinal, overwrite: overwrite) { update in
-                progress(update.bytesTransferred, update.bytesTotal)
-            }
-            return UploadTransferResult(localHash: hash, verification: .toolUnavailable)
-        }
-
-        let session = try await sftpSession()
-        let sftpClient = SFTPClient(session: session)
-        let total = UInt64((try? FileManager.default.attributesOfItem(atPath: local.path)[.size] as? NSNumber)?.uint64Value ?? 0)
-
-        // SSHCore's windowed pipeline (cancellation-safe cleanup included);
-        // rename is deferred until after integrity verification.
-        let hash = try await sftpClient.uploadResumable(
-            localURL: local,
-            remotePath: remoteFinal,
-            temporaryRemotePath: temporaryRemote,
-            resumeOffset: resumeOffset,
-            renameToFinal: false,
-            // Only for the mode of the unfinished file: a private file must not
-            // be readable by others while its replacement is on the way.
-            overwrite: overwrite
-        ) { update in
-            progress(update.bytesTransferred, update.bytesTotal)
-        }
-
-        // "Could not verify" (timeout, dropped exec channel) is not
-        // "verified mismatch": all bytes are on the server and the
-        // temp-then-rename pattern guarantees no torn destination, so
-        // finish as unverified instead of failing a completed upload.
-        let verification: IntegrityVerifier.Outcome
-        do {
-            verification = try await integrityVerifier.verify(
-                remotePath: temporaryRemote,
-                expectedLocalHex: hash,
-                expectedSizeBytes: total
-            )
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            verification = .toolUnavailable
-        }
-        switch verification {
-        case .verified, .toolUnavailable:
-            try await session.moveIntoPlace(oldPath: temporaryRemote, newPath: remoteFinal, replacing: overwrite)
-        case .mismatch(let local, let remote):
-            throw TransferIntegrityMismatch(local: local, remote: remote)
-        }
-        progress(total, total)
-        return UploadTransferResult(localHash: hash, verification: verification)
-    }
-
-    func downloadFile(
-        remote: String,
-        localFinal: URL,
-        temporaryLocal: URL,
-        resumeOffset: UInt64,
-        progress: @Sendable (UInt64, UInt64) -> Void
-    ) async throws -> String {
-        if try await remoteIsDirectory(remote) {
-            return try await sftp().downloadDirectory(remotePath: remote, localURL: localFinal) { update in
-                progress(update.bytesTransferred, update.bytesTotal)
-            }
-        }
-
-        let session = try await sftpSession()
-        let sftpClient = SFTPClient(session: session)
-        // SSHCore re-checks the fingerprint against the opened file, closing
-        // the window between the engine's STAT and the OPEN.
-        let fingerprint = PartialDownloadFingerprint.read(at: temporaryLocal).flatMap { metadata in
-            metadata.modifiedTime.map { SFTPResumeFingerprint(size: metadata.size, modifiedTime: $0) }
-        }
-        return try await sftpClient.downloadResumable(
-            remotePath: remote,
-            localURL: localFinal,
-            temporaryLocalURL: temporaryLocal,
-            resumeOffset: fingerprint == nil ? 0 : resumeOffset,
-            resumeFingerprint: fingerprint,
-            progress: { update in
-                progress(update.bytesTransferred, update.bytesTotal)
-            },
-            onOpened: { opened in
-                PartialDownloadFingerprint.tag(temporaryLocal, size: opened.size, modifiedTime: opened.mtime)
-            }
-        )
-    }
-
-    func stageDownloadFile(
-        remote: String,
-        temporaryLocal: URL,
-        resumeOffset: UInt64,
-        progress: @Sendable (UInt64, UInt64) -> Void
-    ) async throws -> StagedTransferDownload {
-        let sftpClient = SFTPClient(session: try await sftpSession())
-        let fingerprint = PartialDownloadFingerprint.read(at: temporaryLocal).flatMap { metadata in
-            metadata.modifiedTime.map { SFTPResumeFingerprint(size: metadata.size, modifiedTime: $0) }
-        }
-        let staged = try await sftpClient.stageResumableDownload(
-            remotePath: remote,
-            temporaryLocalURL: temporaryLocal,
-            resumeOffset: fingerprint == nil ? 0 : resumeOffset,
-            resumeFingerprint: fingerprint,
-            progress: { update in progress(update.bytesTransferred, update.bytesTotal) },
-            onOpened: { opened in
-                PartialDownloadFingerprint.tag(temporaryLocal, size: opened.size, modifiedTime: opened.mtime)
-            }
-        )
-        return StagedTransferDownload(localHash: staged.sha256, resumedOffset: staged.resumedOffset)
-    }
-
-    func downloadDirectory(
-        remote: String,
-        local: URL,
-        progress: @Sendable (UInt64, UInt64) -> Void
-    ) async throws -> String {
-        try await sftp().downloadDirectory(remotePath: remote, localURL: local) { update in
-            progress(update.bytesTransferred, update.bytesTotal)
-        }
-    }
-
-    func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {
-        let sizeBytes = try? await sftp().stat(path: remotePath).size
-        return try await integrityVerifier.verify(
-            remotePath: remotePath,
-            expectedLocalHex: expectedLocalHex,
-            expectedSizeBytes: sizeBytes ?? nil
-        )
-    }
-
-    func canVerify(remotePath: String) async throws -> Bool {
-        try await integrityVerifier.canVerify(remotePath: remotePath)
-    }
-
-    private var integrityVerifier: IntegrityVerifier {
-        IntegrityVerifier(
-            commandExecutor: SSHRemoteCommandExecutor(
-                client: client,
-                host: host,
-                auth: auth,
-                proxyHops: proxyHops,
-                forwardAgent: forwardAgent,
-                agentProvider: agentProvider,
-                keepAliveInterval: keepAliveInterval
-            )
-        )
-    }
-
-    func removeRemoteTemporary(_ path: String) async {
-        _ = await removeLeftover(path)
-    }
-
-    func removeLeftover(_ path: String) async -> Bool {
-        do {
-            try await sftpSession().remove(path: path)
-            return true
-        } catch SFTPError.noSuchFile, SFTPError.permissionDenied, SFTPError.serverFailure, SFTPError.operationUnsupported {
-            // The file is gone, or the server refuses for good.
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    func close() async {
-        await sessionGate.close()
-    }
-
-    private func sftp() async throws -> SFTPClient {
-        SFTPClient(session: try await sftpSession())
-    }
-
-    private func sftpSession() async throws -> SFTPSession {
-        try await sessionGate.open(using: { [client, host, auth, proxyHops, forwardAgent, agentProvider, keepAliveInterval] in
-            try await client.openSFTP(
-                on: host,
-                auth: auth,
-                proxyHops: proxyHops,
-                forwardAgent: forwardAgent,
-                agentProvider: agentProvider,
-                keepAliveInterval: keepAliveInterval
-            )
-        })
-    }
-
 }
 
 struct TransferIntegrityMismatch: Error {

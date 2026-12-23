@@ -1,20 +1,31 @@
+import SwiftData
 import SwiftUI
 
 struct TransfersSheet: View {
     var registry: TransferEngineRegistry
     let serverFilter: String?
+    /// Opens a server after the sheet has closed, for transfers that need its connection to go on.
+    let onOpenServer: ((ServerProfile) -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+    @Query private var savedRecords: [TransferRecord]
+    @Query private var servers: [ServerProfile]
     @State private var confirmingCancelAll = false
 
-    init(registry: TransferEngineRegistry, serverFilter: String? = nil) {
+    init(
+        registry: TransferEngineRegistry,
+        serverFilter: String? = nil,
+        onOpenServer: ((ServerProfile) -> Void)? = nil
+    ) {
         self.registry = registry
         self.serverFilter = serverFilter
+        self.onOpenServer = onOpenServer
     }
 
     var body: some View {
         NavigationStack {
             List {
-                if inProgressRecords.isEmpty && attentionRecords.isEmpty && recentRecords.isEmpty {
+                if inProgressRecords.isEmpty && attentionRecords.isEmpty && recentRecords.isEmpty && detachedRecords.isEmpty {
                     ContentUnavailableView(
                         "No Transfers",
                         systemImage: "arrow.up.arrow.down",
@@ -44,6 +55,14 @@ struct TransfersSheet: View {
                             ForEach(attentionRecords) { record in
                                 row(for: record)
                                     .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+                    }
+
+                    if !detachedRecords.isEmpty {
+                        Section("Not Connected") {
+                            ForEach(detachedRecords) { record in
+                                detachedRow(for: record)
                             }
                         }
                     }
@@ -103,6 +122,54 @@ struct TransfersSheet: View {
     private var recentRecords: [TransferRecord] {
         TransferClassification.recent(allRecords)
             .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
+    }
+
+    /// Left over from an earlier launch, and not loaded until their server is connected.
+    private var detachedRecords: [TransferRecord] {
+        filtered(registry.transfersWithoutEngine(in: savedRecords))
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    private func detachedRow(for record: TransferRecord) -> some View {
+        let server = servers.first { $0.id.uuidString == record.serverID }
+        return VStack(alignment: .leading, spacing: 7) {
+            Label(
+                TransferRowView.fileName(of: record),
+                systemImage: record.kind == .upload ? "arrow.up.doc" : "arrow.down.doc"
+            )
+            .font(TermexDesign.Typography.rowTitle)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            Text(Self.detachedExplanation(for: record, serverName: server?.displayName))
+                .font(TermexDesign.Typography.metadata)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer(minLength: 8)
+                if server == nil {
+                    Button("Remove", role: .destructive) {
+                        modelContext.delete(record)
+                        try? modelContext.save()
+                    }
+                    .buttonStyle(.borderless)
+                } else if let server, let onOpenServer {
+                    Button("Open Server") {
+                        dismiss()
+                        onOpenServer(server)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    static func detachedExplanation(for record: TransferRecord, serverName: String?) -> String {
+        let result = record.state == .failed ? "This transfer failed." : "This transfer did not finish."
+        guard let serverName else { return result + " Its server is not saved in Termex, so it can't continue." }
+        return result + (record.state == .failed
+            ? " Connect to \(serverName) to try again."
+            : " Connect to \(serverName) to continue it.")
     }
 
     /// Both engine lists, because paused, resumable and failed rows live in

@@ -12,6 +12,8 @@ final class OverwritePolicy {
         case overwrite(applyToAll: Bool)
         case rename(applyToAll: Bool)
         case cancel
+        /// Cancel, for every conflict of the batch.
+        case skipAll
     }
 
     /// Gets the path, the size of the batch, and whether Overwrite can replace
@@ -24,6 +26,8 @@ final class OverwritePolicy {
 
     /// `reusesStickyRename` is false when the file found at `path` can be the
     /// transfer's own work: renaming without asking would make a second copy.
+    /// `reusesStickySkip` is false when the user pressed Retry on a skipped
+    /// transfer, so that it is not skipped again without a question.
     /// `canReplace` is false when the server cannot check the download, so that
     /// Overwrite would keep the existing file as well.
     func resolve(
@@ -31,9 +35,12 @@ final class OverwritePolicy {
         batchID: UUID,
         batchSize: Int,
         reusesStickyRename: Bool = true,
+        reusesStickySkip: Bool = true,
         canReplace: Bool = true
     ) async -> Decision {
-        if let sticky = stickyDecisions[batchID], reusesStickyRename || sticky != .rename {
+        if let sticky = stickyDecisions[batchID],
+           reusesStickyRename || sticky != .rename,
+           reusesStickySkip || sticky != .cancel {
             return sticky
         }
 
@@ -50,6 +57,11 @@ final class OverwritePolicy {
             }
             return .rename
         case .cancel:
+            return .cancel
+        case .skipAll:
+            if batchSize > 1 {
+                stickyDecisions[batchID] = .cancel
+            }
             return .cancel
         }
     }
