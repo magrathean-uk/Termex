@@ -56,6 +56,123 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
         try await client.shutdown()
         try await rig.stop()
     }
+
+    // MARK: Refused requests
+
+    /// Nothing listens on this port, so a reconnect would fail at once.
+    private let sharedHost = SSHHost(hostname: "127.0.0.1", port: 1, username: "u")
+
+    /// The rig's connection in the pool, under the lease of another session.
+    private func sharedConnection(_ rig: LoopbackSSH, _ client: SSHClient) async throws -> (SSHConnection, ConnectionKey) {
+        let host = sharedHost
+        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(host) }
+        return (connection, key)
+    }
+
+    private func openShell(_ rig: LoopbackSSH, _ client: SSHClient) async throws -> SSHShellSession {
+        let host = sharedHost
+        let channel = rig.client
+        let slot = ChildChannelSlot()
+        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(host) }
+        return try await client.openLeasedShell(on: connection, key: key, timeout: 5, slot: slot) {
+            try await client.createShellSession(on: channel, host: host, slot: slot, initialColumns: 80, initialRows: 24, requestAgentForwarding: false)
+        }
+    }
+
+    func testRefusedCommandLeavesTheSharedConnectionOpen() async throws {
+        let rig = try await LoopbackSSH.start(holdConfirmation: false, refusing: [.command])
+        let client = SSHClient()
+        let (connection, key) = try await sharedConnection(rig, client)
+
+        do {
+            _ = try await client.executeCommand("true", on: sharedHost, auth: .none)
+            XCTFail("a refused command must fail")
+        } catch {
+            XCTAssertEqual(error as? SSHRequestRefusedError, .command)
+        }
+
+        XCTAssertEqual(rig.gate.received, [.command], "a refused command must not be sent again")
+        XCTAssertTrue(connection.isActive, "the other session's connection must stay open")
+        let tracked = await client.isTracked(connection, for: key)
+        XCTAssertTrue(tracked)
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "only the other session's lease remains")
+        try await client.shutdown()
+        try await rig.stop()
+    }
+
+    func testRefusedShellIsReportedAndLeavesTheSharedConnectionOpen() async throws {
+        let rig = try await LoopbackSSH.start(holdConfirmation: false, refusing: [.shell])
+        let client = SSHClient()
+        let (connection, _) = try await sharedConnection(rig, client)
+
+        do {
+            let shell = try await openShell(rig, client)
+            await shell.close()
+            XCTFail("a refused shell must not be handed out as an open one")
+        } catch {
+            XCTAssertEqual(error as? SSHRequestRefusedError, .shell)
+        }
+
+        XCTAssertTrue(connection.isActive)
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "only the other session's lease remains")
+        try await client.shutdown()
+        try await rig.stop()
+    }
+
+    func testShellWithoutATerminalOpensWithANotice() async throws {
+        let rig = try await LoopbackSSH.start(holdConfirmation: false, refusing: [.terminal])
+        let client = SSHClient()
+
+        let shell = try await openShell(rig, client)
+        await shell.close()
+        var output = ""
+        for await chunk in shell.output {
+            output += String(decoding: chunk, as: UTF8.self)
+        }
+
+        XCTAssertTrue(output.contains("refused to provide a terminal"), output)
+        try await client.shutdown()
+        try await rig.stop()
+    }
+}
+
+private enum SessionRequest {
+    case terminal, shell, command
+}
+
+/// Answers the requests of a session the way a server does.
+private final class SessionAnswers: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+    private let gate: ConfirmationGate
+
+    init(gate: ConfirmationGate) { self.gate = gate }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        switch event {
+        case let event as SSHChannelRequestEvent.PseudoTerminalRequest:
+            answer(.terminal, wantReply: event.wantReply, context: context)
+        case let event as SSHChannelRequestEvent.ShellRequest:
+            answer(.shell, wantReply: event.wantReply, context: context)
+        case let event as SSHChannelRequestEvent.ExecRequest:
+            answer(.command, wantReply: event.wantReply, context: context)
+        default:
+            break
+        }
+    }
+
+    private func answer(_ request: SessionRequest, wantReply: Bool, context: ChannelHandlerContext) {
+        gate.record(request)
+        guard wantReply else { return }
+        if gate.refused.contains(request) {
+            context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
+        } else {
+            context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+        }
+    }
 }
 
 /// Holds (or passes) the server's child-channel initializer, which gates
@@ -63,14 +180,28 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
 private final class ConfirmationGate: @unchecked Sendable {
     private let lock = NSLock()
     private var held: [EventLoopPromise<Void>] = []
+    private var requests: [SessionRequest] = []
     let hold: Bool
+    let refused: Set<SessionRequest>
 
-    init(hold: Bool) { self.hold = hold }
+    init(hold: Bool, refusing refused: Set<SessionRequest>) {
+        self.hold = hold
+        self.refused = refused
+    }
 
     var heldCount: Int { lock.withLock { held.count } }
+    var received: [SessionRequest] { lock.withLock { requests } }
+
+    func record(_ request: SessionRequest) {
+        lock.withLock { requests.append(request) }
+    }
 
     func initialize(_ channel: Channel, _ type: SSHChannelType) -> EventLoopFuture<Void> {
-        guard hold else { return channel.eventLoop.makeSucceededFuture(()) }
+        guard hold else {
+            return channel.eventLoop.makeCompletedFuture {
+                try channel.pipeline.syncOperations.addHandler(SessionAnswers(gate: self))
+            }
+        }
         let promise = channel.eventLoop.makePromise(of: Void.self)
         lock.withLock { held.append(promise) }
         return promise.futureResult
@@ -104,9 +235,9 @@ private struct LoopbackSSH: @unchecked Sendable {
     let client: Channel
     let gate: ConfirmationGate
 
-    static func start(holdConfirmation: Bool) async throws -> LoopbackSSH {
+    static func start(holdConfirmation: Bool, refusing refused: Set<SessionRequest> = []) async throws -> LoopbackSSH {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let gate = ConfirmationGate(hold: holdConfirmation)
+        let gate = ConfirmationGate(hold: holdConfirmation, refusing: refused)
         let hostKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey())
         let server = try await ServerBootstrap(group: group)
             .childChannelInitializer { channel in

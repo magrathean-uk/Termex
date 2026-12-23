@@ -1,7 +1,8 @@
 import XCTest
 import Crypto
 import NIOCore
-import SSHCore
+import NIOEmbedded
+@testable import SSHCore
 @preconcurrency import NIOSSH
 
 final class OpenSSHKeyParserTests: XCTestCase {
@@ -119,6 +120,56 @@ z00jQkHg==
         let digest = SHA256.hash(data: message)
         let signature = try privateKey.sign(digest: digest)
         XCTAssertTrue(privateKey.publicKey.isValidSignature(signature, for: digest))
+    }
+
+    /// Servers count every variant of an RSA key as a login attempt.
+    func testFirstVariantOfEveryKeyIsOfferedBeforeThePasswordAndTheOtherVariants() async throws {
+        let firstKey = Data(unencryptedRSAPrivateKey.utf8)
+        let secondKey = Data(encryptedRSAPrivateKey.utf8)
+        let host = SSHHost(hostname: "127.0.0.1", port: 9, username: "u")
+        let resolved = try await resolveAuthentication(
+            for: host,
+            auth: .keysThenPassword(
+                keys: [SSHKeyMaterial(keyData: firstKey), SSHKeyMaterial(keyData: secondKey, passphrase: encryptedPassphrase)],
+                password: "pw"
+            )
+        )
+        let first = try OpenSSHPrivateKeyParser.parseKeyVariants(firstKey, passphrase: nil).map(\.publicKey)
+        let second = try OpenSSHPrivateKeyParser.parseKeyVariants(secondKey, passphrase: encryptedPassphrase).map(\.publicKey)
+        XCTAssertEqual(first.count, 3)
+        XCTAssertEqual(second.count, 3)
+
+        let withPassword = try offers(for: host, resolved: resolved, methods: [.publicKey, .password], count: 7)
+        XCTAssertEqual(withPassword, [first[0], second[0], nil, first[1], first[2], second[1], second[2]])
+
+        let keysOnly = try offers(for: host, resolved: resolved, methods: .publicKey, count: 6)
+        XCTAssertEqual(keysOnly, [first[0], second[0], first[1], first[2], second[1], second[2]])
+    }
+
+    /// The offers for a server that rejects each one; nil stands for the password.
+    private func offers(
+        for host: SSHHost,
+        resolved: ResolvedAuthentication,
+        methods: NIOSSHAvailableUserAuthenticationMethods,
+        count: Int
+    ) throws -> [NIOSSHPublicKey?] {
+        let loop = EmbeddedEventLoop()
+        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: {})
+        var offers: [NIOSSHPublicKey?] = []
+        for _ in 0..<count {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
+            delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+            loop.run()
+            switch try XCTUnwrap(try promise.futureResult.wait()).offer {
+            case .privateKey(let key):
+                offers.append(key.publicKey)
+            case .password:
+                offers.append(nil)
+            default:
+                XCTFail("unexpected offer")
+            }
+        }
+        return offers
     }
 
     func testSecurityKeyInfoParsesEd25519KeyHandleAndApplication() throws {

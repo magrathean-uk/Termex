@@ -138,6 +138,8 @@ private struct RSASignature<Algorithm: RSAAlgorithm>: NIOSSHSignatureProtocol, S
 
 private struct RSAPublicKey<Algorithm: RSAAlgorithm>: NIOSSHPublicKeyProtocol, Sendable, Hashable {
     static var publicKeyPrefix: String { Algorithm.publicKeyPrefix }
+    // RFC 8332 section 3: the SHA-2 algorithms keep the ssh-rsa key format.
+    static var publicKeyBlobPrefix: String { "ssh-rsa" }
     let material: RSAKeyMaterial
 
     var rawRepresentation: Data {

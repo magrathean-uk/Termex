@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts ssh-rsa host keys for RSA SHA-2 signatures and prefers Curve25519 key exchange.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts ssh-rsa host keys for RSA SHA-2 signatures, prefers Curve25519 key exchange and negotiates no MAC for a cipher that brings its own.
 
 import Crypto
 import NIOCore
@@ -348,7 +348,11 @@ struct SSHKeyExchangeStateMachine {
         }
 
         // Ok, now we need to find the right transport protection scheme. This can technically fail.
-        guard let scheme = self.transportProtectionSchemes.first(where: { $0.cipherName == clientEncryption && ($0.macNames.isEmpty || $0.macNames.contains(String(clientMAC))) }) else {
+        guard let scheme = self.transportProtectionSchemes.first(where: { scheme in
+            guard scheme.cipherName == clientEncryption else { return false }
+            guard let mac = clientMAC else { return scheme.macNames.isEmpty }
+            return scheme.macNames.contains(String(mac))
+        }) else {
             throw NIOSSHError.keyExchangeNegotiationFailure
         }
 
@@ -422,7 +426,7 @@ struct SSHKeyExchangeStateMachine {
         throw NIOSSHError.keyExchangeNegotiationFailure
     }
 
-    private func negotiatedTransportProtection(peerEncryptionAlgorithms: [Substring], peerMacAlgorithms: [Substring]) throws -> (encryption: Substring, mac: Substring) {
+    private func negotiatedTransportProtection(peerEncryptionAlgorithms: [Substring], peerMacAlgorithms: [Substring]) throws -> (encryption: Substring, mac: Substring?) {
         // Ok, rephrase as client and server instead of us and them.
         let clientEncryptionAlgorithms: [Substring]
         let serverEncryptionAlgorithms: [Substring]
@@ -446,6 +450,11 @@ struct SSHKeyExchangeStateMachine {
         // is in the server's list as well.
         guard let encryption = clientEncryptionAlgorithms.first(where: { serverEncryptionAlgorithms.contains($0) }) else {
             throw NIOSSHError.keyExchangeNegotiationFailure
+        }
+
+        // A cipher that authenticates its packets itself, such as AES-GCM in OpenSSH mode, ignores the MAC negotiation.
+        if self.transportProtectionSchemes.contains(where: { $0.cipherName == encryption && $0.macNames.isEmpty }) {
+            return (encryption, nil)
         }
 
         // Ok great, now work out what we negotiated as a MAC.

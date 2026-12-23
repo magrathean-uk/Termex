@@ -12,7 +12,8 @@
 //
 //===----------------------------------------------------------------------===//
 // Modified by MAGRATHEAN UK LTD for Termex, 2026: added encoding and decoding of the auth-agent@openssh.com channel type
-// and of the auth-agent-req@openssh.com channel request (OpenSSH PROTOCOL, agent forwarding).
+// and of the auth-agent-req@openssh.com channel request (OpenSSH PROTOCOL, agent forwarding). Public key authentication messages
+// accept a key blob whose format name differs from the algorithm name (RFC 8332).
 
 import NIOCore
 
@@ -693,7 +694,7 @@ extension ByteBuffer {
 
                 if NIOSSHPublicKey.knownAlgorithms.contains(where: { $0.elementsEqual(algorithmName.readableBytesView) }) {
                     // This is a known algorithm, we can load the key.
-                    guard let publicKey = try keyBytes.readSSHHostKey() else {
+                    guard let publicKey = try keyBytes.readSSHHostKey(forAlgorithm: algorithmName.readableBytesView) else {
                         return nil
                     }
 
@@ -766,7 +767,7 @@ extension ByteBuffer {
                 throw NIOSSHError.invalidSSHMessage(reason: "unsupported key type in PK_OK")
             }
 
-            guard let publicKey = try publicKeyBytes.readSSHHostKey() else {
+            guard let publicKey = try publicKeyBytes.readSSHHostKey(forAlgorithm: publicKeyType.readableBytesView) else {
                 return nil
             }
 

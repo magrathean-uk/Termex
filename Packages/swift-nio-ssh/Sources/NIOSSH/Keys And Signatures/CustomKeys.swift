@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added publicKeyBlobPrefix.
 
 import Foundation
 import NIO
@@ -49,6 +50,10 @@ public protocol NIOSSHPublicKeyProtocol {
     /// The returned value MUST NOT overlap with other public key implementations or a specifications that the public key does not implement.
     static var publicKeyPrefix: String { get }
 
+    /// The name of the key format, which is the first string inside the public key blob. Defaults to `publicKeyPrefix`.
+    /// It only differs for a signature algorithm that reuses the format of another one, as RSA with SHA-2 does (RFC 8332).
+    static var publicKeyBlobPrefix: String { get }
+
     /// The raw reprentation of this publc key as a blob.
     var rawRepresentation: Data { get }
 
@@ -63,9 +68,19 @@ public protocol NIOSSHPublicKeyProtocol {
     static func read(from buffer: inout ByteBuffer) throws -> Self
 }
 
+public extension NIOSSHPublicKeyProtocol {
+    static var publicKeyBlobPrefix: String {
+        self.publicKeyPrefix
+    }
+}
+
 internal extension NIOSSHPublicKeyProtocol {
     var publicKeyPrefix: String {
         Self.publicKeyPrefix
+    }
+
+    var publicKeyBlobPrefix: String {
+        Self.publicKeyBlobPrefix
     }
 }
 

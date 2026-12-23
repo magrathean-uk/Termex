@@ -147,7 +147,7 @@ final class SSHCoreHardeningTests: XCTestCase {
             for: host,
             auth: .keysThenPassword(keys: [bad, good], password: "pw")
         )
-        guard case .keysThenPassword(let offers, _) = combined.kind else { return XCTFail("expected keysThenPassword") }
+        guard case .keysThenPassword(let offers, _, _) = combined.kind else { return XCTFail("expected keysThenPassword") }
         XCTAssertEqual(offers.count, 1)
         XCTAssertEqual(combined.skippedKeys.count, 1)
     }
