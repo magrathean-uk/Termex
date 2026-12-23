@@ -13,7 +13,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
         .package(path: "../swift-nio-ssh"),
-        .package(url: "https://github.com/apple/swift-crypto", from: "5.0.0"),
+        .package(url: "https://github.com/apple/swift-crypto", from: "5.4.0"),
         .package(path: "../AgentKit")
     ],
     targets: [
