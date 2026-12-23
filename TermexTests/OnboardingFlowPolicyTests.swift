@@ -325,7 +325,7 @@ final class OnboardingFlowPolicyTests: XCTestCase {
 
     private func makeTransport(recordingInto recorder: ProbeRouteRecorder) -> SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { _, authentication, hops, _, _, _, _, _, _, _ in
+            openShell: { _, authentication, hops, _, _, _, _, _, _, _, _ in
                 await recorder.record(authentication, hops: hops)
                 throw CancellationError()
             },
