@@ -20,7 +20,7 @@ https://github.com/apple/swift-nio-ssh. Each file Magrathean changed carries a
 "Modified by MAGRATHEAN UK LTD" notice; the list of changed files is in
 docs/legal/third-party-notices.md.
 
-SwiftNIO 2.106.1, Swift Crypto 5.0.3 (including the BoringSSL code it compiles into
+SwiftNIO 2.106.1, Swift Crypto 5.4.0 (including the BoringSSL code it compiles into
 CryptoExtras) and SwiftASN1 1.8.1 — Apache License, Version 2.0. Copyright Apple Inc. and
 the SwiftNIO, SwiftCrypto and SwiftASN1 project authors; BoringSSL: The OpenSSL Project
 Authors, The BoringSSL Authors and others. Their NOTICE files are reproduced in

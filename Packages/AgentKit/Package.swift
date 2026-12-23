@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.4
 import PackageDescription
 
 let package = Package(
@@ -12,7 +12,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
-        .package(url: "https://github.com/apple/swift-crypto", from: "5.0.0")
+        .package(url: "https://github.com/apple/swift-crypto", from: "5.4.0")
     ],
     targets: [
         .target(

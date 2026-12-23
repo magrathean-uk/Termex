@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.4
 //
 // Fuzz-only package for Termex parser code. It never ships; nothing in the app depends on it.
 //
@@ -38,7 +38,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
-        .package(url: "https://github.com/apple/swift-crypto", from: "5.0.0"),
+        .package(url: "https://github.com/apple/swift-crypto", from: "5.4.0"),
         .package(url: "https://github.com/apple/swift-atomics.git", from: "1.3.1"),
         .package(path: "../Packages/TerminalKit"),
     ],
@@ -47,13 +47,13 @@ let package = Package(
         .target(
             name: "CryptoKit",
             dependencies: [.product(name: "Crypto", package: "swift-crypto")],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         // Unchanged product sources (symlinks into Packages/).
         .target(
             name: "SSHHybridKEX",
             dependencies: ["CryptoKit"],
-            swiftSettings: [.swiftLanguageMode(.v5)] + testableSettings
+            swiftSettings: [.swiftLanguageMode(.v6)] + testableSettings
         ),
         .target(
             name: "NIOSSH",
@@ -67,6 +67,7 @@ let package = Package(
                 .product(name: "Atomics", package: "swift-atomics"),
             ],
             exclude: ["Docs.docc"],
+            // The fork keeps the language mode of its own project.
             swiftSettings: [.swiftLanguageMode(.v5)] + testableSettings
         ),
         .target(
@@ -83,7 +84,7 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "CryptoExtras", package: "swift-crypto"),
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)] + testableSettings
+            swiftSettings: [.swiftLanguageMode(.v6)] + testableSettings
         ),
 
         // Harnesses.
@@ -99,7 +100,7 @@ let package = Package(
         .executableTarget(
             name: "seedgen",
             dependencies: ["SSHHybridKEX"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v6)]
         ),
     ]
 )

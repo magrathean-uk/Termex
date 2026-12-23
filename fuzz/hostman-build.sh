@@ -17,16 +17,7 @@ JOBS=$(( ${HOSTMAN_JOBS:-8} / 2 ))
 [ "$JOBS" -ge 1 ] || JOBS=1
 TARGETS="${FUZZ_TARGETS:-ssh-packet ssh-message ssh-kex ssh-hybrid-kex openssh-key terminal-utf8 terminal-osc7}"
 
-# --- toolchain: use a Swift 6.x already on PATH (container), else the shared swift.org install ---
-have_swift6() { command -v swiftc >/dev/null 2>&1 && swiftc --version 2>&1 | grep -Eq 'Swift version 6\.[2-9]'; }
-if ! have_swift6; then
-  FUZZ_SWIFT_ROOT="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}" bash "$HERE/install-toolchain.sh"
-  export PATH="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}/current/usr/bin:$PATH"
-  # If a shared library were missing, `apt-get download <pkg>` + `dpkg -x` into $FUZZ_SWIFT_ROOT/deps and set this:
-  if [ -d "${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}/deps/usr/lib" ]; then
-    export LD_LIBRARY_PATH="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}/deps/usr/lib/$(uname -m)-linux-gnu:${LD_LIBRARY_PATH:-}"
-  fi
-fi
+. "$HERE/toolchain.sh"
 swiftc --version | head -1
 
 mkdir -p "$FZ/bin" "$FZ/build" "$FZ/cache" "$FZ/tmp"
