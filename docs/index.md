@@ -1,10 +1,10 @@
 # Termex documentation
 
-- [Release notes](release-notes.md)
-- [Changelog](../CHANGELOG.md)
-
-- [Architecture and local builds](architecture.md) — repository map, runtime shape and build commands.
-- [Runbook](development/runbook.md) — build, test and release workflow.
+- [Changelog](../CHANGELOG.md): what each version changed.
+- [Architecture](architecture.md): repository map and runtime shape.
+- [Runbook](development/runbook.md): setup, tests, live checks and releases.
+- [Decisions](DECISIONS.md): rulings that still apply.
+- [Open work and known problems](PASSOVER.md)
 - [File transfer](guides/file-transfer.md) — SFTP upload, download and remote browsing.
 - [iOS 27 design pass](design-ios27.md): native navigation, controls and Liquid Glass.
 - [Licensing guidance](legal/licensing.md) — the release review boundary for third-party

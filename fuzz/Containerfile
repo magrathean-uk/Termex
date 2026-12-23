@@ -1,6 +1,6 @@
 # Build image for the Termex fuzz targets on aarch64 (AIRR Isambard-AI, Grace Neoverse-V2) or x86_64.
 # swift.org's official multi-arch image: swift:6.4.3-noble (Ubuntu 24.04, ships the aarch64 toolchain with the
-# libFuzzer and ASan runtimes under /usr/lib/clang/*/lib/linux). Verified for x86_64 on hm-build-2 with the
+# libFuzzer and ASan runtimes under /usr/lib/clang/*/lib/linux). Verified for x86_64 with the
 # identical swift.org toolchain tarball; the aarch64 variant of the same release is the one this tag resolves to.
 #
 #   docker/podman:  podman build -f fuzz/Containerfile -t termex-fuzz .

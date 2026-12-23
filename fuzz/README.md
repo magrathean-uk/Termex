@@ -11,7 +11,7 @@ only under `fuzz/`; the app does not depend on them and **no product source is m
 | `ssh-message` | `ByteBuffer.readSSHMessage` for all 40 message types, `readSSHHostKey`, `readSSHSignature` (ed25519, ecdsa-nistp256/384/521, rsa) | round trip: decode(write(m)) == m, for every writable message (user-auth requests with unknown key types and unknown channel requests are skipped, the product `preconditionFailure`s on writing them) | input 64 KiB |
 | `ssh-kex` | `SSHKeyExchangeStateMachine` as client or server with attacker KEXINIT and KEX_ECDH_REPLY / KEX_ECDH_INIT: negotiation of kex, host key, cipher, MAC, the client host-key consistency check, curve25519 / NIST ECDH / hybrid `mlkem768x25519-sha256` payload validation, exchange hash, signature verification | none beyond "no trap"; the handshake can never complete on fuzz data (signature check) | input 16 KiB |
 | `ssh-hybrid-kex` | `SSHHybridKEX`: `MLKEM768X25519.respond/Client.finish`, FIPS 203 canonical-encoding check, X25519 low-order rejection, `SSHKeySchedule` exchange hash and key derivation | honest exchange agrees on the secret, a `Client` cannot finish twice, derived keys are prefix-extensible (RFC 4253 7.2), wrong field lengths are rejected, derivation never accepts negative length | derive length at most 1024 bytes, input 8 KiB |
-| `openssh-key` | `OpenSSHPrivateKeyParser` (SSHCore) with `BcryptKDF` and C `bcrypt_pbkdf` (CBcrypt), `RSAKeySupport`: ed25519, ecdsa, rsa, sk-ed25519 containers, encrypted and not | `parse` without passphrase succeeds only if `isEncrypted == false`; `parse` success implies a non-empty `parseKeyVariants`; String and Data entry points agree | **bcrypt rounds clamped to 2** (see below), input 8 KiB, no RSA signing |
+| `openssh-key` | `OpenSSHPrivateKeyParser` (SSHCore) with `BcryptKDF` and C `bcrypt_pbkdf` (CBcrypt), `RSAKeySupport`: ed25519, ecdsa, rsa, sk-ed25519 containers, encrypted and not | `parse` without passphrase succeeds only if `isEncrypted == false`; `parse` success implies a non-empty `parseKeyVariants`; String and Data entry points agree | **bcrypt rounds 3 to 1024 clamped to 2** (see below), input 8 KiB, no RSA signing |
 | `terminal-utf8` | `TerminalKit.UTF8StreamDecoder`, `ANSITextSanitizer`, `PasteSanitizer`, `BracketedPaste`, `TerminalPaste`, `TerminalLinkPolicy` | decoding is independent of chunking, output is valid UTF-8 and the identity on valid input, sanitiser output has no ESC and is idempotent, a paste can never contain the bracket-end sequence, link policy only opens http(s) | input 64 KiB |
 | `terminal-osc7` | `TerminalKit.OSC7Parser` | result independent of chunking, cwd never longer than the 4096 byte OSC buffer, a second feed never clears the cwd | input 64 KiB |
 
@@ -21,20 +21,14 @@ only under `fuzz/`; the app does not depend on them and **no product source is m
 `MoshCore` itself has no Swift datagram decoder to fuzz (it only wraps the prebuilt blink `mosh` xcframework), so the two mosh
 targets are C++ harnesses over the upstream sources of the same version. See "Mosh" below.
 
-### Product bug found while building the harnesses
+### Key count and bcrypt rounds
 
-`OpenSSHPrivateKeyParser.parseHeader` calls `publicKeys.reserveCapacity(Int(numberOfKeys))` with the attacker-controlled
-uint32 key count from the key file. A 4-byte count of 0xffffffff in an otherwise tiny file asks for tens of GB and kills the
-process with out-of-memory; it is reachable from `isEncrypted`, so merely importing or previewing a hostile key file is enough.
-Repro: `fuzz/crashes-smoke/openssh-key-oom.bin`. Not fixed here (no product edits); the harness skips envelopes that claim more
-than 4096 keys so the target keeps running. Suggested fix: bound the count by the remaining bytes, or drop the reservation.
+The parser rejects a key file that names a key count other than one, and one that asks for more than 1024 bcrypt rounds
+(both since commit 1741208). `fuzz/crashes-smoke/openssh-key-oom.bin` claims a huge key count and must be rejected without
+an allocation. The harness passes such files to the parser unchanged.
 
-### Bcrypt cap
-
-The product does not bound the `rounds` field of an OpenSSH key's bcrypt KDF options, so one tiny hostile key file asks the
-parser for up to 2^32 rounds (a hang on import). Left uncapped, the target would measure bcrypt speed. The harness decodes the
-envelope and rewrites any `rounds > 2` to `2` before calling the parser; keys with rounds 0-2 are passed through untouched.
-The missing product-side bound is worth a separate ticket (not changed here: no product code edits for the fuzzer).
+Running up to 1024 rounds per input would measure bcrypt speed. The harness therefore rewrites 3 to 1024 rounds to 2 before
+it calls the parser. Values outside that range reach the parser as they are, so its limits are tested too.
 
 ## How the unchanged sources build on Linux
 
@@ -59,9 +53,9 @@ swift-crypto and swift-atomics (`Package.resolved` pins them); after that, `FUZZ
 ## Build, smoke, reproduce
 
 ```
-# on hm-build-2 (x86_64), from a small synced repo containing fuzz/ and the Packages above (see stage notes in the job record)
-hostman-run fuzz-termex --src <stage> -- bash fuzz/hostman-build.sh            # binaries in /work/fuzz-termex/bin/<target>
-hostman-run fuzz-termex --src <stage> -- bash fuzz/smoke.sh                     # 60 s per target, CPUs 0-1, seeds + dictionary
+# on Linux x86_64, from the root of a copy that contains fuzz/ and the packages above
+bash fuzz/hostman-build.sh            # binaries in /work/fuzz-termex/bin/<target>
+bash fuzz/smoke.sh                    # 60 s per target, CPUs 0-1, seeds + dictionary; exit code 1 if a target fails
 
 # reproduce a crash file
 /work/fuzz-termex/bin/ssh-packet /path/to/crash-<hash>                          # prints the ASan / fatalError trace
@@ -115,14 +109,13 @@ display-fidelity edge cases without a memory-safety impact that I did not root-c
 and `MOSH_FUZZ_STRICT=1` turns it back on (ASCII input, screens of at least 10x5) for anyone who wants to chase them.
 
 ## Known-crash guards (`FUZZ_STRICT`)
+
 Product crashes that are already written up must not eat campaign cores, so each is guarded in the harness, on by
 default. `FUZZ_STRICT=1` in the environment switches the guards off to reproduce the crash. Product code is untouched.
 
 | Guard | Harness | Default | `FUZZ_STRICT=1` | Repro |
 |---|---|---|---|---|
-| OpenSSH key count: `OpenSSHPrivateKeyParser.parseHeader` calls `reserveCapacity(Int(numberOfKeys))` with the attacker's uint32 (85 GB malloc, abort) | `openssh-key` | inputs claiming more than 4096 keys are skipped | not skipped | `crashes-smoke/openssh-key-oom.bin` |
 | IPv6 zone id: a channel open with an originator address such as `::%1` does not satisfy `decode(write(m)) == m` | `ssh-message` | a mismatch is tolerated when the message mentions `%` | fatal | `crashes-smoke/ssh-message-ipv6-zone-id.bin` (first prefix byte selects the decoder) |
 
-The bcrypt rounds clamp (rounds above 2 become 2) stays on under `FUZZ_STRICT=1`: the product has no cap, an unclamped key hangs
-for days and is not a parser finding. `MOSH_FUZZ_STRICT=1` still switches the mosh-terminal equality oracle on.
-All guards are also listed in `/Users/bolyki/dev/records/fuzzing/KNOWN-CRASHES.md`.
+The bcrypt clamp (3 to 1024 rounds become 2) stays on under `FUZZ_STRICT=1`, because running those rounds is slow and not a
+parser finding. `MOSH_FUZZ_STRICT=1` switches the mosh-terminal equality oracle on.

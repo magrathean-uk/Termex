@@ -5,7 +5,7 @@ useDefault = true
 
 # fuzz/seeds and fuzz/crashes-smoke hold throwaway OpenSSH key files generated with ssh-keygen by fuzz/seedgen.py
 # (passphrase "fuzz" or none, never used anywhere). They are parser inputs on purpose.
-[allowlist]
+[[allowlists]]
 description = "synthetic fuzz seeds and crash repros"
 paths = [
   '''fuzz/seeds/''',
@@ -16,3 +16,19 @@ paths = [
   # Throwaway encrypted test key (passphrase "fixture-pass"); needed because the app cannot encrypt keys itself.
   '''TermexTests/ThrowawayKeyFixtures\.swift''',
 ]
+
+# RSA keys made for the parser tests and never used anywhere, and dummy text between key markers.
+[[allowlists]]
+description = "test keys and dummy key text"
+paths = [
+  '''Packages/SSHCore/Tests/SSHCoreTests/OpenSSHKeyParserTests\.swift''',
+  '''TermexTests/RuntimeReliabilityTests\.swift''',
+]
+
+# The parser names the marker lines it looks for. There is no key between them.
+[[allowlists]]
+description = "key markers in the parser"
+condition = "AND"
+paths = ['''Packages/SSHCore/Sources/SSHCore/OpenSSHKeyParser\.swift''']
+regexTarget = "line"
+regexes = ['''"-----BEGIN OPENSSH PRIVATE KEY-----"''']

@@ -1,6 +1,6 @@
 # App Store screenshots, 2027.1.0
 
-Eight framed screenshots per device, iOS 27 design, demo data only. Not uploaded; they go up with 2027.1.0.
+Eight framed screenshots per device, iOS 27 design, demo data only.
 
 - `iPhone17ProMax/`: iPhone 6.9", 1320x2868
 - `iPad13/`: iPad 13", 2064x2752

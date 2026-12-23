@@ -1,11 +1,9 @@
 // Fuzz target: Termex OpenSSHPrivateKeyParser (SSHCore) including BcryptKDF and the C bcrypt_pbkdf.
 // Input: the text of an OpenSSH private key file ("-----BEGIN OPENSSH PRIVATE KEY-----" ... base64 ...).
 //
-// Key count cap: inputs whose envelope claims more than 4096 keys are skipped (the product reserves capacity for
-// the claimed count, an 85 GB allocation and process abort for ~2.7e9; real bug, repro kept under crashes-smoke/).
-// KDF cap: the product does not bound the bcrypt `rounds` field of a key file, so a key claiming 2^32 rounds
-// would run for days (a KDF benchmark, not a parser test). Before parsing, the harness decodes the key
-// envelope and rewrites any bcrypt rounds above 2 to 2; keys with rounds <= 2 are passed untouched.
+// KDF cap: the parser accepts up to 1024 bcrypt rounds, which would turn the run into a KDF benchmark. Before
+// parsing, the harness decodes the key envelope and rewrites 3 to 1024 rounds to 2. Every other value, and every
+// key count, reaches the parser unchanged, so that its own limits are exercised.
 // The passphrase is the fixed string "fuzz" (the seeds are encrypted with it) and the same input is also parsed
 // with no passphrase. Input cap 8 KiB; RSA keys are parsed but never used to sign (RSA signing and key
 // validation cost grows with the modulus the fuzzer invents).
@@ -21,13 +19,11 @@ import SSHKeyParse
 private let beginMarker = "-----BEGIN OPENSSH PRIVATE KEY-----"
 private let endMarker = "-----END OPENSSH PRIVATE KEY-----"
 
-private let maximumKeyCount = 4096
-// FUZZ_STRICT=1 lifts the key-count skip (reproduces the reserveCapacity abort, KNOWN-CRASHES.md); the bcrypt rounds clamp stays.
-private let strictMode = ProcessInfo.processInfo.environment["FUZZ_STRICT"] == "1"
+/// Same value as `BcryptKDF.maximumRounds`; larger counts must be rejected by the parser.
+private let maximumAcceptedRounds = 1024
 
-/// Returns the key text with a bcrypt rounds field above 2 replaced by 2, or the original text.
-/// Returns nil when the envelope claims more than `maximumKeyCount` keys (input skipped, see below).
-private func clampBcryptRounds(_ text: String) -> String? {
+/// Returns the key text with 3 to `maximumAcceptedRounds` bcrypt rounds replaced by 2, or the original text.
+private func clampBcryptRounds(_ text: String) -> String {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix(beginMarker) else { return text }
     let payload = trimmed
@@ -53,16 +49,11 @@ private func clampBcryptRounds(_ text: String) -> String? {
     }
 
     guard skipString() != nil, let kdf = skipString(), let options = skipString() else { return text }
-    // Product bug found by the smoke run (crashes-smoke/openssh-key-oom.bin): parseHeader does
-    // `publicKeys.reserveCapacity(Int(numberOfKeys))` with the attacker-chosen uint32 key count, so a key claiming
-    // ~2.7e9 keys asks malloc for 85 GB and the process aborts. Inputs above this cap are skipped so the target
-    // keeps exercising the rest of the parser; see fuzz/README.md.
-    if !strictMode, let numberOfKeys = readU32(offset), numberOfKeys > maximumKeyCount { return nil }
     guard String(decoding: raw[(raw.startIndex + kdf.start)..<(raw.startIndex + kdf.start + kdf.length)], as: UTF8.self) == "bcrypt",
           let saltLength = readU32(options.start), saltLength <= options.length - 8
     else { return text }
     let roundsAt = options.start + 4 + saltLength
-    guard let rounds = readU32(roundsAt), rounds > 2 else { return text }
+    guard let rounds = readU32(roundsAt), rounds > 2, rounds <= maximumAcceptedRounds else { return text }
     raw[raw.startIndex + roundsAt] = 0
     raw[raw.startIndex + roundsAt + 1] = 0
     raw[raw.startIndex + roundsAt + 2] = 0
@@ -79,7 +70,7 @@ public func fuzzOneInput(_ data: UnsafePointer<UInt8>?, _ size: Int) -> CInt {
         _ = try? OpenSSHPrivateKeyParser.parse(bytes, passphrase: nil)
         return 0
     }
-    guard let text = clampBcryptRounds(original) else { return 0 }
+    let text = clampBcryptRounds(original)
 
     let encrypted = try? OpenSSHPrivateKeyParser.isEncrypted(text)
     _ = try? OpenSSHPrivateKeyParser.publicKeyInfo(text)
