@@ -362,9 +362,17 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
     func testStartNewIsIgnoredUnlessSessionWasReportedGone() async throws {
         let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
         engine.requestStartNewTmuxSession(using: context)
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual(driver.openCount(), 1)
+
+        // An accepted request would show in the next script: it would create a session without asking.
+        driver.session(attempt: 0)?.endOutput()
+        let reopened = await eventually(timeout: 8) { driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(reopened)
+        let script = try XCTUnwrap(driver.session(attempt: 1)).sentText
+        XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a new tmux session was ordered")
         engine.disconnect()
     }
 
@@ -934,6 +942,16 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.connectionPhase, .checkingConnection, "becoming active must not turn the session green")
         XCTAssertEqual(engine.statusText, "Checking connection")
         XCTAssertNotEqual(engine.sessionBadge, .connected)
+        XCTAssertEqual(
+            TerminalConnectionIndicator.resolve(
+                isConnected: engine.isConnected,
+                lifecycle: engine.lifecycleState,
+                sessionBadge: engine.sessionBadge,
+                hasError: false,
+                kind: engine.establishedSessionKind
+            ),
+            .paused
+        )
         XCTAssertTrue(engine.terminalController.transcriptText().contains("keep-me"), "the buffer must survive the check")
 
         await gate.open()
@@ -965,6 +983,27 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertTrue(drawn)
         XCTAssertEqual(engine.statusText, "Connected again in a new shell. The earlier shell ended.")
         XCTAssertEqual(engine.sessionBadge, .connected)
+        engine.disconnect()
+    }
+
+    func testFailedCheckOfATmuxSessionReturnsToThatSession() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        driver.session(attempt: 0)?.livenessAnswer = false
+
+        suspendAndReturn(engine, context)
+
+        let restoring = await eventually(timeout: 5) { driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(restoring, "an unanswered check must take the reconnect path")
+        let script = try XCTUnwrap(driver.session(attempt: 1)).sentText
+        XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a reconnect must use the restore script")
+        driver.session(attempt: 1)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let recovered = await eventually { engine.isConnected }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(engine.establishedSessionKind, .persistentTmux)
+        XCTAssertEqual(driver.openCount(), 2)
         engine.disconnect()
     }
 
@@ -1205,6 +1244,19 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    /// Unlike a return to the app, a restored network has queued no reconnect before the check.
+    func testFailedCheckAfterNetworkRestoreReconnects() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        driver.session(attempt: 0)?.livenessAnswer = false
+
+        engine.networkDidRestore(using: context)
+
+        let recovered = await eventually(timeout: 5) { driver.openCount() == 2 && engine.connectionPhase == .connected }
+        XCTAssertTrue(recovered)
+        XCTAssertTrue(engine.isConnected)
+        engine.disconnect()
+    }
+
     func testLocalReconnectNoticesStayOutOfTranscriptAndAreReported() async throws {
         let (engine, _, driver, context) = try await connectedSSHEngine()
         let session = try XCTUnwrap(driver.session(attempt: 0))
@@ -1221,7 +1273,11 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             XCTAssertFalse(text.contains("Network restored"))
             XCTAssertFalse(text.contains("Connection closed"))
             XCTAssertFalse(text.contains("Connection paused"))
+            XCTAssertFalse(text.contains("did not respond"))
         }
+        let reported = SessionEventStore.shared.recentEvents(for: engine.server.id).map(\.kind)
+        XCTAssertTrue(reported.contains("connection.check.started"), "\(reported)")
+        XCTAssertTrue(reported.contains("connection.check.failed"), "\(reported)")
         engine.disconnect()
     }
 
@@ -1696,10 +1752,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(idleDisconnectStatusMessage(after: 60), "Disconnected after 1 minute of inactivity (Settings)")
     }
 
-    func testConnectionCheckPhaseIsNotConnected() {
-        XCTAssertEqual(ConnectionPhase.checkingConnection.statusText, "Checking connection")
-    }
-
     func testDemoSessionIsDistinctKind() async throws {
         let context = ModelContext(try makeContainer())
         let server = ServerProfile(name: "Demo", hostname: "example.com", username: "deploy")
@@ -2108,7 +2160,8 @@ private final class LifecycleSession: TerminalTransportSession, @unchecked Senda
     }
     func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {}
 
-    /// nil: no probe. Otherwise the answer; false also closes the stream, as a real probe closes its channel.
+    /// nil: no probe. Otherwise the answer. The stream stays open after false, so that only the
+    /// engine's own reaction to the answer can end it.
     var livenessAnswer: Bool? {
         get { lock.withLock { _livenessAnswer } }
         set { lock.withLock { _livenessAnswer = newValue } }
@@ -2121,9 +2174,7 @@ private final class LifecycleSession: TerminalTransportSession, @unchecked Senda
     func checkConnectionLiveness() async -> Bool? {
         lock.withLock { livenessChecks += 1 }
         await livenessGate?.wait()
-        let answer = livenessAnswer
-        if answer == false { continuation.finish() }
-        return answer
+        return livenessAnswer
     }
 
     func close() async {

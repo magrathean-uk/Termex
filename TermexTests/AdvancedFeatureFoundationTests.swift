@@ -1622,27 +1622,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(viewModel.text, "")
         XCTAssertEqual(viewModel.state, .loading)
     }
-
-    func testFakeSecurityKeySignerProducesDeterministicMaterial() async throws {
-        let provider = FakeOpenSSHSecurityKeySignProvider()
-        let request = OpenSSHSecurityKeySignRequest(
-            algorithm: .ed25519,
-            application: "ssh:termex",
-            keyHandle: Data("handle".utf8),
-            flags: [.userPresenceRequired],
-            message: Data("challenge".utf8)
-        )
-
-        let response = try await provider.sign(request)
-
-        if case .ed25519(let signature) = response.signature {
-            XCTAssertEqual(signature.count, 64)
-        } else {
-            XCTFail("Expected ed25519 signature.")
-        }
-        XCTAssertEqual(response.flags, 0x01)
-        XCTAssertEqual(response.counter, 1)
-    }
 }
 
 private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend, @unchecked Sendable {

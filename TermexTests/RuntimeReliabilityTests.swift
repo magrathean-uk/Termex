@@ -115,7 +115,12 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
 
         engine.start(using: context)
-        engine.send(ArraySlice(Array("pwd\r".utf8)))
+        XCTAssertTrue(engine.isConnected)
+        XCTAssertEqual(engine.connectionPhase, .connected)
+        XCTAssertEqual(engine.establishedSessionKind, .local)
+        engine.send(ArraySlice(Array("env\r".utf8)))
+        let answered = await waitFor { engine.terminalController.transcriptText().contains("TERM=xterm-256color") }
+        XCTAssertTrue(answered, "the local shell did not run the command")
         engine.disconnect()
 
         XCTAssertEqual(engine.lifecycleState, .idle)

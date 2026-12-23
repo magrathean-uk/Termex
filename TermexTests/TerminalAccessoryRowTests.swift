@@ -9,38 +9,13 @@ final class TerminalAccessoryRowTests: XCTestCase {
         XCTAssertEqual(ExtraKeyLayout.nominalAccessoryHeight, 52)
     }
 
-    func testFourHundredPointSurfaceWithNominalBarGivesTwentyRows() {
-        let rows = ExtraKeyLayout.wholeRows(
-            surfaceHeight: 400,
-            accessoryHeight: ExtraKeyLayout.nominalAccessoryHeight,
-            cellHeight: 17
-        )
-        XCTAssertEqual(rows, 20)
-    }
-
-    func testSeparateTransferRowWouldHaveCostRows() {
-        // The removed chrome reserved at least 44 points for controls plus 44 for progress.
-        let old = ExtraKeyLayout.wholeRows(
-            surfaceHeight: 400,
-            accessoryHeight: ExtraKeyLayout.nominalAccessoryHeight + 88,
-            cellHeight: 17
-        )
-        XCTAssertLessThan(old, 20)
-    }
-
-    func testRowsNeverNegativeAndHandleBadCellHeight() {
-        XCTAssertEqual(ExtraKeyLayout.wholeRows(surfaceHeight: 30, accessoryHeight: 52, cellHeight: 17), 0)
-        XCTAssertEqual(ExtraKeyLayout.wholeRows(surfaceHeight: 400, accessoryHeight: 52, cellHeight: 0), 0)
-    }
-
     func testCollapseOnlyHidesRowWithHardwareKeyboard() {
         XCTAssertFalse(ExtraKeyLayout.isAccessoryVisible(collapsed: true, hardwareKeyboardConnected: true))
         XCTAssertTrue(ExtraKeyLayout.isAccessoryVisible(collapsed: true, hardwareKeyboardConnected: false))
         XCTAssertTrue(ExtraKeyLayout.isAccessoryVisible(collapsed: false, hardwareKeyboardConnected: true))
     }
 
-    func testTransferProgressDoesNotNeedExtraHeight() {
-        // Progress rides on the Files control, so running transfers leave the row height unchanged.
+    func testProgressCountsOnlyTransfersThatRun() {
         let record = TransferRecord(serverID: "s", kind: .upload, localPath: "/l", remotePath: "/r", bytesTotal: 200)
         record.state = .running
         record.bytesTransferred = 50

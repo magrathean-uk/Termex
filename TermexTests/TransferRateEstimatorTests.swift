@@ -33,8 +33,10 @@ final class TransferRateEstimatorTests: XCTestCase {
 
     func testEtaNilWhenComplete() {
         var est = TransferRateEstimator(alpha: 1)
-        est.update(bytes: 0, at: 0)
-        est.update(bytes: 1_000_000, at: 1)
+        for second in 0...3 {
+            est.update(bytes: UInt64(second) * 2_000_000, at: TimeInterval(second))
+        }
+        XCTAssertNotNil(est.eta(bytesTransferred: 5_000_000, bytesTotal: 6_000_000))
         XCTAssertNil(est.eta(bytesTransferred: 6_000_000, bytesTotal: 6_000_000))
     }
 

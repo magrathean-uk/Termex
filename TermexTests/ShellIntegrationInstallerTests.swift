@@ -125,7 +125,9 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         for _ in 0..<2 {
             try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: "~/.zshrc", snippet: snippet), home: home), 0)
         }
-        try (String(contentsOf: file, encoding: .utf8) + "alias b='c'\n").write(to: file, atomically: true, encoding: .utf8)
+        let installed = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertEqual(installed.components(separatedBy: ShellIntegrationSnippet.marker).count, 2)
+        try (installed + "alias b='c'\n").write(to: file, atomically: true, encoding: .utf8)
 
         try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc"), home: home), 0)
 

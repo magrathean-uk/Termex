@@ -4,13 +4,14 @@ final class TermexUITests: XCTestCase {
     private let runtimeConfigPath = "/tmp/termex-ui-test-config.plist"
     private let fixtureKeyName = "test_id_ed25519"
     private let seededTransfersArgument = "-TERMEX_UI_TEST_SEED_TRANSFERS"
+    /// Made for these tests. The key is public, so never let a server accept it.
     static let fixtureKeyText = """
     -----BEGIN OPENSSH PRIVATE KEY-----
     b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
-    QyNTUxOQAAACD4FkGeg+txkd9tkY15eybq1CyZ0Y3tNn1tjeuHJbfIkAAAAKBxuGwHcbhs
-    BwAAAAtzc2gtZWQyNTUxOQAAACD4FkGeg+txkd9tkY15eybq1CyZ0Y3tNn1tjeuHJbfIkA
-    AAAECOF5J9B7Ll+UgreUnouRfLZRivHyILlRGYSKtRzSi9NfgWQZ6D63GR322RjXl7JurU
-    LJnRje02fW2N64clt8iQAAAAF2JvbHlraUBib2x5a2ktbWFjLmxvY2FsAQIDBAUG
+    QyNTUxOQAAACCsahUJmYTcpJAnst/Rq3Rs5XOS3OVWV/quh2NwrHM1tAAAAJjQOeo30Dnq
+    NwAAAAtzc2gtZWQyNTUxOQAAACCsahUJmYTcpJAnst/Rq3Rs5XOS3OVWV/quh2NwrHM1tA
+    AAAEALef5e/XhUx1lKXXawyibGPj/whwTpURYzHru4ASXzwqxqFQmZhNykkCey39GrdGzl
+    c5Lc5VZX+q6HY3CsczW0AAAADnRlcm1leC11aS10ZXN0AQIDBAUGBw==
     -----END OPENSSH PRIVATE KEY-----
     """
 
@@ -333,30 +334,12 @@ final class TermexUITests: XCTestCase {
             || app.buttons["terminal.more"].waitForExistence(timeout: 5)
         XCTAssertTrue(didReachTerminal)
 
-        let authError = app.staticTexts.containing(
+        // The error sheet also opens for other failures, so the reason itself is needed.
+        let authError = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS[c] %@", "rejected your credentials")
         ).firstMatch
-        let statusAuthError = app.staticTexts.matching(identifier: "terminal.connectionStatus").matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "rejected your credentials")
-        ).firstMatch
-        let errorSheet = app.navigationBars["Connection Error"].firstMatch
-        let retryWithPassword = app.buttons["Connect with Password"]
-
-        let authDeadline = Date().addingTimeInterval(25)
-        var didSurfaceAuthFailure = false
-        while Date() < authDeadline {
-            if statusAuthError.exists || authError.exists || errorSheet.exists || retryWithPassword.exists {
-                didSurfaceAuthFailure = true
-                break
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        }
-        if !didSurfaceAuthFailure {
-            XCTAssertEqual(app.state, .runningForeground)
-            XCTAssertTrue(didReachTerminal)
-        }
+        XCTAssertTrue(authError.waitForExistence(timeout: 25), "The refused password was not reported")
         XCTAssertEqual(app.state, .runningForeground)
-        XCTAssertTrue(didReachTerminal)
     }
 
     @MainActor
@@ -424,11 +407,7 @@ final class TermexUITests: XCTestCase {
 
         app.buttons["onboarding.connection.continue"].tap()
 
-        let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
-        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
-        if let value = tmuxSwitch.value as? String, value == "0" {
-            tmuxSwitch.tap()
-        }
+        setPersistentTmux(true, in: app)
 
         XCTAssertTrue(tapCreateServer(in: app))
 
@@ -455,6 +434,7 @@ final class TermexUITests: XCTestCase {
         )
 
         XCTAssertTrue(waitForTerminalReady(named: sessionName, in: app, timeout: 25))
+        XCTAssertTrue(connectionReportShows("Started a new tmux session", in: app))
 
         app.terminate()
         app.launchArguments.removeAll { $0 == "-TERMEX_UI_TEST_RESET" }
@@ -462,6 +442,28 @@ final class TermexUITests: XCTestCase {
 
         XCTAssertFalse(app.buttons["onboarding.startSetup"].waitForExistence(timeout: 3))
         XCTAssertTrue(waitForTerminalReady(named: sessionName, in: app, timeout: 25))
+        // A plain shell and a new tmux session look the same from outside. The report names what the
+        // server answered, and it says "Reattached" only for the session that was there before.
+        XCTAssertTrue(connectionReportShows("Reattached to persistent tmux session", in: app))
+    }
+
+    /// Opens Connection Report from the terminal, looks for the status, and closes the report again.
+    @MainActor
+    private func connectionReportShows(_ status: String, in app: XCUIApplication) -> Bool {
+        guard tapWhenHittable(app.buttons["terminal.more"], in: app) else { return false }
+        let report = app.buttons["Connection Report"]
+        guard app.navigationBars["Terminal Actions"].waitForExistence(timeout: 5) else { return false }
+        for _ in 0..<6 where !report.isHittable {
+            app.swipeUp()
+        }
+        guard report.isHittable else { return false }
+        report.tap()
+        let reportBar = app.navigationBars["Connection Report"]
+        guard reportBar.waitForExistence(timeout: 5) else { return false }
+        let found = app.staticTexts[status].waitForExistence(timeout: 5)
+        if !found { attachScreenshot(of: app, named: "connection-report") }
+        reportBar.buttons["Done"].tap()
+        return reportBar.waitForNonExistence(timeout: 5) && found
     }
 
     @MainActor
@@ -602,10 +604,8 @@ final class TermexUITests: XCTestCase {
 
         app.buttons["forwards.start"].tap()
 
-        XCTAssertTrue(
-            app.staticTexts["L 127.0.0.1:\(bindPort) -> 127.0.0.1:\(live.port)"]
-                .waitForExistence(timeout: 10)
-        )
+        XCTAssertTrue(app.staticTexts["Listening: This device 127.0.0.1:\(bindPort)"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["To: 127.0.0.1:\(live.port) (server side)"].exists)
     }
 
     @MainActor
@@ -668,7 +668,6 @@ final class TermexUITests: XCTestCase {
         capabilitiesButton.tap()
         XCTAssertTrue(app.navigationBars["Capabilities"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.capability.mosh").firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.capability.securityKeySSH").firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Ready"].waitForExistence(timeout: 5))
         app.navigationBars["Capabilities"].buttons.element(boundBy: 0).tap()
 
@@ -770,7 +769,7 @@ final class TermexUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["verified"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Verified"].waitForExistence(timeout: 5))
 
         app.buttons["transfers.done"].tap()
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
@@ -868,7 +867,7 @@ final class TermexUITests: XCTestCase {
         openTransferQueue(in: app)
         XCTAssertTrue(app.staticTexts["site-backup-2026-09-30.tar.gz"].waitForExistence(timeout: 10))
         attachScreenshot(of: app, named: "demo-transfers")
-        XCTAssertTrue(app.staticTexts["verified"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Verified"].waitForExistence(timeout: 15))
         app.buttons["transfers.done"].tap()
 
         // The configured 8080 forward is active and its web preview loads.
@@ -897,7 +896,7 @@ final class TermexUITests: XCTestCase {
 
         let promptTitle = app.staticTexts["transfers.overwrite.title"]
         let archiveName = "site-backup-2026-09-30.tar.gz"
-        let verified = app.staticTexts.matching(NSPredicate(format: "label == 'verified'"))
+        let verified = app.staticTexts.matching(NSPredicate(format: "label == 'Verified'"))
 
         // Queue the same file twice; the second finds the first's copy in
         // Downloads and prompts over Files. Swiping it away cancels only that one.
@@ -926,7 +925,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(waitForFilesProgress(in: app, timeout: 5))
         openTransferQueue(in: app)
         XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["cancelled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Cancelled"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitForCount(of: verified, toEqual: 2, timeout: 20))
 
         // Retrying the cancelled download prompts over Transfers; Overwrite runs it.
@@ -937,6 +936,47 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(waitForVisibility(of: promptTitle, visible: false))
         XCTAssertTrue(waitForCount(of: verified, toEqual: 3, timeout: 20))
         attachScreenshot(of: app, named: "demo-overwrite-transfers")
+    }
+
+    @MainActor
+    func testDeletingARemoteFileAsksFirst() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        let demoButton = app.buttons["onboarding.demoMode"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
+        demoButton.tap()
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
+        openDemoBackups(in: app)
+
+        let name = "site-backup-2026-09-30.tar.gz"
+        let file = app.staticTexts[name]
+        let question = app.staticTexts["Delete \(name)?"]
+        let rowAction = app.collectionViews.buttons["Delete"].firstMatch
+        func askToDelete() {
+            XCTAssertTrue(file.waitForExistence(timeout: 5))
+            file.swipeLeft()
+            XCTAssertTrue(rowAction.waitForExistence(timeout: 5))
+            rowAction.tap()
+            XCTAssertTrue(question.waitForExistence(timeout: 5), "The file was deleted without a question")
+        }
+
+        askToDelete()
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.waitForExistence(timeout: 2) {
+            cancel.tap()
+        } else {
+            // As a popover the question has no Cancel button; a tap beside it closes it.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(file.waitForNonExistence(timeout: 1), "Cancel deleted the file")
+
+        askToDelete()
+        // The button of the row goes away first, so that the tap reaches the one in the question.
+        _ = rowAction.waitForNonExistence(timeout: 3)
+        app.buttons["Delete"].firstMatch.tap()
+        XCTAssertTrue(file.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -1100,7 +1140,7 @@ final class TermexUITests: XCTestCase {
         confirmDisconnectIfAsked(in: app)
         XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
 
-        let workspaceButton = app.buttons["Multi-Terminal"]
+        let workspaceButton = app.buttons["Workspace"]
         XCTAssertTrue(scrollToElement(workspaceButton, in: app))
         workspaceButton.tap()
 
@@ -1122,7 +1162,7 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    func testPersistentTmuxToggleAppearsOnFinish() throws {
+    func testPersistentTmuxIsOnByDefaultOnFinish() throws {
         let app = configuredApp(directImport: false)
         app.launch()
 
@@ -1145,6 +1185,7 @@ final class TermexUITests: XCTestCase {
 
         let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
         XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
+        XCTAssertEqual(tmuxSwitch.value as? String, "1")
     }
 
     @MainActor
@@ -1532,15 +1573,26 @@ final class TermexUITests: XCTestCase {
 
         app.buttons["onboarding.connection.continue"].tap()
 
-        let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
-        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
-        if persistentTmux, let value = tmuxSwitch.value as? String, value == "0" {
-            tmuxSwitch.tap()
-        }
+        setPersistentTmux(persistentTmux, in: app)
 
         XCTAssertTrue(tapCreateServer(in: app))
 
         trustAllHostPrompts(in: app)
+    }
+
+    /// The switch is on by default, so it has to be turned off as well as on.
+    @MainActor
+    private func setPersistentTmux(_ enabled: Bool, in app: XCUIApplication) {
+        let tmuxSwitch = app.switches["onboarding.tmux.enabled"]
+        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
+        let wanted = enabled ? "1" : "0"
+        if tmuxSwitch.value as? String != wanted {
+            scrollAboveOnboardingFooter(tmuxSwitch, footer: app.buttons["onboarding.createServer"], in: app)
+            // The element fills the row, and a tap on the label does not turn the switch inside it.
+            let control = tmuxSwitch.switches.firstMatch
+            (control.exists ? control : tmuxSwitch).tap()
+        }
+        XCTAssertTrue(waitForValue(wanted, on: tmuxSwitch))
     }
 
     @MainActor

@@ -131,17 +131,4 @@ final class AppLockCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.isLocked)
         XCTAssertFalse(defaults.bool(forKey: "appLockEnabled"))
     }
-
-    func testLockedStateIsWhatDrivesTheShield() throws {
-        // ContentGate presents AppLockWindowShield while `isLocked`; see
-        // AppLockWindowShieldTests for the window behaviour itself.
-        let (defaults, cleanup) = try makeDefaults(enabled: true)
-        defer { cleanup() }
-        let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
-        XCTAssertTrue(coordinator.isLocked)
-
-        coordinator.isEnabled = false
-
-        XCTAssertFalse(coordinator.isLocked)
-    }
 }

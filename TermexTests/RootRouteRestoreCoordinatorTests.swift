@@ -115,24 +115,30 @@ final class RootRouteRestoreCoordinatorTests: XCTestCase {
     }
 
     func testInitialRestoreDelayRequiresMissingServersAndPendingRouteState() {
-        XCTAssertFalse(
-            RootRouteRestoreCoordinator.shouldDelayInitialRouteRestore(
-                hasServers: true,
-                resumeTarget: nil,
-                route: .none
-            )
+        let serverID = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+        let route = PersistedRootRoute(
+            kind: .server,
+            id: serverID,
+            serverIDs: [],
+            updatedAt: Date(timeIntervalSince1970: 100)
         )
-        XCTAssertTrue(
-            RootRouteRestoreCoordinator.shouldDelayInitialRouteRestore(
-                hasServers: false,
-                resumeTarget: nil,
-                route: PersistedRootRoute(
-                    kind: .server,
-                    id: UUID(uuidString: "44444444-4444-4444-4444-444444444444")!,
-                    serverIDs: [],
-                    updatedAt: Date(timeIntervalSince1970: 100)
-                )
-            )
+        let target = ResumeTarget(
+            serverIDs: [serverID],
+            primaryServerID: serverID,
+            expectsPersistentTmux: true,
+            lastUpdatedAt: Date(timeIntervalSince1970: 200)
         )
+        func delays(hasServers: Bool, _ target: ResumeTarget?, _ route: PersistedRootRoute) -> Bool {
+            RootRouteRestoreCoordinator.shouldDelayInitialRouteRestore(
+                hasServers: hasServers,
+                resumeTarget: target,
+                route: route
+            )
+        }
+
+        XCTAssertTrue(delays(hasServers: false, nil, route))
+        XCTAssertTrue(delays(hasServers: false, target, .none))
+        XCTAssertFalse(delays(hasServers: true, target, route), "nothing is missing once the servers are there")
+        XCTAssertFalse(delays(hasServers: false, nil, .none), "there is nothing to wait for")
     }
 }

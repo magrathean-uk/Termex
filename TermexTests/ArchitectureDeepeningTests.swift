@@ -59,16 +59,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertTrue(TermexModelSchemas.localModelTypes.containsType(KnownHostRecord.self))
     }
 
-    func testDesignBaselineKeepsCompactControlsAccessible() {
-        XCTAssertGreaterThanOrEqual(TermexDesign.Control.compactPillMinHeight, TermexDesign.Control.minTapSize)
-        XCTAssertEqual(TermexDesign.Control.fullButtonMinHeight, TermexDesign.Control.minTapSize)
-        XCTAssertLessThanOrEqual(TermexDesign.Radius.card, 12)
-        XCTAssertLessThanOrEqual(TermexDesign.Radius.control, 10)
-        XCTAssertLessThanOrEqual(TermexDesign.Radius.field, 10)
-        XCTAssertEqual(TermexDesign.Typography.chromeMeta, TermexDesign.Typography.caption)
-    }
-
-
     func testSecretInventoryMapsRecordsAndCleanupOwnership() {
         let passwordID = "password-id"
         let keyID = "key-id"

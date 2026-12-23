@@ -88,15 +88,17 @@ final class TerminalThemeTests: XCTestCase {
     }
 
     func testUnknownThemeRawValueFallsBackToWhiteOnBlack() {
-        let restored = TerminalColorScheme(rawValue: "unknown-theme") ?? .whiteOnBlack
+        UserDefaults.standard.set("unknown-theme", forKey: terminalColorSchemeKey)
 
-        XCTAssertEqual(restored, .whiteOnBlack)
+        XCTAssertEqual(AppSettingsDefaultsStore.live.load().terminalColorScheme, .whiteOnBlack)
     }
 
     func testDetectedFontsAreMonospaced() {
-        for fontName in AppSettings.detectedMonospacedFonts() {
-            XCTAssertTrue(AppSettings.isMonospacedFont(named: fontName), fontName)
-        }
+        let fonts = AppSettings.detectedMonospacedFonts()
+        XCTAssertTrue(fonts.contains("Menlo-Regular"), "\(fonts)")
+        XCTAssertTrue(fonts.contains("CourierNewPSMT"), "\(fonts)")
+        XCTAssertFalse(fonts.contains("HelveticaNeue"))
+        XCTAssertFalse(fonts.contains("Georgia"))
     }
 
     func testKnownFontMonospaceClassification() {

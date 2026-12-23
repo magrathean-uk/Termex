@@ -56,6 +56,52 @@ final class AppLockWindowShieldTests: XCTestCase {
         XCTAssertFalse(hostWindow.accessibilityElementsHidden)
     }
 
+    func testLockedAppIsCoveredUntilItIsUnlocked() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("The app-hosted test did not provide a window scene.")
+        }
+        let suite = "AppLockWindowShieldTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: "appLockEnabled")
+        let appLock = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+
+        let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: Color.clear
+                .modifier(AppLockProtection(appLock: appLock))
+                .environment(\.scenePhase, .active)
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            originalKeyWindow?.makeKey()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        func waitUntil(covered: Bool) async throws -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                let hasShield = scene.windows.contains {
+                    $0 !== window && !$0.isHidden && $0.isKeyWindow && $0.windowLevel > window.windowLevel
+                }
+                if hasShield == covered, window.accessibilityElementsHidden == covered { return true }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return false
+        }
+
+        let covered = try await waitUntil(covered: true)
+        XCTAssertTrue(covered, "a locked app shows its content")
+        XCTAssertTrue(appLock.isLocked)
+
+        await appLock.authenticateIfNeeded()
+
+        XCTAssertFalse(appLock.isLocked)
+        let uncovered = try await waitUntil(covered: false)
+        XCTAssertTrue(uncovered)
+    }
+
     func testStartupFailureScreenLocksAgainInTheBackground() async throws {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw XCTSkip("The app-hosted test did not provide a window scene.")
