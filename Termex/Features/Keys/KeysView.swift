@@ -79,7 +79,8 @@ enum KeyImportService {
         savePassphrase: Bool = false,
         nativeCoreAvailability: NativeCoreAvailability = .current,
         secureStore: SecureStoreAdapter = .live,
-        modelContext: ModelContext
+        modelContext: ModelContext,
+        save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> KeyRecord {
         let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -101,24 +102,15 @@ enum KeyImportService {
             ])
         }
         let isEncrypted = (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) ?? false
-        let isSecurityKey = SecurityKeySSHSupport.detectKeyType(publicInfo.type) != .notSecurityKey
 
         var passphraseToSave: Data?
-        if isEncrypted {
-            if !passphrase.isEmpty {
-                if isSecurityKey {
-                    _ = try OpenSSHPrivateKeyParser.securityKeyInfo(keyData, passphrase: passphrase)
-                } else {
-                    _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: passphrase)
-                }
-                if savePassphrase {
-                    passphraseToSave = Data(passphrase.utf8)
-                }
+        if !isEncrypted {
+            try PrivateKeyCheck.verify(keyData, keyType: publicInfo.type, passphrase: nil)
+        } else if !passphrase.isEmpty {
+            try PrivateKeyCheck.verify(keyData, keyType: publicInfo.type, passphrase: passphrase)
+            if savePassphrase {
+                passphraseToSave = Data(passphrase.utf8)
             }
-        } else if isSecurityKey {
-            _ = try OpenSSHPrivateKeyParser.securityKeyInfo(keyData, passphrase: nil)
-        } else {
-            _ = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
         }
 
         let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
@@ -133,42 +125,74 @@ enum KeyImportService {
             return secureStore.presenceStatus(passphraseID) == .missing
         }
         if let restored = incomplete.first {
-            for record in incomplete {
-                try secureStore.saveSensitive(record.keychainID, keyData)
-                if let passphraseToSave {
-                    let passphraseID = record.passphraseKeychainID ?? UUID().uuidString
-                    try secureStore.saveSensitive(passphraseID, passphraseToSave)
-                    record.passphraseKeychainID = passphraseID
-                }
-                record.publicKeyData = publicInfo.data
+            let old = incomplete.map {
+                (record: $0, publicKey: $0.publicKeyData, passphraseID: $0.passphraseKeychainID, certificates: $0.certificateIDsData)
             }
-            CertificateLinks.attach(certificates, to: incomplete)
-            try modelContext.save()
+            var staged = StagedSecrets(secureStore)
+            do {
+                for record in incomplete {
+                    try staged.save(record.keychainID, keyData)
+                    if let passphraseToSave {
+                        let passphraseID = record.passphraseKeychainID ?? UUID().uuidString
+                        try staged.save(passphraseID, passphraseToSave)
+                        record.passphraseKeychainID = passphraseID
+                    }
+                    record.publicKeyData = publicInfo.data
+                }
+                CertificateLinks.attach(certificates, to: incomplete)
+                try save(modelContext)
+            } catch {
+                for values in old {
+                    values.record.publicKeyData = values.publicKey
+                    values.record.passphraseKeychainID = values.passphraseID
+                    values.record.certificateIDsData = values.certificates
+                }
+                staged.rollback()
+                modelContext.rollback()
+                throw error
+            }
             return restored
         }
-
-        var passphraseKeychainID: String?
-        if let passphraseToSave {
-            let passphraseID = UUID().uuidString
-            try secureStore.saveSensitive(passphraseID, passphraseToSave)
-            passphraseKeychainID = passphraseID
-        }
-        let keychainID = UUID().uuidString
-        try secureStore.saveSensitive(keychainID, keyData)
 
         let record = KeyRecord(
             name: trimmedName,
             keyType: publicInfo.type,
-            keychainID: keychainID,
-            passphraseKeychainID: passphraseKeychainID,
+            keychainID: UUID().uuidString,
+            passphraseKeychainID: passphraseToSave == nil ? nil : UUID().uuidString,
             publicKeyData: publicInfo.data,
             fingerprint: fingerprint,
             comment: nil
         )
         CertificateLinks.attach(certificates, to: [record])
-        modelContext.insert(record)
-        try modelContext.save()
+        try insert(
+            record, privateKey: keyData, passphrase: passphraseToSave,
+            secureStore: secureStore, modelContext: modelContext, save: save
+        )
         return record
+    }
+
+    /// Stores a new key record with its secrets. When any part fails, none of it stays behind.
+    static func insert(
+        _ record: KeyRecord,
+        privateKey: Data,
+        passphrase: Data? = nil,
+        secureStore: SecureStoreAdapter = .live,
+        modelContext: ModelContext,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws {
+        var staged = StagedSecrets(secureStore)
+        do {
+            if let passphrase, let passphraseID = record.passphraseKeychainID {
+                try staged.save(passphraseID, passphrase)
+            }
+            try staged.save(record.keychainID, privateKey)
+            modelContext.insert(record)
+            try save(modelContext)
+        } catch {
+            staged.rollback()
+            modelContext.rollback()
+            throw error
+        }
     }
 }
 
@@ -178,6 +202,7 @@ struct KeysView: View {
     private var unlockCache = KeyUnlockCache.shared
     @State private var pendingDeletion: PendingDeletion?
     @State private var deletionError: String?
+    @State private var unusedSecretCount = 0
 
     /// Holds the dialog's text, so the dialog never reads a record that is already deleted.
     private struct PendingDeletion {
@@ -221,19 +246,23 @@ struct KeysView: View {
                         case .unknown: return nil
                         }
                     }()
-                    KeyIdentityRow(
-                        name: key.displayName,
-                        keyType: key.keyType,
-                        fingerprint: key.fingerprint,
-                        statusLines: [
-                            KeyIdentityPresentation.passphraseStatus(
-                                encrypted: encrypted,
-                                passphraseSaved: key.passphraseKeychainID != nil,
-                                savedPassphraseMissing: passphraseMissing
-                            )
-                        ] + [KeyIdentityPresentation.certificateSummary(count: key.certificateIDs.count)].compactMap { $0 },
-                        warningLines: issue.map { [$0.detail] } ?? []
-                    )
+                    NavigationLink {
+                        KeyDetailView(key: key)
+                    } label: {
+                        KeyIdentityRow(
+                            name: key.displayName,
+                            keyType: key.keyType,
+                            fingerprint: key.fingerprint,
+                            statusLines: [
+                                KeyIdentityPresentation.passphraseStatus(
+                                    encrypted: encrypted,
+                                    passphraseSaved: key.passphraseKeychainID != nil,
+                                    savedPassphraseMissing: passphraseMissing
+                                )
+                            ] + [KeyIdentityPresentation.certificateSummary(count: key.certificateIDs.count)].compactMap { $0 },
+                            warningLines: issue.map { [$0.detail] } ?? []
+                        )
+                    }
                     .contextMenu {
                         if let line = KeyIdentityPresentation.publicKeyLine(for: key) {
                             Button("Copy Public Key", systemImage: "doc.on.doc") {
@@ -258,6 +287,12 @@ struct KeysView: View {
                     }
                 }
             }
+            unusedSecretsLink
+        }
+        .onAppear { countUnusedSecrets() }
+        .onChange(of: keys.map(\.keychainID)) { _, _ in countUnusedSecrets() }
+        .onReceive(NotificationCenter.default.publisher(for: LocalSecureStore.didChangeNotification)) { _ in
+            countUnusedSecrets()
         }
         .navigationTitle("Keys")
         .toolbar {
@@ -303,6 +338,26 @@ struct KeysView: View {
         } message: {
             Text(deletionError ?? "Please try again.")
         }
+    }
+
+    @ViewBuilder
+    private var unusedSecretsLink: some View {
+        if unusedSecretCount > 0 {
+            Section {
+                NavigationLink {
+                    UnusedSecretsView()
+                } label: {
+                    LabeledContent("Unused Secrets", value: unusedSecretCount.formatted())
+                }
+                .accessibilityIdentifier("keys.unusedSecrets")
+            } footer: {
+                Text("Passwords and keys on this device that no saved server or key uses.")
+            }
+        }
+    }
+
+    private func countUnusedSecrets() {
+        unusedSecretCount = (try? UnusedSecrets.find(in: modelContext))?.count ?? 0
     }
 
     private func confirmDeletion(of key: KeyRecord) {

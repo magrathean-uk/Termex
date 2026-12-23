@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import os
 import SSHCore
 import SwiftData
@@ -13,6 +14,7 @@ struct AppDataWipeResult: Equatable {
     var deletedTransfers: Int
     var deletedSessionLogs: Int
     var deletedSecureIDCount: Int
+    var removedAllSecrets: Bool
     var removedAllFiles: Bool
 
     var deletedRecordCount: Int {
@@ -27,11 +29,23 @@ struct AppDataWipeResult: Equatable {
     }
 
     var message: String {
-        let summary = "Deleted \(deletedRecordCount) records and cleared \(deletedSecureIDCount) secure references."
-        return removedAllFiles
-            ? summary
-            : summary + " Some temporary files could not be removed. Restart Termex, then wipe again to remove them."
+        var message = "Deleted \(deletedRecordCount) records and cleared \(deletedSecureIDCount) secure references."
+        if !removedAllSecrets {
+            message += " Some saved passwords or keys could not be removed from this device. Termex tries again when you next open it. Wipe again if you want to be sure."
+        }
+        if !removedAllFiles {
+            message += " Some temporary files could not be removed. Restart Termex, then wipe again to remove them."
+        }
+        return message
     }
+}
+
+/// Carries the result of a wipe to the root view, because the wipe replaces the screen that
+/// started it with the first onboarding screen.
+@MainActor @Observable
+final class AppDataWipeNotice {
+    static let shared = AppDataWipeNotice()
+    var message: String?
 }
 
 enum AppDataWipeError: LocalizedError {
@@ -61,6 +75,8 @@ struct AppDataWipePolicy {
     /// Returns false when something could not be removed.
     var removeLocalFiles: () -> Bool
     var save: (ModelContext) throws -> Void = { try $0.save() }
+    /// The secrets still in the Keychain after the wipe, or nil when it cannot be asked.
+    var remainingSecureIDs: () -> Set<String>? = { [] }
 
     static func live(appModeManager: AppModeManager) -> Self {
         Self(
@@ -84,7 +100,8 @@ struct AppDataWipePolicy {
                     Log.general.error("Failed to clear diagnostics: \(error.localizedDescription, privacy: .private)")
                     return false
                 }
-            }
+            },
+            remainingSecureIDs: { (try? LocalSecureStore.storedItems()).map { Set($0.map(\.id)) } }
         )
     }
 
@@ -185,6 +202,8 @@ struct AppDataWipePolicy {
             secureStore.delete(id)
         }
         deleteAllSecureItems()
+        let remaining = remainingSecureIDs()
+        let keptSecureIDs = remaining ?? secureIDs
 
         clearConfigBookmark()
         let removedAllFiles = removeLocalFiles()
@@ -199,6 +218,12 @@ struct AppDataWipePolicy {
         defaults.setBool(false, AppModeManager.demoModeDefaultsKey)
         defaults.setBool(false, AppModeManager.legacyDemoModeDefaultsKey)
         setAppLockEnabled(false)
+        // Written after the settings were cleared. Only secrets of records: the user may store
+        // another secret, such as the Tailnet token, again under the same name before the retry.
+        let retry = keptSecureIDs.filter { secureIDs.contains($0) || UUID(uuidString: $0) != nil }
+        if !retry.isEmpty {
+            defaults.setStringArray(Array(retry), AppDataMaintenance.pendingDeletedSecretsKey)
+        }
         return AppDataWipeResult(
             deletedServers: servers.count,
             deletedKeys: keys.count,
@@ -208,7 +233,8 @@ struct AppDataWipePolicy {
             deletedSnippets: snippets.count,
             deletedTransfers: transfers.count,
             deletedSessionLogs: sessionLogs.count,
-            deletedSecureIDCount: secureIDs.count,
+            deletedSecureIDCount: secureIDs.subtracting(keptSecureIDs).count,
+            removedAllSecrets: remaining?.isEmpty == true,
             removedAllFiles: removedAllFiles
         )
     }

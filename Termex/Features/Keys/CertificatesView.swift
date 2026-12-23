@@ -70,7 +70,8 @@ enum CertificateImportService {
     static func importCertificate(
         name: String,
         certText: String,
-        modelContext: ModelContext
+        modelContext: ModelContext,
+        save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> CertificateRecord {
         let trimmed = certText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -103,7 +104,13 @@ enum CertificateImportService {
         }
 
         modelContext.insert(record)
-        try modelContext.save()
+        do {
+            try save(modelContext)
+        } catch {
+            // Otherwise the certificate stays in the list and is saved with the next change.
+            modelContext.rollback()
+            throw error
+        }
         return record
     }
 }

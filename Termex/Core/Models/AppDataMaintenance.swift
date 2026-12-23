@@ -7,8 +7,6 @@ private let maintenanceLog = Logger(subsystem: "com.magrathean.Termex", category
 struct AppDataMaintenanceResult {
     var removedKeyReferences = 0
     var removedCertificateReferences = 0
-    var removedJumpHostReferences = 0
-    var removedJumpHostCycles = 0
     var removedWorkplaceServerReferences = 0
     var removedKeyCertificateReferences = 0
     var linkedKeyCertificates = 0
@@ -21,8 +19,6 @@ struct AppDataMaintenanceResult {
     var didMutate: Bool {
         removedKeyReferences > 0
             || removedCertificateReferences > 0
-            || removedJumpHostReferences > 0
-            || removedJumpHostCycles > 0
             || removedWorkplaceServerReferences > 0
             || removedKeyCertificateReferences > 0
             || linkedKeyCertificates > 0
@@ -37,8 +33,6 @@ struct AppDataMaintenanceResult {
         [
             removedKeyReferences > 0 ? "key refs=\(removedKeyReferences)" : nil,
             removedCertificateReferences > 0 ? "cert refs=\(removedCertificateReferences)" : nil,
-            removedJumpHostReferences > 0 ? "jump refs=\(removedJumpHostReferences)" : nil,
-            removedJumpHostCycles > 0 ? "jump cycles=\(removedJumpHostCycles)" : nil,
             removedWorkplaceServerReferences > 0 ? "workplace refs=\(removedWorkplaceServerReferences)" : nil,
             removedKeyCertificateReferences > 0 ? "key->cert refs=\(removedKeyCertificateReferences)" : nil,
             linkedKeyCertificates > 0 ? "key->cert links=\(linkedKeyCertificates)" : nil,
@@ -92,6 +86,7 @@ struct AppDataMaintenanceResult {
             }
         }
 
+        message += " For a key, open Keys and choose it. For a password, edit the server."
         message += " This can happen when server metadata syncs through iCloud while secrets stay device-local."
         return message
     }
@@ -118,8 +113,9 @@ struct MissingLocalSecretReference: Hashable, Identifiable {
 ///
 /// With iCloud sync off the local store is the whole truth, so a missing target is
 /// dangling and is removed at once. With sync on, a referring record can arrive
-/// before its target during the initial or an in-progress CloudKit import. A
-/// dangling reference is then removed only when all of these hold:
+/// before its target during the initial or an in-progress CloudKit import. The same
+/// holds after sync was switched off before an import had finished, which the ledger
+/// remembers. A dangling reference is then removed only when all of these hold:
 /// - `importState` is settled: an import succeeded in this launch and none is running;
 /// - the reference was already dangling in an earlier launch (the `ledger`);
 /// - that first sighting is at least `minimumAge` old.
@@ -138,6 +134,11 @@ struct DanglingReferencePolicy {
     var minimumAge: TimeInterval = DanglingReferencePolicy.defaultMinimumAge
     /// CloudKit import activity; the default (nothing seen) removes nothing with sync on.
     var importState: CloudKitImportState = .unknown
+
+    /// Records may be missing here that exist in iCloud, so nothing may be judged unused.
+    var storeMayBeIncomplete: Bool {
+        (syncEnabled || ledger.hasUnfinishedImport) && !importState.isSettled
+    }
 
     /// Sync counts as on when this process's store was opened with CloudKit or the
     /// persisted setting asks for it (a mid-session toggle applies on relaunch).
@@ -161,9 +162,23 @@ struct DanglingReferenceLedger {
     }
 
     static let defaultsKey = "appDataMaintenance.pendingDanglingReferences"
+    static let unfinishedImportKey = "appDataMaintenance.unfinishedCloudImport"
     static var standard: DanglingReferenceLedger { DanglingReferenceLedger(defaults: .standard) }
 
     let defaults: UserDefaults
+
+    /// Set while iCloud sync is on and no import has settled. It stays set when sync is
+    /// switched off, because the store then holds only a part of the records.
+    var hasUnfinishedImport: Bool {
+        get { defaults.bool(forKey: Self.unfinishedImportKey) }
+        nonmutating set {
+            if newValue {
+                defaults.set(true, forKey: Self.unfinishedImportKey)
+            } else {
+                defaults.removeObject(forKey: Self.unfinishedImportKey)
+            }
+        }
+    }
 
     /// An unreadable ledger reads as empty: removal is only delayed, never forced.
     func load() -> [String: Sighting] {
@@ -184,6 +199,7 @@ struct DanglingReferenceLedger {
 /// go now and collects the ones kept for the ledger.
 private struct DanglingReferenceGate {
     let policy: DanglingReferencePolicy
+    private let waits: Bool
     let previous: [String: DanglingReferenceLedger.Sighting]
     private(set) var kept: [String: DanglingReferenceLedger.Sighting] = [:]
     /// Distinct references kept; duplicate record copies share one entry.
@@ -191,11 +207,15 @@ private struct DanglingReferenceGate {
 
     init(policy: DanglingReferencePolicy) {
         self.policy = policy
-        previous = policy.syncEnabled ? policy.ledger.load() : [:]
+        if policy.syncEnabled {
+            policy.ledger.hasUnfinishedImport = !policy.importState.isSettled
+        }
+        waits = policy.syncEnabled || policy.ledger.hasUnfinishedImport
+        previous = waits ? policy.ledger.load() : [:]
     }
 
     mutating func mayRemove(_ reference: String) -> Bool {
-        guard policy.syncEnabled else { return true }
+        guard waits else { return true }
         let sighting = previous[reference]
             ?? DanglingReferenceLedger.Sighting(firstSeen: policy.now, launchID: policy.launchID)
         if policy.importState.isSettled,
@@ -207,9 +227,9 @@ private struct DanglingReferenceGate {
         return false
     }
 
-    /// Keeps only references still dangling; sync off clears any leftover ledger.
+    /// Keeps only references still dangling; a store known to be complete clears the ledger.
     func persist() {
-        policy.ledger.store(policy.syncEnabled ? kept : [:])
+        policy.ledger.store(waits ? kept : [:])
     }
 }
 
@@ -244,6 +264,9 @@ enum ServerGraphValidator {
     }
 
     static func validationMessage(serverID: UUID?, selectedJumpHostID: UUID?, in servers: [ServerProfile]) -> String? {
+        if let selectedJumpHostID, !servers.contains(where: { $0.id == selectedJumpHostID }) {
+            return missingJumpHostMessage
+        }
         guard createsCycle(serverID: serverID, selectedJumpHostID: selectedJumpHostID, in: servers) else {
             return nil
         }
@@ -253,13 +276,34 @@ enum ServerGraphValidator {
         }
         return "This jump-host selection would create a cycle. Choose another server."
     }
+
+    static let missingJumpHostMessage =
+        "The saved jump host no longer exists. Choose another one or a direct connection."
+
+    /// Names of the servers that connect through `server` and lose their route when it is
+    /// deleted. Empty while another record with the same id remains.
+    static func dependentNames(of server: ServerProfile, in servers: [ServerProfile]) -> [String] {
+        let others = servers.filter { $0.persistentModelID != server.persistentModelID }
+        guard !others.contains(where: { $0.id == server.id }) else { return [] }
+        return others.filter { $0.jumpHostID == server.id }.map(\.displayName)
+    }
+
+    /// The sentence the deletion dialog adds for those servers, or nil when there are none.
+    static func deletionWarning(for server: ServerProfile, in servers: [ServerProfile]) -> String? {
+        let names = dependentNames(of: server, in: servers)
+        guard !names.isEmpty else { return nil }
+        let listed = names.prefix(5).joined(separator: ", ") + (names.count > 5 ? " and \(names.count - 5) more" : "")
+        return names.count == 1
+            ? "\(listed) connects through this server and will not connect until you choose another route for it."
+            : "\(listed) connect through this server and will not connect until you choose another route for them."
+    }
 }
 
 @MainActor
 @discardableResult
-func migrateStaleRunningTransfers(in context: ModelContext) throws -> Int {
+func migrateStaleRunningTransfers(in context: ModelContext, excluding liveIDs: Set<UUID> = []) throws -> Int {
     let records = try context.fetch(FetchDescriptor<TransferRecord>())
-        .filter { $0.state == .running }
+        .filter { $0.state == .running && !liveIDs.contains($0.id) }
     for record in records {
         record.state = .failed
         record.failureReason = "appTerminated"
@@ -273,7 +317,9 @@ func migrateStaleRunningTransfers(in context: ModelContext) throws -> Int {
 
 @MainActor
 enum AppDataMaintenance {
-    private static let pendingServerSecretsKey = "com.magrathean.Termex.pendingDeletedServerSecrets"
+    /// Secrets of deleted servers and keys that still have to leave the Keychain. The stored
+    /// name dates from when only servers used it.
+    static let pendingDeletedSecretsKey = "com.magrathean.Termex.pendingDeletedServerSecrets"
 
     /// Uses a dedicated context so a failed save cannot roll back edits in the UI context.
     @discardableResult
@@ -302,16 +348,17 @@ enum AppDataMaintenance {
             let remaining = servers.filter { $0.persistentModelID != modelID }
             let hasOtherCopy = remaining.contains { $0.id == serverID }
             if !hasOtherCopy {
-                for candidate in remaining { _ = candidate.clearJumpHost(matching: serverID) }
+                // A server that connects through this one keeps the reference. Clearing it would
+                // silently turn the route into a direct connection, on every synced device.
                 for workplace in workplaces { _ = workplace.removeServerID(serverID) }
                 for transfer in transfers where transfer.serverID == serverID.uuidString {
                     context.delete(transfer)
                 }
             }
             if let secretID = server.passwordKeychainID {
-                var pending = Set(defaults.stringArray(forKey: pendingServerSecretsKey) ?? [])
+                var pending = pendingDeletedSecrets(in: defaults)
                 pending.insert(secretID)
-                defaults.set(Array(pending), forKey: pendingServerSecretsKey)
+                defaults.set(Array(pending), forKey: pendingDeletedSecretsKey)
             }
             context.delete(server)
             try commit(context)
@@ -328,23 +375,59 @@ enum AppDataMaintenance {
         }
     }
 
+    /// Deletes the pending secrets that no record uses, or only those in `ids`. A secret that
+    /// cannot be deleted now stays pending.
     static func retryDeletedServerSecretCleanup(
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        only ids: Set<String>? = nil
     ) throws {
-        let pending = Set(defaults.stringArray(forKey: pendingServerSecretsKey) ?? [])
-        guard !pending.isEmpty else { return }
+        let pending = pendingDeletedSecrets(in: defaults)
+        let due = ids.map { pending.intersection($0) } ?? pending
+        guard !due.isEmpty else { return }
+        let referenced = try referencedSecretIDs(in: context)
+        var retry = pending.subtracting(due)
+        for id in due where !referenced.contains(id) {
+            secureStore.delete(id)
+            if secureStore.presenceStatus(id) != .missing { retry.insert(id) }
+        }
+        defaults.set(Array(retry), forKey: pendingDeletedSecretsKey)
+    }
+
+    /// Saves a change that ends the use of `ids`, then deletes those that no record uses any more.
+    /// They are noted before the save, so a crash or a Keychain failure in between leaves a
+    /// secret to retry and not one that nobody knows about.
+    static func commitRemovingSecrets(
+        _ ids: Set<String>,
+        in context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        defaults: UserDefaults = .standard,
+        commit: () throws -> Void
+    ) throws {
+        let before = pendingDeletedSecrets(in: defaults)
+        if !ids.isEmpty { defaults.set(Array(before.union(ids)), forKey: pendingDeletedSecretsKey) }
+        do {
+            try commit()
+        } catch {
+            if !ids.isEmpty { defaults.set(Array(before), forKey: pendingDeletedSecretsKey) }
+            throw error
+        }
+        try? retryDeletedServerSecretCleanup(in: context, secureStore: secureStore, defaults: defaults, only: ids)
+    }
+
+    /// Every secret that a stored record names, including keys that a server lists although
+    /// their own record is not here.
+    static func referencedSecretIDs(in context: ModelContext) throws -> Set<String> {
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())
         var referenced = SecretInventory.catalog(servers: servers, keys: keys).ownedSecretIDs
         for server in servers { referenced.formUnion(server.preferredKeyIDs) }
-        var retry: Set<String> = []
-        for id in pending where !referenced.contains(id) {
-            secureStore.delete(id)
-            if secureStore.presenceStatus(id) != .missing { retry.insert(id) }
-        }
-        defaults.set(Array(retry), forKey: pendingServerSecretsKey)
+        return referenced
+    }
+
+    private static func pendingDeletedSecrets(in defaults: UserDefaults) -> Set<String> {
+        Set(defaults.stringArray(forKey: pendingDeletedSecretsKey) ?? [])
     }
 
     enum ServerDeletionError: LocalizedError {
@@ -422,11 +505,14 @@ enum AppDataMaintenance {
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
         policy: DanglingReferencePolicy = .live,
-        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }
+        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths },
+        liveTransferIDs: () -> Set<UUID> = { Set(TransferEngineRegistry.shared.runningTransfers.map(\.id)) }
     ) throws -> AppDataMaintenanceResult {
         var result = AppDataMaintenanceResult()
         var gate = DanglingReferenceGate(policy: policy)
-        result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context)
+        secureStore.migrateLegacyFiles()
+        // A record that an engine runs right now is not left over from an earlier launch.
+        result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context, excluding: liveTransferIDs())
 
         // Transfer records are local to this device, independent of CloudKit imports.
         try? reclaimUploadStaging(in: context, liveUploads: protectedUploadPaths())
@@ -470,22 +556,8 @@ enum AppDataMaintenance {
             result.removedCertificateReferences += server.retainOnlyPreferredCertificateIDs(
                 allowed(server.preferredCertificateIDs, valid: validCertificateIDs) { "server-cert:\(server.id)>\($0)" }
             )
-
-            if let jumpHostID = server.jumpHostID, !validServerIDs.contains(jumpHostID) {
-                if gate.mayRemove("jump:\(server.id)>\(jumpHostID)") {
-                    server.jumpHostID = nil
-                    result.removedJumpHostReferences += 1
-                }
-                continue
-            }
-
-            // A cycle can be a half-delivered edit from another device, so it waits too.
-            if let jumpHostID = server.jumpHostID,
-               ServerGraphValidator.createsCycle(serverID: server.id, selectedJumpHostID: jumpHostID, in: servers),
-               gate.mayRemove("jump-cycle:\(server.id)>\(jumpHostID)") {
-                server.jumpHostID = nil
-                result.removedJumpHostCycles += 1
-            }
+            // A jump host that is missing or part of a loop stays as it is: connecting then says
+            // so. Clearing it would turn the route into a direct connection without asking.
         }
 
         for workplace in workplaces {
