@@ -1,3 +1,5 @@
+import Combine
+import Foundation
 import SSHCore
 import SwiftData
 import SwiftUI
@@ -11,6 +13,8 @@ struct TerminalScreen: View {
     private let closeNavigation: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.termexSceneID) private var sceneID
+    /// The session chosen in the title menu, shown here in place of `server`.
+    @State private var chosenServer: ServerProfile?
 
     init(server: ServerProfile, closeNavigation: (() -> Void)? = nil) {
         self.server = server
@@ -18,8 +22,40 @@ struct TerminalScreen: View {
     }
 
     var body: some View {
-        TerminalSurfaceGate(server: server, onBackToLibrary: backToLibrary) { viewModel in
-            TerminalSessionScreen(viewModel: viewModel, closeNavigation: closeNavigation)
+        let shown = chosenServer ?? server
+        TerminalSurfaceGate(server: shown, onBackToLibrary: backToLibrary) { viewModel in
+            TerminalSessionScreen(viewModel: viewModel, closeNavigation: closeNavigation, onShowSession: showSession)
+        }
+        .id(shown.id)
+        .onReceive(
+            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)
+        ) { _ in
+            returnToRouteIfAsked()
+        }
+    }
+
+    /// Shows another running session in this window. The one shown until now keeps running.
+    private func showSession(_ next: ServerProfile, takesKeyboard: Bool) {
+        // Saved first: from here on, a route back to `server` can only be a new request for it.
+        RootRoutePersistence.save(.server(next.id), scene: sceneID)
+        chosenServer = next
+        guard takesKeyboard else { return }
+        let id = next.id
+        Task { @MainActor in
+            // The new terminal has to be on screen before it can take the keyboard.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard chosenServer?.id == id, SessionStore.shared.ownerScene(of: id) == sceneID else { return }
+            SessionStore.shared.existingViewModel(for: id)?.terminalController.becomeFirstResponder()
+        }
+    }
+
+    /// A shortcut or a link can ask the library for the server that this screen was opened with. The library
+    /// does not know of the session chosen here, so its navigation stays the same and only the saved route tells.
+    private func returnToRouteIfAsked() {
+        guard let chosenServer, chosenServer.id != server.id else { return }
+        let route = RootRoutePersistence.load(scene: sceneID)
+        if route.kind == .server, route.id == server.id {
+            self.chosenServer = nil
         }
     }
 
@@ -58,7 +94,10 @@ struct TerminalSessionScreen: View {
     @State private var webPreviewRequest: WebPreviewRequest?
     @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
+    /// Asks tmux for the shell's folder while the user picks the files to upload.
+    @State private var tmuxFolder: Task<String?, Never>?
     private let closeNavigation: (() -> Void)?
+    private let onShowSession: (_ server: ServerProfile, _ takesKeyboard: Bool) -> Void
     private var theme: TerminalColorScheme {
         AppSettings.shared.terminalColorScheme
     }
@@ -68,13 +107,14 @@ struct TerminalSessionScreen: View {
         ExtraKeysFilesControl(
             transfersAvailable: transfersAvailable,
             progress: transferProgress,
-            showsShellIntegrationOffer: viewModel.terminalController.remoteCWD == nil,
-            onUpload: { showingUploadImporter = true },
-            // Folder opens the remote browser at the current folder, the same browser Download uses.
-            onDownload: { showingRemoteFiles = true },
-            onFolder: { showingRemoteFiles = true },
+            reportsFolder: viewModel.terminalController.remoteCWD != nil,
+            onUpload: {
+                tmuxFolder = askTmuxForFolder()
+                showingUploadImporter = true
+            },
+            onBrowse: { showingRemoteFiles = true },
             onQueue: { showingTransfersSheet = true },
-            onEnableShellIntegration: { showingShellIntegrationOffer = true }
+            onShellIntegration: { showingShellIntegrationOffer = true }
         )
     }
 
@@ -116,15 +156,15 @@ struct TerminalSessionScreen: View {
         return transferEngine(for: context)
     }
 
-    /// Single entry point for running a snippet. Snippets with `{{placeholders}}`
-    /// present a fill sheet first; everything else sends immediately.
+    /// Single entry point for running a snippet. One that needs values, or whose lines would run although it
+    /// is only typed, is shown first; everything else is sent immediately.
     private func runSnippet(_ snippet: Snippet) {
         TermexTelemetry.feature("snippets")
-        if SnippetPlaceholders.hasPlaceholders(snippet.command) {
+        if snippetAsksFirst(snippet, in: viewModel) {
             snippetToFill = snippet
         } else {
             sendSnippet(
-                command: snippet.command,
+                command: SnippetPlaceholders.substitute(snippet.command, values: [:]),
                 insertMode: snippet.insertMode,
                 sendMode: snippet.sendMode
             )
@@ -193,7 +233,7 @@ struct TerminalSessionScreen: View {
         switch route {
         case .reconnect:
             if !viewModel.isConnected {
-                viewModel.connect(using: modelContext)
+                viewModel.recoveryActions(using: modelContext).reconnect()
             }
         default:
             paletteDestination = route
@@ -208,8 +248,13 @@ struct TerminalSessionScreen: View {
         return engine
     }
 
-    init(viewModel: TerminalSessionViewModel, closeNavigation: (() -> Void)? = nil) {
+    init(
+        viewModel: TerminalSessionViewModel,
+        closeNavigation: (() -> Void)? = nil,
+        onShowSession: @escaping (_ server: ServerProfile, _ takesKeyboard: Bool) -> Void
+    ) {
         self.closeNavigation = closeNavigation
+        self.onShowSession = onShowSession
         self.viewModel = viewModel
     }
 
@@ -232,6 +277,7 @@ struct TerminalSessionScreen: View {
             subtitle: viewModel.isDemoSession ? "Simulated session" : nil,
             theme: theme
         )
+        .toolbarTitleMenu { sessionMenu }
         .toolbar {
             TerminalSessionToolbar(
                 isConnected: viewModel.isConnected,
@@ -271,8 +317,10 @@ struct TerminalSessionScreen: View {
             }
         }
         .sheet(isPresented: $showingSnippets, onDismiss: runPendingSnippet) {
-            SnippetsView { snippet in
-                pendingSnippet = snippet
+            NavigationStack {
+                SnippetsView { snippet in
+                    pendingSnippet = snippet
+                }
             }
         }
         .sheet(item: $snippetToFill) { snippet in
@@ -344,7 +392,7 @@ struct TerminalSessionScreen: View {
             allowsMultipleSelection: true
         ) { result in
             if case let .success(urls) = result {
-                enqueueUpload(urls)
+                prepareUpload(urls)
             }
         }
         .sheet(isPresented: $showingShellIntegrationOffer) {
@@ -442,9 +490,36 @@ struct TerminalSessionScreen: View {
         }
     }
 
+    /// The running sessions, for the menu on the title. Reads the store only.
+    @ViewBuilder
+    private var sessionMenu: some View {
+        Section("Sessions") {
+            ForEach(SessionStore.shared.sessionServerIDs, id: \.self) { id in
+                if let session = SessionStore.shared.existingViewModel(for: id) {
+                    Button {
+                        show(id)
+                    } label: {
+                        Text(session.server.displayName)
+                        Text(session.connectionIndicator.accessibilityLabel)
+                        if id == viewModel.server.id {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        }
+        Button("All Servers", systemImage: "server.rack") { backToLibrary() }
+    }
+
+    private func show(_ id: UUID) {
+        guard id != viewModel.server.id, !isClosing,
+              let session = SessionStore.shared.existingViewModel(for: id) else { return }
+        onShowSession(session.server, viewModel.terminalController.isKeyboardFocused)
+    }
+
     /// Any sheet, cover, importer or prompt this screen has up.
     private var modalActive: Bool {
-        showingForwards || showingSnippets || snippetToFill != nil || showingConnectionReport
+        viewModel.hasOpenPrompt || showingForwards || showingSnippets || snippetToFill != nil || showingConnectionReport
             || showingSearch || showingActions || showingPalette || paletteDestination != nil
             || showingTransfersSheet || showingUploadImporter || showingRemoteFiles
             || showingKeyDeployment || showingShellIntegrationOffer || exportURL != nil
@@ -453,6 +528,7 @@ struct TerminalSessionScreen: View {
 
     /// Dismisses the topmost modal only.
     private func dismissTopModal() {
+        if viewModel.dismissOpenPrompt() { return }
         if webPreviewRequest != nil { webPreviewRequest = nil }
         else if paletteDestination != nil { paletteDestination = nil }
         else if uploadCoordinator.prompt != nil { uploadCoordinator.cancel() }
@@ -474,9 +550,15 @@ struct TerminalSessionScreen: View {
     /// What the Terminal menu and hardware shortcuts can do in this window. While a modal is up the
     /// terminal underneath is not the target, so nothing is offered.
     private var commandActions: TerminalCommandActions {
-        guard !modalActive, !isClosing else {
-            return TerminalCommandActions(closeTitle: "Leave Terminal", handlers: [:])
-        }
+        TerminalCommandActions.offered(
+            closeTitle: "Leave Terminal",
+            isBlocked: modalActive || isClosing,
+            isLocked: AppLockCoordinator.shared.isLocked,
+            handlers: commandHandlers
+        )
+    }
+
+    private func commandHandlers() -> [TerminalCommand: () -> Void] {
         let controller = viewModel.terminalController
         var handlers: [TerminalCommand: () -> Void] = [
             .closeTerminal: { backToLibrary() },
@@ -491,7 +573,14 @@ struct TerminalSessionScreen: View {
             // The shared recovery action, as the reconnect buttons use.
             handlers[.reconnect] = { viewModel.recoveryActions(using: modelContext).reconnect() }
         }
-        return TerminalCommandActions(closeTitle: "Leave Terminal", handlers: handlers)
+        let sessions = SessionStore.shared.sessionServerIDs
+        if let previous = TerminalSessionOrder.neighbour(of: viewModel.server.id, in: sessions, step: -1) {
+            handlers[.previousSession] = { show(previous) }
+        }
+        if let next = TerminalSessionOrder.neighbour(of: viewModel.server.id, in: sessions, step: 1) {
+            handlers[.nextSession] = { show(next) }
+        }
+        return handlers
     }
 
     private var currentRemoteCWD: String? {
@@ -499,12 +588,12 @@ struct TerminalSessionScreen: View {
     }
 
     private var resolvedRemoteCWD: String {
-        currentRemoteCWD ?? "~"
+        // A folder on a second machine reached from the terminal means nothing on this connection.
+        viewModel.terminalController.remoteCWDIsFromAnotherHost ? "~" : currentRemoteCWD ?? "~"
     }
 
     private var downloadsDirectory: URL {
-        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        TransferEngine.downloadsFolder
     }
 
     private func remoteFileBrowserViewModel() -> RemoteFileBrowserViewModel? {
@@ -536,29 +625,48 @@ struct TerminalSessionScreen: View {
         guard let context = viewModel.transferConnectionContext else {
             return nil
         }
-        return AuthorizedKeysInstaller(
-            commandExecutor: SSHRemoteCommandExecutor(
-                client: .shared,
-                host: context.host,
-                auth: context.auth,
-                proxyHops: context.proxyHops,
-                forwardAgent: context.forwardAgent,
-                agentProvider: context.agentProvider,
-                keepAliveInterval: context.keepAliveInterval
-            )
-        )
+        return AuthorizedKeysInstaller(commandExecutor: context.commandExecutor)
     }
 
-    private func enqueueUpload(_ urls: [URL]) {
-        guard let engine = requireTransferEngine(action: "Upload") else {
+    /// tmux keeps the shell's folder reports to itself, so for a persistent session the folder is asked for on
+    /// a channel of its own. Nil without tmux.
+    private func askTmuxForFolder() -> Task<String?, Never>? {
+        guard viewModel.establishedSessionKind == .persistentTmux,
+              let executor = viewModel.transferConnectionContext?.commandExecutor else { return nil }
+        let serverID = viewModel.server.id
+        return Task { await TmuxPaneFolder.current(serverID: serverID, executor: executor) }
+    }
+
+    private func prepareUpload(_ urls: [URL]) {
+        guard !urls.isEmpty, let engine = requireTransferEngine(action: "Upload") else {
             return
         }
+        guard let question = tmuxFolder else {
+            submitUpload(urls, engine: engine, destination: viewModel.uploadDestination)
+            return
+        }
+        tmuxFolder = nil
+        Task {
+            let folder = await question.value
+            submitUpload(
+                urls,
+                engine: engine,
+                destination: viewModel.uploadDestination.insideTmux(paneFolder: folder)
+            )
+        }
+    }
+
+    /// Always asks first: the folder comes from the terminal's output or from the server, and the user has to see
+    /// where the files go.
+    private func submitUpload(_ urls: [URL], engine: TransferEngine, destination: UploadDestination) {
+        guard !isClosing else { return }
         // Server, destination and selection are captured here and never resolved again.
         let result = uploadCoordinator.submit(
             urls: urls,
             engine: engine,
             serverName: viewModel.server.name,
-            destination: viewModel.uploadDestination
+            destination: destination,
+            alwaysConfirm: true
         )
         if result == .rejected, !urls.isEmpty {
             viewModel.errorMessage = "Finish the upload that is waiting for confirmation first."
@@ -569,32 +677,14 @@ struct TerminalSessionScreen: View {
         guard let context = viewModel.transferConnectionContext else {
             throw ShellIntegrationInstallerError.missingAuthentication
         }
-        let installer = ShellIntegrationInstaller(
-            client: .shared,
-            host: context.host,
-            auth: context.auth,
-            proxyHops: context.proxyHops,
-            forwardAgent: context.forwardAgent,
-            agentProvider: context.agentProvider,
-            keepAliveInterval: context.keepAliveInterval
-        )
-        return try await installer.installIdempotent(rcPath: rcPath, snippet: snippet)
+        return try await context.shellIntegrationInstaller.installIdempotent(rcPath: rcPath, snippet: snippet)
     }
 
     private func uninstallShellIntegration(rcPath: String) async throws -> String {
         guard let context = viewModel.transferConnectionContext else {
             throw ShellIntegrationInstallerError.missingAuthentication
         }
-        let installer = ShellIntegrationInstaller(
-            client: .shared,
-            host: context.host,
-            auth: context.auth,
-            proxyHops: context.proxyHops,
-            forwardAgent: context.forwardAgent,
-            agentProvider: context.agentProvider,
-            keepAliveInterval: context.keepAliveInterval
-        )
-        return try await installer.uninstall(rcPath: rcPath)
+        return try await context.shellIntegrationInstaller.uninstall(rcPath: rcPath)
     }
 
     /// Leaves this window's view only. The session, and any tmux session on the server, keep running.
@@ -636,16 +726,9 @@ struct TerminalSessionScreen: View {
         let safeServerName = viewModel.server.displayName
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
-        let fileName = "\(safeServerName)-transcript.txt"
-        let baseDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let exportDirectory = baseDirectory.appendingPathComponent("TermexExports", isDirectory: true)
-        let destination = exportDirectory.appendingPathComponent(fileName)
 
         do {
-            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
-            try transcript.write(to: destination, options: .atomic)
-            exportURL = destination
+            exportURL = try TranscriptExport.write(transcript, fileName: "\(safeServerName)-transcript.txt")
         } catch {
             viewModel.errorMessage = "Failed to export transcript: \(error.localizedDescription)"
         }
@@ -692,10 +775,15 @@ extension TerminalInputRouter {
         let bytes = snippetBytes(for: payload, bracketedPaste: bracketedPaste)
         guard settings.forceLineMode else { return bytes[...] }
         guard payload.utf8.last == 0x0D else {
-            state.appendLineModePaste(TerminalPaste(text: payload, bracketed: bracketedPaste && payload.utf8.contains(0x0A)))
+            // Only text with a line break counts as a paste, as in `snippetBytes`.
+            if payload.utf8.contains(0x0A) {
+                state.appendLineModePaste(TerminalPaste(text: payload, bracketed: bracketedPaste))
+            } else {
+                state.appendLineModeText(payload)
+            }
             return []
         }
-        let heldLine = state.appendLineMode([0x0D]).dropLast()
+        let heldLine = state.appendLineMode([0x0D], bracketedPaste: bracketedPaste).dropLast()
         return heldLine + bytes
     }
 }
@@ -712,20 +800,33 @@ final class SessionSnippetTarget: SnippetDispatchTarget {
     var isConnected: Bool { viewModel.isConnected }
 
     func sendSnippetPayload(_ payload: String) {
-        let settings = TerminalRuntimeSettingsResolver.resolve(
-            server: ServerSnapshot(server: viewModel.server),
-            settings: AppSettings.shared.runtimeDefaults,
-            keepAliveInterval: nil
+        viewModel.sendSnippetPayload(payload)
+    }
+}
+
+private extension TransferConnectionContext {
+    var commandExecutor: SSHRemoteCommandExecutor {
+        SSHRemoteCommandExecutor(
+            client: .shared,
+            host: host,
+            auth: auth,
+            proxyHops: proxyHops,
+            forwardAgent: forwardAgent,
+            agentProvider: agentProvider,
+            keepAliveInterval: keepAliveInterval
         )
-        var state = viewModel.inputModifierState
-        let bytes = TerminalInputRouter.applySnippet(
-            payload,
-            bracketedPaste: viewModel.terminalController.isBracketedPasteModeActive,
-            state: &state,
-            settings: settings
+    }
+
+    var shellIntegrationInstaller: ShellIntegrationInstaller {
+        ShellIntegrationInstaller(
+            client: .shared,
+            host: host,
+            auth: auth,
+            proxyHops: proxyHops,
+            forwardAgent: forwardAgent,
+            agentProvider: agentProvider,
+            keepAliveInterval: keepAliveInterval
         )
-        viewModel.inputModifierState = state
-        viewModel.send(bytes)
     }
 }
 
@@ -778,7 +879,7 @@ private struct TerminalActionsSheet: View {
                 } header: {
                     Text("Changes on the Server")
                 } footer: {
-                    Text("These act on the connected server and ask you to confirm the account first.")
+                    Text("Port Forwards opens ports through this connection. Install Public Key changes the server account and asks you to confirm it first.")
                 }
                 Section {
                     actionButton("Clear Screen", systemName: "rectangle.dashed", route: .clearScreen)
@@ -1088,6 +1189,9 @@ private struct KeyDeploymentSheet: View {
     let installer: AuthorizedKeysInstaller
     let destination: String
     @State private var selectedKeychainID: String?
+    @State private var publicKey: InstallablePublicKey?
+    @State private var needsPassphrase = false
+    @State private var passphrase = ""
     @State private var message: String?
     @State private var messageIsFailure = false
     @State private var isInstalling = false
@@ -1118,6 +1222,20 @@ private struct KeyDeploymentSheet: View {
                                 Text(key.displayName).tag(Optional(key.keychainID))
                             }
                         }
+                        if needsPassphrase {
+                            SecureField("Passphrase", text: $passphrase)
+                            Button("Unlock Key") {
+                                Task { await loadPublicKey(typedPassphrase: passphrase) }
+                            }
+                            .disabled(passphrase.isEmpty)
+                        }
+                        if let publicKey {
+                            LabeledContent("Fingerprint") {
+                                Text("SHA256:\(publicKey.fingerprint)")
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        }
                     }
                 }
 
@@ -1146,11 +1264,15 @@ private struct KeyDeploymentSheet: View {
                             Text("Install on Server")
                         }
                     }
-                    .disabled(isInstalling || selectedPublicKeyLine == nil)
+                    .disabled(isInstalling || publicKey == nil)
                 }
             }
             .onAppear {
                 selectedKeychainID = selectedKeychainID ?? keys.first(where: { $0.publicKeyData != nil })?.keychainID
+            }
+            .task(id: selectedKeychainID) {
+                passphrase = ""
+                await loadPublicKey()
             }
         }
     }
@@ -1160,25 +1282,54 @@ private struct KeyDeploymentSheet: View {
         return keys.first { $0.keychainID == selectedKeychainID }
     }
 
-    private var selectedPublicKeyLine: String? {
-        guard let key = selectedKey,
-              let publicKeyData = key.publicKeyData
-        else {
-            return nil
+    /// Reads the key from its private half: the stored public key is only what the imported file claimed.
+    private func loadPublicKey(typedPassphrase: String? = nil) async {
+        publicKey = nil
+        message = nil
+        messageIsFailure = false
+        guard let key = selectedKey else {
+            needsPassphrase = false
+            return
         }
-        return [key.keyType, publicKeyData.base64EncodedString(), key.comment ?? key.displayName]
-            .joined(separator: " ")
+        let keychainID = key.keychainID
+        let comment = key.comment ?? key.displayName
+        let passphrase = typedPassphrase
+            ?? KeyUnlockCache.shared.passphrase(for: keychainID)
+            ?? loadSecureString(id: key.passphraseKeychainID)
+        let result = await Task.detached(priority: .userInitiated) {
+            Result {
+                try InstallablePublicKey(
+                    keyData: SecureStoreAdapter.live.read(keychainID),
+                    passphrase: passphrase,
+                    comment: comment
+                )
+            }
+        }.value
+        guard selectedKeychainID == keychainID else { return }
+        switch result {
+        case .success(let installable):
+            publicKey = installable
+            needsPassphrase = false
+        case .failure(let error):
+            if (error as? OpenSSHKeyParserError) == .encryptedKeyUnsupported {
+                needsPassphrase = true
+                return
+            }
+            needsPassphrase = (error as? OpenSSHKeyFileError) == .wrongPassphrase
+            messageIsFailure = true
+            message = error.localizedDescription
+        }
     }
 
     private func install() async {
-        guard let publicKey = selectedPublicKeyLine else { return }
+        guard let publicKey else { return }
         isInstalling = true
         message = nil
         messageIsFailure = false
         defer { isInstalling = false }
 
         do {
-            let output = try await installer.install(publicKey: publicKey)
+            let output = try await installer.install(publicKey: publicKey.line)
             message = "Key installed for \(destination). \(output)"
         } catch {
             messageIsFailure = true

@@ -38,12 +38,12 @@ struct ExtraKeysFilesControl {
     var transfersAvailable: Bool
     /// Aggregate progress 0...1 while a transfer runs; nil otherwise.
     var progress: Double?
-    var showsShellIntegrationOffer: Bool
+    /// True once the shell has reported its folder, so shell integration works.
+    var reportsFolder: Bool
     var onUpload: () -> Void
-    var onDownload: () -> Void
-    var onFolder: () -> Void
+    var onBrowse: () -> Void
     var onQueue: () -> Void
-    var onEnableShellIntegration: () -> Void
+    var onShellIntegration: () -> Void
 }
 
 /// Pure rules for the tray, shared by the terminal and the Settings preview.
@@ -452,21 +452,21 @@ struct ExtraKeysView: View {
     /// Files target at the trailing end: a native menu whose icon carries transfer progress.
     private func filesSlot(_ files: ExtraKeysFilesControl) -> some View {
         Menu {
+            Button("Browse Files", systemImage: "folder", action: files.onBrowse)
+                .disabled(!files.transfersAvailable)
+                .accessibilityIdentifier("terminal.transfer.download")
             Button("Upload", systemImage: "arrow.up.doc", action: files.onUpload)
                 .disabled(!files.transfersAvailable)
                 .accessibilityIdentifier("terminal.transfer.upload")
-            Button("Download", systemImage: "arrow.down.doc", action: files.onDownload)
-                .disabled(!files.transfersAvailable)
-                .accessibilityIdentifier("terminal.transfer.download")
-            Button("Folder", systemImage: "folder", action: files.onFolder)
-                .disabled(!files.transfersAvailable)
-                .accessibilityIdentifier("terminal.transfer.folder")
-            Button("Queue", systemImage: "list.bullet", action: files.onQueue)
+            Button("Transfers", systemImage: "list.bullet", action: files.onQueue)
                 .accessibilityIdentifier("terminal.transfer.queue")
-            if files.showsShellIntegrationOffer {
-                Button("Enable Shell Integration", systemImage: "questionmark.circle", action: files.onEnableShellIntegration)
-                    .accessibilityIdentifier("terminal.transfer.cwdInfo")
-            }
+            // It stays when the integration works: the sheet also removes it from the server.
+            Button(
+                files.reportsFolder ? "Shell Integration" : "Enable Shell Integration",
+                systemImage: files.reportsFolder ? "checkmark.circle" : "questionmark.circle",
+                action: files.onShellIntegration
+            )
+            .accessibilityIdentifier("terminal.transfer.cwdInfo")
         } label: {
             ZStack {
                 Image(systemName: "folder")
@@ -488,7 +488,7 @@ struct ExtraKeysView: View {
         .accessibilityValue(files.progress.map { "Transfer \(Int(($0 * 100).rounded())) per cent" } ?? "")
         .accessibilityHint(
             files.transfersAvailable
-                ? "Upload, download, folder and transfer queue"
+                ? "Browse files, upload and transfers"
                 : "Transfers are available after SSH authentication"
         )
         .accessibilityIdentifier("terminal.files.menu")

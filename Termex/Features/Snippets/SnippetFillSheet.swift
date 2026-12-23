@@ -3,7 +3,8 @@ import SwiftUI
 /// Final confirmation for a snippet, shared by the terminal, the command palette
 /// and the workspace. It collects `{{placeholder}}` values, shows the exact text
 /// that will be sent, names the recipients and states whether Enter is pressed.
-/// Presented when a snippet has placeholders or when the recipient must be chosen.
+/// Presented when a snippet has placeholders, when the recipient must be chosen, or when lines that are only
+/// typed would run.
 struct SnippetFillSheet: View {
     let command: String
     let insertMode: SnippetInsertMode
@@ -56,6 +57,11 @@ struct SnippetFillSheet: View {
         SnippetPlaceholders.namesWithLineBreaks(in: values)
     }
 
+    /// Values that are still empty. A blank one can widen a command, for example `rm -rf /srv/{{folder}}`.
+    private var blankValueNames: [String] {
+        placeholders.filter { (values[$0] ?? "").isEmpty }
+    }
+
     private var preview: String {
         let filled = SnippetPlaceholders.substitute(command, values: values)
         return sendsEnter ? filled : snippetTypedText(filled)
@@ -72,7 +78,7 @@ struct SnippetFillSheet: View {
     }
 
     private var canConfirm: Bool {
-        scope != nil && badValueNames.isEmpty && !recipients.isEmpty
+        scope != nil && badValueNames.isEmpty && blankValueNames.isEmpty && !recipients.isEmpty
     }
 
     var body: some View {
@@ -95,12 +101,15 @@ struct SnippetFillSheet: View {
                         if !badValueNames.isEmpty {
                             Text("The value for \(badValueNames.joined(separator: ", ")) contains a line break, which would press Enter. Remove the line break to continue.")
                                 .foregroundStyle(.red)
+                        } else if !blankValueNames.isEmpty {
+                            Text("Still empty: \(blankValueNames.joined(separator: ", ")). To leave a value out on purpose, type a space.")
+                                .accessibilityIdentifier("snippetFill.blankValues")
                         }
                     }
                 }
 
                 Section {
-                    Text(preview.isEmpty ? " " : preview)
+                    Text(verbatim: preview.isEmpty ? " " : snippetVisibleText(preview))
                         .font(TermexDesign.Typography.caption.monospaced())
                         .textSelection(.enabled)
                 } header: {
@@ -111,6 +120,7 @@ struct SnippetFillSheet: View {
 
                 recipientSection
             }
+            .plainPunctuationInCommandFields()
             .navigationTitle("\(actionLabel) Snippet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

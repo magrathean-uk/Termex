@@ -30,6 +30,44 @@ func snippetBytes(for payload: String, bracketedPaste: Bool) -> [UInt8] {
     return BracketedPaste.encodePaste(payload, bracketed: bracketedPaste)
 }
 
+/// Whether a snippet that is only typed would still run its lines: the program there does not take bracketed
+/// pastes, and nothing holds the text back.
+func typedSnippetRunsLines(
+    command: String,
+    insertMode: SnippetInsertMode,
+    sendMode: SnippetSendMode,
+    bracketedPaste: Bool,
+    forceLineMode: Bool
+) -> Bool {
+    guard !snippetSendsEnter(insertMode: insertMode, sendMode: sendMode), !bracketedPaste, !forceLineMode else {
+        return false
+    }
+    return snippetTypedText(command).contains("\n")
+}
+
+/// Whether the user has to see the snippet before it goes to this session: it needs values, or its lines would
+/// run although it is only typed.
+@MainActor
+func snippetAsksFirst(_ snippet: Snippet, in viewModel: TerminalSessionViewModel) -> Bool {
+    SnippetPlaceholders.hasPlaceholders(snippet.command) || typedSnippetRunsLines(
+        command: snippet.command,
+        insertMode: snippet.insertMode,
+        sendMode: snippet.sendMode,
+        bracketedPaste: viewModel.terminalController.isBracketedPasteModeActive,
+        forceLineMode: viewModel.runtimeSettings.forceLineMode
+    )
+}
+
+/// The text of a snippet for the screen: a control character or one that reorders text is made visible.
+func snippetVisibleText(_ text: String) -> String {
+    var output = String.UnicodeScalarView()
+    for scalar in text.unicodeScalars {
+        let isControl = scalar.properties.generalCategory == .control && !"\t\n\r".unicodeScalars.contains(scalar)
+        output.append(isControl || scalar.properties.isBidiControl ? "\u{FFFD}" : scalar)
+    }
+    return String(output)
+}
+
 func reorderedSnippets(_ snippets: [Snippet], from source: IndexSet, to destination: Int) -> [Snippet] {
     var ordered = snippets
     ordered.move(fromOffsets: source, toOffset: destination)
@@ -145,7 +183,13 @@ struct SnippetsView: View {
     @State private var showingAddSheet = false
     @State private var editingSnippet: Snippet?
     @State private var searchText = ""
-    @State private var deletionError: String?
+    @State private var changeError: ChangeError?
+
+    /// A change that could not be stored and was taken back.
+    private struct ChangeError {
+        let title: String
+        let message: String
+    }
 
     private var filteredSnippets: [Snippet] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,9 +200,9 @@ struct SnippetsView: View {
         }
     }
 
+    /// Has no navigation stack of its own: the library pushes this view, and a sheet wraps it in one.
     var body: some View {
-        NavigationStack {
-            content
+        content
             .searchable(text: $searchText, prompt: "Search snippets")
             .navigationTitle("Snippets")
             .navigationBarTitleDisplayMode(.inline)
@@ -185,15 +229,14 @@ struct SnippetsView: View {
             .sheet(item: $editingSnippet) { snippet in
                 SnippetEditorView(snippet: snippet)
             }
-            .alert("Could Not Delete Snippet", isPresented: Binding(
-                get: { deletionError != nil },
-                set: { if !$0 { deletionError = nil } }
+            .alert(changeError?.title ?? "Could Not Save", isPresented: Binding(
+                get: { changeError != nil },
+                set: { if !$0 { changeError = nil } }
             )) {
-                Button("OK", role: .cancel) { deletionError = nil }
+                Button("OK", role: .cancel) { changeError = nil }
             } message: {
-                Text(deletionError ?? "Please try again.")
+                Text(changeError?.message ?? "Please try again.")
             }
-        }
     }
 
     @ViewBuilder
@@ -236,7 +279,7 @@ struct SnippetsView: View {
         } catch {
             modelContext.rollback()
             Log.general.error("Failed to delete snippet: \(error.localizedDescription, privacy: .private)")
-            deletionError = error.localizedDescription
+            changeError = ChangeError(title: "Could Not Delete Snippet", message: error.localizedDescription)
         }
     }
 
@@ -246,7 +289,10 @@ struct SnippetsView: View {
         do {
             try modelContext.save()
         } catch {
+            // Otherwise a later save would store the order that the list no longer shows.
+            modelContext.rollback()
             Log.general.error("Failed to reorder snippets: \(error.localizedDescription, privacy: .private)")
+            changeError = ChangeError(title: "Could Not Move Snippet", message: error.localizedDescription)
         }
     }
 
@@ -314,7 +360,9 @@ struct SnippetsView: View {
         do {
             try modelContext.save()
         } catch {
+            modelContext.rollback()
             Log.general.error("Failed to duplicate snippet: \(error.localizedDescription, privacy: .private)")
+            changeError = ChangeError(title: "Could Not Duplicate Snippet", message: error.localizedDescription)
         }
     }
 }
@@ -344,7 +392,7 @@ struct SnippetEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Snippet") {
+                Section {
                     TextField("Name (optional)", text: $name)
                         .accessibilityIdentifier("snippetEditor.name")
                     TextField("Command", text: $command, axis: .vertical)
@@ -362,6 +410,11 @@ struct SnippetEditorView: View {
                             Text(mode.label).tag(mode)
                         }
                     }
+                } header: {
+                    Text("Snippet")
+                } footer: {
+                    Text(verbatim: placeholderNote)
+                        .accessibilityIdentifier("snippetEditor.placeholders")
                 }
 
                 if OnDeviceAssistant.isAvailable {
@@ -419,6 +472,15 @@ struct SnippetEditorView: View {
                 }
             }
         }
+    }
+
+    /// What the double braces in the command mean, so that a template is not taken for a value or the reverse.
+    private var placeholderNote: String {
+        let names = SnippetPlaceholders.names(in: command)
+        if names.isEmpty {
+            return "Write {{name}} where Termex should ask for a value. Other braces, such as {{.Names}}, are sent as written."
+        }
+        return "Asks before sending for: \(names.joined(separator: ", ")). To send the braces as written, put a backslash before them: \\{{\(names[0])}}."
     }
 
     private func generateCommand() {

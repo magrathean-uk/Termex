@@ -25,6 +25,29 @@ extension TerminalSessionViewModel {
 }
 
 extension TerminalSessionViewModel {
+    /// A question or message about this session is on screen. The terminal behind it is not the target of keys
+    /// and commands then.
+    var hasOpenPrompt: Bool {
+        connectionError != nil || errorMessage != nil || passphrasePrompt != nil
+            || input.pasteQuestion != nil || input.hasLeftoverLine
+    }
+
+    /// Closes the prompt as its Cancel button does. False when there is none. The question about held text
+    /// stays, because only an answer closes it.
+    func dismissOpenPrompt() -> Bool {
+        guard hasOpenPrompt else { return false }
+        if passphrasePrompt != nil {
+            cancelPassphrase()
+        } else if errorMessage != nil {
+            errorMessage = nil
+        } else if connectionError != nil {
+            connectionError = nil
+        } else {
+            input.cancelPaste()
+        }
+        return true
+    }
+
     /// Disconnecting ends a plain remote shell and whatever runs in it. A persistent tmux session
     /// keeps running on the server; local and demo terminals have no remote work to lose.
     var disconnectStopsCommands: Bool {
@@ -39,7 +62,11 @@ struct TerminalSurfaceView: View {
     @State private var pinchBaseFontSize: Double?
     @State private var pendingLink: PendingLink?
     @State private var awakeToken = UUID()
+    /// The server's last clipboard request, shown for a few seconds.
+    @State private var clipboardEvent: TerminalClipboardEvent?
     @Environment(\.scenePhase) private var scenePhase
+    /// False for a workspace pane behind the one in front.
+    @Environment(\.terminalPaneIsShown) private var isShown
     var showExtraKeys: Bool = true
     var filesControl: ExtraKeysFilesControl?
     @AppStorage(ExtraKeyLayout.collapsedDefaultsKey) private var accessoryCollapsed = false
@@ -165,10 +192,11 @@ struct TerminalSurfaceView: View {
                     rendererBackend: settings.terminalRenderingBackend,
                     allowMouseReporting: runtimeSettings.mouseReporting,
                     optionAsMetaKey: runtimeSettings.optionAsMeta,
-                    allowClipboardWriting: runtimeSettings.allowClipboardWriting,
+                    // A pane that is out of view could not show the notice.
+                    allowClipboardWriting: runtimeSettings.allowClipboardWriting && isShown,
                     onBell: { TerminalBell.shared.ring(settings.bellMode) },
                     onOpenLink: openLinkHandler,
-                    onScroll: { _ in },
+                    onClipboardEvent: showClipboardEvent,
                     shouldForwardInput: viewModel.shouldForwardTerminalInput,
                     onPaste: { input.handlePaste($0) },
                     onInput: { input.handleInput($0) },
@@ -194,6 +222,8 @@ struct TerminalSurfaceView: View {
             // Status and recovery take their own space instead of covering the first or last cells.
             .safeAreaInset(edge: .top, spacing: 0) { statusInset }
             .safeAreaInset(edge: .bottom, spacing: 0) { recoveryInset }
+            // Over the terminal, not beside it: a change of size would redraw the remote program.
+            .overlay(alignment: .top) { clipboardNotice }
 
             ExtraKeysView(
                 ctrlMode: input.state.ctrlMode,
@@ -231,12 +261,17 @@ struct TerminalSurfaceView: View {
         }
         .onAppear {
             viewModel.terminalController.setSurfaceAppActive(scenePhase == .active)
-            viewModel.terminalController.setSurfacePresented(true)
+            viewModel.terminalController.setSurfacePresented(isShown)
             updateScreenAwakeState()
         }
         .onDisappear {
             // Leaving only pauses recurring work; final disposal happens when the session is removed.
             viewModel.terminalController.setSurfacePresented(false)
+            updateScreenAwakeState()
+        }
+        .onChange(of: isShown) { _, shown in
+            // A pane behind another one keeps its output and connection, but need not draw.
+            viewModel.terminalController.setSurfacePresented(shown)
             updateScreenAwakeState()
         }
         .onChange(of: scenePhase) { _, _ in
@@ -248,6 +283,53 @@ struct TerminalSurfaceView: View {
         }
         .onChange(of: settings.keepScreenAwakeDuringSession) { _, _ in
             updateScreenAwakeState()
+        }
+    }
+
+    @ViewBuilder
+    private var clipboardNotice: some View {
+        if let event = clipboardEvent {
+            HStack(spacing: 12) {
+                Text(Self.clipboardNoticeText(event, serverName: viewModel.server.displayName))
+                    .font(TermexDesign.Typography.helper)
+                    .lineLimit(3)
+                    .accessibilityIdentifier("terminal.clipboardNotice")
+                if case .wrote(let write) = event {
+                    Button("Clear") {
+                        viewModel.terminalController.removeFromClipboard(write)
+                        clipboardEvent = nil
+                    }
+                    .font(TermexDesign.Typography.helper)
+                    .accessibilityHint("Clears the clipboard")
+                    .accessibilityIdentifier("terminal.clipboardNotice.clear")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .glassEffect(.regular, in: .capsule)
+            .padding(8)
+            .environment(\.colorScheme, theme.preferredChromeColorScheme)
+            .task(id: event) {
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { clipboardEvent = nil }
+            }
+        }
+    }
+
+    private func showClipboardEvent(_ event: TerminalClipboardEvent) {
+        clipboardEvent = event
+        UIAccessibility.post(
+            notification: .announcement,
+            argument: Self.clipboardNoticeText(event, serverName: viewModel.server.displayName)
+        )
+    }
+
+    static func clipboardNoticeText(_ event: TerminalClipboardEvent, serverName: String) -> String {
+        switch event {
+        case .wrote(let write):
+            return "\(serverName) copied “\(write.preview)” to the clipboard."
+        case .refusedTooLarge:
+            return "\(serverName) tried to copy more than 1 MB to the clipboard. Nothing was copied."
         }
     }
 
@@ -273,7 +355,9 @@ struct TerminalSurfaceView: View {
     /// Nil when Links is off, so that a tap on an address goes to the program in the terminal.
     private var openLinkHandler: ((String) -> Void)? {
         guard settings.linkHandlingMode != .off else { return nil }
-        return { handleOpenLink($0, visibleText: nil) }
+        return { link in
+            handleOpenLink(link, visibleText: viewModel.terminalController.visibleText(ofLink: link))
+        }
     }
 
     /// `visibleText` is what the screen shows for the link, or nil when the address itself is on screen. A
@@ -367,6 +451,7 @@ struct TerminalAlertsModifier: ViewModifier {
                     let diagnostic = SSHDiagnostic.from(error)
                     SSHErrorView(
                         diagnostic: diagnostic,
+                        skippedKeys: viewModel.connectionReport.skippedKeys ?? [],
                         onReconnect: reconnect,
                         onAutoFix: { fix in
                             handleAutoFix(fix, keyChange: diagnostic.keyChange)
@@ -444,6 +529,8 @@ extension KnownHostsStore {
     func replaceKey(with fingerprint: String, hostname: String, port: Int, container: ModelContainer) throws {
         let context = ModelContext(container)
         let endpointKey = KnownHostRecord.endpointKey(hostname: hostname, port: port)
+        // The type decides which key the next connection asks for.
+        let keyType = refusedKeyType(fingerprint: fingerprint, hostname: hostname, port: port) ?? "Unknown"
         do {
             let descriptor = FetchDescriptor<KnownHostRecord>(
                 predicate: #Predicate { $0.port == port }
@@ -452,7 +539,7 @@ extension KnownHostsStore {
                 context.delete(record)
             }
             context.insert(
-                KnownHostRecord(hostname: hostname, port: port, keyFingerprint: fingerprint, keyType: "Unknown")
+                KnownHostRecord(hostname: hostname, port: port, keyFingerprint: fingerprint, keyType: keyType)
             )
             try context.save()
         } catch {

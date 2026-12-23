@@ -89,10 +89,19 @@ final class TerminalAccessoryRowTests: XCTestCase {
         try context.save()
 
         let store = KnownHostsStore.shared
+        let shown = KnownHostTrustRequest(
+            hostname: "example.com", port: 22, fingerprint: "SHA256:shown", keyType: "ssh-ed25519"
+        )
+        do {
+            try await store.validate(shown, container: container)
+            XCTFail("The new key must be reported as changed first")
+        } catch KnownHostsError.keyMismatch {
+        }
         try await store.replaceKey(with: "SHA256:shown", hostname: "example.com", port: 22, container: container)
 
         let stored = try ModelContext(container).fetch(FetchDescriptor<KnownHostRecord>())
         XCTAssertEqual(stored.map(\.keyFingerprint).sorted(), ["SHA256:other", "SHA256:shown"])
+        XCTAssertEqual(stored.first { $0.port == 22 }?.keyType, "ssh-ed25519", "the next connection asks for this type")
 
         // A third key is a changed key again, not a first contact that asks for trust.
         do {
@@ -104,10 +113,7 @@ final class TerminalAccessoryRowTests: XCTestCase {
         } catch KnownHostsError.keyMismatch {
         }
 
-        try await store.validate(
-            KnownHostTrustRequest(hostname: "example.com", port: 22, fingerprint: "SHA256:shown", keyType: "ssh-ed25519"),
-            container: container
-        )
+        try await store.validate(shown, container: container)
         let reconnected = try ModelContext(container).fetch(FetchDescriptor<KnownHostRecord>())
         XCTAssertEqual(reconnected.first { $0.port == 22 }?.keyType, "ssh-ed25519")
     }

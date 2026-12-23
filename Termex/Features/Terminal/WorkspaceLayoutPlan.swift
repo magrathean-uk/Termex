@@ -25,7 +25,6 @@ struct WorkspaceLayoutPlan: Equatable {
     let arrangement: Arrangement
     /// One frame per pane, in pane order, inside the padded area.
     let frames: [CGRect]
-    let contentInsets: CGFloat
 
     var isFocusedPresentation: Bool { arrangement == .focused }
 
@@ -50,8 +49,7 @@ struct WorkspaceLayoutPlan: Equatable {
         )
         return WorkspaceLayoutPlan(
             arrangement: arrangement,
-            frames: frames(for: arrangement, in: area, count: count),
-            contentInsets: padding
+            frames: frames(for: arrangement, in: area, count: count)
         )
     }
 

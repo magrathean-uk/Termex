@@ -51,7 +51,7 @@ struct TerminalPaneView: View {
                         }
                         if let onAddToWorkplace {
                             Section {
-                                Button("Add to Workplace", systemImage: "plus.rectangle.on.folder", action: onAddToWorkplace)
+                                Button("Add to Workspace", systemImage: "plus.rectangle.on.folder", action: onAddToWorkplace)
                                     .accessibilityIdentifier("terminal.pane.addToWorkplace")
                             }
                         }

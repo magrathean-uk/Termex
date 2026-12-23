@@ -1,12 +1,5 @@
+import Foundation
 import SwiftUI
-
-/// Where a terminal command can act.
-enum TerminalCommandScope: Equatable {
-    /// A full-screen terminal and each pane of a workspace.
-    case anyTerminal
-    /// Only the full-screen terminal, which owns the search, forwards and export sheets.
-    case fullScreenTerminal
-}
 
 /// The one list of terminal commands. Settings > Hardware Keyboard, the iPad menu bar and the
 /// focused terminal all read it, so a listed shortcut is a bound shortcut.
@@ -20,6 +13,8 @@ enum TerminalCommand: String, CaseIterable, Identifiable {
     case clearScreen
     case clearScrollback
     case resetTerminal
+    case previousSession
+    case nextSession
 
     var id: String { rawValue }
 
@@ -35,6 +30,8 @@ enum TerminalCommand: String, CaseIterable, Identifiable {
         case .clearScreen: "Clear Screen"
         case .clearScrollback: "Clear Scrollback"
         case .resetTerminal: "Reset Terminal"
+        case .previousSession: "Previous Session"
+        case .nextSession: "Next Session"
         }
     }
 
@@ -49,6 +46,8 @@ enum TerminalCommand: String, CaseIterable, Identifiable {
         case .clearScreen: "k"
         case .clearScrollback: "k"
         case .resetTerminal: nil
+        case .previousSession: "["
+        case .nextSession: "]"
         }
     }
 
@@ -56,16 +55,9 @@ enum TerminalCommand: String, CaseIterable, Identifiable {
         switch self {
         case .sendEscape: []
         case .reconnect, .closeTerminal, .search, .clearScreen: .command
-        case .forwards, .exportDiagnostics: [.command, .shift]
+        case .forwards, .exportDiagnostics, .previousSession, .nextSession: [.command, .shift]
         case .clearScrollback: [.command, .option]
         case .resetTerminal: []
-        }
-    }
-
-    var scope: TerminalCommandScope {
-        switch self {
-        case .search, .forwards, .exportDiagnostics: .fullScreenTerminal
-        default: .anyTerminal
         }
     }
 
@@ -106,7 +98,7 @@ enum TerminalCommand: String, CaseIterable, Identifiable {
         switch self {
         case .sendEscape: "Closes an open sheet first, otherwise sends Escape"
         case .closeTerminal: "Close Pane, or Leave Terminal (the session keeps running)"
-        case .search, .forwards, .exportDiagnostics: "\(title) (full-screen terminal)"
+        case .search, .forwards, .exportDiagnostics, .previousSession, .nextSession: "\(title) (full-screen terminal)"
         case .clearScreen: "Clear Screen (history kept)"
         case .clearScrollback: "Clear Scrollback (screen kept)"
         default: title
@@ -118,6 +110,18 @@ enum TerminalCommand: String, CaseIterable, Identifiable {
 struct TerminalCommandActions {
     var closeTitle: String
     var handlers: [TerminalCommand: () -> Void]
+
+    /// Nothing is offered behind a sheet or prompt, or while App Lock covers the window: the lock does not
+    /// cover the menu bar, and its commands act on the terminal behind it.
+    @MainActor
+    static func offered(
+        closeTitle: String,
+        isBlocked: Bool,
+        isLocked: Bool,
+        handlers: @MainActor () -> [TerminalCommand: () -> Void]
+    ) -> TerminalCommandActions {
+        TerminalCommandActions(closeTitle: closeTitle, handlers: isBlocked || isLocked ? [:] : handlers())
+    }
 
     func title(for command: TerminalCommand) -> String {
         command == .closeTerminal ? closeTitle : command.title
@@ -157,6 +161,15 @@ struct TerminalCommandMenu: Commands {
                 .disabled(!(actions?.isEnabled(command) ?? false))
             }
         }
+    }
+}
+
+/// The order in which the previous and next session commands go through the running sessions.
+enum TerminalSessionOrder {
+    /// The session `step` places from `id`, going round at the ends. Nil when there is no other one.
+    static func neighbour(of id: UUID, in sessions: [UUID], step: Int) -> UUID? {
+        guard sessions.count > 1, let index = sessions.firstIndex(of: id) else { return nil }
+        return sessions[(index + step + sessions.count) % sessions.count]
     }
 }
 

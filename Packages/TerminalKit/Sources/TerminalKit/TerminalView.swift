@@ -460,6 +460,38 @@ public final class TerminalController {
         terminalView?.getTerminal().bracketedPasteMode ?? false
     }
 
+    /// The text on screen that opens `link`, for links that the remote program marked itself (OSC 8): every
+    /// run of its cells, with a space between two runs. Nil when no cell carries the link, as for an address
+    /// that was found in plain text.
+    public func visibleText(ofLink link: String) -> String? {
+        guard let terminal = terminalView?.getTerminal() else { return nil }
+        var text = ""
+        var inRun = false
+        for row in 0..<terminal.rows {
+            guard let line = terminal.getLine(row: row) else { continue }
+            if !line.isWrapped { inRun = false }
+            for column in 0..<min(terminal.cols, line.count) {
+                let cell = line[column]
+                let character = terminal.getCharacter(for: cell)
+                let isBlank = character == "\u{0}"
+                // The second cell of a wide character holds nothing of its own.
+                if isBlank, column > 0, line[column - 1].width == 2 { continue }
+                // The payload is "parameters;address". SwiftTerm can cut an address at its own semicolon.
+                let address = (cell.getPayload() as? String)?.split(
+                    separator: ";", maxSplits: 1, omittingEmptySubsequences: false
+                ).dropFirst().first
+                guard let address, address == link || address.prefix(while: { $0 != ";" }) == link else {
+                    inRun = false
+                    continue
+                }
+                if !inRun, !text.isEmpty { text.append(" ") }
+                inRun = true
+                text.append(isBlank ? " " : character)
+            }
+        }
+        return text.isEmpty ? nil : text
+    }
+
     public func transcriptText() -> String {
         String(decoding: exportTranscript(), as: UTF8.self)
     }
@@ -1101,7 +1133,6 @@ public struct TerminalEmulatorView: UIViewRepresentable {
 
     /// `onClipboardEvent` hears of every clipboard request by a remote program, and has to show it to the user.
     /// Without it such requests are refused, whatever `allowClipboardWriting` says: none is carried out silently.
-    /// `onScroll` is not used and only kept for callers that still pass it.
     public init(
         controller: TerminalController,
         fontName: String = "Menlo",
@@ -1115,7 +1146,6 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         allowClipboardWriting: Bool = true,
         onBell: (() -> Void)? = nil,
         onOpenLink: ((String) -> Void)? = nil,
-        onScroll: ((Double) -> Void)? = nil,
         onClipboardEvent: ((TerminalClipboardEvent) -> Void)? = nil,
         shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)? = nil,
         onPaste: ((TerminalPaste) -> Bool)? = nil,

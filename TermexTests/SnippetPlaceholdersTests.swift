@@ -35,6 +35,31 @@ final class SnippetPlaceholdersTests: XCTestCase {
         XCTAssertEqual(SnippetPlaceholders.substitute("echo {{broken", values: ["broken": "x"]), "echo {{broken")
     }
 
+    func testTemplatesOfOtherToolsAreSentAsWritten() {
+        for command in [
+            "docker ps --format '{{.Names}}'", "docker inspect -f '{{json .State}}' web",
+            "helm template --set 'a={{ .Values.x | quote }}'", "echo {{a.b}} {{path/to}}"
+        ] {
+            XCTAssertEqual(SnippetPlaceholders.names(in: command), [], command)
+            XCTAssertEqual(SnippetPlaceholders.substitute(command, values: [:]), command)
+        }
+    }
+
+    func testBackslashKeepsBracesThatLookLikeAName() {
+        let command = #"docker ps --format '{{if .Names}}{{.Names}}\{{end}}' {{host}}"#
+        XCTAssertEqual(SnippetPlaceholders.names(in: command), ["host"])
+        XCTAssertEqual(
+            SnippetPlaceholders.substitute(command, values: ["host": "a", "end": "x"]),
+            "docker ps --format '{{if .Names}}{{.Names}}{{end}}' a"
+        )
+    }
+
+    func testNamesOfAnyScriptAndPlaceholdersBetweenOtherBraces() {
+        XCTAssertEqual(SnippetPlaceholders.names(in: "echo {{größe}} {{件名}} {{log-file_2}}"), ["größe", "件名", "log-file_2"])
+        XCTAssertEqual(SnippetPlaceholders.names(in: #"{"a":{{{value}}}}"#), ["value"])
+        XCTAssertEqual(SnippetPlaceholders.substitute(#"{"a":{{{value}}}}"#, values: ["value": "1"]), #"{"a":{1}}"#)
+    }
+
     func testEmptyBracesIgnored() {
         XCTAssertEqual(SnippetPlaceholders.names(in: "echo {{}} {{ }}"), [])
     }

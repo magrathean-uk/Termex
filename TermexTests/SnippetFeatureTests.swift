@@ -62,6 +62,29 @@ final class SnippetFeatureTests: XCTestCase {
         XCTAssertEqual(snippetBytes(for: run, bracketedPaste: true), Array("one\ntwo\r".utf8))
     }
 
+    func testTypedLinesAskFirstOnlyWhereTheyWouldRun() {
+        func runs(
+            _ command: String, _ insert: SnippetInsertMode = .insert, _ send: SnippetSendMode = .enter,
+            bracketedPaste: Bool = false, forceLineMode: Bool = false
+        ) -> Bool {
+            typedSnippetRunsLines(
+                command: command, insertMode: insert, sendMode: send,
+                bracketedPaste: bracketedPaste, forceLineMode: forceLineMode
+            )
+        }
+        XCTAssertTrue(runs("one\ntwo"))
+        XCTAssertTrue(runs("one\r\n"))
+        XCTAssertTrue(runs("one\ntwo", .send, .none))
+        XCTAssertFalse(runs("one"))
+        XCTAssertFalse(runs("one\ntwo", .send, .enter), "the user chose to run it")
+        XCTAssertFalse(runs("one\ntwo", bracketedPaste: true))
+        XCTAssertFalse(runs("one\ntwo", forceLineMode: true))
+    }
+
+    func testPreviewShowsControlCharacters() {
+        XCTAssertEqual(snippetVisibleText("a\u{03}b\u{202E}c\td\n"), "a\u{FFFD}b\u{FFFD}c\td\n")
+    }
+
     func testTypedSnippetCarriesNoControlCharacters() {
         XCTAssertEqual(
             snippetPayload(command: "a\u{03}b\u{1B}[Ac\td\r", insertMode: .insert, sendMode: .enter),
