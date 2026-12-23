@@ -2,8 +2,8 @@ import Foundation
 import FoundationModels
 
 /// On-device language assistance via Apple's Foundation Models framework.
-/// Everything runs locally — no network, no telemetry — so it is compatible
-/// with Termex's no-external-telemetry and transport-free-demo invariants.
+/// Everything runs locally: the text that is explained and the answer stay on
+/// the device, so it also works in Demo Mode, which connects to no server.
 /// Entry points are hidden when the model is unavailable.
 @MainActor
 enum OnDeviceAssistant {

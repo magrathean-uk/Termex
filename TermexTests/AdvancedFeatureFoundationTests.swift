@@ -151,7 +151,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let keyData = Data(makeSecurityKeyFixture().utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         let store = RecordingSecureStore()
-        try store.adapter.saveSensitive("sk-key", keyData)
+        try store.adapter.save("sk-key", keyData)
         let record = KeyRecord(
             name: "Security Key",
             keyType: publicInfo.type,
@@ -184,7 +184,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let keyData = Data(makeSecurityKeyFixture().utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         let store = RecordingSecureStore()
-        try store.adapter.saveSensitive("sk-key", keyData)
+        try store.adapter.save("sk-key", keyData)
         let record = KeyRecord(
             name: "Security Key",
             keyType: publicInfo.type,
@@ -213,7 +213,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let keyData = Data(makeSecurityKeyFixture().utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         let store = RecordingSecureStore()
-        try store.adapter.saveSensitive("sk-key", keyData)
+        try store.adapter.save("sk-key", keyData)
         let provider = ProbeTermexSecurityKeySignProvider(
             response: OpenSSHSecurityKeySignResponse(
                 signature: .ed25519(Data(repeating: 0xee, count: 64)),
@@ -1170,7 +1170,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(removedDirectories, [])
         XCTAssertEqual(
             viewModel.errorMessage,
-            "Deleted 1 item(s). Failed to delete 1 item(s). First failure: logs: boom"
+            "Deleted 1 item. Failed to delete 1 item. First failure: logs: boom"
         )
     }
 
@@ -1230,7 +1230,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(chmodPaths, ["/srv/app/app.log"])
         XCTAssertEqual(
             viewModel.errorMessage,
-            "Updated mode for 1 item(s). Failed for 1 item(s). First failure: logs: boom"
+            "Updated mode for 1 item. Failed for 1 item. First failure: logs: boom"
         )
     }
 
@@ -1892,7 +1892,6 @@ private final class RecordingSecureStore: @unchecked Sendable {
             read: { [weak self] id in self?.data[id] },
             presenceStatus: { [weak self] id in self?.data[id] == nil ? .missing : .present },
             save: { [weak self] id, data in self?.data[id] = data },
-            saveSensitive: { [weak self] id, data in self?.data[id] = data },
             delete: { [weak self] id in self?.data[id] = nil }
         )
     }

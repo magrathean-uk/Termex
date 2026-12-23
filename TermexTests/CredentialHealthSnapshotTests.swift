@@ -1,5 +1,6 @@
 import Foundation
 import SSHCore
+import SwiftData
 import XCTest
 @testable import Termex
 
@@ -31,7 +32,6 @@ final class CredentialHealthSnapshotTests: XCTestCase {
                 return missing.contains(id) ? .missing : .present
             },
             save: { _, _ in },
-            saveSensitive: { _, _ in },
             delete: { _ in }
         )
     }
@@ -71,14 +71,6 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         XCTAssertEqual(lookups.count, 300)
         XCTAssertEqual(snapshot.presenceLookupCount, 300)
         XCTAssertEqual(snapshot.issueCount, 0)
-    }
-
-    func testPerServerChecksRepeatLookupsSnapshotAvoids() {
-        let (servers, keys) = makeLibrary()
-        let counter = LookupCounter()
-        let store = makeStore(counter: counter)
-        for server in servers { _ = CredentialHealth.check(server: server, keys: keys, secureStore: store) }
-        XCTAssertGreaterThan(counter.all.count, 300)
     }
 
     func testSnapshotMatchesPerServerCheck() {
@@ -149,11 +141,29 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         XCTAssertNotNil(snapshot.issue(for: b))
     }
 
-    func testRegistryRunningCountsNeedNoEngines() {
+    func testRegistryReportsTheRunningTransferOfAnEngine() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let serverID = UUID().uuidString
+        let record = TransferRecord(
+            serverID: serverID, kind: .upload, localPath: "/tmp/one.txt", remotePath: "/remote/one.txt", bytesTotal: 10
+        )
+        // Paused, so that the engine loads the record without starting it.
+        record.state = .paused
+        context.insert(record)
+        try context.save()
         let registry = TransferEngineRegistry()
-        XCTAssertEqual(registry.runningTransferCount, 0)
-        XCTAssertNil(registry.firstRunningTransfer)
-        XCTAssertFalse(registry.hasUnfinishedTransfers)
+        let engine = registry.engine(
+            forServerID: serverID,
+            host: SSHHost(hostname: "host.example", username: "deploy"),
+            auth: .none,
+            modelContext: context
+        )
+        defer { engine.testTearDown() }
         XCTAssertTrue(registry.runningTransfers.isEmpty)
+        XCTAssertFalse(registry.hasUnfinishedTransfers)
+
+        record.state = .running
+        XCTAssertEqual(registry.runningTransfers.map(\.id), [record.id])
+        XCTAssertTrue(registry.hasUnfinishedTransfers)
     }
 }

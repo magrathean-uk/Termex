@@ -70,7 +70,12 @@ struct EarlierStoreTakeover {
     private var setAsideFolder: URL { workFolder.appendingPathComponent("SyncedData", isDirectory: true) }
     private var setAsideStore: URL { setAsideFolder.appendingPathComponent("SyncedData.store") }
 
-    private var hasPendingDefaultStore: Bool { exists(defaultStore) && !exists(doneMarker) }
+    /// Whether the main file of an earlier version is still there and the user has neither got its
+    /// records back nor said that they are not wanted. Its secrets then have no record here.
+    var hasPendingDefaultStore: Bool { exists(defaultStore) && !exists(doneMarker) }
+
+    /// `hasPendingDefaultStore` for the stores that the app uses.
+    static var isPending: Bool { TermexModelContainerFactory.earlierStore.hasPendingDefaultStore }
 
     private static func workFolder(in directory: URL) -> URL {
         directory.appendingPathComponent("TermexEarlierStore", isDirectory: true)

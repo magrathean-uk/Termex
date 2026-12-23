@@ -20,20 +20,22 @@ enum UnusedSecrets {
         var errorDescription: String? {
             switch self {
             case .recordsStillLoading:
-                return "Your servers and keys are still loading. Nothing was deleted. Try again later."
+                return "Some of your servers and keys may not have arrived here yet. Nothing was deleted. Try again later."
             case .notDeleted(let count):
                 return "\(TermexDesign.plural(count, "item")) could not be deleted. Unlock the device and try again."
             }
         }
     }
 
-    /// Nil while records may be missing here, so that nothing in use is offered for deletion.
+    /// Nil while records may be missing here, so that nothing in use is offered for deletion. They
+    /// are missing too while the file of an earlier version holds records that were not brought back.
     static func find(
         in context: ModelContext,
         policy: DanglingReferencePolicy = .live,
+        earlierRecordsPending: Bool = EarlierStoreTakeover.isPending,
         storedItems: () throws -> [LocalSecureStore.StoredItem] = { try LocalSecureStore.storedItems() }
     ) throws -> [UnusedSecret]? {
-        guard !policy.storeMayBeIncomplete else { return nil }
+        guard !policy.storeMayBeIncomplete, !earlierRecordsPending else { return nil }
         let referenced = try AppDataMaintenance.referencedSecretIDs(in: context)
         return try storedItems()
             // Secrets of servers and keys have a UUID. Another name belongs to a feature that
@@ -49,9 +51,12 @@ enum UnusedSecrets {
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
         policy: DanglingReferencePolicy = .live,
+        earlierRecordsPending: Bool = EarlierStoreTakeover.isPending,
         storedItems: () throws -> [LocalSecureStore.StoredItem] = { try LocalSecureStore.storedItems() }
     ) throws {
-        guard let unused = try find(in: context, policy: policy, storedItems: storedItems) else {
+        guard let unused = try find(
+            in: context, policy: policy, earlierRecordsPending: earlierRecordsPending, storedItems: storedItems
+        ) else {
             throw DeletionError.recordsStillLoading
         }
         var failed = 0

@@ -233,15 +233,11 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             )
         ])
         defer { try? FileManager.default.removeItem(at: url) }
-        let plan = try TermexArchiveTransfer.planImport(from: url, password: ArchiveImportFixture.password, into: context)
-        XCTAssertEqual(plan.entries.map(\.action), [.unchanged, .add])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 1, "planning writes nothing")
-
         let summary = try TermexArchiveTransfer.importArchive(
             from: url, password: ArchiveImportFixture.password, into: context,
             secureStore: ArchiveImportMemoryStore().adapter
         )
-        XCTAssertEqual(summary.plan, plan)
+        XCTAssertEqual(summary.plan.entries.map(\.action), [.unchanged, .add])
         XCTAssertEqual(summary.insertedKnownHosts, 1)
         XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 2)
     }

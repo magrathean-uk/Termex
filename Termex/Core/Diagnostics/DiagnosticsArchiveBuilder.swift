@@ -89,7 +89,7 @@ enum DiagnosticsArchiveBuilder {
             .compactMap { redactedJSON($0) }
         let manifest = DiagnosticsArchiveManifest(
             generatedAt: Date(),
-            scopeName: request.scopeName,
+            scopeName: redacted(request.scopeName),
             serverID: request.serverID,
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
             appBuild: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown",
@@ -110,33 +110,29 @@ enum DiagnosticsArchiveBuilder {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
 
-        try write(
-            """
-            Termex Diagnostics Bundle
+        // Every file goes through one of these two, so that the README lists what is really there.
+        var contents: [String] = []
+        func add(_ data: Data, as fileName: String, _ description: String) throws {
+            try data.write(to: archiveURL.appendingPathComponent(fileName), options: .atomic)
+            contents.append("- \(fileName): \(description)")
+        }
+        func addJSON(_ value: some Encodable, as fileName: String, _ description: String) throws {
+            try add(encoder.encode(value), as: fileName, description)
+        }
 
-            This bundle stays on-device until you explicitly share it.
-            It contains bounded local diagnostics captured by the app:
-            - connection report snapshot
-            - recent session events
-            - recent diagnostics log entries
-            - terminal transcript, when available
-            """
-            ,
-            to: archiveURL.appendingPathComponent("README.txt")
-        )
-        try writeJSON(manifest, named: "manifest.json", encoder: encoder, to: archiveURL)
-        try writeJSON(redactedSessionEvents, named: "session-events.json", encoder: encoder, to: archiveURL)
-        try writeJSON(redactedDiagnosticsEntries, named: "diagnostics-log.json", encoder: encoder, to: archiveURL)
+        try addJSON(manifest, as: "manifest.json", "the server or area it is about, app version, device model and system version")
+        try addJSON(redactedSessionEvents, as: "session-events.json", "recent session events")
+        try addJSON(redactedDiagnosticsEntries, as: "diagnostics-log.json", "recent diagnostics log entries")
         if let redactedMirroredLogData, !redactedMirroredLogData.isEmpty {
-            try redactedMirroredLogData.write(to: archiveURL.appendingPathComponent("app-log.txt"), options: .atomic)
+            try add(redactedMirroredLogData, as: "app-log.txt", "the app log")
         }
 
         if let redactedConnectionReport {
-            try writeJSON(redactedConnectionReport, named: "connection-report.json", encoder: encoder, to: archiveURL)
+            try addJSON(redactedConnectionReport, as: "connection-report.json", "how the connection was set up")
         }
 
         if let redactedTranscript, !redactedTranscript.isEmpty {
-            try redactedTranscript.write(to: archiveURL.appendingPathComponent("transcript.txt"), options: .atomic)
+            try add(redactedTranscript, as: "transcript.txt", "what the terminal showed, commands and their output included")
         }
 
         if !crashDiagnostics.isEmpty {
@@ -148,8 +144,20 @@ enum DiagnosticsArchiveBuilder {
                 combined.append(Data(separator.utf8))
             }
             combined.append(Data("]\n".utf8))
-            try combined.write(to: archiveURL.appendingPathComponent("crash-diagnostics.json"), options: .atomic)
+            try add(combined, as: "crash-diagnostics.json", "crash and hang reports that the system made for Termex")
         }
+
+        let readme = """
+            Termex Diagnostics Bundle
+
+            This bundle stays on this device until you share it. It contains:
+            \(contents.joined(separator: "\n"))
+
+            Termex replaces passwords, tokens and private keys that it recognises with a marker.
+            Names of servers, host names, addresses and user names are not removed, and a secret in
+            an unusual form can remain. Look through the files before you share them.
+            """
+        try Data(readme.utf8).write(to: archiveURL.appendingPathComponent("README.txt"), options: .atomic)
 
         return archiveURL
     }
@@ -179,20 +187,6 @@ enum DiagnosticsArchiveBuilder {
         let scalars = value.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" }
         let collapsed = String(scalars).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         return collapsed.isEmpty ? "diagnostics" : collapsed
-    }
-
-    private static func writeJSON<T: Encodable>(
-        _ value: T,
-        named fileName: String,
-        encoder: JSONEncoder,
-        to directory: URL
-    ) throws {
-        let data = try encoder.encode(value)
-        try data.write(to: directory.appendingPathComponent(fileName), options: .atomic)
-    }
-
-    private static func write(_ contents: String, to destination: URL) throws {
-        try contents.write(to: destination, atomically: true, encoding: .utf8)
     }
 
     private static func redacted(_ event: SessionEvent) -> SessionEvent {
@@ -248,9 +242,9 @@ enum DiagnosticsArchiveBuilder {
             return nil
         }
         guard let serverID else { return rawData }
-        guard let rawText = String(data: rawData, encoding: .utf8) else { return rawData }
 
-        let scopedLines = rawText
+        // Decoding never fails. An unreadable byte must not put the lines of other servers in.
+        let scopedLines = String(decoding: rawData, as: UTF8.self)
             .split(whereSeparator: \.isNewline)
             .filter { $0.contains("[server:\(serverID.uuidString)]") }
             .map(String.init)

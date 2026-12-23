@@ -1,6 +1,7 @@
 import AgentKit
 import ConfigKit
 import Foundation
+import Security
 import SSHCore
 import SwiftData
 import XCTest
@@ -845,6 +846,125 @@ final class ConnectionResolverConfigTests: XCTestCase {
         XCTAssertNil(KeyUnlockCache.shared.allPassphrases()[id])
     }
 
+    func testWrongSavedPassphraseLeadsToThePrompt() async {
+        let id = "wrong-passphrase-key"
+        defer { KeyUnlockCache.shared.clear(id: id) }
+        let store = secureStore([
+            id: Data(ThrowawayKeyFixtures.encryptedEd25519FixturePass.utf8),
+            "passphrase": Data("wrong".utf8),
+        ])
+        let key = KeyRecord(name: "locked", keyType: "ssh-ed25519", keychainID: id, passphraseKeychainID: "passphrase")
+
+        for (typed, materials, unlockFailures) in [("fixture-pass", 1, 0), ("also wrong", 0, 1)] {
+            let result = await KeyMaterialResolver(secureStore: store) { _ in typed }.loadKeyMaterials(
+                records: [key],
+                certificateLookup: [:],
+                identitiesOnly: false,
+                preferredKeyIDs: [],
+                preferredCertificateIDs: []
+            )
+            XCTAssertEqual(result.materials.count, materials, typed)
+            XCTAssertEqual(result.unlockFailures.count, unlockFailures, typed)
+            XCTAssertEqual(result.readFailures.isEmpty, materials == 1, typed)
+        }
+    }
+
+    func testLockedDeviceIsNotReportedAsAMissingPasswordOrKey() async throws {
+        let context = try makeContext(keyNames: ["work"])
+        for mode in [AuthMode.password, .key, .auto] {
+            let server = makeServer(mode: mode)
+            server.preferredKeyIDs = ["work"]
+            do {
+                _ = try await resolve(server, in: context, secrets: [:], isLocked: true)
+                XCTFail("Nothing can be read")
+            } catch let error as SecretUnavailableError {
+                XCTAssertTrue(error.message.contains("while the device is locked"), error.message)
+            }
+        }
+
+        // As a jump host, the message names it.
+        let jumpHost = makeServer(mode: .password, name: "bastion")
+        jumpHost.passwordKeychainID = "jump-pw"
+        let target = makeServer(mode: .password)
+        target.jumpHostID = jumpHost.id
+        do {
+            _ = try await resolve(
+                target, in: makeContext(servers: [jumpHost]), secrets: ["pw": Data("saved".utf8)], isLocked: true
+            )
+            XCTFail("The jump host's password cannot be read")
+        } catch let error as SecretUnavailableError {
+            XCTAssertTrue(error.message.contains("bastion.example"), error.message)
+        }
+    }
+
+    func testUnreadablePasswordDoesNotStopAKeyLogin() async throws {
+        let server = makeServer(mode: .auto)
+        server.preferredKeyIDs = ["work"]
+        let plan = try await resolve(
+            server, in: makeContext(keyNames: ["work"]), secrets: ["work": usableKey()], isLocked: true
+        )
+        XCTAssertEqual(offer(plan.auth), "1 key")
+        XCTAssertTrue(plan.report.authSummary.contains("saved password"), plan.report.authSummary)
+    }
+
+    // `resolve` fails the test when a passphrase is requested.
+    func testUnreadablePassphraseIsNotAskedForAgain() async throws {
+        let context = try makeContext()
+        context.insert(KeyRecord(
+            name: "locked", keyType: "ssh-ed25519", keychainID: "locked", passphraseKeychainID: "locked-passphrase"
+        ))
+        try context.save()
+        let server = makeServer(mode: .key)
+        server.preferredKeyIDs = ["locked"]
+        do {
+            _ = try await resolve(
+                server, in: context,
+                secrets: ["locked": Data(ThrowawayKeyFixtures.encryptedEd25519FixturePass.utf8)], isLocked: true
+            )
+            XCTFail("The passphrase cannot be read")
+        } catch let error as SecretUnavailableError {
+            XCTAssertTrue(error.message.contains("saved passphrase"), error.message)
+        }
+    }
+
+    func testConfigCanRuleOutPasswordsOrKeysInAuto() async throws {
+        let context = try makeContext(keyNames: ["work"])
+        let secrets = ["pw": Data("saved".utf8), "work": usableKey()]
+        let server = makeServer(mode: .auto)
+        server.preferredKeyIDs = ["work"]
+
+        try importConfig("Host *\n  PasswordAuthentication no\n")
+        let keyOnly = try await resolve(server, in: context, secrets: secrets)
+        XCTAssertEqual(offer(keyOnly.auth), "1 key")
+        let typed = try await resolve(server, in: context, secrets: secrets, typedPassword: "typed")
+        XCTAssertEqual(offer(typed.auth), "1 key, then password typed")
+
+        try importConfig("Host *\n  PubkeyAuthentication no\n")
+        let passwordOnly = try await resolve(server, in: context, secrets: secrets)
+        XCTAssertEqual(offer(passwordOnly.auth), "password saved")
+
+        // The mode saved with the server wins over the config.
+        let keyMode = makeServer(mode: .key)
+        keyMode.preferredKeyIDs = ["work"]
+        let ownMode = try await resolve(keyMode, in: context, secrets: secrets)
+        XCTAssertEqual(offer(ownMode.auth), "1 key")
+    }
+
+    func testKeepAliveOfTheConfigIsUsedUnlessTheServerHasItsOwn() async throws {
+        try importConfig("Host *\n  ServerAliveInterval 45\n")
+        let context = try makeContext()
+        let secrets = ["pw": Data("saved".utf8)]
+        let server = makeServer(mode: .password)
+
+        let fromConfig = try await resolve(server, in: context, secrets: secrets)
+        XCTAssertEqual(fromConfig.keepAliveInterval, 45)
+        XCTAssertEqual(fromConfig.report.keepAliveSummary, "Every 45s")
+
+        server.keepAliveIntervalOverride = 20
+        let own = try await resolve(server, in: context, secrets: secrets)
+        XCTAssertEqual(own.keepAliveInterval, 20)
+    }
+
     private func importConfig(_ text: String) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -879,10 +999,14 @@ final class ConnectionResolverConfigTests: XCTestCase {
         _ server: ServerProfile,
         in context: ModelContext,
         secrets: [String: Data],
+        isLocked: Bool = false,
         typedPassword: String? = nil,
         jumpHostPasswords: [JumpHostLogin: String] = [:]
     ) async throws -> ConnectionPlan {
-        let store = secureStore(secrets)
+        var store = secureStore(secrets)
+        if isLocked {
+            store.presenceStatus = { _ in .unavailable(errSecInteractionNotAllowed) }
+        }
         return try await ConnectionResolver.resolve(
             snapshot: ServerSnapshot(server: server),
             context: context,
@@ -900,7 +1024,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
         SecureStoreAdapter(
             read: { secrets[$0] },
             presenceStatus: { secrets[$0] == nil ? .missing : .present },
-            save: { _, _ in }, saveSensitive: { _, _ in }, delete: { _ in }
+            save: { _, _ in }, delete: { _ in }
         )
     }
 
@@ -1020,7 +1144,7 @@ private final class AgentForwardingTestStore: @unchecked Sendable {
                 return id == keyID ? key : nil
             },
             presenceStatus: { _ in .missing },
-            save: { _, _ in }, saveSensitive: { _, _ in }, delete: { _ in }
+            save: { _, _ in }, delete: { _ in }
         )
     }
 }

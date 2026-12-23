@@ -164,22 +164,6 @@ final class KnownHostsPromptCoordinator {
         }
     }
 
-    func requestDecision(
-        hostname: String,
-        port: Int,
-        fingerprint: String,
-        keyType: String
-    ) async -> Bool {
-        await requestDecision(
-            for: KnownHostTrustRequest(
-                hostname: hostname,
-                port: port,
-                fingerprint: fingerprint,
-                keyType: keyType
-            )
-        )
-    }
-
     /// The request that this window has to show now.
     func requestToShow(in sceneID: String) -> KnownHostPromptRequest? {
         requests.first { owningScene(of: $0) == sceneID }
@@ -259,7 +243,7 @@ final class KnownHostsPromptCoordinator {
         let requestingScene = sceneID
             ?? sceneOfOpeningConnection(to: trustRequest.endpointKey)
             ?? Self.foregroundSceneID()
-        Log.sshDebug("requestDecision called for \(trustRequest.hostname):\(trustRequest.port)")
+        Log.sshDebug("requestDecision called")
         let continuationID = UUID()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { continuation in
@@ -366,21 +350,6 @@ final class KnownHostPromptRequest: Identifiable {
     fileprivate(set) var wasAnnounced = false
     private var continuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
-    init(
-        hostname: String,
-        port: Int,
-        fingerprint: String,
-        keyType: String
-    ) {
-        self.trustRequest = KnownHostTrustRequest(
-            hostname: hostname,
-            port: port,
-            fingerprint: fingerprint,
-            keyType: keyType
-        )
-        self.sceneID = nil
-    }
-
     init(trustRequest: KnownHostTrustRequest, sceneID: String? = nil) {
         self.trustRequest = trustRequest
         self.sceneID = sceneID
@@ -400,17 +369,6 @@ final class KnownHostPromptRequest: Identifiable {
 
     var keyType: String {
         trustRequest.keyType
-    }
-
-    func matches(hostname: String, port: Int, fingerprint: String, keyType: String) -> Bool {
-        matches(
-            KnownHostTrustRequest(
-                hostname: hostname,
-                port: port,
-                fingerprint: fingerprint,
-                keyType: keyType
-            )
-        )
     }
 
     func matches(_ trustRequest: KnownHostTrustRequest) -> Bool {

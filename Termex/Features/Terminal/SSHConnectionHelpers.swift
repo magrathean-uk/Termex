@@ -115,8 +115,15 @@ private func selectAgentKeys(
 ) -> AgentKeySelection {
     var selection = AgentKeySelection()
     for record in records {
-        guard let keyData = secureStore.read(record.keychainID) else {
+        let keyData: Data
+        switch secureStore.lookUp(record.keychainID) {
+        case .found(let data):
+            keyData = data
+        case .missing:
             selection.leftOut.append("\(record.displayName) (its data is missing on this device)")
+            continue
+        case .unavailable(let cause):
+            selection.leftOut.append("\(record.displayName) (\(cause.message(for: "its data")))")
             continue
         }
         guard !SecureEnclaveKeyStore.isStoredReference(keyData) else {

@@ -41,7 +41,7 @@ struct TermexImportSummary {
             countText(insertedKeys + updatedKeys, noun: "key"),
             countText(insertedCertificates + updatedCertificates, noun: "certificate"),
             countText(insertedKnownHosts, noun: "known host"),
-            countText(insertedWorkplaces + updatedWorkplaces, noun: "workplace"),
+            countText(insertedWorkplaces + updatedWorkplaces, noun: "workspace"),
             countText(insertedSnippets + updatedSnippets, noun: "snippet")
         ].filter { !$0.hasPrefix("0 ") }
 
@@ -641,113 +641,71 @@ struct TermexArchiveRestorePolicy {
     }
 }
 
-typealias TermexArchiveSecureStore = SecureStoreAdapter
-
 private extension SecureStoreAdapter {
     /// The stored secret, or nil when this device holds none. Throws when it cannot be read now.
     func secret(for keychainID: String?, label: String) throws -> Data? {
-        guard let keychainID else { return nil }
-        if let data = read(keychainID) {
+        switch lookUp(keychainID) {
+        case .found(let data):
             return data
-        }
-
-        switch presenceStatus(keychainID) {
         case .missing:
             return nil
-        case .present, .unavailable:
+        case .unavailable:
             throw TermexArchiveTransferError.inaccessibleSecret(label)
         }
     }
 }
 
 private struct SecureStoreTransaction {
-    /// Imports only ever write secrets. An archive without a secret leaves the device's own
-    /// secret in place, and unbinding a password from a changed route clears the record's
-    /// reference only: the Keychain item is never deleted (D21), so a wrong unbind costs
-    /// one password prompt and never loses data.
-    private enum Mutation {
-        case save(Data)
-        case saveSensitive(Data)
-    }
-
-    private struct Backup {
-        var data: Data?
-        var status: LocalSecureStore.SecretPresenceStatus
-    }
+    // Imports only ever write secrets. An archive without a secret leaves the device's own
+    // secret in place, and unbinding a password from a changed route clears the record's
+    // reference only: the Keychain item is never deleted (D21), so a wrong unbind costs
+    // one password prompt and never loses data.
 
     private let store: SecureStoreAdapter
     private var orderedIDs: [String] = []
-    private var mutations: [String: Mutation] = [:]
-    private var backups: [String: Backup] = [:]
+    private var writes: [String: Data] = [:]
+    /// What each identifier held before the import; nil when it held nothing.
+    private var backups: [String: Data?] = [:]
 
     init(store: SecureStoreAdapter) {
         self.store = store
     }
 
-    mutating func stageSave(id: String, data: Data, sensitive: Bool) {
-        stage(id: id, mutation: sensitive ? .saveSensitive(data) : .save(data))
+    mutating func stageSave(id: String, data: Data) {
+        if writes[id] == nil {
+            orderedIDs.append(id)
+        }
+        writes[id] = data
     }
 
     mutating func commit() throws {
         for id in orderedIDs {
             try captureBackupIfNeeded(for: id)
-            guard let mutation = mutations[id] else { continue }
-            try apply(mutation, to: id)
+            guard let data = writes[id] else { continue }
+            try store.save(id, data)
         }
     }
 
     mutating func rollback() {
         for id in orderedIDs.reversed() {
             guard let backup = backups[id] else { continue }
-            switch backup.status {
-            case .missing:
+            if let data = backup {
+                try? store.save(id, data)
+            } else {
                 store.delete(id)
-            case .present:
-                if let data = backup.data {
-                    if case .saveSensitive = mutations[id] {
-                        try? store.saveSensitive(id, data)
-                    } else {
-                        try? store.save(id, data)
-                    }
-                } else {
-                    store.delete(id)
-                }
-            case .unavailable:
-                break
             }
         }
         backups.removeAll()
     }
 
-    private mutating func stage(id: String, mutation: Mutation) {
-        if mutations[id] == nil {
-            orderedIDs.append(id)
-        }
-        mutations[id] = mutation
-    }
-
     private mutating func captureBackupIfNeeded(for id: String) throws {
         guard backups[id] == nil else { return }
-        let status = store.presenceStatus(id)
-        switch status {
-        case .missing:
-            backups[id] = Backup(data: nil, status: .missing)
-        case .present:
-            guard let data = store.read(id) else {
-                throw TermexArchiveTransferError.inaccessibleSecret("secure storage item")
-            }
-            backups[id] = Backup(data: data, status: .present)
-        case .unavailable:
+        if store.presenceStatus(id) == .missing {
+            backups[id] = .some(nil)
+        } else if let data = store.read(id) {
+            backups[id] = data
+        } else {
             throw TermexArchiveTransferError.inaccessibleSecret("secure storage item")
-        }
-    }
-
-    private func apply(_ mutation: Mutation, to id: String) throws {
-        switch mutation {
-        case .save(let data):
-            try store.save(id, data)
-        case .saveSensitive(let data):
-            try store.saveSensitive(id, data)
         }
     }
 }
@@ -868,8 +826,8 @@ private struct TermexArchivePayloadBuilder {
 
 /// Decides whether an archive update keeps a server's login target: the route its saved
 /// password travels and the destination it is offered to, resolved as `resolveConfig(for:)`
-/// and `resolveProxyHops` (SSHConnectionResolution.swift) do. ssh_config overrides
-/// HostName, Port and User through the shared saved-host selection; each
+/// and `resolveProxyHops` (SSHConnectionResolution.swift) do. ssh_config
+/// values count as well as the saved ones, which is stricter than the resolver; each
 /// ProxyJump token is resolved through ssh_config and linked to every saved server it can
 /// stand for, since the connection may use that server's route and login; the jump host profile (every stored copy
 /// of its id) is resolved the same way, recursively. The route before the import uses the
@@ -920,6 +878,9 @@ private final class LoginTargets {
 
     private struct Route: Hashable {
         var destination: Endpoint
+        /// The saved values win over ssh_config when connecting, so a change to them is a new route
+        /// even where ssh_config gives the same destination for the name.
+        var saved: Endpoint
         var proxyJump: [Endpoint]
         /// For each ProxyJump token, also those of the hosts it names, the saved servers with its host as name or address, resolved.
         var linkedJumpHosts: [Set<Route>]
@@ -1021,6 +982,7 @@ private final class LoginTargets {
                 port: config?.port ?? profile.port,
                 username: config?.user ?? profile.username
             ),
+            saved: Endpoint(hostname: profile.hostname, port: profile.port, username: profile.username),
             proxyJump: proxyJump,
             linkedJumpHosts: linkedJumpHosts,
             jumpHost: jumpHost,
@@ -1213,19 +1175,6 @@ enum TermexArchiveTransfer {
     ) throws -> TermexImportSummary {
         let prepared = try makePlan(for: payload, in: context, secureStore: secureStore, options: options)
         return try apply(prepared.plan, payload: prepared.payload, into: context, secureStore: secureStore, options: options)
-    }
-
-    /// Computes what importing the archive would change, without writing anything.
-    static func planImport(
-        from url: URL,
-        password: String,
-        into context: ModelContext,
-        secureStore: SecureStoreAdapter = .live,
-        options: TermexArchiveImportOptions = TermexArchiveImportOptions()
-    ) throws -> ImportPlan {
-        try makePlan(
-            for: readPayload(from: url, password: password), in: context, secureStore: secureStore, options: options
-        ).plan
     }
 
     private nonisolated static func readPayload(from url: URL, password: String) throws -> TermexArchivePayload {
@@ -1545,11 +1494,11 @@ enum TermexArchiveTransfer {
                     record.certificateIDs = key.certificateIDs
 
                     if let privateKeyData = key.privateKeyData {
-                        secureTransaction.stageSave(id: record.keychainID, data: privateKeyData, sensitive: true)
+                        secureTransaction.stageSave(id: record.keychainID, data: privateKeyData)
                     }
                     if let passphraseData = key.passphraseData {
                         let passphraseKeychainID = record.passphraseKeychainID ?? UUID().uuidString
-                        secureTransaction.stageSave(id: passphraseKeychainID, data: passphraseData, sensitive: true)
+                        secureTransaction.stageSave(id: passphraseKeychainID, data: passphraseData)
                         record.passphraseKeychainID = passphraseKeychainID
                     }
                 }
@@ -1609,7 +1558,7 @@ enum TermexArchiveTransfer {
                         // old server's password under the old one and would send it there.
                         let passwordKeychainID = (loginTargetChanged ? nil : record.passwordKeychainID)
                             ?? UUID().uuidString
-                        secureTransaction.stageSave(id: passwordKeychainID, data: passwordData, sensitive: false)
+                        secureTransaction.stageSave(id: passwordKeychainID, data: passwordData)
                         record.passwordKeychainID = passwordKeychainID
                     } else if loginTargetChanged, record.passwordKeychainID != nil {
                         // Never offer this device's password to a different destination. Only the

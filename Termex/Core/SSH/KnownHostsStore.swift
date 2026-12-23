@@ -111,13 +111,6 @@ enum SSHFPResolverError: LocalizedError, Equatable, Sendable {
     }
 }
 
-struct EmptySSHFPResolver: SSHFPResolving {
-    func records(hostname: String) async throws -> [SSHFPRecord] {
-        _ = hostname
-        return []
-    }
-}
-
 struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
     private struct Response: Decodable {
         let status: Int

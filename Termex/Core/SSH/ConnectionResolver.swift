@@ -36,6 +36,10 @@ enum ConnectionResolver {
             .usingSecureStore(secureStore)
             .usingSecurityKeyProvider(securityKeyProvider)
         let config = try resolveConfig(for: snapshot)
+        // The server's own value first, then ServerAliveInterval of the SSH config, then the app setting.
+        let effectiveKeepAlive: TimeInterval? = snapshot.keepAliveIntervalOverride.map(ServerKeepAliveInput.interval)
+            ?? config?.serverAliveInterval.map(ServerKeepAliveInput.interval)
+            ?? keepAliveInterval
         let authOutcome = try await resolveLogin(
             server: snapshot,
             config: config,
@@ -61,10 +65,15 @@ enum ConnectionResolver {
             for id in cachedIDs {
                 passphraseLookup[id] = .unlockCache
             }
-            // A saved passphrase has no time limit, and a password login puts none in the cache.
+            // A saved passphrase has no time limit, and a password login puts none in the cache. One
+            // that cannot be read now may be readable when the agent has to sign.
             for record in (try? context.fetch(FetchDescriptor<KeyRecord>())) ?? [] {
-                if let id = record.passphraseKeychainID, loadSecureString(id: id, secureStore: secureStore) != nil {
+                guard let id = record.passphraseKeychainID else { continue }
+                switch secureStore.lookUpText(id) {
+                case .found, .unavailable:
                     passphraseLookup[record.keychainID] = .saved(id)
+                case .missing:
+                    break
                 }
             }
             let selection = selectAgentKeys(
@@ -87,7 +96,7 @@ enum ConnectionResolver {
         var report = buildConnectionReport(
             server: snapshot,
             config: config,
-            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(ServerKeepAliveInput.interval) ?? keepAliveInterval
+            keepAliveInterval: effectiveKeepAlive
         )
         report.effectiveHost = "\(host.username)@\(host.hostname):\(host.port)"
         let readFailures = authOutcome.readFailures + proxyOutcome.readFailures
@@ -112,7 +121,7 @@ enum ConnectionResolver {
             proxyHops: proxyOutcome.hops,
             forwardAgent: forwardAgent,
             agentProvider: agentProvider,
-            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(ServerKeepAliveInput.interval) ?? keepAliveInterval,
+            keepAliveInterval: effectiveKeepAlive,
             report: report,
             unlockFailures: authOutcome.unlockFailures + proxyOutcome.unlockFailures,
             readFailures: readFailures

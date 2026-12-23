@@ -56,8 +56,14 @@ actor TermexAgentProvider: AgentIdentityProvider {
         guard let entry = entries.first(where: { $0.publicKey == publicKey && !Self.isExpired($0) }) else {
             throw AgentProviderError.keyNotFound
         }
-        guard let keyData = secureStore.read(entry.keychainID) else {
+        let keyData: Data
+        switch secureStore.lookUp(entry.keychainID) {
+        case .found(let data):
+            keyData = data
+        case .missing:
             throw AgentProviderError.keyNotFound
+        case .unavailable(let cause):
+            throw AgentProviderError.keyUnavailable(entry.comment, cause)
         }
 
         let passphrase = await currentPassphrase(for: entry)
@@ -137,6 +143,8 @@ actor TermexAgentProvider: AgentIdentityProvider {
 enum AgentProviderError: LocalizedError {
     case keyNotFound
     case keyLocked(String)
+    /// The key is still stored, unlike for `keyNotFound`.
+    case keyUnavailable(String, SecretUnavailability)
 
     var errorDescription: String? {
         switch self {
@@ -144,6 +152,8 @@ enum AgentProviderError: LocalizedError {
             return "Agent key not found."
         case .keyLocked(let displayName):
             return "Agent key \(displayName) is locked."
+        case .keyUnavailable(let displayName, let cause):
+            return cause.message(for: "Agent key \(displayName)") + "."
         }
     }
 }

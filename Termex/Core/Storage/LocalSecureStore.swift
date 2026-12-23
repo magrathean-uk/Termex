@@ -125,11 +125,6 @@ enum LocalSecureStore {
         }
     }
 
-    /// Save sensitive data (same as save, kept for API compatibility)
-    static func saveSensitive(id: String, data: Data) throws {
-        try save(id: id, data: data)
-    }
-
     /// Read data from secure storage
     static func read(id: String) -> Data? {
         var query = keychainQuery(for: id)

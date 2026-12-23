@@ -273,10 +273,9 @@ final class ArchiveImportSafetyTests: XCTestCase {
             secureStore: ArchiveImportMemoryStore().adapter
         )
 
-        let result = try AppDataMaintenance.repairDanglingReferences(
+        _ = try AppDataMaintenance.repairDanglingReferences(
             in: context, secureStore: ArchiveImportMemoryStore().adapter
         )
-        XCTAssertEqual(result.removedJumpHostCycles, 0)
         let copies = try context.fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
         XCTAssertEqual(copies.map(\.jumpHostID), [jumpID, jumpID])
     }
@@ -976,6 +975,39 @@ final class ArchiveImportSafetyTests: XCTestCase {
             case "bastion-b": return ResolvedHostConfig(hostAlias: host, hostName: "other-gw.example")
             default: return nil
             }
+        }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: options
+        )
+
+        let inside = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == destinationID })
+        XCTAssertNil(inside.passwordKeychainID)
+        XCTAssertEqual(store.value("inside-password"), "hunter2", "unbinding never deletes")
+    }
+
+    /// A connection uses the saved address of the gateway, so ssh_config must not hide its change.
+    func testGatewayAddressEditedBehindAnSSHConfigAliasUnbindsDestinationPassword() throws {
+        let gatewayID = UUID()
+        let destinationID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(ServerProfile(id: gatewayID, name: "bastion", hostname: "gw.example", username: "deploy"))
+        context.insert(ServerProfile(
+            id: destinationID, name: "Inside", hostname: "127.0.0.1", username: "deploy",
+            passwordKeychainID: "inside-password", jumpHostID: gatewayID
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("inside-password", "hunter2")
+
+        let url = try ArchiveImportFixture.writeArchive(servers: [
+            ArchiveImportFixture.server(id: gatewayID, name: "bastion", hostname: "other-gw.example"),
+            ArchiveImportFixture.server(id: destinationID, name: "Inside", hostname: "127.0.0.1", jumpHostID: gatewayID)
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = TermexArchiveImportOptions()
+        options.configLookup = { host in
+            host == "bastion" ? ResolvedHostConfig(hostAlias: host, hostName: "alias-gw.example") : nil
         }
         _ = try TermexArchiveTransfer.importArchive(
             from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,

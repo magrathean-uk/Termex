@@ -138,6 +138,7 @@ struct KnownHostsView: View {
             let url = directory.appendingPathComponent("known_hosts")
             try text.write(to: url, atomically: true, encoding: .utf8)
             exportURL = url
+            message = KnownHostsImportExport.exportNotice(for: knownHosts)
         } catch {
             message = error.localizedDescription
         }

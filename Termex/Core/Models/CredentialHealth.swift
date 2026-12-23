@@ -459,8 +459,7 @@ enum KeyRepairError: LocalizedError, Equatable {
 }
 
 enum PrivateKeyCheck {
-    /// Reads the whole private key and throws when that fails. A wrong passphrase looks like
-    /// damaged data to the parser, so for an encrypted key it is reported as a wrong passphrase.
+    /// Reads the whole private key and throws when that fails.
     static func verify(_ data: Data, keyType: String, passphrase: String?) throws {
         do {
             if SecurityKeySSHSupport.detectKeyType(keyType) != .notSecurityKey {
@@ -468,7 +467,7 @@ enum PrivateKeyCheck {
             } else {
                 _ = try OpenSSHPrivateKeyParser.parse(data, passphrase: passphrase)
             }
-        } catch OpenSSHKeyParserError.invalidKeyData where passphrase != nil {
+        } catch OpenSSHKeyFileError.wrongPassphrase {
             throw KeyRepairError.wrongPassphrase
         }
     }

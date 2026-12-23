@@ -27,6 +27,7 @@ import Foundation
 /// Terminal output goes through `TerminalPlainText` first. It leaves U+001F where the cursor
 /// jumped, which is where a long value can continue on the next row, so names, values and
 /// tokens run on across it: rather mask the start of the next row than show half a secret.
+/// The break can fall inside a name too, so a word in «» in a pattern also matches with one.
 ///
 /// Every replacement is a marker that no rule touches again, so redaction is idempotent.
 enum DiagnosticsRedactor {
@@ -36,13 +37,17 @@ enum DiagnosticsRedactor {
     /// Key names whose value is a secret, matched at the end of a longer name too
     /// (`AWS_SECRET_ACCESS_KEY`, `GITHUB_TOKEN`, `accessToken`, `db_password`).
     private static let secretKeyNames =
-        #"password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key"#
+        "«password»|«passwd»|«passphrase»|«secret»|«token»|"
+            + #"(?:«api»|«access»|«secret»|«private»)\x1F?[-_]?\x1F?«key»"#
 
     /// The end of a key or header name: an optional closing quote (escaped to any JSON
     /// depth), then one of `marks` and spaces.
     private static func separator(_ marks: String) -> String {
-        #"\\*["']?[ \t\x1F]*"# + marks + #"[ \t\x1F]*"#
+        #"\x1F?\\*["']?[ \t\x1F]*"# + marks + #"[ \t\x1F]*"#
     }
+
+    /// The rest of the line that opens or closes a private key.
+    private static let privateKeyLabel = #"[ \x1F][A-Z0-9 \x1F]*«PRIVATE»[ \x1F]+«KEY»[A-Z \x1F]*«-----»"#
 
     private enum ValueKind {
         /// May be quoted; unquoted, ends at whitespace when certain (rule 3), else as a header.
@@ -62,44 +67,54 @@ enum DiagnosticsRedactor {
         // PEM private keys. A key cut off before its END line runs to the closing quote of
         // the string it sits in (base64 never contains a quote), else to the end of the text.
         // Possessive, so a long truncated key cannot exhaust the regex backtracking stack.
-        .pattern(regex(#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----(?:[^"\\-]+|\\.|-(?!----END ))*+"# +
-                       #"(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----)?"#, options: .dotMatchesLineSeparators),
+        .pattern(regex("«-----BEGIN»" + privateKeyLabel + #"(?:[^"\\-]+|\\.|-(?!----END ))*+"# +
+                       "(?:-----END" + privateKeyLabel + ")?", options: .dotMatchesLineSeparators),
                  privateKey),
         // Password in URL userinfo: scheme://user:password@host, slashes possibly JSON-escaped.
         // `'` is legal in userinfo; `"` is not (it must be %22), so a raw `"` ends the URL.
-        .pattern(regex(#"(?i)\b([a-z][a-z0-9+.-]{0,31}:(?:\\*/){2}(?:[^\s/:@"\\]|\\.)*:)(?:[^\s/"\\]|\\.)*@"#),
+        .pattern(regex(#"(?i)\b([a-z][a-z0-9+.-]{0,31}\x1F?:(?:\x1F?\\*/){2}(?:[^\s/:@"\\]|\\.)*:)(?:[^\s/"\\]|\\.)*@"#),
                  "$1\(generic)@"),
         // Authorization headers, keeping a plain scheme word.
-        .value(regex(#"(?i)\b(?:proxy-)?authorization"# + separator(":") +
+        .value(regex(#"(?i)\b(?:«proxy-»\x1F?)?«authorization»"# + separator(":") +
                      #"(?:(?:bearer|basic|token|digest)[ \t\x1F]+)?"#), .header),
-        .value(regex(#"(?i)\b(?:set-cookie|cookie|x-api-key|x-auth-token)"# + separator(":")), .header),
+        .value(regex(#"(?i)\b(?:«set-cookie»|«cookie»|«x-api-key»|«x-auth-token»)"# + separator(":")), .header),
         // A bearer token anywhere else (must contain a digit, so "bearer of news" survives).
-        .pattern(regex(#"(?i)\b(bearer[ \t\x1F]+)(?=[A-Za-z._~+/=\x1F-]*[0-9])[A-Za-z0-9._~+/=\x1F-]{8,}"#), "$1\(generic)"),
+        .pattern(regex(#"(?i)\b(«bearer»[ \t\x1F]+)(?=[A-Za-z._~+/=\x1F-]*[0-9])[A-Za-z0-9._~+/=\x1F-]{8,}"#), "$1\(generic)"),
         // key=value, key: value, "key": "value", 'key' => 'value'. A name right after "/" is a file path
         // ("/etc/passwd: Permission denied"), not a key.
         .value(regex(#"(?i)(?<!/)(?:"# + secretKeyNames + ")" + separator("(?:=>|[:=])")), .word),
         // Options followed by a separate value: --password hunter2, --db-password x. A next
         // option is not a value. A match starts at the first dash of a run, so that a long ruler
-        // of dashes is read once and not once for each dash.
-        .value(regex(#"(?i)(?<!-)--[A-Za-z0-9_-]*?(?:"# + secretKeyNames + #")[ \t\x1F]+(?![-\s\x1F])"#), .word),
+        // of dashes is read once and not once for each dash. The part of the name before the secret
+        // word may hold one soft break; with any number, long output would take minutes.
+        .value(regex(#"(?i)(?<!-)(?<!-\x1F)-\x1F?-[A-Za-z0-9_-]*?(?:\x1F[A-Za-z0-9_-]*?)??(?:"# + secretKeyNames + #")[ \t\x1F]+(?![-\s\x1F])"#), .word),
         // Well-known token formats that are secrets on their own.
         .pattern(regex([
-            #"\b(?:AKIA|ASIA)(?:\x1F?[0-9A-Z]){16}\b"#,                 // AWS access key ID
-            #"\bgh[pousr]_[A-Za-z0-9\x1F]{36,}"#,                       // GitHub tokens
-            #"\bgithub_pat_[A-Za-z0-9_\x1F]{22,}"#,                     // GitHub fine-grained PAT
-            #"\bglpat-[A-Za-z0-9_\x1F-]{20,}"#,                         // GitLab PAT
-            #"\bxox[abposr]-[A-Za-z0-9\x1F-]{10,}"#,                    // Slack
-            #"\bsk-[A-Za-z0-9_\x1F-]{20,}"#,                            // OpenAI/Anthropic-style keys
-            #"\b[rs]k_(?:live|test)_[A-Za-z0-9\x1F]{16,}"#,             // Stripe
-            #"\bAIza(?:\x1F?[0-9A-Za-z_-]){35}"#,                       // Google API key
-            #"\btskey-[A-Za-z0-9_\x1F-]{10,}"#,                         // Tailscale
-            #"\beyJ[A-Za-z0-9_\x1F-]{8,}\.\x1F?eyJ[A-Za-z0-9_\x1F-]{8,}\.[A-Za-z0-9_\x1F-]*"#, // JWT
+            #"\b(?:«AKIA»|«ASIA»)(?:\x1F?[0-9A-Z]){16}\b"#,             // AWS access key ID
+            #"\b«gh»\x1F?[pousr]\x1F?_[A-Za-z0-9\x1F]{36,}"#,           // GitHub tokens
+            #"\b«github_pat_»[A-Za-z0-9_\x1F]{22,}"#,                   // GitHub fine-grained PAT
+            #"\b«glpat-»[A-Za-z0-9_\x1F-]{20,}"#,                       // GitLab PAT
+            #"\b«xox»\x1F?[abposr]\x1F?-[A-Za-z0-9\x1F-]{10,}"#,        // Slack
+            #"\b«sk-»[A-Za-z0-9_\x1F-]{20,}"#,                          // OpenAI/Anthropic-style keys
+            #"\b(?:«rk»|«sk»)\x1F?_\x1F?(?:«live_»|«test_»)[A-Za-z0-9\x1F]{16,}"#, // Stripe
+            #"\b«AIza»(?:\x1F?[0-9A-Za-z_-]){35}"#,                     // Google API key
+            #"\b«tskey-»[A-Za-z0-9_\x1F-]{10,}"#,                       // Tailscale
+            #"\b«eyJ»[A-Za-z0-9_\x1F-]{8,}\.\x1F?«eyJ»[A-Za-z0-9_\x1F-]{8,}\.[A-Za-z0-9_\x1F-]*"#, // JWT
         ].joined(separator: "|")), generic),
     ]
 
     /// The patterns are constants covered by tests; a typo should fail loudly.
     private static func regex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression {
-        try! NSRegularExpression(pattern: pattern, options: options)
+        try! NSRegularExpression(pattern: allowingBreaks(in: pattern), options: options)
+    }
+
+    /// Puts an optional soft break between the characters of each word in «».
+    private static func allowingBreaks(in pattern: String) -> String {
+        pattern.components(separatedBy: "«").enumerated().map { index, part in
+            guard index > 0, let end = part.firstIndex(of: "»") else { return part }
+            let word = part[..<end].map { String($0) }.joined(separator: #"\x1F?"#)
+            return word + part[part.index(after: end)...]
+        }.joined()
     }
 
     static func redact(_ text: String) -> String {

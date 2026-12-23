@@ -35,7 +35,7 @@ struct ServerTransferView: View {
                 }
                 .disabled(work != nil)
 
-                Text("Exports servers with their settings, keys, certificates, known hosts, workplaces and snippets into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide. The system share sheet opens next, where you choose where the archive goes.")
+                Text("Exports servers with their settings, keys, certificates, known hosts, workspaces and snippets into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide. The system share sheet opens next, where you choose where the archive goes.")
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
 

@@ -362,7 +362,10 @@ final class ArchiveRoundTripTests: XCTestCase {
             let url = try ArchiveImportFixture.writeArchive(iterations: iterations)
             defer { try? FileManager.default.removeItem(at: url) }
             let result = Result {
-                try TermexArchiveTransfer.planImport(from: url, password: ArchiveImportFixture.password, into: context)
+                try TermexArchiveTransfer.importArchive(
+                    from: url, password: ArchiveImportFixture.password, into: context,
+                    secureStore: ArchiveImportMemoryStore().adapter
+                )
             }
             XCTAssertEqual((try? result.get()) != nil, isAccepted, "\(iterations)")
         }
