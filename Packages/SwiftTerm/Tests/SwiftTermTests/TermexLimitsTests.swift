@@ -253,6 +253,23 @@ final class TermexLimitsTests {
         #expect(terminal.ansiColors[0] == terminal.defaultAnsiColors[0])
     }
 
+    @Test func savedTitlesAreLimitedAndTheNewestStay() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal()
+        let limit = Terminal.maximumSavedTitles
+        for index in 0..<(limit + 5) {
+            terminal.feed(text: "\(esc)]1;title \(index)\u{07}\(esc)]2;title \(index)\u{07}\(esc)[22;0t")
+        }
+        #expect(terminal.terminalTitleStack == (5..<(limit + 5)).map { "title \($0)" })
+        #expect(terminal.terminalIconStack == terminal.terminalTitleStack)
+
+        terminal.feed(text: "\(esc)[22;1t\(esc)[22;2t")
+        #expect(terminal.terminalTitleStack.count == limit)
+        #expect(terminal.terminalIconStack.count == limit)
+
+        terminal.feed(text: "\(esc)]2;other\u{07}\(esc)[23;0t")
+        #expect(terminal.terminalTitle == "title \(limit + 4)")
+    }
+
     @Test func rectangleChecksumKeepsSixteenBits() throws {
         let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 100, rows: 50)
         terminal.feed(text: String(repeating: "\u{10fffd}", count: 5000))
@@ -304,6 +321,28 @@ final class TermexLimitsTests {
         #expect(screen(terminal) == ["a", "b", "c", "", "e"])
         terminal.feed(text: "\(esc)[3;1H\(esc)[9M")
         #expect(screen(terminal) == ["a", "b", "", "", "e"])
+    }
+
+    // Each row that is inserted takes one blank line, so their number is the number of moves.
+    @Test func insertingMoreLinesThanFitMovesTheRowsOnlyAsOftenAsNeeded() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5, scrollback: 500)
+        terminal.feed(text: "a\r\nb\r\nc\r\nd\r\ne\(esc)[1;4r\(esc)[2;1H")
+        var moves = 0
+        let attached = terminal.buffer.lines.onLineAttached
+        terminal.buffer.lines.onLineAttached = { line in
+            moves += 1
+            attached?(line)
+        }
+
+        terminal.feed(text: "\(esc)[3L")
+        let needed = moves
+        #expect(screen(terminal) == ["a", "", "", "", "e"])
+
+        moves = 0
+        terminal.feed(text: "\(esc)[99999L")
+        #expect(needed > 0)
+        #expect(moves == needed)
+        #expect(screen(terminal) == ["a", "", "", "", "e"])
     }
 
     @Test func wideCharacterCutAtTheEdgeIsBlanked() {
@@ -384,6 +423,17 @@ final class TermexLimitsTests {
         let total = images.reduce(0) { $0 + Buffer.estimatedBytes(of: $1) }
         #expect(total <= Buffer.maximumAttachedImageBytes)
         #expect(images.last?.col == 39)
+    }
+
+    @Test func imagesThinnerThanOnePointCountTowardsTheLimit() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        #expect(Buffer.estimatedBytes(of: MockTerminalImage(pixelWidth: 0, pixelHeight: 20, col: 0)) > 0)
+
+        let most = Buffer.maximumAttachedImageBytes / Buffer.minimumImageBytes
+        for index in 0..<(most + most / 4) {
+            terminal.buffer.attachImage(MockTerminalImage(pixelWidth: 0, pixelHeight: 20, col: index), toLineAt: 0)
+        }
+        #expect((terminal.buffer.lines[0].images?.count ?? 0) <= most)
     }
 
     @Test func imageOfTheLargestDisplaySizeKeepsAllItsRows() {

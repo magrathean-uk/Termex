@@ -243,10 +243,14 @@ public final class Buffer {
     static let maximumImageScreensHigh = 4
     private var attachedImageBytesSinceCount = 0
 
-    /// The view reports sizes in points and draws at up to three pixels per point.
+    /// The view reports sizes in points and draws at up to three pixels per point. An image
+    /// thinner than one point has a reported width of 0, but it still takes memory.
     static func estimatedBytes(of image: TerminalImage) -> Int {
-        return image.pixelWidth * image.pixelHeight * 4 * 9
+        return max(minimumImageBytes, image.pixelWidth * image.pixelHeight * 4 * 9)
     }
+
+    /// What the smallest image is counted as, for its bitmap and the objects around it.
+    static let minimumImageBytes = 4096
 
     /// Drops the oldest images until the rest fits: first the older ones on lines that hold
     /// several, then whole lines from the top. One image of the largest size can be over the limit

@@ -564,11 +564,11 @@ public final class BufferLine: CustomDebugStringConvertible {
     /// Attaches the specified terminal image to this buffer line.
     /// This method is internal - use Buffer.attachImage() to attach images with proper tracking.
     func attach (image: TerminalImage) {
-        if var imageArray = self.images {
-            imageArray.append (image)
-            images = imageArray
-        } else {
+        if images == nil {
             images = [image]
+        } else {
+            // Termex patch: in place, as a line can hold thousands of small images.
+            images?.append (image)
         }
     }
 

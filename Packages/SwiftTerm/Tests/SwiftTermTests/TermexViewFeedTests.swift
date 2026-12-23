@@ -62,6 +62,16 @@ import UIKit
     }
 
 #if os(iOS)
+    @Test func outputCannotReadTheScreen() {
+        let view = makeView()
+        let delegate = ReplyCapturingDelegate()
+        view.terminalDelegate = delegate
+        view.feed(text: "secret\(esc)[7;1;1;1;1;1*y\(esc)]7;file:///tmp\u{07}")
+
+        #expect(String(decoding: delegate.sent, as: UTF8.self).contains("7!~0000"))
+        #expect(view.terminal.hostCurrentDirectory == nil)
+    }
+
     @Test func selectionStaysWithItsTextWhileOutputScrolls() {
         let view = makeView()
         view.feed(text: "first line\r\n")
@@ -77,4 +87,18 @@ import UIKit
     }
 #endif
 }
+
+#if os(iOS)
+private final class ReplyCapturingDelegate: TerminalViewDelegate {
+    var sent: [UInt8] = []
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { sent.append(contentsOf: data) }
+    func scrolled(source: TerminalView, position: Double) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+}
+#endif
 #endif

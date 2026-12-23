@@ -64,27 +64,66 @@ public enum LinkHighlightMode {
 enum TermexImageLimits {
     /// Largest image that is decoded, in pixels (64 MB as RGBA).
     static let maxPixels = 16 * 1024 * 1024
+    /// Largest image that is read to make a smaller copy, enough for a photo of 48 megapixels.
+    static let maxSourcePixels = 50 * 1024 * 1024
+    /// Longest side of that copy, in pixels. A square one has exactly `maxPixels`.
+    static let maxReducedSide = 4096
     /// Largest size on screen, in screens of the terminal.
     static let maxScreensWide = 2
     static let maxScreensHigh = 4
 
-    static func canDecode(width: Int, height: Int) -> Bool {
+    static func canDecode(width: Int, height: Int, limit: Int = maxPixels) -> Bool {
         guard width > 0, height > 0 else {
             return false
         }
         let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
-        return !overflow && pixels <= maxPixels
+        return !overflow && pixels <= limit
     }
 
     /// Reads the size from the file header, without decoding the image.
     static func canDecode(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? Int,
-              let height = props[kCGImagePropertyPixelHeight] as? Int else {
+              let size = pixelSize(of: source) else {
             return false
         }
-        return canDecode(width: width, height: height)
+        return canDecode(width: size.width, height: size.height)
+    }
+
+    /// The image to draw. One that is too large to decode comes back as a smaller copy.
+    static func image(from data: Data) -> TTImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let size = pixelSize(of: source) else {
+            return nil
+        }
+        if canDecode(width: size.width, height: size.height) {
+            return TTImage(data: data)
+        }
+        guard canDecode(width: size.width, height: size.height, limit: maxSourcePixels) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            // The thumbnail inside a photo is far too small.
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxReducedSide
+        ]
+        guard let copy = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        #if os(macOS)
+        return TTImage(cgImage: copy, size: CGSize(width: copy.width, height: copy.height))
+        #else
+        return TTImage(cgImage: copy)
+        #endif
+    }
+
+    private static func pixelSize(of source: CGImageSource) -> (width: Int, height: Int)? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else {
+            return nil
+        }
+        return (width, height)
     }
 }
 
@@ -3169,7 +3208,7 @@ extension TerminalView {
    
     public func createImage (source: Terminal, data: Data, width widthRequest: ImageSizeRequest, height heightRequest: ImageSizeRequest, preserveAspectRatio: Bool)
     {
-        guard TermexImageLimits.canDecode(data), let img = TTImage(data: data) else { // Termex
+        guard let img = TermexImageLimits.image(from: data) else { // Termex
             return
         }
         insertImage (img, width: widthRequest, height: heightRequest, preserveAspectRatio: preserveAspectRatio)
