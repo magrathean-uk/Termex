@@ -51,6 +51,11 @@ enum UITestBootstrap {
             || hasEnvironmentFlag("TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
     }
 
+    /// Set while pictures for the store are taken, which must show the app as users see it.
+    static var isCapturingScreenshots: Bool {
+        hasArgument("-TERMEX_UI_TEST_CAPTURE")
+    }
+
     static var usesFakeSharedServers: Bool {
         hasArgument("-TERMEX_UI_TEST_FAKE_SHARED_SERVERS")
     }

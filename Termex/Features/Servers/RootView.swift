@@ -113,7 +113,7 @@ struct RootView: View {
                         toolsSection
                     }
 
-                    if UITestBootstrap.isEnabled, dashboardContent != .search {
+                    if UITestBootstrap.isEnabled, !UITestBootstrap.isCapturingScreenshots, dashboardContent != .search {
                         Section("UI Testing") {
                             Button("Open Demo Terminal") {
                                 showingDemoTerminal = true

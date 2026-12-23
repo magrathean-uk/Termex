@@ -404,6 +404,7 @@ final class MarketingScreenshotTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += [
             "-TERMEX_UI_TESTING",
+            "-TERMEX_UI_TEST_CAPTURE",
             "-TERMEX_UI_TEST_RESET",
             "-TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT",
             "-ApplePersistenceIgnoreState",
@@ -418,6 +419,7 @@ final class MarketingScreenshotTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += [
             "-TERMEX_UI_TESTING",
+            "-TERMEX_UI_TEST_CAPTURE",
             "-TERMEX_UI_TEST_RESET",
             "-TERMEX_UI_TEST_DEMO_ROOT",
             "-TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT",

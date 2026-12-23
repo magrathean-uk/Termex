@@ -85,6 +85,7 @@ struct SSHConnectionStateMachine {
         AES256CTRSHA256TransportProtection.self,
         AES256CTRSHA512TransportProtection.self,
         AES128CTRSHA256TransportProtection.self,
+        AES128CTRSHA512TransportProtection.self,
     ]
 
     init(role: SSHConnectionRole) {

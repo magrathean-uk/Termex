@@ -46,6 +46,7 @@ release metadata, not here.
   stops the other keys and the password from being tried.
 - Servers that ask for a password first and a key second work, and so do servers that announce SSH-1.99. When a server
   accepts only keyboard-interactive login, Termex says so.
+- Servers that allow only `aes128-ctr` with a SHA-512 MAC are no longer refused with "Algorithm Mismatch".
 - SSH connections use strict key exchange, the protection against the Terrapin attack, with servers that support it, and
   SHA-2 before SHA-1 for RSA host keys.
 - Cancelling Face ID for a Secure Enclave key moves on to the next key or the password, and other sessions keep running
