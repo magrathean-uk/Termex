@@ -10,19 +10,39 @@ final class TerminalSessionViewModel {
 
     private let engine: TerminalSessionEngine
 
-    /// Toolbar Ctrl and Alt, and the text Force Line Mode holds. It lives with the session, so leaving the
-    /// terminal keeps an unsent line, and in memory only, because the line can hold a password.
-    var inputModifierState = TerminalInputModifierState()
+    /// What the user types, pastes and taps for this session. Every view of the session uses this one.
+    let input: TerminalInputSession
 
-    init(server: ServerProfile) {
-        self.engine = TerminalSessionEngine(server: server)
+    var inputModifierState: TerminalInputModifierState {
+        get { input.state }
+        set { input.state = newValue }
+    }
+
+    convenience init(server: ServerProfile) {
+        self.init(engine: TerminalSessionEngine(server: server))
     }
 
     init(engine: TerminalSessionEngine) {
         self.engine = engine
+        self.input = TerminalInputSession(
+            controller: engine.terminalController,
+            settings: { TerminalSessionViewModel.runtimeSettings(for: engine.server) },
+            isConnected: { engine.isConnected },
+            send: { engine.send($0) }
+        )
+    }
+
+    private static func runtimeSettings(for server: ServerProfile) -> TerminalRuntimeSettings {
+        TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: server),
+            settings: AppSettings.shared.runtimeDefaults,
+            keepAliveInterval: nil
+        )
     }
 
     var server: ServerProfile { engine.server }
+    /// The server's own terminal options, and the defaults from Settings for the others.
+    var runtimeSettings: TerminalRuntimeSettings { Self.runtimeSettings(for: engine.server) }
     var terminalController: TerminalController { engine.terminalController }
     var title: String { engine.title }
     var uploadDestination: UploadDestination { engine.uploadDestination }
@@ -104,7 +124,7 @@ final class TerminalSessionViewModel {
     }
 
     func disconnect() {
-        inputModifierState = TerminalInputModifierState()
+        input.reset()
         engine.disconnect()
     }
 
@@ -145,8 +165,7 @@ final class TerminalSessionViewModel {
     }
 
     func sendSnippetPayload(_ payload: String) {
-        let bytes = snippetBytes(for: payload, bracketedPaste: terminalController.isBracketedPasteModeActive)
-        engine.send(bytes[bytes.startIndex...])
+        input.handleSnippet(payload)
     }
 
     @discardableResult

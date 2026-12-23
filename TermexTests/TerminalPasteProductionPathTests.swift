@@ -5,10 +5,9 @@ import UIKit
 @testable import Termex
 
 /// Drives the production chain: the view `TerminalController` builds, its `paste(_:)`, the
-/// `TerminalEmulatorView` coordinator, and the app's `TerminalInputRouter`. The sink applies the router
-/// exactly as the session screen does: `applyPaste` as in `handleTerminalPaste`, `applyTypedInput` as in
-/// `handleTerminalInput` (`shouldForwardInput` and `makeUIView` are not used). A standalone encoder or
-/// forwarder cannot catch the app wiring the original SwiftTerm view or rewriting bytes.
+/// `TerminalEmulatorView` coordinator with the session's input filter, and the `TerminalInputSession` that
+/// the session screen, the workspace tray and the demo use (`makeUIView` is not used). A standalone encoder
+/// or forwarder cannot catch the app wiring the original SwiftTerm view or rewriting bytes.
 @MainActor
 final class TerminalPasteProductionPathTests: XCTestCase {
     private let esc: UInt8 = 0x1B
@@ -33,32 +32,40 @@ final class TerminalPasteProductionPathTests: XCTestCase {
     }
 
     private final class Sink {
-        var state = TerminalInputModifierState()
+        var settings: TerminalRuntimeSettings
         var sent: [UInt8] = []
+
+        init(settings: TerminalRuntimeSettings) {
+            self.settings = settings
+        }
     }
 
-    private func makeHarness(forceLineMode: Bool, bracketedPaste: Bool) -> (
-        view: TerminalEmulatorView.UIViewType, coordinator: TerminalEmulatorView.Coordinator, sink: Sink
-    ) {
-        let sink = Sink()
-        let settings = TerminalRuntimeSettings(forceLineMode: forceLineMode)
-        let controller = TerminalController()
+    private struct Harness {
+        let viewModel: TerminalSessionViewModel
+        let view: TerminalEmulatorView.UIViewType
+        let coordinator: TerminalEmulatorView.Coordinator
+        let input: TerminalInputSession
+        let sink: Sink
+    }
+
+    private func makeHarness(forceLineMode: Bool, bracketedPaste: Bool) -> Harness {
+        let sink = Sink(settings: TerminalRuntimeSettings(forceLineMode: forceLineMode))
+        let viewModel = TerminalSessionViewModel(
+            server: ServerProfile(name: "Test", hostname: "example.com", username: "root")
+        )
+        let controller = viewModel.terminalController
+        let input = TerminalInputSession(
+            controller: controller,
+            settings: { sink.settings },
+            isConnected: { true },
+            asksBeforePaste: { true },
+            send: { sink.sent.append(contentsOf: $0) }
+        )
         let emulator = TerminalEmulatorView(
             controller: controller,
-            onPaste: { paste in
-                // Same call the session screen makes in handleTerminalPaste.
-                let out = TerminalInputRouter.applyPaste(paste, state: &sink.state, settings: settings)
-                sink.sent.append(contentsOf: out)
-                return !out.isEmpty
-            },
-            onInput: { data in
-                // Same calls the session screen makes in handleTerminalInput.
-                let out = TerminalInputRouter.applyTypedInput(data, state: &sink.state, settings: settings)
-                sink.sent.append(contentsOf: out)
-                if sink.state.takeEncodedEnterSubmission() {
-                    controller.noteLineSubmitted()
-                }
-            },
+            shouldForwardInput: { viewModel.shouldForwardTerminalInput($0) },
+            onPaste: { input.handlePaste($0) },
+            onInput: { input.handleInput($0) },
             onResize: { _, _ in }
         )
         let coordinator = emulator.makeCoordinator()
@@ -76,10 +83,10 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         if bracketedPaste {
             view.feed(byteArray: Array("\u{1B}[?2004h".utf8)[...])
         }
-        return (view, coordinator, sink)
+        return Harness(viewModel: viewModel, view: view, coordinator: coordinator, input: input, sink: sink)
     }
 
-    private func type(_ bytes: [UInt8], _ h: (view: TerminalEmulatorView.UIViewType, coordinator: TerminalEmulatorView.Coordinator, sink: Sink)) {
+    private func type(_ bytes: [UInt8], _ h: Harness) {
         h.coordinator.send(source: h.view, data: bytes[...])
     }
 
@@ -154,6 +161,25 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertEqual(h.sink.sent, Array("hello\rworld\r\r".utf8))
     }
 
+    func testHeldPasteFollowsTheBracketedPasteModeAtEnter() {
+        // Pasted while a command runs, sent after the prompt has come back.
+        let promptReturned = makeHarness(forceLineMode: true, bracketedPaste: false)
+        paste("one\ntwo", into: promptReturned.view)
+        promptReturned.view.feed(byteArray: Array("\u{1B}[?2004h".utf8)[...])
+        type([0x0D], promptReturned)
+        XCTAssertEqual(
+            promptReturned.sink.sent,
+            BracketedPaste.startSequence + Array("one\rtwo".utf8) + BracketedPaste.endSequence + [0x0D]
+        )
+
+        // Pasted at the prompt, sent to a program that does not know the markers.
+        let programStarted = makeHarness(forceLineMode: true, bracketedPaste: true)
+        paste("secret", into: programStarted.view)
+        programStarted.view.feed(byteArray: Array("\u{1B}[?2004l".utf8)[...])
+        type([0x0D], programStarted)
+        XCTAssertEqual(programStarted.sink.sent, Array("secret\r".utf8))
+    }
+
     func testPastedInterruptNeverReachesTheServer() {
         for (lineMode, bracketed) in [(false, false), (false, true), (true, false), (true, true)] {
             let h = makeHarness(forceLineMode: lineMode, bracketedPaste: bracketed)
@@ -167,29 +193,19 @@ final class TerminalPasteProductionPathTests: XCTestCase {
 
     // MARK: Snippets and the held line
 
-    private func snippet(_ payload: String, _ h: (view: TerminalEmulatorView.UIViewType, coordinator: TerminalEmulatorView.Coordinator, sink: Sink), forceLineMode: Bool) {
-        // Same call SessionSnippetTarget makes.
-        h.sink.sent.append(contentsOf: TerminalInputRouter.applySnippet(
-            payload,
-            bracketedPaste: h.view.getTerminal().bracketedPasteMode,
-            state: &h.sink.state,
-            settings: TerminalRuntimeSettings(forceLineMode: forceLineMode)
-        ))
-    }
-
     func testForceLineModeSnippetWithEnterSendsTheHeldLineFirst() {
         let h = makeHarness(forceLineMode: true, bracketedPaste: true)
         type(Array("sudo ".utf8), h)
-        snippet("uptime\r", h, forceLineMode: true)
+        h.input.handleSnippet("uptime\r")
 
         XCTAssertEqual(h.sink.sent, Array("sudo uptime\r".utf8))
-        XCTAssertFalse(h.sink.state.isHoldingLine)
+        XCTAssertFalse(h.input.state.isHoldingLine)
     }
 
     func testForceLineModeInsertedSnippetJoinsTheHeldLineInOrder() {
         let h = makeHarness(forceLineMode: true, bracketedPaste: true)
         type(Array("sudo ".utf8), h)
-        snippet("uptime", h, forceLineMode: true)
+        h.input.handleSnippet("uptime")
         XCTAssertTrue(h.sink.sent.isEmpty, "the snippet went out before Enter: \(h.sink.sent)")
         type(Array(" -p\r".utf8), h)
 
@@ -198,13 +214,13 @@ final class TerminalPasteProductionPathTests: XCTestCase {
 
     func testForceLineModeInsertedSnippetEndingInALineBreakStillWaits() {
         let h = makeHarness(forceLineMode: true, bracketedPaste: false)
-        snippet("uptime\n", h, forceLineMode: true)
+        h.input.handleSnippet("uptime\n")
         XCTAssertTrue(h.sink.sent.isEmpty, "the snippet went out before Enter: \(h.sink.sent)")
     }
 
     func testSnippetIsSentAtOnceOutsideForceLineMode() {
         let h = makeHarness(forceLineMode: false, bracketedPaste: true)
-        snippet("uptime", h, forceLineMode: false)
+        h.input.handleSnippet("uptime")
         XCTAssertEqual(h.sink.sent, Array("uptime".utf8))
     }
 
@@ -237,8 +253,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
     func testForceLineModeAltUpKeepsPendingLine() {
         let h = makeHarness(forceLineMode: true, bracketedPaste: false)
         type(Array("hello".utf8), h)
-        // Toolbar Alt key, as the session screen's handleExtraKey applies it.
-        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &h.sink.state))
+        h.input.handleKey(.alt, lock: false)
         type([esc, 0x5B, 0x41], h)
         XCTAssertTrue(h.sink.sent.isEmpty, "Alt+Up leaked: \(h.sink.sent)")
         type([0x0D], h)
@@ -318,12 +333,12 @@ final class TerminalPasteProductionPathTests: XCTestCase {
     func testArmedAltDoesNotTouchTerminalReplies() {
         for lineMode in [false, true] {
             let h = makeHarness(forceLineMode: lineMode, bracketedPaste: false)
-            XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &h.sink.state))
+            h.input.handleKey(.alt, lock: false)
             h.view.feed(byteArray: Array("\u{1B}[6n".utf8)[...])
             XCTAssertEqual(h.sink.sent.first, esc)
             XCTAssertNotEqual(h.sink.sent.dropFirst().first, esc, "Alt prefixed a reply (line mode \(lineMode))")
             XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "R"))
-            XCTAssertEqual(h.sink.state.altMode, .armed, "a reply consumed the armed Alt (line mode \(lineMode))")
+            XCTAssertEqual(h.input.state.altMode, .armed, "a reply consumed the armed Alt (line mode \(lineMode))")
         }
     }
 
@@ -333,7 +348,11 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         let h = makeHarness(forceLineMode: false, bracketedPaste: false)
         h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
         paste("ls\n", into: h.view)
+        XCTAssertTrue(h.sink.sent.isEmpty, "a paste that runs a line went out unasked")
+        guard let question = h.input.pasteQuestion else { return XCTFail("no question before the paste") }
+        h.input.confirmPaste(question)
         XCTAssertEqual(h.sink.sent, Array("ls\r".utf8))
+        XCTAssertNil(h.input.pasteQuestion)
 
         XCTAssertFalse(
             h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)),

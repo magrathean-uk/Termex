@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -6,10 +7,14 @@ struct ExtraKeyLineModeStatus: Equatable {
     var isEnabled = false
     /// True while text is held locally until Return.
     var isHolding = false
-    /// True when the latest arrow, editing or function key was ignored because text is held.
+    /// True when the latest Tab, arrow, editing or function key was ignored because text is held.
     var droppedKeyHint = false
     /// True when the latest Return found no connection and the text is still held.
     var notSentHint = false
+    var heldLines = 0
+    /// The first part of the held text (`TerminalInputPreview`). The tray shows it only on request, because
+    /// it can be a password that the server does not echo.
+    var heldText: String?
 
     var message: String? {
         guard isEnabled else { return nil }
@@ -17,7 +22,10 @@ struct ExtraKeyLineModeStatus: Equatable {
             return "Line mode: not connected, so the held text was not sent"
         }
         if isHolding && droppedKeyHint {
-            return "Arrow keys are ignored while line mode holds text"
+            return "Tab and arrow keys are ignored while line mode holds text"
+        }
+        if isHolding && heldLines > 1 {
+            return "Line mode: holding \(heldLines) lines, sent on Return"
         }
         return isHolding
             ? "Line mode: holding input, sent on Return"
@@ -161,6 +169,7 @@ struct ExtraKeysView: View {
     /// The latest repeated key and its system uptime, until the button action that ends the hold.
     @State private var lastRepeat: (key: ExtraKey, time: TimeInterval)?
     @State private var modifierTaps = ModifierTapTracker()
+    @State private var showsHeldText = false
     @Environment(\.scenePhase) private var scenePhase
     private var settings = AppSettings.shared
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
@@ -191,12 +200,7 @@ struct ExtraKeysView: View {
     var body: some View {
         VStack(spacing: 4) {
             if let message = lineMode.message {
-                Text(message)
-                    .font(TermexDesign.Typography.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
-                    .accessibilityIdentifier("terminal.extraKeys.lineMode")
+                lineModeRow(message)
             }
             keyRow
         }
@@ -211,6 +215,41 @@ struct ExtraKeysView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { stopRepeat() }
         }
+    }
+
+    /// The note about Force Line Mode and, on request, the text it holds. The held text gets at most two
+    /// lines here, so that the terminal keeps its rows as far as possible.
+    private func lineModeRow(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(message)
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("terminal.extraKeys.lineMode")
+                if lineMode.heldText != nil {
+                    Button {
+                        showsHeldText.toggle()
+                    } label: {
+                        Text(showsHeldText ? "Hide Text" : "Show Text")
+                            .font(TermexDesign.Typography.caption)
+                            // Easier to hit than one line of small text.
+                            .contentShape(Rectangle().inset(by: -12))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityHint("Shows or hides the text that Return sends")
+                    .accessibilityIdentifier("terminal.extraKeys.heldTextToggle")
+                }
+            }
+            if showsHeldText, let heldText = lineMode.heldText {
+                Text(verbatim: heldText.replacingOccurrences(of: "\n", with: " "))
+                    .font(TermexDesign.Typography.caption.monospaced())
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .accessibilityIdentifier("terminal.extraKeys.heldText")
+            }
+        }
+        .padding(.horizontal, 4)
     }
 
     private var keyRow: some View {

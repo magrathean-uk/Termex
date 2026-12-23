@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import TerminalKit
 
@@ -5,7 +6,7 @@ struct DemoTerminalView: View {
     @Environment(\.dismiss) private var dismiss
     private var settings = AppSettings.shared
     @State private var terminalController = TerminalController()
-    @State private var modifierState = TerminalInputModifierState()
+    @State private var userInput: TerminalInputSession?
     @State private var session: LocalTerminalTransportSession?
     @State private var outputTask: Task<Void, Never>?
     @State private var inputTask: Task<Void, Never>?
@@ -23,8 +24,8 @@ struct DemoTerminalView: View {
                 backgroundColor: settings.terminalColorScheme.backgroundColor,
                 palette: settings.terminalColorScheme.terminalPalette,
                 rendererBackend: settings.terminalRenderingBackend,
-                onPaste: handleTerminalPaste,
-                onInput: handleTerminalInput,
+                onPaste: { userInput?.handlePaste($0) ?? false },
+                onInput: { userInput?.handleInput($0) },
                 onResize: { _, _ in }
             )
             .background(Color(settings.terminalColorScheme.backgroundColor))
@@ -33,13 +34,14 @@ struct DemoTerminalView: View {
             .accessibilityValue(terminalController.isKeyboardFocused ? "focused" : "unfocused")
 
             ExtraKeysView(
-                ctrlMode: modifierState.ctrlMode,
-                altMode: modifierState.altMode,
+                ctrlMode: userInput?.state.ctrlMode ?? .inactive,
+                altMode: userInput?.state.altMode ?? .inactive,
                 onHideKeyboard: { terminalController.resignFirstResponder() }
             ) { key, lock in
-                handleExtraKey(key, lock: lock)
+                userInput?.handleKey(key, lock: lock)
             }
         }
+        .terminalInputQuestions(userInput)
         .terminalNavigationChrome(
             title: "Demo Terminal",
             subtitle: "Simulated demo server, no live connection",
@@ -63,6 +65,7 @@ struct DemoTerminalView: View {
             input = nil
             inputTask?.cancel()
             inputTask = nil
+            userInput = nil
             if let session {
                 Task { await session.close() }
             }
@@ -78,6 +81,13 @@ struct DemoTerminalView: View {
         // One FIFO writer keeps keystrokes in order.
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
         input = continuation
+        // The demo shell answers every key at once, so it does not follow Force Line Mode.
+        userInput = TerminalInputSession(
+            controller: terminalController,
+            settings: { TerminalRuntimeSettings() },
+            isConnected: { true },
+            send: { continuation.yield(Data($0)) }
+        )
         inputTask = Task {
             for await payload in stream {
                 try? await demoSession.send(payload)
@@ -91,31 +101,5 @@ struct DemoTerminalView: View {
             guard !Task.isCancelled else { return }
             dismiss()
         }
-    }
-
-    private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
-        let transformed = TerminalInputRouter.applyTypedInput(data, state: &modifierState)
-        send(transformed)
-    }
-
-    /// A paste is not a key: an armed or locked Ctrl or Alt neither changes it nor is used up by it.
-    private func handleTerminalPaste(_ paste: TerminalPaste) -> Bool {
-        send(paste.encoded[...])
-        return true
-    }
-
-    private func send(_ data: ArraySlice<UInt8>) {
-        guard !data.isEmpty else { return }
-        input?.yield(Data(data))
-    }
-
-    private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
-        guard let bytes = TerminalInputRouter.applyExtraKey(
-            key,
-            lock: lock,
-            state: &modifierState,
-            applicationCursor: terminalController.usesApplicationCursorKeys
-        ), !bytes.isEmpty else { return }
-        send(bytes)
     }
 }

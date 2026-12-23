@@ -1,4 +1,3 @@
-import AudioToolbox
 import GameController
 import SSHCore
 import SwiftData
@@ -37,20 +36,8 @@ struct TerminalSurfaceView: View {
     var viewModel: TerminalSessionViewModel
     @Environment(\.modelContext) private var modelContext
     private var settings = AppSettings.shared
-    /// Set when a shared tray owns the Ctrl and Alt state, so typed input and tray keys agree.
-    var sharedModifierState: Binding<TerminalInputModifierState>?
-    private var modifierState: TerminalInputModifierState {
-        get { sharedModifierState?.wrappedValue ?? viewModel.inputModifierState }
-        nonmutating set {
-            if let sharedModifierState {
-                sharedModifierState.wrappedValue = newValue
-            } else if viewModel.inputModifierState != newValue {
-                viewModel.inputModifierState = newValue
-            }
-        }
-    }
     @State private var pinchBaseFontSize: Double?
-    @State private var pendingExternalURL: URL?
+    @State private var pendingLink: PendingLink?
     @State private var awakeToken = UUID()
     @Environment(\.scenePhase) private var scenePhase
     var showExtraKeys: Bool = true
@@ -69,21 +56,25 @@ struct TerminalSurfaceView: View {
     private var recovery: TerminalRecoveryActions {
         viewModel.recoveryActions(using: modelContext)
     }
-    private var runtimeSettings: TerminalRuntimeSettings {
-        TerminalRuntimeSettingsResolver.resolve(
-            server: ServerSnapshot(server: viewModel.server),
-            settings: settings.runtimeDefaults,
-            keepAliveInterval: nil
-        )
+
+    /// A link that waits for the user's consent.
+    private struct PendingLink {
+        let url: URL
+        /// True when the text on screen names a different address.
+        let isDisguised: Bool
+
+        var message: String {
+            isDisguised
+                ? "The text on screen shows a different address. This link opens:\n\n\(url.absoluteString)"
+                : url.absoluteString
+        }
     }
 
     init(
         viewModel: TerminalSessionViewModel,
         showExtraKeys: Bool = true,
-        filesControl: ExtraKeysFilesControl? = nil,
-        sharedModifierState: Binding<TerminalInputModifierState>? = nil
+        filesControl: ExtraKeysFilesControl? = nil
     ) {
-        self.sharedModifierState = sharedModifierState
         self.viewModel = viewModel
         self.showExtraKeys = showExtraKeys
         self.filesControl = filesControl
@@ -160,6 +151,8 @@ struct TerminalSurfaceView: View {
     }
 
     var body: some View {
+        let runtimeSettings = viewModel.runtimeSettings
+        let input = viewModel.input
         VStack(spacing: 0) {
             ZStack(alignment: .bottom) {
                 TerminalEmulatorView(
@@ -173,12 +166,12 @@ struct TerminalSurfaceView: View {
                     allowMouseReporting: runtimeSettings.mouseReporting,
                     optionAsMetaKey: runtimeSettings.optionAsMeta,
                     allowClipboardWriting: runtimeSettings.allowClipboardWriting,
-                    onBell: handleBell,
+                    onBell: { TerminalBell.shared.ring(settings.bellMode) },
                     onOpenLink: openLinkHandler,
                     onScroll: { _ in },
                     shouldForwardInput: viewModel.shouldForwardTerminalInput,
-                    onPaste: handleTerminalPaste,
-                    onInput: handleTerminalInput,
+                    onPaste: { input.handlePaste($0) },
+                    onInput: { input.handleInput($0) },
                     onResize: viewModel.resize
                 )
                 .background(Color(settings.terminalColorScheme.backgroundColor))
@@ -203,18 +196,13 @@ struct TerminalSurfaceView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { recoveryInset }
 
             ExtraKeysView(
-                ctrlMode: modifierState.ctrlMode,
-                altMode: modifierState.altMode,
-                lineMode: ExtraKeyLineModeStatus(
-                    isEnabled: runtimeSettings.forceLineMode,
-                    isHolding: modifierState.isHoldingLine,
-                    droppedKeyHint: modifierState.droppedKeyWhileHoldingLine,
-                    notSentHint: modifierState.keptLineWhileDisconnected
-                ),
+                ctrlMode: input.state.ctrlMode,
+                altMode: input.state.altMode,
+                lineMode: input.lineModeStatus,
                 onHideKeyboard: { viewModel.terminalController.resignFirstResponder() },
                 filesControl: filesControl
             ) { key, lock in
-                handleExtraKey(key, lock: lock)
+                input.handleKey(key, lock: lock)
             }
             .opacity(accessoryVisible ? 1 : 0)
             .frame(height: accessoryVisible ? nil : 0)
@@ -227,23 +215,19 @@ struct TerminalSurfaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
             hardwareKeyboardConnected = GCKeyboard.coalesced != nil
         }
+        .terminalInputQuestions(input)
         .alert(
             "Open Link?",
             isPresented: Binding(
-                get: { pendingExternalURL != nil },
-                set: { if !$0 { pendingExternalURL = nil } }
-            )
-        ) {
-            Button("Open") {
-                guard let url = pendingExternalURL else { return }
-                UIApplication.shared.open(url)
-                pendingExternalURL = nil
-            }
-            Button("Cancel", role: .cancel) {
-                pendingExternalURL = nil
-            }
-        } message: {
-            Text(pendingExternalURL?.absoluteString ?? "")
+                get: { pendingLink != nil },
+                set: { if !$0 { pendingLink = nil } }
+            ),
+            presenting: pendingLink
+        ) { link in
+            Button("Open") { UIApplication.shared.open(link.url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { link in
+            Text(verbatim: link.message)
         }
         .onAppear {
             viewModel.terminalController.setSurfaceAppActive(scenePhase == .active)
@@ -267,38 +251,6 @@ struct TerminalSurfaceView: View {
         }
     }
 
-    private func handleExtraKey(_ key: ExtraKey, lock: Bool) {
-        guard let bytes = TerminalInputRouter.applyExtraKey(
-            key,
-            lock: lock,
-            state: &modifierState,
-            settings: runtimeSettings,
-            applicationCursor: viewModel.terminalController.usesApplicationCursorKeys
-        ), !bytes.isEmpty else { return }
-        viewModel.send(bytes)
-    }
-
-    private func handleTerminalInput(_ data: ArraySlice<UInt8>) {
-        let transformed = TerminalInputRouter.applyTypedInput(
-            data,
-            state: &modifierState,
-            settings: runtimeSettings,
-            canSubmit: viewModel.isConnected
-        )
-        viewModel.send(transformed)
-        if modifierState.takeEncodedEnterSubmission() {
-            viewModel.terminalController.noteLineSubmitted()
-        }
-    }
-
-    /// Returns true when the paste went to the session now (false in Force Line Mode, which holds it).
-    private func handleTerminalPaste(_ paste: TerminalPaste) -> Bool {
-        let bytes = TerminalInputRouter.applyPaste(paste, state: &modifierState, settings: runtimeSettings)
-        guard !bytes.isEmpty else { return false }
-        viewModel.send(bytes)
-        return true
-    }
-
     private func handleMagnification(_ scale: CGFloat) {
         let controller = viewModel.terminalController
         let current = controller.effectiveFontSize(default: settings.terminalFontSize)
@@ -318,34 +270,23 @@ struct TerminalSurfaceView: View {
         TerminalScreenAwakeCoordinator.shared.setActive(allowed, for: awakeToken)
     }
 
-    private func handleBell() {
-        switch settings.bellMode {
-        case .off:
-            return
-        case .haptic:
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        case .sound:
-            AudioServicesPlaySystemSound(1013)
-        case .both:
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            AudioServicesPlaySystemSound(1013)
-        }
-    }
-
     /// Nil when Links is off, so that a tap on an address goes to the program in the terminal.
     private var openLinkHandler: ((String) -> Void)? {
         guard settings.linkHandlingMode != .off else { return nil }
-        return { handleOpenLink($0) }
+        return { handleOpenLink($0, visibleText: nil) }
     }
 
-    private func handleOpenLink(_ link: String) {
+    /// `visibleText` is what the screen shows for the link, or nil when the address itself is on screen. A
+    /// server chooses both, so text that names another address never opens a page unasked.
+    private func handleOpenLink(_ link: String, visibleText: String?) {
+        let isDisguised = visibleText.map { TerminalLinkText.names(anotherAddressThan: link, in: $0) } ?? false
         switch TerminalLinkPolicy.action(for: link, mode: terminalLinkHandlingMode) {
         case .ignore:
             return
-        case let .open(url):
+        case let .open(url) where !isDisguised:
             UIApplication.shared.open(url)
-        case let .confirm(url):
-            pendingExternalURL = url
+        case let .open(url), let .confirm(url):
+            pendingLink = PendingLink(url: url, isDisguised: isDisguised)
         }
     }
 
@@ -358,6 +299,51 @@ struct TerminalSurfaceView: View {
         case .confirmAll:
             return .confirmAll
         }
+    }
+}
+
+/// The questions of a `TerminalInputSession`, for the view that shows its terminal.
+private struct TerminalInputQuestionsModifier: ViewModifier {
+    let input: TerminalInputSession?
+
+    func body(content: Content) -> some View {
+        let pasteQuestion = input?.pasteQuestion
+        let leftoverMessage = input.flatMap { $0.hasLeftoverLine ? $0.leftoverLineMessage : nil }
+        content
+            .alert(
+                pasteQuestion?.title ?? "Paste?",
+                isPresented: Binding(
+                    get: { input?.pasteQuestion != nil },
+                    set: { if !$0 { input?.cancelPaste() } }
+                ),
+                presenting: pasteQuestion
+            ) { question in
+                Button("Paste") { input?.confirmPaste(question) }
+                Button("Cancel", role: .cancel) {}
+            } message: { question in
+                Text(verbatim: question.message)
+            }
+            .alert(
+                "Send Held Text?",
+                isPresented: Binding(
+                    get: { input?.hasLeftoverLine ?? false },
+                    // Only an answer closes this question: until then the text is still held.
+                    set: { _ in }
+                ),
+                presenting: leftoverMessage
+            ) { _ in
+                Button("Send") { input?.sendLeftoverLine() }
+                Button("Discard", role: .destructive) { input?.discardLeftoverLine() }
+            } message: { message in
+                Text(verbatim: message)
+            }
+    }
+}
+
+extension View {
+    /// Asks before a paste runs several lines, and about text that is left when Force Line Mode goes off.
+    func terminalInputQuestions(_ input: TerminalInputSession?) -> some View {
+        modifier(TerminalInputQuestionsModifier(input: input))
     }
 }
 
