@@ -114,12 +114,19 @@ struct KnownHostsView: View {
                     url.stopAccessingSecurityScopedResource()
                 }
             }
-            let text = try String(contentsOf: url, encoding: .utf8)
+            let text = try Self.knownHostsText(at: url)
             let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: modelContext)
             message = summary.message
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    /// Without a leading byte order mark. It is no whitespace, so the first line would lose its
+    /// meaning, which matters most when that line revokes a key.
+    nonisolated static func knownHostsText(at url: URL) throws -> String {
+        let text = try String(contentsOf: url, encoding: .utf8)
+        return text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
     }
 
     private func exportKnownHosts() {

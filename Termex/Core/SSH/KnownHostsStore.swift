@@ -9,8 +9,13 @@ protocol KnownHostsTrustValidating: Sendable {
         port: Int,
         publicKey: NIOSSHPublicKey,
         container: ModelContainer,
-        sshfpPolicy: SSHFPPolicy?
+        sshfpPolicy: SSHFPPolicy?,
+        jumpHosts: [String]
     ) async throws
+
+    /// The key types that are trusted for the endpoint, in the form of the first word of a
+    /// public key line. Empty when no key is stored or its type is not known.
+    func trustedKeyTypes(hostname: String, port: Int, container: ModelContainer) async -> [String]
 }
 
 extension KnownHostsTrustValidating {
@@ -25,7 +30,8 @@ extension KnownHostsTrustValidating {
             port: port,
             publicKey: publicKey,
             container: container,
-            sshfpPolicy: nil
+            sshfpPolicy: nil,
+            jumpHosts: []
         )
     }
 }
@@ -42,6 +48,30 @@ protocol SSHFPResolving: Sendable {
 
 struct SSHFPPolicy: Sendable {
     var resolver: any SSHFPResolving
+}
+
+/// What a lookup of the host's SSHFP records says about a key that is not trusted yet. It is
+/// shown with the trust question; it never answers it.
+enum SSHFPCheckResult: Equatable, Hashable, Sendable {
+    /// A DNSSEC-signed record holds the fingerprint of this key.
+    case matches
+    case noRecord
+    /// There are records, but none for this type of key with a SHA-256 fingerprint.
+    case notComparable
+    case lookupFailed(reason: String)
+
+    var message: String {
+        switch self {
+        case .matches:
+            return "This key matches the host's DNSSEC-signed SSHFP record."
+        case .noRecord:
+            return "DNS returned no SSHFP record for this host, so the check could not confirm the key."
+        case .notComparable:
+            return "DNS has SSHFP records for this host, but none that can be compared with this type of key."
+        case .lookupFailed(let reason):
+            return "The SSHFP check did not work, so DNS has not confirmed the key. \(reason)"
+        }
+    }
 }
 
 enum SSHFPError: LocalizedError, Equatable {
@@ -66,7 +96,7 @@ enum SSHFPResolverError: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         switch self {
         case let .blockedNetwork(hostname, reason):
-            return "Could not check SSHFP records for \(hostname): \(reason)."
+            return "Could not check SSHFP records for \(hostname): \(reason)"
         case let .timedOut(hostname):
             return "SSHFP lookup for \(hostname) timed out."
         case let .httpStatus(hostname, statusCode):
@@ -180,7 +210,9 @@ struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
             throw SSHFPResolverError.dnsStatus(hostname: hostname, status: decoded.status)
         }
 
-        let answers = decoded.answer ?? []
+        // The answer for an alias also lists the CNAME, which is no SSHFP record: there is
+        // nothing to authenticate when the target has none.
+        let answers = (decoded.answer ?? []).filter { $0.type == 44 }
         if answers.isEmpty {
             return []
         }
@@ -188,14 +220,13 @@ struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
             throw SSHFPResolverError.dnssecNotAuthenticated(hostname: hostname)
         }
         let records = answers.compactMap(Self.record(from:))
-        if records.isEmpty, answers.contains(where: { $0.type == 44 }) {
+        if records.isEmpty {
             throw SSHFPResolverError.malformedResponse(hostname: hostname)
         }
         return records
     }
 
     private static func record(from answer: Answer) -> SSHFPRecord? {
-        guard answer.type == 44 else { return nil }
         let parts = answer.data.split(whereSeparator: \.isWhitespace)
         guard parts.count >= 3,
               let algorithm = Int(parts[0]),
@@ -230,8 +261,27 @@ enum KnownHostsError: LocalizedError {
     }
 }
 
+/// A changed key of a host that is reached through jump hosts. Keys are stored by address only,
+/// so another server with the same address behind another jump host looks like a changed key.
+struct KnownHostsJumpRouteError: LocalizedError {
+    let mismatch: KnownHostsError
+    let jumpHosts: [String]
+
+    var explanation: String {
+        "Termex reached this address through \(jumpHosts.joined(separator: ", then ")). It stores one key for each address and port, so a different server with the same address behind another jump host also causes this message."
+    }
+
+    var errorDescription: String? {
+        [mismatch.errorDescription, explanation].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
 actor KnownHostsStore: KnownHostsTrustValidating {
     static let shared = KnownHostsStore()
+
+    /// The key that was last refused as changed, for each endpoint. Its type is needed when the
+    /// user accepts that key.
+    private var refusedKeys: [KnownHostEndpointKey: KnownHostTrustRequest] = [:]
 
     struct EndpointResolution {
         let matchedRecord: KnownHostRecord?
@@ -242,7 +292,14 @@ actor KnownHostsStore: KnownHostsTrustValidating {
     func validate(hostname: String, port: Int, publicKey: NIOSSHPublicKey, container: ModelContainer)
         async throws
     {
-        try await validate(hostname: hostname, port: port, publicKey: publicKey, container: container, sshfpPolicy: nil)
+        try await validate(
+            hostname: hostname,
+            port: port,
+            publicKey: publicKey,
+            container: container,
+            sshfpPolicy: nil,
+            jumpHosts: []
+        )
     }
 
     func validate(
@@ -250,7 +307,8 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         port: Int,
         publicKey: NIOSSHPublicKey,
         container: ModelContainer,
-        sshfpPolicy: SSHFPPolicy?
+        sshfpPolicy: SSHFPPolicy?,
+        jumpHosts: [String]
     )
         async throws
     {
@@ -260,7 +318,8 @@ actor KnownHostsStore: KnownHostsTrustValidating {
             port: port,
             fingerprint: fingerprint,
             keyType: keyType,
-            publicKeyLine: publicKeyLine
+            publicKeyLine: publicKeyLine,
+            jumpHosts: jumpHosts
         )
         try await validate(trustRequest, container: container, sshfpPolicy: sshfpPolicy)
     }
@@ -274,106 +333,28 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         container: ModelContainer,
         sshfpPolicy: SSHFPPolicy?
     ) async throws {
-        var sshfpLookupError: SSHFPResolverError?
+        // The stored key decides alone. DNS neither replaces it nor blocks a host that has it.
+        if try acceptStoredKey(trustRequest, container: container) { return }
+
+        var question = trustRequest
         if let sshfpPolicy {
-            do {
-                if try await validateSSHFP(trustRequest, policy: sshfpPolicy) {
-                    try await persistDNSVerified(trustRequest, container: container)
-                    return
-                }
-            } catch let error as SSHFPResolverError {
-                sshfpLookupError = error
-            }
+            question.sshfpResult = try await checkSSHFP(trustRequest, policy: sshfpPolicy)
+            // Another connection can have stored a key while the lookup ran.
+            if try acceptStoredKey(trustRequest, container: container) { return }
         }
 
-        let context = ModelContext(container)
-
-        let existingRecords: [KnownHostRecord]
-        do {
-            existingRecords = try fetchRecords(
-                hostname: trustRequest.hostname,
-                port: trustRequest.port,
-                context: context
-            )
-        } catch {
-            throw persistenceFailure(action: "load", underlying: error)
-        }
-
-        let resolution = Self.resolveEndpointRecords(
-            existingRecords,
-            receivedFingerprint: trustRequest.fingerprint
-        )
-        if let existing = resolution.matchedRecord {
-            try persistResolvedEndpoint(
-                resolution,
-                keep: existing,
-                fingerprint: trustRequest.fingerprint,
-                keyType: trustRequest.keyType,
-                publicKeyLine: trustRequest.publicKeyLine,
-                action: "save",
-                context: context
-            )
-            return
-        }
-        if let existing = resolution.canonicalRecord {
-            throw KnownHostsError.keyMismatch(
-                hostname: trustRequest.hostname,
-                port: trustRequest.port,
-                expected: existing.keyFingerprint,
-                received: trustRequest.fingerprint
-            )
-        }
-
-        // A failed lookup never blocks a host that is already trusted, but a new host is not
-        // offered for trust as if the check had found no record.
-        if let sshfpLookupError {
-            throw sshfpLookupError
-        }
-
-        let decision = await KnownHostsPromptCoordinator.shared.requestDecision(for: trustRequest)
+        let decision = await KnownHostsPromptCoordinator.shared.requestDecision(for: question)
 
         guard decision else {
             throw KnownHostsError.trustDenied(hostname: trustRequest.hostname, port: trustRequest.port)
         }
 
-        // Re-fetch after the prompt so another connection can win the TOFU race and
+        // Look again after the prompt so another connection can win the TOFU race and
         // persist the same host key before the user taps Trust here. That closes the
         // changed-host-key window without inserting a second conflicting record.
-        let refreshedRecords: [KnownHostRecord]
-        do {
-            refreshedRecords = try fetchRecords(
-                hostname: trustRequest.hostname,
-                port: trustRequest.port,
-                context: context
-            )
-        } catch {
-            throw persistenceFailure(action: "load", underlying: error)
-        }
-        let refreshedResolution = Self.resolveEndpointRecords(
-            refreshedRecords,
-            receivedFingerprint: trustRequest.fingerprint
-        )
-        if let existing = refreshedResolution.matchedRecord {
-            try persistResolvedEndpoint(
-                refreshedResolution,
-                keep: existing,
-                fingerprint: trustRequest.fingerprint,
-                keyType: trustRequest.keyType,
-                publicKeyLine: trustRequest.publicKeyLine,
-                action: "save",
-                context: context
-            )
-            return
-        }
-        if let existing = refreshedResolution.canonicalRecord {
-            throw KnownHostsError.keyMismatch(
-                hostname: trustRequest.hostname,
-                port: trustRequest.port,
-                expected: existing.keyFingerprint,
-                received: trustRequest.fingerprint
-            )
-        }
+        if try acceptStoredKey(trustRequest, container: container) { return }
 
+        let context = ModelContext(container)
         let record = KnownHostRecord(
             hostname: trustRequest.hostname,
             port: trustRequest.port,
@@ -387,6 +368,29 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         } catch {
             throw persistenceFailure(action: "save", underlying: error)
         }
+    }
+
+    /// The oldest record decides (see `resolveEndpointRecords`), so only its type is worth asking for.
+    func trustedKeyTypes(hostname: String, port: Int, container: ModelContainer) -> [String] {
+        let context = ModelContext(container)
+        guard let records = try? fetchRecords(hostname: hostname, port: port, context: context),
+              let record = Self.oldestFirst(records).first
+        else {
+            return []
+        }
+        // A key that was accepted from the error screen can lack its type until the next connection.
+        let candidates = [record.keyType, record.publicKeyLine?.split(separator: " ").first.map(String.init)]
+        guard let keyType = candidates.compactMap({ $0 }).first(where: { Self.sshfpAlgorithm(for: $0) != nil }) else {
+            return []
+        }
+        return [keyType]
+    }
+
+    /// The type of the key with this fingerprint, if it was the last one refused as changed here.
+    func refusedKeyType(fingerprint: String, hostname: String, port: Int) -> String? {
+        let endpoint = KnownHostEndpointKey(hostname: hostname, port: port)
+        guard let refused = refusedKeys[endpoint], refused.fingerprint == fingerprint else { return nil }
+        return refused.keyType
     }
 
     func removeEntry(hostname: String, port: Int, container: ModelContainer) throws {
@@ -410,6 +414,49 @@ actor KnownHostsStore: KnownHostsTrustValidating {
     }
 
     // MARK: - Private Helpers
+
+    /// Returns true when the endpoint has this key, false when it has none, and throws when it has
+    /// another one.
+    private func acceptStoredKey(_ trustRequest: KnownHostTrustRequest, container: ModelContainer) throws -> Bool {
+        let context = ModelContext(container)
+        let records: [KnownHostRecord]
+        do {
+            records = try fetchRecords(
+                hostname: trustRequest.hostname,
+                port: trustRequest.port,
+                context: context
+            )
+        } catch {
+            throw persistenceFailure(action: "load", underlying: error)
+        }
+        let resolution = Self.resolveEndpointRecords(records, receivedFingerprint: trustRequest.fingerprint)
+        if let existing = resolution.matchedRecord {
+            try persistResolvedEndpoint(
+                resolution,
+                keep: existing,
+                fingerprint: trustRequest.fingerprint,
+                keyType: trustRequest.keyType,
+                publicKeyLine: trustRequest.publicKeyLine,
+                action: "save",
+                context: context
+            )
+            refusedKeys[trustRequest.endpointKey] = nil
+            return true
+        }
+        guard let existing = resolution.canonicalRecord else { return false }
+
+        refusedKeys[trustRequest.endpointKey] = trustRequest
+        let mismatch = KnownHostsError.keyMismatch(
+            hostname: trustRequest.hostname,
+            port: trustRequest.port,
+            expected: existing.keyFingerprint,
+            received: trustRequest.fingerprint
+        )
+        guard trustRequest.jumpHosts.isEmpty else {
+            throw KnownHostsJumpRouteError(mismatch: mismatch, jumpHosts: trustRequest.jumpHosts)
+        }
+        throw mismatch
+    }
 
     /// Every record for the endpoint. Hostnames are case-insensitive (DNS), so the match uses
     /// the same normalisation as `KnownHostEndpointKey`, not the stored spelling.
@@ -457,16 +504,20 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         }
     }
 
-    static func resolveEndpointRecords(
-        _ records: [KnownHostRecord],
-        receivedFingerprint: String
-    ) -> EndpointResolution {
-        let sortedRecords = records.sorted {
+    private static func oldestFirst(_ records: [KnownHostRecord]) -> [KnownHostRecord] {
+        records.sorted {
             if $0.createdAt != $1.createdAt {
                 return $0.createdAt < $1.createdAt
             }
             return $0.id.uuidString < $1.id.uuidString
         }
+    }
+
+    static func resolveEndpointRecords(
+        _ records: [KnownHostRecord],
+        receivedFingerprint: String
+    ) -> EndpointResolution {
+        let sortedRecords = oldestFirst(records)
 
         guard let canonicalRecord = sortedRecords.first else {
             return EndpointResolution(
@@ -506,68 +557,29 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         return (fingerprint, keyType, openSSHKey)
     }
 
-    private func validateSSHFP(_ trustRequest: KnownHostTrustRequest, policy: SSHFPPolicy) async throws -> Bool {
-        let records = try await policy.resolver.records(hostname: trustRequest.hostname)
-        guard !records.isEmpty else { return false }
-        let algorithm = Self.sshfpAlgorithm(for: trustRequest.keyType)
-        let expected = Self.sshfpSHA256Hex(fromSHA256Fingerprint: trustRequest.fingerprint)
-        guard let algorithm, let expected else {
+    /// Only a record that contradicts the key stops the connection. A lookup that fails or has
+    /// nothing to compare leaves the decision to the user, who is told so.
+    private func checkSSHFP(_ trustRequest: KnownHostTrustRequest, policy: SSHFPPolicy) async throws -> SSHFPCheckResult {
+        let records: [SSHFPRecord]
+        do {
+            records = try await policy.resolver.records(hostname: trustRequest.hostname)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .lookupFailed(reason: error.localizedDescription)
+        }
+        guard !records.isEmpty else { return .noRecord }
+        guard let algorithm = Self.sshfpAlgorithm(for: trustRequest.keyType),
+              let received = Self.sshfpSHA256Hex(fromSHA256Fingerprint: trustRequest.fingerprint)
+        else {
+            return .notComparable
+        }
+        let comparable = records.filter { $0.algorithm == algorithm && $0.fingerprintType == 2 }
+        guard !comparable.isEmpty else { return .notComparable }
+        guard comparable.contains(where: { $0.fingerprintHex.lowercased() == received }) else {
             throw SSHFPError.mismatch(hostname: trustRequest.hostname)
         }
-        let matched = records.contains { record in
-            record.algorithm == algorithm
-                && record.fingerprintType == 2
-                && record.fingerprintHex.lowercased() == expected
-        }
-        guard matched else {
-            throw SSHFPError.mismatch(hostname: trustRequest.hostname)
-        }
-        return true
-    }
-
-    private func persistDNSVerified(_ trustRequest: KnownHostTrustRequest, container: ModelContainer) async throws {
-        let context = ModelContext(container)
-        let records: [KnownHostRecord]
-        do {
-            records = try fetchRecords(hostname: trustRequest.hostname, port: trustRequest.port, context: context)
-        } catch {
-            throw persistenceFailure(action: "load", underlying: error)
-        }
-        let resolution = Self.resolveEndpointRecords(records, receivedFingerprint: trustRequest.fingerprint)
-        if let existing = resolution.matchedRecord {
-            try persistResolvedEndpoint(
-                resolution,
-                keep: existing,
-                fingerprint: trustRequest.fingerprint,
-                keyType: trustRequest.keyType,
-                publicKeyLine: trustRequest.publicKeyLine,
-                action: "save",
-                context: context
-            )
-            return
-        }
-        if let existing = resolution.canonicalRecord {
-            throw KnownHostsError.keyMismatch(
-                hostname: trustRequest.hostname,
-                port: trustRequest.port,
-                expected: existing.keyFingerprint,
-                received: trustRequest.fingerprint
-            )
-        }
-        context.insert(
-            KnownHostRecord(
-                hostname: trustRequest.hostname,
-                port: trustRequest.port,
-                keyFingerprint: trustRequest.fingerprint,
-                keyType: trustRequest.keyType,
-                publicKeyLine: trustRequest.publicKeyLine
-            )
-        )
-        do {
-            try context.save()
-        } catch {
-            throw persistenceFailure(action: "save", underlying: error)
-        }
+        return .matches
     }
 
     private func persistenceFailure(action: String, underlying error: Error) -> KnownHostsError {
@@ -579,7 +591,8 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         switch keyType {
         case "ssh-rsa": return 1
         case "ssh-dss": return 2
-        case "ecdsa-sha2-nistp256": return 3
+        // RFC 6594 has one number for ECDSA, whatever the curve.
+        case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521": return 3
         case "ssh-ed25519": return 4
         default: return nil
         }
