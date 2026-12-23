@@ -12,9 +12,20 @@ import AppKit
 import UIKit
 #endif
 
-struct GlyphKey: Hashable {
+struct ScaledFontKey: Hashable {
     let fontName: String
     let size: CGFloat
+}
+
+// Termex: a font at its size in device pixels. The id stands in for name and size in the glyph
+// key, so that a font name is looked up once per run and not once per glyph.
+struct ScaledFont {
+    let font: CTFont
+    let id: Int
+}
+
+struct GlyphKey: Hashable {
+    let fontID: Int
     let glyph: CGGlyph
 }
 
@@ -122,6 +133,8 @@ struct DrawData {
     var cursorColorVertices: [ColorVertex]
     var cursorGlyphVerticesGray: [GlyphVertex]
     var cursorGlyphVerticesColor: [GlyphVertex]
+    /// Termex: the part of the first row that is scrolled off the top, in whole device pixels.
+    var rowShiftPx: Float = 0
 }
 
 struct KittyImageSignature: Hashable {
@@ -214,7 +227,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
     private static let maxAtlasPressureRetries = 2
     private let rasterizer = CoreTextGlyphRasterizer()
     private var glyphCache: [GlyphKey: GlyphEntry] = [:]
-    private var scaledFontCache: [GlyphKey: CTFont] = [:]
+    private var scaledFontCache: [ScaledFontKey: ScaledFont] = [:]
     private var customGlyphCache: [CustomGlyphKey: CustomGlyphEntry] = [:]
     private let imageTextureCache = NSMapTable<AnyObject, MTLTexture>(keyOptions: .weakMemory, valueOptions: .strongMemory)
     private var kittyTextureCache: [UInt32: (signature: KittyImageSignature, texture: MTLTexture, lastUse: UInt64)] = [:]
@@ -358,6 +371,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         var kittyEvictions = 0
         var kittyCachedTextures = 0
         var nominalAtlasBytes = 0
+        var cachedGlyphs = 0
     }
 
     var storageStats: StorageStats {
@@ -372,14 +386,15 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         stats.kittyEvictions = kittyEvictionCount
         stats.kittyCachedTextures = kittyTextureCache.count
         stats.nominalAtlasBytes = grayscaleAtlas.nominalBytes + (colorAtlasStorage?.nominalBytes ?? 0)
+        stats.cachedGlyphs = glyphCache.count
         return stats
     }
 
     /// Termex: rasterises a glyph through the same path as drawing (test hook).
     /// Returns nil when the glyph has no bitmap (blank), otherwise whether it is placed.
     func debugPrepareGlyph(font: CTFont, glyph: CGGlyph) -> Bool? {
-        guard rasterizer.rasterize(font: font, glyph: glyph) != nil else { return nil }
-        return glyphEntry(for: font, glyph: glyph) != nil
+        guard let entry = glyphEntry(for: scaledFontFor(font: font, scale: 1), glyph: glyph) else { return false }
+        return entry.size == .zero ? nil : true
     }
 
     var isIdle: Bool {
@@ -416,6 +431,12 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             if MetalTerminalRenderer.profileEnabled {
                 os_signpost(.end, log: MetalTerminalRenderer.profileLog, name: "Metal.Draw", signpostID: drawID)
             }
+        }
+#endif
+#if !os(macOS)
+        // Termex: iOS refuses GPU work in the background. The changed rows stay recorded in the view.
+        if terminalView?.termexMetalDrawingPaused == true {
+            return
         }
 #endif
         guard let frameToken = frameCoordinator.beginFrame() else {
@@ -540,7 +561,8 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             )
         }
         bufferPool.beginFrame()
-        let viewport = SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height))
+        // Termex: the shift moves everything at once, so the cached rows stay valid while scrolling.
+        let viewport = SIMD4<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height), 0, drawData.rowShiftPx)
 
         if let frame = drawData.frame {
             drawFrameData(frame, encoder: encoder, viewport: viewport)
@@ -610,7 +632,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 encoder.setRenderPipelineState(colorPipeline)
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 var viewportVar = viewport
-                encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: drawData.cursorColorVertices.count)
             }
         }
@@ -620,7 +642,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 encoder.setRenderPipelineState(textGrayPipeline)
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 var viewportVar = viewport
-                encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
                 encoder.setFragmentTexture(grayscaleAtlas.texture, index: 0)
                 encoder.setFragmentSamplerState(sampler, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: drawData.cursorGlyphVerticesGray.count)
@@ -632,7 +654,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 encoder.setRenderPipelineState(textPipeline)
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 var viewportVar = viewport
-                encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
                 encoder.setFragmentTexture(colorAtlas?.texture, index: 0)
                 encoder.setFragmentSamplerState(sampler, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: drawData.cursorGlyphVerticesColor.count)
@@ -752,7 +774,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         let viewWidthPx = terminalView.bounds.width * scale
 
         let rowInfo = visibleRowRange(buffer: buffer, cellHeight: cellHeight, terminalView: terminalView)
-        guard let (firstRow, lastRow, visibleDisp) = rowInfo else {
+        guard let (firstRow, lastRow, visibleDisp, rowShift) = rowInfo else {
 #if DEBUG
             debugRowsRebuilt = 0
             debugRowsCached = 0
@@ -957,7 +979,8 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                               frame: frameData,
                               cursorColorVertices: cursorData.colorVertices,
                               cursorGlyphVerticesGray: cursorData.glyphVerticesGray,
-                              cursorGlyphVerticesColor: cursorData.glyphVerticesColor)
+                              cursorGlyphVerticesColor: cursorData.glyphVerticesColor,
+                              rowShiftPx: Float((rowShift * scale).rounded()))
         terminalView.lastMetalRenderStats = MetalRenderStats(rowsRebuilt: rebuiltRows,
                                                              rowsCached: cachedRows,
                                                              backgroundQuadCount: backgroundQuadCount,
@@ -994,9 +1017,10 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         return lower...upper
     }
 
-    private func visibleRowRange(buffer: Buffer,
-                                 cellHeight: CGFloat,
-                                 terminalView: TerminalView) -> (Int, Int, Int)? {
+    // Termex: `shift` is the part of the first row that lies above the view, in points.
+    func visibleRowRange(buffer: Buffer,
+                         cellHeight: CGFloat,
+                         terminalView: TerminalView) -> (firstRow: Int, lastRow: Int, yDisp: Int, shift: CGFloat)? {
         guard buffer.lines.count > 0 else {
             return nil
         }
@@ -1014,14 +1038,14 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         if firstRow > lastRow {
             return nil
         }
-        return (firstRow, lastRow, firstRow)
+        return (firstRow, lastRow, firstRow, offsetY - CGFloat(firstRow) * cellHeight)
         #else
         let firstRow = buffer.yDisp
         let lastRow = min(buffer.lines.count - 1, buffer.yDisp + buffer.rows - 1)
         if firstRow > lastRow {
             return nil
         }
-        return (firstRow, lastRow, buffer.yDisp)
+        return (firstRow, lastRow, buffer.yDisp, 0)
         #endif
     }
 
@@ -1715,15 +1739,24 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func glyphEntry(for font: CTFont, glyph: CGGlyph) -> GlyphEntry? {
-        let key = GlyphKey(fontName: CTFontCopyPostScriptName(font) as String,
-                           size: CTFontGetSize(font),
-                           glyph: glyph)
+    private func glyphEntry(for font: ScaledFont, glyph: CGGlyph) -> GlyphEntry? {
+        let key = GlyphKey(fontID: font.id, glyph: glyph)
         if let cached = glyphCache[key] {
             return cached
         }
-        guard let bitmap = rasterizer.rasterize(font: font, glyph: glyph) else {
-            return nil
+        guard let bitmap = rasterizer.rasterize(font: font.font, glyph: glyph) else {
+            // Termex: remember a glyph without ink, such as a space, as an empty entry that is
+            // never drawn. Any other failure stays uncached and is tried again.
+            guard rasterizer.isBlank(font: font.font, glyph: glyph) else {
+                return nil
+            }
+            let blank = GlyphEntry(region: AtlasRegion(x: 0, y: 0, width: 0, height: 0),
+                                   size: .zero,
+                                   bearing: .zero,
+                                   isColor: false,
+                                   atlasKind: .grayscale)
+            glyphCache[key] = blank
+            return blank
         }
         let atlasKind: GlyphAtlasKind = bitmap.isColor ? .color : .grayscale
         let atlas: GlyphAtlas
@@ -1754,14 +1787,15 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         return entry
     }
 
-    private func scaledFontFor(font: CTFont, scale: CGFloat) -> CTFont {
-        let key = GlyphKey(fontName: CTFontCopyPostScriptName(font) as String,
-                           size: CTFontGetSize(font) * scale,
-                           glyph: 0)
+    private func scaledFontFor(font: CTFont, scale: CGFloat) -> ScaledFont {
+        let key = ScaledFontKey(fontName: CTFontCopyPostScriptName(font) as String,
+                                size: CTFontGetSize(font) * scale)
         if let cached = scaledFontCache[key] {
             return cached
         }
-        let scaled = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * scale, nil, nil)
+        // Entries are never removed, so the count is an unused id.
+        let scaled = ScaledFont(font: CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * scale, nil, nil),
+                                id: scaledFontCache.count)
         scaledFontCache[key] = scaled
         return scaled
     }
@@ -2338,14 +2372,14 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                                    pipeline: MTLRenderPipelineState,
                                    texture: MTLTexture?,
                                    encoder: MTLRenderCommandEncoder,
-                                   viewport: SIMD2<Float>) {
+                                   viewport: SIMD4<Float>) {
         guard !cells.isEmpty, let buffer = makeBuffer(cells) else {
             return
         }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBuffer(buffer, offset: 0, index: 0)
         var viewportVar = viewport
-        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
         if let texture {
             encoder.setFragmentTexture(texture, index: 0)
             encoder.setFragmentSamplerState(sampler, index: 0)
@@ -2353,7 +2387,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: cells.count * 6)
     }
 
-    private func drawFrameData(_ frame: FrameDrawData, encoder: MTLRenderCommandEncoder, viewport: SIMD2<Float>) {
+    private func drawFrameData(_ frame: FrameDrawData, encoder: MTLRenderCommandEncoder, viewport: SIMD4<Float>) {
         drawCellBuffer(frame.backgroundCells,
                        pipeline: cellColorPipeline,
                        texture: nil,
@@ -2391,14 +2425,14 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         drawImageBatches(frame.otherImageDraws, encoder: encoder, viewport: viewport)
     }
 
-    private func drawImageBatches(_ draws: [ImageDraw], encoder: MTLRenderCommandEncoder, viewport: SIMD2<Float>) {
+    private func drawImageBatches(_ draws: [ImageDraw], encoder: MTLRenderCommandEncoder, viewport: SIMD4<Float>) {
         guard !draws.isEmpty else {
             return
         }
         encoder.setRenderPipelineState(textPipeline)
         encoder.setFragmentSamplerState(sampler, index: 0)
         var viewportVar = viewport
-        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
         for draw in draws {
             guard let buffer = makeBuffer(draw.vertices) else {
                 continue
@@ -2415,7 +2449,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                                    pipeline: MTLRenderPipelineState,
                                    texture: MTLTexture?,
                                    encoder: MTLRenderCommandEncoder,
-                                   viewport: SIMD2<Float>) {
+                                   viewport: SIMD4<Float>) {
         var hasAny = false
         for row in rows {
             if row[keyPath: bufferKey] != nil {
@@ -2428,7 +2462,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         }
         encoder.setRenderPipelineState(pipeline)
         var viewportVar = viewport
-        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
         if let texture {
             encoder.setFragmentTexture(texture, index: 0)
             encoder.setFragmentSamplerState(sampler, index: 0)
@@ -2449,7 +2483,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
     private func drawImageRows(rows: [RowDrawBuffers],
                                imageKey: KeyPath<RowDrawBuffers, [ImageDrawBuffer]>,
                                encoder: MTLRenderCommandEncoder,
-                               viewport: SIMD2<Float>) {
+                               viewport: SIMD4<Float>) {
         var hasAny = false
         for row in rows {
             if !row[keyPath: imageKey].isEmpty {
@@ -2463,7 +2497,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         encoder.setRenderPipelineState(textPipeline)
         encoder.setFragmentSamplerState(sampler, index: 0)
         var viewportVar = viewport
-        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        encoder.setVertexBytes(&viewportVar, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
         for row in rows {
             for draw in row[keyPath: imageKey] {
                 encoder.setVertexBuffer(draw.buffer, offset: 0, index: 0)
@@ -2696,16 +2730,22 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         }
         var texture: MTLTexture?
         imageConversionCount += 1
+        #if os(macOS)
+        let options = textureOptions()
+        #else
+        // Termex: drawImageInStripe stores its stripes upside down on UIKit.
+        let options = textureOptions(origin: .topLeft)
+        #endif
         if let cgImage = cgImage(from: image.image) {
-            texture = try? textureLoader.newTexture(cgImage: cgImage, options: textureOptions())
+            texture = try? textureLoader.newTexture(cgImage: cgImage, options: options)
         }
         #if os(macOS)
         if texture == nil, let data = image.image.tiffRepresentation {
-            texture = try? textureLoader.newTexture(data: data, options: textureOptions())
+            texture = try? textureLoader.newTexture(data: data, options: options)
         }
         #else
         if texture == nil, let data = image.image.pngData() {
-            texture = try? textureLoader.newTexture(data: data, options: textureOptions())
+            texture = try? textureLoader.newTexture(data: data, options: options)
         }
         #endif
         if let texture {
@@ -2738,7 +2778,12 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         let texture: MTLTexture?
         switch kittyImage.payload {
         case .png(let data):
-            texture = try? textureLoader.newTexture(data: data, options: textureOptions())
+            // Termex: the decoded size is limited, not only the size of the file.
+            if TermexImageLimits.canDecode(data) {
+                texture = try? textureLoader.newTexture(data: data, options: textureOptions())
+            } else {
+                texture = nil
+            }
         case .rgba(let bytes, let width, let height):
             texture = textureFromRGBA(bytes: bytes, width: width, height: height)
         }
@@ -2802,7 +2847,11 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         return hash
     }
 
-    private func textureFromRGBA(bytes: [UInt8], width: Int, height: Int) -> MTLTexture? {
+    // Termex: internal for tests.
+    func textureFromRGBA(bytes: [UInt8], width: Int, height: Int) -> MTLTexture? {
+        guard TermexImageLimits.canDecode(width: width, height: height), bytes.count >= width * height * 4 else {
+            return nil
+        }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
                                                                   width: width,
                                                                   height: height,
@@ -2812,8 +2861,14 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         guard let texture = device.makeTexture(descriptor: descriptor) else {
             return nil
         }
-        let region = MTLRegionMake2D(0, 0, width, height)
-        texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: width * 4)
+        // Termex: the quads are laid out bottom-up, so the last row of the image comes first.
+        bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            for row in 0..<height {
+                let region = MTLRegionMake2D(0, height - 1 - row, width, 1)
+                texture.replace(region: region, mipmapLevel: 0, withBytes: base + row * width * 4, bytesPerRow: width * 4)
+            }
+        }
         return texture
     }
 
@@ -2833,10 +2888,10 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         #endif
     }
 
-    private func textureOptions() -> [MTKTextureLoader.Option: Any] {
+    private func textureOptions(origin: MTKTextureLoader.Origin = .bottomLeft) -> [MTKTextureLoader.Option: Any] {
         return [
             .SRGB: false,
-            .origin: MTKTextureLoader.Origin.bottomLeft
+            .origin: origin
         ]
     }
 
