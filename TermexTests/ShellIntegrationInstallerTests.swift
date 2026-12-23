@@ -133,8 +133,25 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [".zshrc"])
     }
 
+    /// Earlier versions installed other contents under the same markers.
+    func testInstallReplacesAnOlderBlockInItsPlace() throws {
+        let home = try makeHome()
+        let file = home.appendingPathComponent(".zshrc")
+        let old = "\(ShellIntegrationSnippet.marker)\nprecmd() { :; }\n\(ShellIntegrationSnippet.endMarker)\n"
+        try "export A=1\n\(old)alias b='c'\n\(old)alias d=e\n".write(to: file, atomically: true, encoding: .utf8)
+
+        for _ in 0..<2 {
+            try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: "~/.zshrc", snippet: snippet), home: home), 0)
+            XCTAssertEqual(
+                try String(contentsOf: file, encoding: .utf8),
+                "export A=1\n\(snippet)\nalias b='c'\nalias d=e\n"
+            )
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [".zshrc"])
+    }
+
     /// The first versions wrote no end marker.
-    func testRemovalWithoutAnEndMarkerChangesNothing() throws {
+    func testWithoutAnEndMarkerNothingChanges() throws {
         let marker = ShellIntegrationSnippet.marker
         let unfinished = "export A=1\n\(marker)\nprecmd() { :; }\nalias b=c\n"
         for contents in [unfinished, unfinished + snippet + "\n", "# see \(marker)\nalias b=c\n"] {
@@ -142,7 +159,12 @@ final class ShellIntegrationInstallerTests: XCTestCase {
             let file = home.appendingPathComponent(".zshrc")
             try contents.write(to: file, atomically: true, encoding: .utf8)
 
-            try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc"), home: home), 3)
+            for (name, script) in [
+                ("install", ShellIntegrationInstaller.installCommand(rcPath: "~/.zshrc", snippet: snippet)),
+                ("uninstall", ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc")),
+            ] {
+                try XCTAssertEqual(run(script, home: home), 3, name)
+            }
 
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), contents)
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [".zshrc"])
@@ -195,20 +217,23 @@ final class ShellIntegrationInstallerTests: XCTestCase {
 
     private let snippet = ShellIntegrationSnippet.zsh
 
-    /// Splits a command of plain words, single quotes and backslashes the way fish does: inside single quotes
-    /// a backslash escapes a backslash or a single quote and is literal before anything else.
+    /// Splits a command of plain words, quotes and backslashes the way fish does: inside single quotes a
+    /// backslash escapes a backslash or a single quote and is literal before anything else. Double quotes only
+    /// ever hold a single quote here.
     private func fishWords(_ command: String) -> [String] {
         var words: [String] = []
         var word = String.UnicodeScalarView()
-        var quoted = false
+        var quote: Unicode.Scalar?
         var scalars = Array(command.unicodeScalars)[...]
         while let scalar = scalars.popFirst() {
-            if scalar == "\\", let next = scalars.first, !quoted || next == "\\" || next == "'" {
+            if scalar == "\\", let next = scalars.first, quote == nil || next == "\\" || next == "'" {
                 word.append(next)
                 scalars.removeFirst()
-            } else if scalar == "'" {
-                quoted.toggle()
-            } else if scalar == " ", !quoted {
+            } else if scalar == quote {
+                quote = nil
+            } else if quote == nil, scalar == "'" || scalar == "\"" {
+                quote = scalar
+            } else if scalar == " ", quote == nil {
                 words.append(String(word))
                 word = String.UnicodeScalarView()
             } else {
