@@ -125,6 +125,9 @@ struct ConnectionReport: Codable, Hashable {
     var keepAliveSummary: String = "Disabled"
     var lastStatus: String = "Idle"
     var lastError: String?
+    /// Configured keys that could not be used for this connection, each with its reason. Optional, so that a
+    /// report saved before this field existed still reads back.
+    var skippedKeys: [String]?
 }
 
 struct ForwardSession: Identifiable {
@@ -172,7 +175,7 @@ struct ForwardSession: Identifiable {
     var destinationDescription: String {
         switch forward.kind {
         case .dynamic:
-            return "SOCKS proxy"
+            return "SOCKS5 proxy"
         case .local, .remote:
             let side = forward.kind == .remote ? "this device" : "server side"
             return "\(forward.targetHost ?? "?"):\(forward.targetPort ?? 0) (\(side))"
@@ -193,6 +196,11 @@ struct ForwardSession: Identifiable {
     ) {
         self.id = handle.id
         self.handle = handle
+        // A free port chosen at the start becomes the forward's own, so that a reconnect can ask for it again.
+        var forward = forward
+        if forward.bindPort == 0, let boundPort = handle.boundPort {
+            forward.bindPort = boundPort
+        }
         self.forward = forward
         self.source = source
         self.status = status

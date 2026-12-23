@@ -1,5 +1,6 @@
 import Foundation
 import SSHCore
+import SwiftData
 import TerminalKit
 import XCTest
 @testable import Termex
@@ -52,7 +53,7 @@ final class ForwardPresentationTests: XCTestCase {
         XCTAssertEqual(remote.listeningDescription, "Server 0.0.0.0:9000")
         XCTAssertEqual(remote.destinationDescription, "localhost:3000 (this device)")
         XCTAssertEqual(dynamic.directionTitle, "Dynamic")
-        XCTAssertEqual(dynamic.destinationDescription, "SOCKS proxy")
+        XCTAssertEqual(dynamic.destinationDescription, "SOCKS5 proxy")
     }
 
     func testPreviewOriginAllowsOnlyTunnelOriginCaseInsensitively() throws {
@@ -62,6 +63,11 @@ final class ForwardPresentationTests: XCTestCase {
         XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://127.0.0.1:9090/")), origin: origin))
         XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "https://127.0.0.1:8080/")), origin: origin))
         XCTAssertFalse(C.isAllowedNavigation(try XCTUnwrap(URL(string: "http://example.com:8080/")), origin: origin))
+        // WebKit drops the default port from the address that it asks about.
+        XCTAssertTrue(C.isAllowedNavigation(
+            try XCTUnwrap(URL(string: "http://127.0.0.1/")),
+            origin: try XCTUnwrap(URL(string: "http://127.0.0.1:80/"))
+        ))
     }
 
     func testPreviewModelRetryReturnsToLoadingAndBumpsToken() {
@@ -76,5 +82,139 @@ final class ForwardPresentationTests: XCTestCase {
     func testCancelledLoadsAreNotFailures() {
         XCTAssertTrue(WebTunnelPreviewModel.isIgnorable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)))
         XCTAssertFalse(WebTunnelPreviewModel.isIgnorable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)))
+    }
+
+    // MARK: Web preview
+
+    private let interrupted = NSError(domain: "WebKitErrorDomain", code: 102)
+
+    func testFirstPageThatRedirectsOutsideTheTunnelSaysWhereItLeads() throws {
+        let model = WebTunnelPreviewModel()
+        model.loadStarted()
+        model.loadBlocked(try XCTUnwrap(URL(string: "https://example.com:8443/login?token=abc")))
+        model.loadFailed(interrupted)
+        guard case let .failed(message) = model.phase else {
+            return XCTFail("The preview still looks as if it were loading.")
+        }
+        XCTAssertTrue(message.contains("https://example.com:8443"), message)
+        XCTAssertFalse(message.contains("token"), message)
+    }
+
+    func testBlockedRedirectAfterAPageWasShownReturnsToThatPage() throws {
+        let model = WebTunnelPreviewModel()
+        model.loadStarted()
+        model.pageShown()
+        model.loadFinished()
+
+        model.loadStarted()
+        model.loadBlocked(try XCTUnwrap(URL(string: "https://example.com/")))
+        model.loadFailed(interrupted)
+        XCTAssertEqual(model.phase, .loaded)
+        XCTAssertEqual(model.blockedAddress, "https://example.com")
+
+        model.loadStarted()
+        XCTAssertNil(model.blockedAddress)
+    }
+
+    func testLoadThatEndsWithoutAPageFailsAndASupersededOneDoesNot() {
+        let model = WebTunnelPreviewModel()
+        model.loadStarted()
+        model.loadFailed(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+        XCTAssertEqual(model.phase, .loading)
+        model.loadFailed(interrupted)
+        XCTAssertNotEqual(model.phase, .loading)
+    }
+
+    // MARK: Ports
+
+    func testFormRefusesPortZeroAndOnlyAPreviewMayLeaveThePortEmpty() {
+        XCTAssertNil(ForwardsView.bindPort(from: "0", preview: false))
+        XCTAssertNil(ForwardsView.bindPort(from: "0", preview: true))
+        XCTAssertNil(ForwardsView.bindPort(from: "65536", preview: false))
+        XCTAssertNil(ForwardsView.bindPort(from: "", preview: false))
+        XCTAssertEqual(ForwardsView.bindPort(from: "", preview: true), 0)
+        XCTAssertEqual(ForwardsView.bindPort(from: " 8080 ", preview: false), 8080)
+    }
+
+    func testFreePortChosenAtTheStartCanBeRestored() {
+        let preview = ForwardSession(
+            handle: SSHForwardHandle(boundAddress: "127.0.0.1", boundPort: 49_152),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 0, targetHost: "db", targetPort: 80),
+            source: .preview
+        )
+        XCTAssertEqual(preview.forward.bindPort, 49_152)
+        XCTAssertEqual(ForwardRecoveryPlanner.decision(for: preview.forward).action, .restore)
+    }
+
+    func testSocksHintNamesAnAddressThatAnotherAppCanReach() {
+        let hint = ForwardsView.socksHint(bindAddress: "0.0.0.0", bindPort: "1080")
+        XCTAssertTrue(hint.contains("SOCKS5"), hint)
+        XCTAssertTrue(hint.contains("127.0.0.1"), hint)
+        XCTAssertTrue(hint.contains("1080"), hint)
+    }
+
+    // MARK: Other devices
+
+    func testConsentToOtherDevicesIsRememberedPerForwardAndServer() throws {
+        let suite = "ForwardPresentationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let serverID = UUID()
+        func isApproved(_ forward: SSHForward, _ id: UUID) -> Bool {
+            ForwardExposureApproval.isApproved(forward, serverID: id, defaults: defaults)
+        }
+        var open = local
+        open.bindAddress = "0.0.0.0"
+
+        XCTAssertTrue(isApproved(local, serverID), "a forward on this device needs no consent")
+        XCTAssertFalse(isApproved(open, serverID))
+
+        ForwardExposureApproval.approve(open, serverID: serverID, defaults: defaults)
+        XCTAssertTrue(isApproved(open, serverID))
+        XCTAssertFalse(isApproved(open, UUID()), "consent for one server must not cover another")
+        var otherTarget = open
+        otherTarget.targetHost = "other"
+        XCTAssertFalse(isApproved(otherTarget, serverID))
+    }
+
+    // MARK: Save to Server
+
+    private func savedServer() throws -> (ServerProfile, ModelContext) {
+        let schema = Schema([ServerProfile.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
+        let context = ModelContext(container)
+        let server = ServerProfile(name: "Prod", hostname: "h.test", username: "ada")
+        context.insert(server)
+        try context.save()
+        return (server, context)
+    }
+
+    func testRunningForwardIsSavedToItsServerOnce() throws {
+        let (server, context) = try savedServer()
+        let running = session(local)
+        XCTAssertTrue(SavedForwards.canSave(running, to: server))
+
+        try SavedForwards.save(running.forward, to: server)
+        try SavedForwards.save(running.forward, to: server)
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(server.portForwards.map(\.summary), ["L 127.0.0.1:8080 → db:5432"])
+        XCTAssertFalse(SavedForwards.canSave(running, to: server))
+        XCTAssertFalse(SavedForwards.canSave(session(local, status: .inactive), to: server))
+    }
+
+    func testForwardIsNotListedAsSavedWhenTheSaveFails() throws {
+        struct SaveFailure: Error {}
+        let (server, context) = try savedServer()
+        XCTAssertThrowsError(try SavedForwards.save(local, to: server) { _ in throw SaveFailure() })
+        XCTAssertEqual(server.portForwards, [])
+        withExtendedLifetime(context) {}
+    }
+
+    func testOneOffServerHasNothingToSaveAForwardTo() {
+        let oneOff = ServerProfile(name: "Quick", hostname: "h.test", username: "ada")
+        XCTAssertFalse(SavedForwards.canSave(session(local), to: oneOff))
     }
 }

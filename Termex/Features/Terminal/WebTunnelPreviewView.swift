@@ -15,26 +15,87 @@ final class WebTunnelPreviewModel {
     var phase: Phase = .loading
     /// Bumped by Retry; the representable reloads when it changes.
     var retryToken = 0
+    /// The last address outside the tunnel that was refused, until the next load starts.
+    var blockedAddress: String?
+    /// True once a page has replaced the empty view; a later load that ends early leaves that page in place.
+    private var hasPage = false
 
     func retry() {
         phase = .loading
         retryToken += 1
     }
 
-    /// Cancelled loads (navigation blocked by policy, superseded by a redirect) are not failures.
+    func loadStarted() {
+        phase = .loading
+        blockedAddress = nil
+    }
+
+    func pageShown() {
+        hasPage = true
+    }
+
+    func loadFinished() {
+        phase = .loaded
+    }
+
+    /// A page or a redirect asked for an address outside the tunnel, which was not opened.
+    func loadBlocked(_ target: URL) {
+        let address = Self.address(of: target)
+        blockedAddress = address
+        guard !hasPage else { return }
+        phase = .failed(
+            "The page leads to \(address), which is outside this tunnel, so it was not opened. To see it, start a forward to that address, or change the redirect on the server."
+        )
+    }
+
+    func loadFailed(_ error: Error) {
+        // The load that replaced this one reports for itself.
+        guard !Self.isIgnorable(error) else { return }
+        guard Self.isInterrupted(error) else {
+            phase = .failed(Self.message(for: error))
+            return
+        }
+        if hasPage {
+            phase = .loaded
+        } else if blockedAddress == nil {
+            phase = .failed("The server sent something that the preview cannot show, such as a file to download.")
+        }
+    }
+
+    /// Loads superseded by another one, for example by Retry, are not failures.
     nonisolated static func isIgnorable(_ error: Error) -> Bool {
         let ns = error as NSError
-        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return true }
-        // WebKitErrorFrameLoadInterruptedByPolicyChange
-        if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return true }
-        return false
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    /// WebKitErrorFrameLoadInterruptedByPolicyChange: the load ended because its next step was refused.
+    nonisolated static func isInterrupted(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == "WebKitErrorDomain" && ns.code == 102
     }
 
     /// Only the tunnel origin (scheme, host, port) may be navigated to.
     nonisolated static func isAllowedNavigation(_ target: URL, origin: URL) -> Bool {
         target.scheme?.lowercased() == origin.scheme?.lowercased()
             && target.host()?.lowercased() == origin.host()?.lowercased()
-            && target.port == origin.port
+            && port(of: target) == port(of: origin)
+    }
+
+    /// WebKit leaves the default port out of an address.
+    private nonisolated static func port(of url: URL) -> Int? {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "http": return 80
+        case "https": return 443
+        default: return nil
+        }
+    }
+
+    /// Scheme, host and port only: a path or a query can hold a token.
+    private nonisolated static func address(of url: URL) -> String {
+        let scheme = url.scheme ?? ""
+        guard let host = url.host() else { return "a \(scheme): link" }
+        return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
     }
 
     nonisolated static func message(for error: Error) -> String {
@@ -53,6 +114,7 @@ struct WebTunnelPreviewView: View {
             WebTunnelPreviewRepresentable(url: url, model: model)
                 .ignoresSafeArea(.container, edges: .bottom)
                 .overlay { stateOverlay }
+                .overlay(alignment: .bottom) { blockedNotice }
                 .navigationTitle(url.host() ?? "Preview")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -64,6 +126,23 @@ struct WebTunnelPreviewView: View {
                     }
                 }
                 .accessibilityIdentifier("webPreview.sheet")
+        }
+    }
+
+    /// Without it, a refused link on a page that stays in place would look as if nothing had happened.
+    @ViewBuilder
+    private var blockedNotice: some View {
+        if model.phase == .loaded, let address = model.blockedAddress {
+            HStack {
+                Text("Not opened, because it is outside this tunnel: \(address)")
+                    .font(TermexDesign.Typography.helper)
+                Button("Dismiss", systemImage: "xmark") { model.blockedAddress = nil }
+                    .labelStyle(.iconOnly)
+            }
+            .padding()
+            .background(.regularMaterial, in: .rect(cornerRadius: 12))
+            .padding()
+            .accessibilityIdentifier("webPreview.blocked")
         }
     }
 
@@ -148,19 +227,30 @@ private struct WebTunnelPreviewRepresentable: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(WebTunnelPreviewModel.isAllowedNavigation(target, origin: allowedURL) ? .allow : .cancel)
+            // Frames inside a page may show other sites, as its images and scripts already may.
+            let isInnerFrame = navigationAction.targetFrame.map { !$0.isMainFrame } ?? false
+            guard isInnerFrame || WebTunnelPreviewModel.isAllowedNavigation(target, origin: allowedURL) else {
+                decisionHandler(.cancel)
+                model.loadBlocked(target)
+                return
+            }
+            decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            model.phase = .loading
+            model.loadStarted()
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            model.pageShown()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            model.phase = .loaded
+            model.loadFinished()
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            fail(error)
+            model.loadFailed(error)
         }
 
         func webView(
@@ -168,13 +258,7 @@ private struct WebTunnelPreviewRepresentable: UIViewRepresentable {
             didFailProvisionalNavigation navigation: WKNavigation!,
             withError error: Error
         ) {
-            fail(error)
-        }
-
-        private func fail(_ error: Error) {
-            // Blocked links are cancelled before a load starts and leave the page as it was.
-            guard !WebTunnelPreviewModel.isIgnorable(error) else { return }
-            model.phase = .failed(WebTunnelPreviewModel.message(for: error))
+            model.loadFailed(error)
         }
     }
 }
