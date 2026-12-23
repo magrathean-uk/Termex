@@ -30,7 +30,7 @@ final class TerminalInputSession {
     nonisolated static let asksBeforePasteDefaultsKey = "terminal.asksBeforeMultiLinePaste"
 
     /// Toolbar Ctrl and Alt, and the text Force Line Mode holds.
-    var state = TerminalInputModifierState()
+    private(set) var state = TerminalInputModifierState()
     private(set) var pasteQuestion: PasteQuestion?
 
     @ObservationIgnored private let controller: TerminalController

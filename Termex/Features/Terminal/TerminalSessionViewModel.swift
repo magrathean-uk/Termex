@@ -13,11 +13,6 @@ final class TerminalSessionViewModel {
     /// What the user types, pastes and taps for this session. Every view of the session uses this one.
     let input: TerminalInputSession
 
-    var inputModifierState: TerminalInputModifierState {
-        get { input.state }
-        set { input.state = newValue }
-    }
-
     convenience init(server: ServerProfile) {
         self.init(engine: TerminalSessionEngine(server: server))
     }
