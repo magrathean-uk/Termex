@@ -5,7 +5,7 @@
 #
 #   FZ                 output root        (default /work/fuzz-termex)
 #   FUZZ_SWIFT_ROOT    toolchain install  (default /work/fuzz-swift-toolchain, shared with the nodex campaign)
-#   SWIFT_VERSION      release to install when no suitable swiftc is on PATH (default 6.4.3)
+#   SWIFT_VERSION      release to install when no suitable swiftc is on PATH (default 6.4.4)
 #   HOSTMAN_JOBS       parallelism hint, halved here (default 8)
 #   FUZZ_TARGETS       space separated subset to build (default: all)
 #   FUZZ_SWIFTPM_CACHE SwiftPM cache dir (default $FZ/cache), set it to share dependency checkouts
