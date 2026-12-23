@@ -352,8 +352,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         let firstSession = try XCTUnwrap(factory.session(at: 0))
         await firstSession.finish()
 
+        // Both rows stay in the list during the drop, so wait for the second connection first.
         let recovered = await waitFor(timeout: 3.5) {
-            engine.connectionPhase == .connected
+            factory.createdCount() == 2
+                && engine.connectionPhase == .connected
                 && engine.activeForwards.count == 2
                 && engine.activeForwards.contains(where: {
                     $0.source == .config

@@ -74,29 +74,23 @@ final class HostKeyValidationDelegateTests: XCTestCase {
         try await group.shutdownGracefully()
     }
 
-    /// With the real NIOSSHHandler, whose waiting promise keeps the delegate alive.
-    func testAHandshakeTimeoutEndsTheOpenCheck() async throws {
+    func testTheTimeOfTheQuestionDoesNotCountTowardsTheLogin() async throws {
         let server = try await LoopbackSSHServer.start()
         let client = SSHClient()
-        let validator = WaitingValidator(acceptedPort: nil)
-        await client.setHostKeyValidator(validator)
+        await client.setHostKeyValidator(SlowValidator())
 
-        do {
-            _ = try await client.openShell(
-                on: server.host,
-                auth: .password(LoopbackSSHServer.password),
-                timeouts: SSHConnectionTimeouts(transportConnect: 5, interactiveHandshake: 0.5, shellChannelOpen: 5)
-            )
-            XCTFail("the handshake must time out")
-        } catch SSHCoreError.timeout {
-        }
+        let shell = try await client.openShell(
+            on: server.host,
+            auth: .password(LoopbackSSHServer.password),
+            timeouts: SSHConnectionTimeouts(transportConnect: 5, interactiveHandshake: 0.5, shellChannelOpen: 5)
+        )
 
-        let cancelled = try await waitUntil(seconds: 2) { validator.wasCancelled }
-        XCTAssertTrue(cancelled, "the question must not outlive its connection")
+        await shell.close()
         try await client.shutdown()
         try await server.stop()
     }
 
+    /// With the real NIOSSHHandler, whose waiting promise keeps the delegate alive.
     func testAServerThatHangsUpEndsTheOpenCheck() async throws {
         let server = try await LoopbackSSHServer.start()
         let client = SSHClient()
@@ -149,6 +143,13 @@ private final class CountingValidator: SSHHostKeyValidating, @unchecked Sendable
 
     func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
         lock.withLock { count += 1 }
+    }
+}
+
+/// Answers after more than the time that the login may take.
+private struct SlowValidator: SSHHostKeyValidating {
+    func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
+        try await Task.sleep(nanoseconds: 1_500_000_000)
     }
 }
 

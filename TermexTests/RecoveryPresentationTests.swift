@@ -12,7 +12,7 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertFalse(guidance[1].lowercased().contains("reinstall"))
         let last = guidance.last ?? ""
         XCTAssertTrue(last.lowercased().contains("reinstall"))
-        XCTAssertTrue(last.contains("removes all local data"))
+        XCTAssertTrue(last.contains("removes all servers and settings that are not synced"))
         XCTAssertEqual(StartupRecoveryContent.retryTitle, "Try Again")
     }
 

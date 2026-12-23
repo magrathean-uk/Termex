@@ -717,7 +717,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         ) { error in
             XCTAssertEqual(
                 UserFacingMessage.certificateImport(error),
-                "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in `-cert-v01@openssh.com`."
+                "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in -cert-v01@openssh.com."
             )
         }
 

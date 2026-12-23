@@ -7,16 +7,20 @@ This file is public. Leave out quotes from private conversations, names of peopl
 ## Product
 
 - **D78.** Termex is free and MIT-licensed. It has no purchase, trial, restore or entitlement path, and every feature is available to everyone. Demo mode stays.
-- **D80.** Anonymous usage data is always on, with no setting. The only switch is Magrathean's remote one: without its permission nothing is sent, and an answer is reused for 24 hours at most. The rules on scrubbing, noise and identifiers do not change.
+- **D80.** Anonymous usage data is always on, with no setting. The only switch is Magrathean's remote one: without its permission nothing is sent, and an answer is reused for 24 hours at most. The rules on scrubbing, noise and identifiers do not change. Debug builds send nothing.
 - **D11.** Versions are tagged in Git. There are no GitHub releases.
 - **D7.** Hosted CI is switched off. Checks run on the developer's machine.
+- **D81.** A server that is added in the form or in the first-run setup keeps a persistent tmux session. Saved, synced and imported servers keep their value, and the default in the data model stays off.
+- **D82.** Downloads go to Documents/Downloads, which the Files app shows. Nothing else may be saved in Documents.
+- **D83.** While demo mode is on, the store opens without iCloud, and demo transfers never run against a real server.
 
 ## Terminal input
 
-- **D16.** In Force Line Mode, nothing typed or pasted reaches the server before Enter. A paste joins the pending line with its line breaks. Cursor and function keys are dropped and the pending line stays. Replies that the terminal must send by itself, such as a cursor report, pass at once.
+- **D16.** In Force Line Mode, nothing typed or pasted reaches the server before Enter. A paste joins the pending line with its line breaks. Cursor and function keys are dropped and the pending line stays. Replies that the terminal must send by itself, such as a cursor report, pass at once. Tab is ignored while text is held. Held pasted text is sent with or without paste markers by the mode that the terminal is in when Return is pressed.
 - **D17.** `CSI 1;m R` counts as a cursor report, although Shift+F3 and Shift+F15 can look the same.
 - **D45.** Alt+Enter in Force Line Mode sends the pending line and then ESC CR, so a locked Alt key never loses the line.
 - **D46.** In Force Line Mode, only a lone ESC or a complete known escape sequence keeps its usual effect. Any other input that starts with ESC is an Alt key: it joins the pending line, ESC with Backspace deletes in that line, and repeated ESC counts once.
+- **D84.** A paste or snippet whose line breaks would run commands is shown first when the program has not switched bracketed paste on. A server's write to the clipboard is always reported, and text over 1 MB is refused.
 
 ## Connections
 
@@ -27,6 +31,12 @@ This file is public. Leave out quotes from private conversations, names of peopl
 - **D47.** A default key name such as `id_ed25519` never takes the place of a key that was selected by hand.
 - **D71.** The host name, user and port saved with a server win over an imported `ssh_config`, as command-line values do in OpenSSH. The config supplies only what is left open: the address when the saved host name is itself an alias, the port while the saved port is 22, the jump host when none is chosen, and the other options of the block that matches the server's name or host.
 - **D61.** On a server that answers keepalives but never confirms a channel, waiting channels can pile up. This is accepted, because closing the shared connection would end other sessions.
+- **D85.** The tmux start is one fixed command that runs on the terminal and reads its script from there, because a command line is visible to other accounts. Only when the server runs no commands is that line typed, once and without any value. A command that runs but never answers gets nothing typed into it.
+- **D86.** DNS never answers the question about a host key. The SSHFP check only says what the signed records know, and a stored key decides before any lookup.
+- **D87.** A typed password goes only to the host that refused the login, the destination or one jump host.
+- **D88.** A forward that other devices could use starts by itself only after the user has agreed once on this device.
+- **D89.** Mosh behind a jump host is refused with a reason, because its UDP traffic cannot use the route.
+- **D90.** `PasswordAuthentication`, `PubkeyAuthentication` and `PreferredAuthentications` in an `ssh_config` remove login methods only in Auto mode, because the mode saved with a server wins. `HostKeyAlias` is reported as unused and not applied.
 
 ## Import, archive and sync
 
@@ -38,6 +48,10 @@ This file is public. Leave out quotes from private conversations, names of peopl
 - **D37.** Applying an `ssh_config` entry without a jump host means a direct connection.
 - **D32.** With iCloud sync on, a reference to a missing record is removed only when no import is running, one has succeeded since launch, and the reference was already missing in an earlier launch. A reference kept by mistake shows a missing link. One removed by mistake loses data on every device.
 - **D51.** When two synced records have the same identifier, code keeps the first and does not trap.
+- **D91.** A new or cleared `ssh_config` that changes the login route of a server clears its link to the saved password, as an archive import does. The password stays in the Keychain. An Include that opens no file is no error, but the app names it.
+- **D92.** Later additions to the archive are optional fields in the present payload version, so that released versions still read it. An absent value means "not known", never "empty". Exports use 500,000 rounds until versions that accept more have been out for one or two releases. The minimum password length applies to exports only.
+- **D93.** The app lists secrets that no record uses but never deletes them by itself: a record may still be in iCloud or in the file of an earlier version.
+- **D94.** The records of Termex 2.x and 3.0 are brought across without asking only when this version has not opened its own stores before. Later a missing record may have been deleted on purpose, so the app asks. The old file is never changed.
 
 ## Diagnostics
 
