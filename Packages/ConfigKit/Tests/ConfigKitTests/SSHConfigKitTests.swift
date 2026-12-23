@@ -410,7 +410,7 @@ final class SSHConfigKitTests: XCTestCase {
         try "Host second\r\n  HostName second.example\r\n".write(
             to: directory.appendingPathComponent("second.conf"), atomically: true, encoding: .utf8)
         let configURL = directory.appendingPathComponent("config")
-        try "Include first.conf\r\nHost own\r\n  HostName own.example\r\nInclude second.conf\r\n"
+        try "Include first.conf\r\nInclude second.conf\r\nHost own\r\n  HostName own.example\r\n"
             .write(to: configURL, atomically: true, encoding: .utf8)
 
         let resolver = try SSHConfigLoader().load(from: configURL)
