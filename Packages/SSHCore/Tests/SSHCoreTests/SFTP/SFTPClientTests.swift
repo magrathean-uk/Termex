@@ -240,6 +240,44 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertFalse(sawRename)
     }
 
+    /// The server may have created the file although its reply came too late.
+    func testUploadCancelledWhileOpeningRemovesTheTemporaryFile() async throws {
+        let writer = ManualSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+        let source = try makePayload(size: 4)
+
+        for save in [false, true] {
+            let task = Task {
+                if save {
+                    _ = try await sftp.writeFile(path: "/remote/new.txt", contents: Data([1]), replacing: false)
+                } else {
+                    _ = try await sftp.upload(localURL: source, remotePath: "/remote/new.txt")
+                }
+            }
+            guard case .open(let openID, let opened, _, _) = try await writer.nextPacket() else {
+                return XCTFail("Expected OPEN")
+            }
+            task.cancel()
+            guard case .remove(let removeID, let removed) = try await writer.nextPacket() else {
+                return XCTFail("Expected REMOVE of the temporary file")
+            }
+            XCTAssertEqual(removed, opened)
+            await session.receive(.handle(requestID: openID, handle: Data([3])))
+            guard case .close(let closeID, let handle) = try await writer.nextPacket() else {
+                return XCTFail("Expected CLOSE of the late handle")
+            }
+            XCTAssertEqual(handle, Data([3]))
+            await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+            await session.receive(.status(requestID: removeID, code: .ok, message: "", language: ""))
+            do {
+                try await task.value
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {}
+        }
+    }
+
     func testCancelledDownloadClosesHandleAndRemovesLocalTemp() async throws {
         let writer = ManualSFTPWriter()
         let session = SFTPSession(writer: writer)

@@ -1,0 +1,395 @@
+import Crypto
+import Foundation
+@testable import SSHCore
+import XCTest
+
+final class SFTPFolderTransferTests: XCTestCase {
+    func testDownloadGoesOnPastRefusedItemsAndNamesWhatIsMissing() async throws {
+        let server = FolderServer(
+            files: ["/data/a.txt": Data("one".utf8), "/data/b.log": Data("secret".utf8), "/data/sub/c.txt": Data("three".utf8)],
+            folders: [
+                "/data": [
+                    .folder("closed"), .folder("sub"), .file("a.txt"), .file("b.log"), .link("current"),
+                    .init(name: "odd", permissions: nil), .file("up/../out"), .init(name: ".", permissions: 0o040755)
+                ],
+                "/data/sub": [.file("c.txt")]
+            ],
+            refused: ["/data/b.log", "/data/closed"]
+        )
+        let sftp = await server.client()
+        let destination = try scratchFolder().appendingPathComponent("data", isDirectory: true)
+
+        let result = try await sftp.downloadFolder(remotePath: "/data", localURL: destination)
+
+        XCTAssertEqual(result.failed.map(\.path), ["/data/b.log", "/data/closed"])
+        XCTAssertEqual(result.failed.first?.message, "Permission denied: /data/b.log")
+        XCTAssertEqual(result.skipped, [
+            .init(path: "/data/current", reason: .symbolicLink),
+            .init(path: "/data/odd", reason: .unknownType),
+            .init(path: "/data/up/../out", reason: .unsafeName)
+        ])
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.filesTransferred, 2)
+        XCTAssertEqual(result.bytesTransferred, 8)
+        XCTAssertEqual(try files(in: destination), ["a.txt": "one", "sub/c.txt": "three"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("closed").path))
+        // Folders first, then names, whichever file arrived first.
+        let manifest = "/data/sub/c.txt:5:\(hash("three"))\n/data/a.txt:3:\(hash("one"))\n"
+        XCTAssertEqual(result.manifestHash, hash(manifest))
+        let open = await server.openHandles
+        XCTAssertEqual(open, 0)
+    }
+
+    func testDownloadThatNeedsACompleteCopyFailsAfterTheOthersArrived() async throws {
+        let server = FolderServer(
+            files: ["/data/a": Data("1".utf8), "/data/b": Data("2".utf8)],
+            folders: ["/data": [.file("a"), .file("b")]],
+            refused: ["/data/a"]
+        )
+        let sftp = await server.client()
+        let destination = try scratchFolder().appendingPathComponent("data", isDirectory: true)
+        do {
+            _ = try await sftp.downloadDirectory(remotePath: "/data", localURL: destination)
+            XCTFail("An incomplete folder was reported as complete")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .serverFailure(message: "Permission denied: /data/a"))
+        }
+        XCTAssertEqual(try files(in: destination), ["b": "2"])
+    }
+
+    /// 20 files of 40 chunks each: several are open at a time, and together
+    /// they never ask for more than one file may.
+    func testDownloadFetchesSeveralFilesAtOnceWithinOneRequestLimit() async throws {
+        let names = (10..<30).map { "f\($0)" }
+        let content = Data(repeating: 7, count: 160)
+        let server = FolderServer(
+            files: Dictionary(uniqueKeysWithValues: names.map { ("/data/\($0)", content) }),
+            folders: ["/data": names.map { .file($0) }],
+            delay: 2_000_000
+        )
+        let sftp = await server.client()
+        let progress = FolderProgressLog()
+
+        let result = try await sftp.downloadFolder(remotePath: "/data", localURL: scratchFolder(), chunkSize: 4) {
+            progress.append($0)
+        }
+
+        XCTAssertEqual(result.filesTransferred, 20)
+        XCTAssertTrue(result.isComplete)
+        let openAtOnce = await server.mostOpenHandles
+        XCTAssertGreaterThan(openAtOnce, 1, "The files were fetched one after the other")
+        XCTAssertLessThanOrEqual(openAtOnce, SFTPClient.folderItemsAtOnce)
+        let requestsAtOnce = await server.mostDataRequests
+        XCTAssertLessThanOrEqual(requestsAtOnce, SFTPClient.defaultInFlightWindow)
+
+        let events = progress.events
+        XCTAssertEqual(events.last, .init(bytesTransferred: 3200, bytesTotal: 3200, filesTransferred: 20))
+        XCTAssertTrue(events.dropLast().allSatisfy { $0.bytesTotal == 0 }, "A total was reported before it was known")
+        XCTAssertEqual(events.compactMap(\.filesTransferred), events.compactMap(\.filesTransferred).sorted())
+    }
+
+    func testDownloadEndsWhenTheConnectionIsLost() async throws {
+        let server = FolderServer(
+            files: ["/data/a": Data("1".utf8), "/data/b": Data("2".utf8)],
+            folders: ["/data": [.file("a"), .file("b")]],
+            losesConnectionAt: "/data/a"
+        )
+        let sftp = await server.client()
+        do {
+            _ = try await sftp.downloadFolder(remotePath: "/data", localURL: scratchFolder())
+            XCTFail("Expected the lost connection to surface")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .connectionLost)
+        }
+    }
+
+    func testDownloadThrowsWhenTheFolderItselfIsRefused() async throws {
+        let server = FolderServer(files: [:], folders: ["/data": []], refused: ["/data"])
+        let sftp = await server.client()
+        do {
+            _ = try await sftp.downloadFolder(remotePath: "/data", localURL: scratchFolder())
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .permissionDenied(path: "/data"))
+        }
+    }
+
+    func testCancelledDownloadClosesEveryHandle() async throws {
+        let names = (10..<20).map { "f\($0)" }
+        let server = FolderServer(
+            files: Dictionary(uniqueKeysWithValues: names.map { ("/data/\($0)", Data(repeating: 1, count: 40_000)) }),
+            folders: ["/data": names.map { .file($0) }],
+            delay: 1_000_000
+        )
+        let sftp = await server.client()
+        let destination = try scratchFolder()
+        let task = Task { try await sftp.downloadFolder(remotePath: "/data", localURL: destination, chunkSize: 4) }
+        for _ in 0..<500 {
+            if await server.openHandles > 1 { break }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        // A handle whose OPEN was cancelled is closed when it arrives.
+        for _ in 0..<500 {
+            if await server.openHandles == 0 { break }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let open = await server.openHandles
+        XCTAssertEqual(open, 0)
+        XCTAssertEqual(try files(in: destination), [:])
+    }
+
+    func testUploadGoesOnPastRefusedItemsAndNamesWhatIsMissing() async throws {
+        let source = try scratchFolder()
+        for folder in ["sub", "closed"] {
+            try FileManager.default.createDirectory(
+                at: source.appendingPathComponent(folder), withIntermediateDirectories: true
+            )
+        }
+        for (name, text) in ["a": "one", "taken": "new", "sub/c": "three", "closed/d": "four"] {
+            try Data(text.utf8).write(to: source.appendingPathComponent(name))
+        }
+        try FileManager.default.createSymbolicLink(
+            atPath: source.appendingPathComponent("link").path, withDestinationPath: "a"
+        )
+        let server = FolderServer(
+            files: ["/up/taken": Data("old".utf8)], folders: ["/up": []], refused: ["/up/closed"]
+        )
+        let sftp = await server.client()
+
+        let result = try await sftp.uploadFolder(localURL: source, remotePath: "/up")
+
+        XCTAssertEqual(result.filesTransferred, 2)
+        XCTAssertEqual(result.bytesTransferred, 8)
+        XCTAssertEqual(result.failed, [
+            .init(path: "closed", message: "Permission denied: /up/closed"),
+            .init(path: "taken", message: SFTPTargetExistsError(path: "/up/taken").description)
+        ])
+        XCTAssertEqual(result.skipped, [.init(path: "link", reason: .symbolicLink)])
+        let stored = await server.files
+        XCTAssertEqual(stored, [
+            "/up/a": Data("one".utf8), "/up/sub/c": Data("three".utf8), "/up/taken": Data("old".utf8)
+        ])
+    }
+
+    /// The STAT that looks for an existing folder must not replace the reason.
+    func testUploadReportsWhyTheFolderCouldNotBeCreated() async throws {
+        let server = FolderServer(files: [:], folders: [:], refused: ["/root/new"])
+        let sftp = await server.client()
+        do {
+            _ = try await sftp.uploadDirectory(localURL: scratchFolder(), remotePath: "/root/new")
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .permissionDenied(path: "/root/new"))
+        }
+    }
+
+    func testTemporaryNamesOfLongFileNamesFitTheFileSystem() async throws {
+        let long = String(repeating: "漢", count: 85)
+        XCTAssertEqual(long.utf8.count, 255)
+        let id = UUID()
+        let name = SFTPClient.temporaryFileName(for: long, id: id)
+        XCTAssertEqual(name, ".termex-tmp-\(id.uuidString)-" + String(repeating: "漢", count: 33))
+        XCTAssertEqual(SFTPClient.temporaryFileName(for: "a.txt", id: id), ".termex-tmp-\(id.uuidString)-a.txt")
+
+        // The server refuses longer names, as real file systems do.
+        let server = FolderServer(files: [:], folders: ["/d": []])
+        let sftp = await server.client()
+        _ = try await sftp.writeFile(path: "/d/\(long)", contents: Data("text".utf8))
+        let stored = await server.files
+        XCTAssertEqual(stored, ["/d/\(long)": Data("text".utf8)])
+        let destination = try scratchFolder().appendingPathComponent(long)
+        _ = try await sftp.download(remotePath: "/d/\(long)", localURL: destination)
+        XCTAssertEqual(try Data(contentsOf: destination), Data("text".utf8))
+    }
+
+    func testSummaryOfAnIncompleteCopyCountsAndNamesItems() {
+        func result(
+            skipped: [SFTPFolderTransferResult.SkippedItem] = [],
+            failed: [SFTPFolderTransferResult.FailedItem] = []
+        ) -> SFTPFolderTransferResult {
+            .init(manifestHash: "", filesTransferred: 1, bytesTransferred: 1, skipped: skipped, failed: failed)
+        }
+        XCTAssertNil(result().leftOutSummary)
+        XCTAssertEqual(
+            result(skipped: ["/d/x", "/d/y"].map { .init(path: $0, reason: .symbolicLink) }).leftOutSummary,
+            "Skipped 2 links: x, y."
+        )
+        XCTAssertEqual(
+            result(failed: (1...7).map { .init(path: "/d/\($0)", message: "Permission denied: /d/\($0)") }).leftOutSummary,
+            "Could not copy 7 items: 1, 2, 3, 4, 5 and 2 more. Permission denied: /d/1."
+        )
+    }
+
+    private func scratchFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    /// Every file below `folder`, by relative path.
+    private func files(in folder: URL) throws -> [String: String] {
+        var found: [String: String] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) {
+            let url = folder.appendingPathComponent(path)
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            found[path] = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        }
+        return found
+    }
+
+    private func hash(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// A small SFTP server in memory that answers each request by itself.
+private actor FolderServer: SFTPWriter {
+    struct Entry: Sendable {
+        let name: String
+        let permissions: UInt32?
+
+        static func file(_ name: String) -> Entry { .init(name: name, permissions: 0o100644) }
+        static func folder(_ name: String) -> Entry { .init(name: name, permissions: 0o040755) }
+        static func link(_ name: String) -> Entry { .init(name: name, permissions: 0o120777) }
+    }
+
+    private(set) var files: [String: Data]
+    private var folders: [String: [Entry]]
+    private let refused: Set<String>
+    private let lostPath: String?
+    private let delay: UInt64
+    private var session: SFTPSession?
+    private var handles: [Data: (path: String, listed: Bool)] = [:]
+    private var nextHandle: UInt32 = 0
+    private var dataRequests = 0
+    private(set) var mostOpenHandles = 0
+    private(set) var mostDataRequests = 0
+
+    var openHandles: Int { handles.count }
+
+    init(
+        files: [String: Data],
+        folders: [String: [Entry]],
+        refused: Set<String> = [],
+        losesConnectionAt lostPath: String? = nil,
+        delay: UInt64 = 0
+    ) {
+        self.files = files
+        self.folders = folders
+        self.refused = refused
+        self.lostPath = lostPath
+        self.delay = delay
+    }
+
+    func client() -> SFTPClient {
+        let session = SFTPSession(writer: self)
+        self.session = session
+        return SFTPClient(session: session)
+    }
+
+    func write(_ packet: SFTPPacket) async throws {
+        let isData = switch packet {
+        case .read, .write: true
+        default: false
+        }
+        if isData {
+            dataRequests += 1
+            mostDataRequests = max(mostDataRequests, dataRequests)
+        }
+        if delay > 0 {
+            // A request that was sent is answered, even when it is given up.
+            let delay = delay
+            await Task.detached { try? await Task.sleep(nanoseconds: delay) }.value
+        }
+        if isData { dataRequests -= 1 }
+        let reply = answer(packet)
+        await session?.receive(reply)
+    }
+
+    private func answer(_ packet: SFTPPacket) -> SFTPPacket {
+        func status(_ id: UInt32, _ code: SFTPStatusCode) -> SFTPPacket {
+            .status(requestID: id, code: code, message: "", language: "")
+        }
+        func open(_ id: UInt32, _ path: String) -> SFTPPacket {
+            nextHandle += 1
+            let handle = withUnsafeBytes(of: nextHandle) { Data($0) }
+            handles[handle] = (path, false)
+            mostOpenHandles = max(mostOpenHandles, handles.count)
+            return .handle(requestID: id, handle: handle)
+        }
+
+        switch packet {
+        case .realpath(let id, let path):
+            return .name(requestID: id, items: [SFTPNameItem(filename: path, longname: "", attrs: .empty)])
+        case .opendir(let id, let path):
+            guard !refused.contains(path) else { return status(id, .permissionDenied) }
+            guard folders[path] != nil else { return status(id, .noSuchFile) }
+            return open(id, path)
+        case .readdir(let id, let handle):
+            guard let (path, listed) = handles[handle] else { return status(id, .failure) }
+            guard !listed, let entries = folders[path] else { return status(id, .eof) }
+            handles[handle] = (path, true)
+            return .name(requestID: id, items: entries.map {
+                SFTPNameItem(filename: $0.name, longname: "", attrs: .init(permissions: $0.permissions))
+            })
+        case .open(let id, let path, let flags, _):
+            guard path != lostPath else { return status(id, .connectionLost) }
+            guard !refused.contains(path) else { return status(id, .permissionDenied) }
+            guard (path.split(separator: "/").last?.utf8.count ?? 0) <= 255 else { return status(id, .failure) }
+            if flags.contains(.create) {
+                files[path] = Data()
+            } else if files[path] == nil {
+                return status(id, .noSuchFile)
+            }
+            return open(id, path)
+        case .fstat(let id, let handle):
+            guard let path = handles[handle]?.path, let data = files[path] else { return status(id, .failure) }
+            return .attrs(requestID: id, attrs: .init(size: UInt64(data.count), permissions: 0o100644))
+        case .read(let id, let handle, let offset, let length):
+            guard let path = handles[handle]?.path, let data = files[path] else { return status(id, .failure) }
+            guard offset < UInt64(data.count) else { return status(id, .eof) }
+            return .data(requestID: id, data: Data(data.dropFirst(Int(offset)).prefix(Int(length))))
+        case .write(let id, let handle, let offset, let data):
+            guard let path = handles[handle]?.path, let stored = files[path] else { return status(id, .failure) }
+            files[path] = stored.prefix(Int(offset)) + data
+            return status(id, .ok)
+        case .close(let id, let handle):
+            return status(id, handles.removeValue(forKey: handle) == nil ? .failure : .ok)
+        case .stat(let id, let path), .lstat(let id, let path):
+            if folders[path] != nil { return .attrs(requestID: id, attrs: .init(permissions: 0o040755)) }
+            guard let data = files[path] else { return status(id, .noSuchFile) }
+            return .attrs(requestID: id, attrs: .init(size: UInt64(data.count), permissions: 0o100644))
+        case .mkdir(let id, let path, _):
+            guard !refused.contains(path) else { return status(id, .permissionDenied) }
+            guard folders[path] == nil else { return status(id, .failure) }
+            folders[path] = []
+            return status(id, .ok)
+        case .rename(let id, let oldPath, let newPath):
+            guard let data = files.removeValue(forKey: oldPath) else { return status(id, .noSuchFile) }
+            files[newPath] = data
+            return status(id, .ok)
+        case .remove(let id, let path):
+            return status(id, files.removeValue(forKey: path) == nil ? .noSuchFile : .ok)
+        case .setstat(let id, _, _), .rmdir(let id, _), .extended(let id, _, _):
+            return status(id, .operationUnsupported)
+        case .initialize, .version, .status, .handle, .data, .name, .attrs:
+            return .version(version: 3)
+        }
+    }
+}
+
+private final class FolderProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [SFTPClient.Progress] = []
+    var events: [SFTPClient.Progress] { lock.withLock { stored } }
+    func append(_ event: SFTPClient.Progress) { lock.withLock { stored.append(event) } }
+}

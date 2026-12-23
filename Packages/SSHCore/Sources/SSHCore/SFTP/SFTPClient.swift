@@ -64,11 +64,15 @@ public struct SFTPClient: Sendable {
 
     public struct Progress: Equatable, Sendable {
         public let bytesTransferred: UInt64
+        /// 0 while the total is unknown, as in a folder download before its end.
         public let bytesTotal: UInt64
+        /// Files of a folder that have arrived; nil for a single file.
+        public let filesTransferred: Int?
 
-        public init(bytesTransferred: UInt64, bytesTotal: UInt64) {
+        public init(bytesTransferred: UInt64, bytesTotal: UInt64, filesTransferred: Int? = nil) {
             self.bytesTransferred = bytesTransferred
             self.bytesTotal = bytesTotal
+            self.filesTransferred = filesTransferred
         }
     }
 
@@ -87,6 +91,10 @@ public struct SFTPClient: Sendable {
     /// (CLOSE, REMOVE). The packets are still sent; only the wait is bounded,
     /// so a stalled SFTP subsystem cannot hold the caller forever.
     public var cleanupTimeoutNanoseconds: UInt64 = sftpDefaultCleanupTimeoutNanoseconds
+    /// Files and folders of one folder transfer that are handled at once.
+    static let folderItemsAtOnce = 8
+    /// Shared by the files of one folder transfer; nil for a single file.
+    private var requestLimiter: SFTPRequestLimiter?
 
     public init(session: SFTPSession) {
         self.session = session
@@ -115,11 +123,7 @@ public struct SFTPClient: Sendable {
             total = try localByteCount(localURL)
             target = try await overwrite ? session.replacementTarget(for: remotePath) : nil
             tmpPath = temporaryRemotePath(for: target?.path ?? remotePath)
-            handle = try await session.openHandle(
-                path: tmpPath,
-                flags: [.write, .create, .truncate],
-                attrs: target?.stagingAttributes ?? .empty
-            )
+            handle = try await createTemporaryFile(tmpPath, for: target)
         } catch {
             try? file.close()
             throw error
@@ -139,8 +143,8 @@ public struct SFTPClient: Sendable {
                     let chunkOffset = offset
                     offset += UInt64(chunk.count)
                     hasher.update(data: chunk)
-                    group.addTask { [session] in
-                        try await session.write(handle: handle, offset: chunkOffset, data: chunk)
+                    group.addTask {
+                        try await write(to: handle, offset: chunkOffset, data: chunk)
                     }
                     inFlight += 1
                     progress(.init(bytesTransferred: offset, bytesTotal: total))
@@ -296,7 +300,7 @@ public struct SFTPClient: Sendable {
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
         let tmpURL = localURL.deletingLastPathComponent()
-            .appendingPathComponent(".termex-tmp-\(UUID().uuidString)-\(localURL.lastPathComponent)")
+            .appendingPathComponent(Self.temporaryFileName(for: localURL.lastPathComponent))
         // Local temp file first: a failure to open it must not leave a remote
         // handle open. The temp file is not resumable, so any failure removes it.
         FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
@@ -347,6 +351,44 @@ public struct SFTPClient: Sendable {
                 }
             }
             try? FileManager.default.removeItem(at: tmpURL)
+            throw error
+        }
+    }
+
+    private func read(from handle: SFTPHandle, offset: UInt64, length: UInt32) async throws -> Data {
+        guard let requestLimiter else {
+            return try await session.read(handle: handle, offset: offset, length: length)
+        }
+        return try await requestLimiter.withPermit { [session] in
+            try await session.read(handle: handle, offset: offset, length: length)
+        }
+    }
+
+    private func write(to handle: SFTPHandle, offset: UInt64, data: Data) async throws {
+        guard let requestLimiter else {
+            try await session.write(handle: handle, offset: offset, data: data)
+            return
+        }
+        try await requestLimiter.withPermit { [session] in
+            try await session.write(handle: handle, offset: offset, data: data)
+        }
+    }
+
+    /// Creates the file that an upload or a save is staged in.
+    private func createTemporaryFile(_ path: String, for target: SFTPReplacementTarget?) async throws -> SFTPHandle {
+        try Task.checkCancellation()
+        do {
+            return try await session.openHandle(
+                path: path,
+                flags: [.write, .create, .truncate],
+                attrs: target?.stagingAttributes ?? .empty
+            )
+        } catch let error as CancellationError {
+            // The request was on its way, so the server creates the file all
+            // the same. The session closes the handle when it arrives.
+            await bestEffort {
+                try await session.remove(path: path)
+            }
             throw error
         }
     }
@@ -433,9 +475,9 @@ public struct SFTPClient: Sendable {
             var sawEOF = false
 
             func addRequest(offset: UInt64, length: UInt32) {
-                group.addTask { [session] in
+                group.addTask {
                     do {
-                        let data = try await session.read(handle: handle, offset: offset, length: length)
+                        let data = try await read(from: handle, offset: offset, length: length)
                         return (offset, length, data)
                     } catch SFTPError.endOfFile {
                         return (offset, length, Data())
@@ -702,11 +744,7 @@ public struct SFTPClient: Sendable {
     ) async throws -> String {
         let target: SFTPReplacementTarget? = try await replacing ? session.replacementTarget(for: path) : nil
         let tmpPath = temporaryRemotePath(for: target?.path ?? path)
-        let handle = try await session.openHandle(
-            path: tmpPath,
-            flags: [.write, .create, .truncate],
-            attrs: target?.stagingAttributes ?? .empty
-        )
+        let handle = try await createTemporaryFile(tmpPath, for: target)
         var hasher = SHA256()
         var offset = 0
         var closedHandle = false
@@ -740,10 +778,9 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    /// `overwrite` replaces an existing file at the destination and is for
-    /// uploads the user explicitly chose to overwrite; by default the upload
-    /// finalises without replacing anything and throws `SFTPTargetExistsError`
-    /// if the destination exists.
+    /// `uploadFolder` for callers that need a complete copy: an item that could
+    /// not be copied is an error, but only after the others were tried. A file
+    /// at `localURL` is uploaded as it is.
     @discardableResult
     public func uploadDirectory(
         localURL: URL,
@@ -762,35 +799,111 @@ public struct SFTPClient: Sendable {
                 progress: progress
             )
         }
+        let result = try await uploadFolder(
+            localURL: localURL,
+            remotePath: remotePath,
+            chunkSize: chunkSize,
+            overwrite: overwrite,
+            progress: progress
+        )
+        if let failure = result.failed.first {
+            throw SFTPError.serverFailure(message: failure.message)
+        }
+        return result.manifestHash
+    }
 
+    /// Uploads a folder, several files at a time. What cannot be copied is
+    /// named in the result while the rest goes on; a lost connection or a
+    /// cancellation ends the transfer.
+    ///
+    /// `overwrite` replaces existing files and is for uploads the user
+    /// explicitly chose to overwrite; by default a file whose destination
+    /// exists is left alone and counts as failed.
+    public func uploadFolder(
+        localURL: URL,
+        remotePath: String,
+        chunkSize: Int = Self.defaultChunkSize,
+        overwrite: Bool = false,
+        progress: @Sendable (Progress) -> Void = { _ in }
+    ) async throws -> SFTPFolderTransferResult {
         let total = try localDirectoryByteCount(localURL)
-        var transferred: UInt64 = 0
-        var manifest = Data()
+        var files: [FolderUpload] = []
+        var skipped: [SFTPFolderTransferResult.SkippedItem] = []
+        var failed: [SFTPFolderTransferResult.FailedItem] = []
+        var missingFolders: [String] = []
         try await ensureRemoteDirectory(remotePath)
 
+        // Folders first and in order, because the files need them.
         for itemURL in try localDirectoryItems(localURL) {
             try Task.checkCancellation()
             let relative = relativePath(of: itemURL, root: localURL)
-            guard !relative.isEmpty else { continue }
+            guard !relative.isEmpty, !missingFolders.contains(where: { relative.hasPrefix($0) }) else { continue }
             let destination = join(remoteDirectory: remotePath, name: relative)
-            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
             if values.isDirectory == true {
-                try await ensureRemoteDirectory(destination)
-            } else if values.isRegularFile == true {
-                let baseTransferred = transferred
-                try await upload(localURL: itemURL, remotePath: destination, chunkSize: chunkSize, overwrite: overwrite) { update in
-                    progress(.init(bytesTransferred: baseTransferred + update.bytesTransferred, bytesTotal: total))
+                do {
+                    try await ensureRemoteDirectory(destination)
+                } catch where !Task.isCancelled && Self.concernsOneItem(error) {
+                    failed.append(.init(path: relative, message: error.localizedDescription))
+                    missingFolders.append(relative + "/")
                 }
-                let count = try localByteCount(itemURL)
-                transferred += count
-                manifest.append(Data("\(relative):\(count)\n".utf8))
-                progress(.init(bytesTransferred: transferred, bytesTotal: total))
+            } else if values.isRegularFile == true {
+                files.append(FolderUpload(order: files.count, relative: relative, local: itemURL, remote: destination))
+            } else {
+                skipped.append(.init(path: relative, reason: values.isSymbolicLink == true ? .symbolicLink : .unknownType))
             }
         }
 
-        return SHA256.hash(data: manifest).hexString
+        let client = sharingRequestLimit()
+        let counter = SFTPFolderByteCounter()
+        var copied: [(order: Int, line: String)] = []
+        try await runSFTPFolderItems(
+            files,
+            atOnce: Self.folderItemsAtOnce,
+            run: { file -> FolderUploadOutcome in
+                do {
+                    try await client.upload(
+                        localURL: file.local,
+                        remotePath: file.remote,
+                        chunkSize: chunkSize,
+                        overwrite: overwrite
+                    ) { update in
+                        counter.update(file.relative, bytes: update.bytesTransferred)
+                    }
+                    let count = try client.localByteCount(file.local)
+                    counter.finish(file.relative, bytes: count)
+                    return .copied(file, bytes: count)
+                } catch where !Task.isCancelled && Self.concernsOneItem(error) {
+                    counter.finish(file.relative, bytes: 0)
+                    return .failed(file, message: error.localizedDescription)
+                }
+            },
+            finished: { outcome in
+                switch outcome {
+                case .copied(let file, let bytes):
+                    copied.append((file.order, "\(file.relative):\(bytes)\n"))
+                case .failed(let file, let message):
+                    failed.append(.init(path: file.relative, message: message))
+                }
+                return []
+            },
+            report: {
+                progress(.init(bytesTransferred: counter.bytes, bytesTotal: total, filesTransferred: copied.count))
+            }
+        )
+
+        let manifest = copied.sorted { $0.order < $1.order }.map(\.line).joined()
+        return SFTPFolderTransferResult(
+            manifestHash: SHA256.hash(data: Data(manifest.utf8)).hexString,
+            filesTransferred: copied.count,
+            bytesTransferred: counter.bytes,
+            skipped: skipped.sorted { $0.path < $1.path },
+            failed: failed.sorted { $0.path < $1.path }
+        )
     }
 
+    /// `downloadFolder` for callers that need a complete copy: an item that
+    /// could not be copied is an error, but only after the others were tried.
     @discardableResult
     public func downloadDirectory(
         remotePath: String,
@@ -798,18 +911,170 @@ public struct SFTPClient: Sendable {
         chunkSize: Int = Self.defaultChunkSize,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
-        try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
-        var manifest = Data()
-        var transferred: UInt64 = 0
-        try await downloadDirectoryContents(
+        let result = try await downloadFolder(
             remotePath: remotePath,
             localURL: localURL,
             chunkSize: chunkSize,
-            manifest: &manifest,
-            transferred: &transferred,
             progress: progress
         )
-        return SHA256.hash(data: manifest).hexString
+        if let failure = result.failed.first {
+            throw SFTPError.serverFailure(message: failure.message)
+        }
+        return result.manifestHash
+    }
+
+    /// Downloads a folder, several files at a time. What cannot be copied is
+    /// named in the result while the rest goes on; a lost connection, a
+    /// cancellation or a full disk ends the transfer.
+    ///
+    /// The size of the folder is not known before its end, so `progress`
+    /// reports a total of 0 until then.
+    public func downloadFolder(
+        remotePath: String,
+        localURL: URL,
+        chunkSize: Int = Self.defaultChunkSize,
+        progress: @Sendable (Progress) -> Void = { _ in }
+    ) async throws -> SFTPFolderTransferResult {
+        let client = sharingRequestLimit()
+        let counter = SFTPFolderByteCounter()
+        var copied: [(order: [Int], line: String)] = []
+        var skipped: [SFTPFolderTransferResult.SkippedItem] = []
+        var failed: [SFTPFolderTransferResult.FailedItem] = []
+
+        /// The files and folders of a listing that are to be fetched.
+        func items(of listing: FolderListing, order: [Int], in folder: URL) -> [FolderDownload] {
+            for path in listing.unsafePaths {
+                skipped.append(.init(path: path, reason: .unsafeName))
+            }
+            var items: [FolderDownload] = []
+            for (index, entry) in listing.entries.enumerated() {
+                switch entry.kind {
+                case .file, .directory:
+                    items.append(FolderDownload(
+                        order: order + [index],
+                        entry: entry,
+                        local: folder.appendingPathComponent(entry.filename, isDirectory: entry.isDirectory)
+                    ))
+                case .symlink:
+                    skipped.append(.init(path: entry.path, reason: .symbolicLink))
+                case .unknown:
+                    skipped.append(.init(path: entry.path, reason: .unknownType))
+                }
+            }
+            return items
+        }
+
+        let root = try await folderListing(session.realpath(remotePath))
+        try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
+        try await runSFTPFolderItems(
+            items(of: root, order: [], in: localURL),
+            atOnce: Self.folderItemsAtOnce,
+            run: { item -> FolderDownloadOutcome in
+                do {
+                    if item.entry.isDirectory {
+                        let listing = try await client.folderListing(item.entry.path)
+                        try FileManager.default.createDirectory(at: item.local, withIntermediateDirectories: true)
+                        return .listed(item, listing)
+                    }
+                    let hash = try await client.download(
+                        remotePath: item.entry.path,
+                        localURL: item.local,
+                        chunkSize: chunkSize
+                    ) { update in
+                        counter.update(item.entry.path, bytes: update.bytesTransferred)
+                    }
+                    let size = try client.localByteCount(item.local)
+                    counter.finish(item.entry.path, bytes: size)
+                    return .copied(item, bytes: size, hash: hash)
+                } catch where !Task.isCancelled && Self.concernsOneItem(error) {
+                    counter.finish(item.entry.path, bytes: 0)
+                    return .failed(item, message: error.localizedDescription)
+                }
+            },
+            finished: { outcome in
+                switch outcome {
+                case .listed(let item, let listing):
+                    return items(of: listing, order: item.order, in: item.local)
+                case .copied(let item, let bytes, let hash):
+                    copied.append((item.order, "\(item.entry.path):\(bytes):\(hash)\n"))
+                case .failed(let item, let message):
+                    failed.append(.init(path: item.entry.path, message: message))
+                }
+                return []
+            },
+            report: {
+                progress(.init(bytesTransferred: counter.bytes, bytesTotal: 0, filesTransferred: copied.count))
+            }
+        )
+
+        let bytes = counter.bytes
+        progress(.init(bytesTransferred: bytes, bytesTotal: bytes, filesTransferred: copied.count))
+        // In listing order, whichever file arrived first.
+        let manifest = copied.sorted { $0.order.lexicographicallyPrecedes($1.order) }.map(\.line).joined()
+        return SFTPFolderTransferResult(
+            manifestHash: SHA256.hash(data: Data(manifest.utf8)).hexString,
+            filesTransferred: copied.count,
+            bytesTransferred: bytes,
+            skipped: skipped.sorted { $0.path < $1.path },
+            failed: failed.sorted { $0.path < $1.path }
+        )
+    }
+
+    private struct FolderListing: Sendable {
+        let entries: [DirectoryEntry]
+        /// Paths of entries whose names must not be used on this device.
+        let unsafePaths: [String]
+    }
+
+    private struct FolderDownload: Sendable {
+        /// Place in the listing and in those of the folders above.
+        let order: [Int]
+        let entry: DirectoryEntry
+        let local: URL
+    }
+
+    private enum FolderDownloadOutcome: Sendable {
+        case listed(FolderDownload, FolderListing)
+        case copied(FolderDownload, bytes: UInt64, hash: String)
+        case failed(FolderDownload, message: String)
+    }
+
+    private struct FolderUpload: Sendable {
+        let order: Int
+        let relative: String
+        let local: URL
+        let remote: String
+    }
+
+    private enum FolderUploadOutcome: Sendable {
+        case copied(FolderUpload, bytes: UInt64)
+        case failed(FolderUpload, message: String)
+    }
+
+    private func sharingRequestLimit() -> SFTPClient {
+        var client = self
+        client.requestLimiter = SFTPRequestLimiter(limit: Self.defaultInFlightWindow)
+        return client
+    }
+
+    /// Whether the other items of a folder can still be copied after `error`:
+    /// the server refused or lost this one, or its name does not fit here. A
+    /// lost connection, a cancellation or a full disk concerns all of them.
+    private static func concernsOneItem(_ error: Error) -> Bool {
+        if error is SFTPTargetExistsError { return true }
+        if let error = error as? SFTPError {
+            if case .unexpectedEndOfFile = error { return true }
+            return error.isServerReply
+        }
+        if let error = error as? CocoaError, [.fileWriteInvalidFileName, .fileWriteFileExists].contains(error.code) {
+            return true
+        }
+        var cause = error as NSError
+        if cause.domain != NSPOSIXErrorDomain, let underlying = cause.userInfo[NSUnderlyingErrorKey] as? NSError {
+            cause = underlying
+        }
+        guard cause.domain == NSPOSIXErrorDomain else { return false }
+        return [ENAMETOOLONG, EILSEQ, EEXIST, EISDIR, ENOTDIR].contains(Int32(cause.code))
     }
 
     public func chmod(path: String, permissions: UInt32) async throws {
@@ -821,9 +1086,12 @@ public struct SFTPClient: Sendable {
     }
 
     public func listDirectory(_ path: String) async throws -> [DirectoryEntry] {
-        let resolvedPath = try await session.realpath(path)
+        try await folderListing(session.realpath(path)).entries
+    }
+
+    private func folderListing(_ resolvedPath: String) async throws -> FolderListing {
         let items = try await session.listDirectory(path: resolvedPath)
-        return items
+        let entries = items
             .filter { Self.isSafeEntryName($0.filename) }
             .map { item in
                 DirectoryEntry(
@@ -840,6 +1108,11 @@ public struct SFTPClient: Sendable {
                 }
                 return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
             }
+        let unsafePaths = items
+            .map(\.filename)
+            .filter { !Self.isSafeEntryName($0) && $0 != "." && $0 != ".." }
+            .map { join(remoteDirectory: resolvedPath, name: $0) }
+        return FolderListing(entries: entries, unsafePaths: unsafePaths)
     }
 
     /// Directory entry names come from the server and are later used as local
@@ -876,47 +1149,6 @@ public struct SFTPClient: Sendable {
         try await session.renameWithoutReplacing(oldPath: oldPath, newPath: newPath)
     }
 
-    private func downloadDirectoryContents(
-        remotePath: String,
-        localURL: URL,
-        chunkSize: Int,
-        manifest: inout Data,
-        transferred: inout UInt64,
-        progress: @Sendable (Progress) -> Void
-    ) async throws {
-        let entries = try await listDirectory(remotePath)
-        for entry in entries {
-            try Task.checkCancellation()
-            let destination = localURL.appendingPathComponent(entry.filename, isDirectory: entry.isDirectory)
-            switch entry.kind {
-            case .directory:
-                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-                try await downloadDirectoryContents(
-                    remotePath: entry.path,
-                    localURL: destination,
-                    chunkSize: chunkSize,
-                    manifest: &manifest,
-                    transferred: &transferred,
-                    progress: progress
-                )
-            case .file:
-                let baseTransferred = transferred
-                let hash = try await download(remotePath: entry.path, localURL: destination, chunkSize: chunkSize) { update in
-                    progress(.init(
-                        bytesTransferred: baseTransferred + update.bytesTransferred,
-                        bytesTotal: baseTransferred + max(update.bytesTotal, update.bytesTransferred)
-                    ))
-                }
-                let size = try localByteCount(destination)
-                transferred += size
-                manifest.append(Data("\(entry.path):\(size):\(hash)\n".utf8))
-                progress(.init(bytesTransferred: transferred, bytesTotal: transferred))
-            case .symlink, .unknown:
-                continue
-            }
-        }
-    }
-
     /// `target` is the file to replace, or nil when nothing may be replaced.
     private func moveIntoPlace(_ temporaryPath: String, remotePath: String, target: SFTPReplacementTarget?) async throws {
         if let target {
@@ -924,6 +1156,13 @@ public struct SFTPClient: Sendable {
         } else {
             try await session.renameWithoutReplacing(oldPath: temporaryPath, newPath: remotePath)
         }
+    }
+
+    /// The name of the hidden file that a transfer to or from `filename` is
+    /// staged in. File systems limit a name to 255 bytes, so only the first
+    /// part of a long one is kept; callers may still add a suffix.
+    public static func temporaryFileName(for filename: String, id: UUID = UUID()) -> String {
+        hiddenFileName(for: filename, tag: "tmp", id: id)
     }
 
     private func temporaryRemotePath(for remotePath: String) -> String {
@@ -944,8 +1183,9 @@ public struct SFTPClient: Sendable {
         do {
             try await session.createDirectory(path: path)
         } catch {
-            let attrs = try await session.stat(path: path)
-            guard kind(for: attrs) == .directory else {
+            // Many servers do not say why MKDIR failed, so look whether the
+            // folder is there. If not, the first error is the one that explains it.
+            guard let attrs = try? await session.stat(path: path), kind(for: attrs) == .directory else {
                 throw error
             }
         }
@@ -1116,7 +1356,7 @@ private extension Digest {
 /// so a rename between the two stays on one filesystem.
 func hiddenSiblingPath(for remotePath: String, tag: String) -> String {
     let filename = remotePath.split(separator: "/").last.map(String.init) ?? "upload"
-    let hiddenName = ".termex-\(tag)-\(UUID().uuidString)-\(filename)"
+    let hiddenName = hiddenFileName(for: filename, tag: tag, id: UUID())
     guard let slash = remotePath.lastIndex(of: "/") else {
         return hiddenName
     }
@@ -1125,4 +1365,13 @@ func hiddenSiblingPath(for remotePath: String, tag: String) -> String {
         return "/\(hiddenName)"
     }
     return "\(directory)/\(hiddenName)"
+}
+
+private func hiddenFileName(for filename: String, tag: String, id: UUID) -> String {
+    var kept = ""
+    for character in filename {
+        guard kept.utf8.count + character.utf8.count <= 100 else { break }
+        kept.append(character)
+    }
+    return ".termex-\(tag)-\(id.uuidString)-\(kept)"
 }
