@@ -1,0 +1,438 @@
+import CryptoKit
+import Foundation
+import SwiftData
+import XCTest
+@testable import Termex
+
+/// What an archive carries, what it says about the parts it lacks, and that released versions
+/// can still read it.
+@MainActor
+final class ArchiveRoundTripTests: XCTestCase {
+    private static let password = "archive-password"
+
+    private static var noSSHConfig: TermexArchiveImportOptions {
+        var options = TermexArchiveImportOptions()
+        options.configLookup = { _ in nil }
+        return options
+    }
+
+    /// Exports `source` and imports it into an empty device.
+    private func transfer(
+        _ source: ModelContext, store sourceStore: ArchiveImportMemoryStore
+    ) throws -> (context: ModelContext, store: ArchiveImportMemoryStore, summary: TermexImportSummary) {
+        let url = try TermexArchiveTransfer.exportArchive(
+            from: source, password: Self.password, secureStore: sourceStore.adapter
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let context = try ArchiveImportFixture.makeContext()
+        let store = ArchiveImportMemoryStore()
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: Self.password, into: context, secureStore: store.adapter, options: Self.noSSHConfig
+        )
+        return (context, store, summary)
+    }
+
+    // MARK: Servers
+
+    private typealias FieldReader = (ServerProfile, ArchiveImportMemoryStore) -> String
+
+    /// One entry for each stored field of a server. A new field needs a place in the archive and an
+    /// entry here. Identifiers of Keychain items are per device, so those two compare the secrets.
+    private var serverFields: [String: FieldReader] {
+        var fields: [String: FieldReader] = [:]
+        fields["id"] = { server, _ in server.id.uuidString }
+        fields["name"] = { server, _ in server.name }
+        fields["hostname"] = { server, _ in server.hostname }
+        fields["port"] = { server, _ in String(server.port) }
+        fields["username"] = { server, _ in server.username }
+        fields["passwordKeychainID"] = { server, store in
+            String(describing: server.passwordKeychainID.flatMap { store.value($0) })
+        }
+        fields["authModeRaw"] = { server, _ in server.authModeRaw }
+        fields["preferredKeyIDsData"] = { server, store in
+            String(describing: server.preferredKeyIDs.map { store.value($0) })
+        }
+        fields["preferredCertificateIDsData"] = { server, _ in String(describing: server.preferredCertificateIDs) }
+        fields["identitiesOnly"] = { server, _ in String(server.identitiesOnly) }
+        fields["portForwardsData"] = { server, _ in String(describing: server.portForwards) }
+        fields["jumpHostID"] = { server, _ in String(describing: server.jumpHostID) }
+        fields["usePersistentTmux"] = { server, _ in String(server.usePersistentTmux) }
+        fields["tmuxWorkingDirectory"] = { server, _ in String(describing: server.tmuxWorkingDirectory) }
+        fields["startupCommand"] = { server, _ in String(describing: server.startupCommand) }
+        fields["startupSnippetIDsData"] = { server, _ in String(describing: server.startupSnippetIDs) }
+        fields["startupSnippetCommandsData"] = { server, _ in String(describing: server.startupSnippetCommands) }
+        fields["environmentVariablesData"] = { server, _ in String(describing: server.environmentVariables) }
+        fields["connectionTransportRaw"] = { server, _ in String(describing: server.connectionTransportRaw) }
+        fields["terminalTypeOverride"] = { server, _ in String(describing: server.terminalTypeOverride) }
+        fields["textEncodingRaw"] = { server, _ in String(describing: server.textEncodingRaw) }
+        fields["mouseReportingOverride"] = { server, _ in String(describing: server.mouseReportingOverride) }
+        fields["optionAsMetaOverride"] = { server, _ in String(describing: server.optionAsMetaOverride) }
+        fields["deleteSendsBackspaceOverride"] = { server, _ in String(describing: server.deleteSendsBackspaceOverride) }
+        fields["forceLineModeOverride"] = { server, _ in String(describing: server.forceLineModeOverride) }
+        fields["allowClipboardWritingOverride"] = { server, _ in String(describing: server.allowClipboardWritingOverride) }
+        fields["closeOnDisconnectOverride"] = { server, _ in String(describing: server.closeOnDisconnectOverride) }
+        fields["keepAliveIntervalOverride"] = { server, _ in String(describing: server.keepAliveIntervalOverride) }
+        fields["sshfpCheckOverride"] = { server, _ in String(describing: server.sshfpCheckOverride) }
+        fields["agentForwardingOverride"] = { server, _ in String(describing: server.agentForwardingOverride) }
+        fields["isFavorite"] = { server, _ in String(server.isFavorite) }
+        return fields
+    }
+
+    func testEveryStoredServerFieldSurvivesExportAndImport() throws {
+        let entity = try XCTUnwrap(TermexModelSchemas.synced.entities.first { $0.name == "ServerProfile" })
+        let fields = serverFields
+        XCTAssertEqual(
+            Set(entity.attributes.map(\.name)), Set(fields.keys),
+            "a new stored field needs a place in the archive, or a reason here why it has none"
+        )
+
+        let source = try ArchiveImportFixture.makeContext()
+        let sourceStore = ArchiveImportMemoryStore()
+        source.insert(KeyRecord(name: "Key", keyType: "ssh-ed25519", keychainID: "source-key"))
+        sourceStore.seed("source-key", "PRIVATE KEY")
+        sourceStore.seed("source-password", "hunter2")
+        let server = ServerProfile(
+            name: "Full", hostname: "host.example", port: 2222, username: "deploy",
+            passwordKeychainID: "source-password", authModeRaw: AuthMode.auto.rawValue, identitiesOnly: true,
+            jumpHostID: UUID(), usePersistentTmux: true, tmuxWorkingDirectory: "/srv", startupCommand: "uptime",
+            connectionTransportRaw: ConnectionTransport.mosh.rawValue, terminalTypeOverride: "vt220",
+            textEncodingRaw: TerminalTextEncoding.isoLatin1.rawValue, mouseReportingOverride: false,
+            optionAsMetaOverride: true, deleteSendsBackspaceOverride: false, forceLineModeOverride: true,
+            allowClipboardWritingOverride: false, closeOnDisconnectOverride: true, keepAliveIntervalOverride: 45,
+            sshfpCheckOverride: true, agentForwardingOverride: true, isFavorite: true
+        )
+        server.preferredKeyIDs = ["source-key"]
+        server.preferredCertificateIDs = [UUID()]
+        server.portForwards = [PortForwardConfig(type: .local, bindPort: 8080, targetPort: 80)]
+        server.startupSnippetIDs = [UUID()]
+        server.startupSnippetCommands = ["date"]
+        server.environmentVariables = [ServerEnvironmentVariable(key: "LANG", value: "C", enabled: false)]
+        source.insert(server)
+        try source.save()
+
+        let target = try transfer(source, store: sourceStore)
+        let imported = try XCTUnwrap(try target.context.fetch(FetchDescriptor<ServerProfile>()).first)
+        let untouched = ServerProfile(name: "", hostname: "", username: "")
+        for (name, read) in fields {
+            XCTAssertNotEqual(read(server, sourceStore), read(untouched, sourceStore), "\(name) needs a value in this test")
+            XCTAssertEqual(read(imported, target.store), read(server, sourceStore), name)
+        }
+        XCTAssertFalse(target.summary.summaryText.contains("older version"), target.summary.summaryText)
+        XCTAssertTrue(target.summary.summaryText.contains("App settings are never part of an archive."))
+        XCTAssertTrue(
+            target.summary.summaryText.contains("Agent forwarding is now on for 1 server"), target.summary.summaryText
+        )
+    }
+
+    func testOnlyAnArchiveThatKnowsTheSettingsChangesThem() throws {
+        let serverID = UUID()
+        for knowsSettings in [true, false] {
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(ServerProfile(
+                id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+                connectionTransportRaw: ConnectionTransport.mosh.rawValue, mouseReportingOverride: true, isFavorite: true
+            ))
+            try context.save()
+            // Absent inside the settings means "not set"; absent settings mean "not known".
+            let url = try ArchiveImportFixture.writeArchive(servers: [ArchiveImportFixture.server(
+                id: serverID, name: "From archive",
+                settings: knowsSettings ? ["isFavorite": false, "mouseReportingOverride": false] : nil
+            )])
+            defer { try? FileManager.default.removeItem(at: url) }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context,
+                secureStore: ArchiveImportMemoryStore().adapter, options: Self.noSSHConfig
+            )
+
+            let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+            XCTAssertEqual(server.name, "From archive")
+            XCTAssertEqual(server.connectionTransport, knowsSettings ? .ssh : .mosh)
+            XCTAssertEqual(server.mouseReportingOverride, !knowsSettings)
+            XCTAssertEqual(server.isFavorite, !knowsSettings)
+            XCTAssertEqual(
+                summary.summaryText.contains("favourite mark of 1 server"), !knowsSettings, summary.summaryText
+            )
+        }
+    }
+
+    func testAgentForwardingFollowsTheArchiveForItsOwnDestination() throws {
+        let serverID = UUID()
+        let variants: [(archived: Bool?, hostname: String, expected: Bool?, note: String?)] = [
+            (true, "other.example", true, "Agent forwarding is now on for 1 server"),
+            (nil, "other.example", false, "Switched off agent forwarding for 1 server"),
+            (true, "host.example", true, nil),
+            (nil, "host.example", nil, nil)
+        ]
+        for variant in variants {
+            let label = "\(String(describing: variant.archived)) \(variant.hostname)"
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(ServerProfile(
+                id: serverID, name: "Local", hostname: "host.example", username: "deploy", agentForwardingOverride: true
+            ))
+            try context.save()
+            var settings: [String: Any] = ["isFavorite": false]
+            if let archived = variant.archived {
+                settings["agentForwardingOverride"] = archived
+            }
+            let url = try ArchiveImportFixture.writeArchive(servers: [ArchiveImportFixture.server(
+                id: serverID, name: "Local", hostname: variant.hostname, settings: settings
+            )])
+            defer { try? FileManager.default.removeItem(at: url) }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context,
+                secureStore: ArchiveImportMemoryStore().adapter, options: Self.noSSHConfig
+            )
+
+            let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+            XCTAssertEqual(server.agentForwardingOverride, variant.expected, label)
+            if let note = variant.note {
+                XCTAssertTrue(summary.summaryText.contains(note), summary.summaryText)
+            } else {
+                XCTAssertFalse(summary.summaryText.lowercased().contains("forwarding"), summary.summaryText)
+            }
+        }
+    }
+
+    // MARK: Snippets
+
+    func testSnippetsSurviveExportAndImport() throws {
+        let source = try ArchiveImportFixture.makeContext()
+        let snippet = Snippet(
+            name: "Disk", command: "df -h", createdAt: Date(timeIntervalSince1970: 1_000), sortOrder: 3,
+            insertModeRaw: SnippetInsertMode.insert.rawValue, sendModeRaw: SnippetSendMode.controlM.rawValue
+        )
+        source.insert(snippet)
+        try source.save()
+
+        let target = try transfer(source, store: ArchiveImportMemoryStore())
+        let imported = try XCTUnwrap(try target.context.fetch(FetchDescriptor<Snippet>()).first)
+        XCTAssertEqual(imported.id, snippet.id)
+        XCTAssertEqual(imported.name, "Disk")
+        XCTAssertEqual(imported.command, "df -h")
+        XCTAssertEqual(imported.createdAt, snippet.createdAt)
+        XCTAssertEqual(imported.sortOrder, 3)
+        XCTAssertEqual(imported.insertMode, .insert)
+        XCTAssertEqual(imported.sendMode, .controlM)
+        XCTAssertTrue(target.summary.summaryText.contains("1 snippet"), target.summary.summaryText)
+    }
+
+    func testAnArchiveWithoutSnippetsKeepsThoseOnTheDeviceAndSaysSo() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(Snippet(name: "Local", command: "date"))
+        try context.save()
+        let url = try ArchiveImportFixture.writeArchive()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context,
+            secureStore: ArchiveImportMemoryStore().adapter
+        )
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Local"])
+        XCTAssertTrue(summary.summaryText.contains("It holds no snippets."), summary.summaryText)
+    }
+
+    // MARK: Known hosts
+
+    func testKnownHostsKeepAKeyLineOnlyWhenItIsThePinnedKey() throws {
+        let line = String(KeyGenerator.generateEd25519(name: "host").publicKey)
+        let otherLine = String(KeyGenerator.generateEd25519(name: "other").publicKey)
+        let blob = try XCTUnwrap(OpenSSHPublicKeyParser.parse(line)).data
+        let padded = "SHA256:" + Data(SHA256.hash(data: blob)).base64EncodedString()
+        let unpadded = String(padded.dropLast())
+        for (archivedLine, isKept) in [(line, true), (otherLine, false)] {
+            let context = try ArchiveImportFixture.makeContext()
+            let url = try ArchiveImportFixture.writeArchive(knownHosts: [ArchiveImportFixture.knownHost(
+                id: UUID(), hostname: "host.example", fingerprint: unpadded, publicKeyLine: archivedLine
+            )])
+            defer { try? FileManager.default.removeItem(at: url) }
+            _ = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context,
+                secureStore: ArchiveImportMemoryStore().adapter
+            )
+
+            let host = try XCTUnwrap(try context.fetch(FetchDescriptor<KnownHostRecord>()).first)
+            XCTAssertEqual(host.keyFingerprint, padded, "stored in the form that connecting stores")
+            XCTAssertEqual(host.publicKeyLine, isKept ? line : nil)
+        }
+    }
+
+    func testKnownHostKeyLineSurvivesExportAndImport() throws {
+        let line = String(KeyGenerator.generateEd25519(name: "host").publicKey)
+        let blob = try XCTUnwrap(OpenSSHPublicKeyParser.parse(line)).data
+        let source = try ArchiveImportFixture.makeContext()
+        source.insert(KnownHostRecord(
+            hostname: "host.example", port: 22,
+            keyFingerprint: "SHA256:" + Data(SHA256.hash(data: blob)).base64EncodedString(),
+            keyType: "ssh-ed25519", publicKeyLine: line
+        ))
+        try source.save()
+
+        let target = try transfer(source, store: ArchiveImportMemoryStore())
+        XCTAssertEqual(try target.context.fetch(FetchDescriptor<KnownHostRecord>()).map(\.publicKeyLine), [line])
+    }
+
+    // MARK: Keys
+
+    func testAPassphraseWithoutItsKeyReplacesNothingThisDeviceHolds() throws {
+        for deviceHoldsSecrets in [true, false] {
+            let keyID = UUID()
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(KeyRecord(
+                id: keyID, name: "Local", keyType: "ssh-ed25519", keychainID: "local-key",
+                passphraseKeychainID: "local-passphrase"
+            ))
+            try context.save()
+            let store = ArchiveImportMemoryStore()
+            if deviceHoldsSecrets {
+                store.seed("local-key", "PRIVATE KEY")
+                store.seed("local-passphrase", "local")
+            }
+            let url = try ArchiveImportFixture.writeArchive(
+                keys: [ArchiveImportFixture.key(id: keyID, name: "Renamed", passphraseData: Data("archived".utf8))]
+            )
+            defer { try? FileManager.default.removeItem(at: url) }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+            )
+
+            XCTAssertEqual(store.value("local-passphrase"), deviceHoldsSecrets ? "local" : "archived")
+            XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).map(\.name), ["Renamed"])
+            XCTAssertEqual(summary.plan.entries.first?.secrets.last, .init(
+                kind: .passphrase, action: deviceHoldsSecrets ? .keepExisting : .store
+            ))
+        }
+    }
+
+    func testSecureEnclaveKeyThisDeviceCannotOpenIsLeftOutAndNamed() throws {
+        for canOpen in [false, true] {
+            let context = try ArchiveImportFixture.makeContext()
+            let store = ArchiveImportMemoryStore()
+            var options = Self.noSSHConfig
+            if canOpen {
+                options.canOpenSecureEnclaveKey = { _ in true }
+            }
+            // The live check runs in the first round: the reference is not one of this device.
+            let url = try ArchiveImportFixture.writeArchive(keys: [ArchiveImportFixture.key(
+                id: UUID(), name: "Enclave", privateKeyData: Data("termex-secure-enclave-p256-v1\nabc".utf8)
+            )])
+            defer { try? FileManager.default.removeItem(at: url) }
+            let summary = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context,
+                secureStore: store.adapter, options: options
+            )
+
+            XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, canOpen ? 1 : 0)
+            XCTAssertEqual(
+                summary.summaryText.contains("Left out 1 Secure Enclave key that this device cannot open: Enclave."),
+                !canOpen, summary.summaryText
+            )
+        }
+    }
+
+    // MARK: File format
+
+    func testArchiveStaysReadableForReleasedVersions() throws {
+        let source = try ArchiveImportFixture.makeContext()
+        source.insert(ServerProfile(name: "Server", hostname: "host.example", username: "deploy"))
+        source.insert(Snippet(name: "Disk", command: "df -h"))
+        try source.save()
+        let url = try TermexArchiveTransfer.exportArchive(
+            from: source, password: Self.password, secureStore: ArchiveImportMemoryStore().adapter
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let (document, payload) = try ArchiveImportFixture.readExport(from: url, password: Self.password)
+        let manifest = try XCTUnwrap(document["manifest"] as? [String: Any])
+        let envelope = try XCTUnwrap(document["envelope"] as? [String: Any])
+        XCTAssertEqual(manifest["archiveVersion"] as? Int, 2)
+        XCTAssertEqual(payload["version"] as? Int, 2)
+        XCTAssertEqual(envelope["iterations"] as? Int, 500_000, "released versions refuse more")
+        // Released versions compare these counts, and know no others.
+        XCTAssertEqual(manifest["counts"] as? [String: Int], [
+            "servers": 1, "keys": 0, "certificates": 0, "knownHosts": 0, "workplaces": 0
+        ])
+        XCTAssertNotNil(manifest["checksum"])
+        // Unknown bytes in the payload keep the public digest from confirming a guess about it.
+        let digestSalt = try XCTUnwrap((payload["digestSalt"] as? String).flatMap { Data(base64Encoded: $0) })
+        XCTAssertEqual(digestSalt.count, 32)
+    }
+
+    func testImportAcceptsAHigherRoundCountUpToALimit() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        for (iterations, isAccepted) in [(600_000, true), (2_000_001, false)] {
+            let url = try ArchiveImportFixture.writeArchive(iterations: iterations)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let result = Result {
+                try TermexArchiveTransfer.planImport(from: url, password: ArchiveImportFixture.password, into: context)
+            }
+            XCTAssertEqual((try? result.get()) != nil, isAccepted, "\(iterations)")
+        }
+    }
+
+    // MARK: Password
+
+    func testShortPasswordIsRefusedForAnExportButStillOpensAnOldArchive() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        for password in ["short", "elevenchars", "  elevenchars  "] {
+            XCTAssertThrowsError(try TermexArchiveTransfer.exportArchive(
+                from: context, password: password, secureStore: ArchiveImportMemoryStore().adapter
+            )) { error in
+                guard case .passwordTooShort(minimum: 12) = error as? TermexArchiveTransferError else {
+                    return XCTFail("Wrong error: \(error)")
+                }
+            }
+        }
+
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: UUID(), name: "Old")], password: "x"
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: "x", into: context, secureStore: ArchiveImportMemoryStore().adapter
+        )
+        XCTAssertEqual(try context.fetch(FetchDescriptor<ServerProfile>()).map(\.name), ["Old"])
+    }
+
+    // MARK: Background work and leftovers
+
+    func testCancelledImportChangesNothing() async throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: UUID(), name: "Imported")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ArchiveImportMemoryStore()
+
+        let cancelled = Task {
+            _ = try await TermexArchiveTransfer.importArchiveInBackground(
+                from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+            )
+        }
+        cancelled.cancel()
+        do {
+            try await cancelled.value
+            XCTFail("Expected the import to stop")
+        } catch is CancellationError {}
+        XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
+
+        let summary = try await TermexArchiveTransfer.importArchiveInBackground(
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+        )
+        XCTAssertEqual(summary.insertedServers, 1)
+    }
+
+    func testLeftoverArchiveStaysOutOfBackupsAndIsRemovedAtLaunch() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let url = try TermexArchiveTransfer.exportArchive(
+            from: context, password: Self.password, secureStore: ArchiveImportMemoryStore().adapter
+        )
+        let folder = url.deletingLastPathComponent()
+        XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let unfinished = folder.appendingPathComponent(".unfinished")
+        try Data("synthetic".utf8).write(to: unfinished)
+
+        TermexArchiveTransfer.removeLeftoverArchives()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unfinished.path))
+    }
+}

@@ -17,12 +17,21 @@ struct TermexImportSummary {
     var insertedKnownHosts = 0
     var insertedWorkplaces = 0
     var updatedWorkplaces = 0
+    var insertedSnippets = 0
+    var updatedSnippets = 0
     /// Servers whose login target (see `LoginTargets`) changed without a password in the archive; their
     /// password binding was cleared (the Keychain item is kept) and the password is asked for on next connect.
     var unboundServerPasswords = 0
     /// Servers whose own destination changed while agent forwarding was on. It was switched off,
     /// because the user allowed it for the old destination.
     var disabledAgentForwarding = 0
+    /// Servers for which the archive allows agent forwarding and this device did not, or did for
+    /// another destination.
+    var enabledAgentForwarding = 0
+    /// Servers in an archive made before the per-server settings were archived.
+    var serversWithoutSettings = 0
+    /// The archive was made before snippets were archived.
+    var archiveLacksSnippets = false
     /// The plan this import applied; conflicts in it were left unapplied.
     var plan = ImportPlan()
 
@@ -32,7 +41,8 @@ struct TermexImportSummary {
             countText(insertedKeys + updatedKeys, noun: "key"),
             countText(insertedCertificates + updatedCertificates, noun: "certificate"),
             countText(insertedKnownHosts, noun: "known host"),
-            countText(insertedWorkplaces + updatedWorkplaces, noun: "workplace")
+            countText(insertedWorkplaces + updatedWorkplaces, noun: "workplace"),
+            countText(insertedSnippets + updatedSnippets, noun: "snippet")
         ].filter { !$0.hasPrefix("0 ") }
 
         var text = parts.isEmpty ? "Archive imported." : "Imported \(parts.joined(separator: ", "))."
@@ -46,6 +56,9 @@ struct TermexImportSummary {
         if disabledAgentForwarding > 0 {
             text += " Switched off agent forwarding for \(countText(disabledAgentForwarding, noun: "server")) whose destination (host, port, username, jump host or ssh_config) changed; switch it on again in the server's settings if you trust the new destination."
         }
+        if enabledAgentForwarding > 0 {
+            text += " Agent forwarding is now on for \(countText(enabledAgentForwarding, noun: "server")), as set in the archive; switch it off in the server's settings if you do not trust the destination."
+        }
         let skippedKeys = plan.duplicates.filter { $0.kind == .key }.flatMap(\.skipped)
         if !skippedKeys.isEmpty {
             let list = skippedKeys
@@ -57,6 +70,10 @@ struct TermexImportSummary {
         let differentKeys = plan.rejectedLabels(.differentPrivateKey)
         if !differentKeys.isEmpty {
             text += " Skipped \(countText(differentKeys.count, noun: "key")) whose private key does not match this device's copy, which was kept: \(differentKeys.joined(separator: ", "))."
+        }
+        let enclaveKeys = plan.rejectedLabels(.secureEnclaveKey)
+        if !enclaveKeys.isEmpty {
+            text += " Left out \(countText(enclaveKeys.count, noun: "Secure Enclave key")) that this device cannot open: \(enclaveKeys.joined(separator: ", ")). Such a key works only on the device that made it; use another key for the servers that need it."
         }
         let invalidServers = plan.rejectedLabels(.serverPort)
         if !invalidServers.isEmpty {
@@ -70,7 +87,13 @@ struct TermexImportSummary {
         if repeated > 0 {
             text += " Ignored \(countText(repeated, noun: "repeated archive item"))."
         }
-        return text
+        if serversWithoutSettings > 0 {
+            text += " This archive comes from an older version of Termex and does not hold the connection type, terminal options, keepalive, SSHFP check, agent forwarding and favourite mark of \(countText(serversWithoutSettings, noun: "server")). New servers use the defaults; servers that were already on this device keep theirs."
+        }
+        if archiveLacksSnippets {
+            text += " It holds no snippets."
+        }
+        return text + " App settings are never part of an archive."
     }
 
     private func countText(_ count: Int, noun: String) -> String {
@@ -85,6 +108,8 @@ struct TermexArchiveImportOptions {
     /// nil when no ssh_config is set up on this device.
     var configLookup: (String) throws -> ResolvedHostConfig? = Self.liveConfigLookup
     var saveModel: (ModelContext) throws -> Void = { try $0.save() }
+    /// Whether this device's Secure Enclave can open an archived key reference.
+    var canOpenSecureEnclaveKey: (Data) -> Bool = { (try? SecureEnclaveKeyStore.privateKey(from: $0)) != nil }
 
     static func liveConfigLookup(_ host: String) throws -> ResolvedHostConfig? {
         do {
@@ -97,6 +122,7 @@ struct TermexArchiveImportOptions {
 
 enum TermexArchiveTransferError: LocalizedError {
     case emptyPassword
+    case passwordTooShort(minimum: Int)
     case passwordMismatch
     case invalidArchive
     case invalidPassword
@@ -109,6 +135,8 @@ enum TermexArchiveTransferError: LocalizedError {
         switch self {
         case .emptyPassword:
             return "Enter an archive password first."
+        case .passwordTooShort(let minimum):
+            return "Use an archive password of at least \(minimum) characters. The archive holds your private keys and passwords, and anyone who gets the file can try to guess a short password."
         case .passwordMismatch:
             return "The archive passwords do not match."
         case .invalidArchive:
@@ -136,8 +164,16 @@ private struct TermexArchivePayload: Codable {
     var certificates: [ArchivedCertificate]
     var knownHosts: [ArchivedKnownHost]
     var workplaces: [ArchivedWorkplace]
+    // Later additions are optional and keep the payload version, so that released versions still
+    // read the archive and an older archive says "not known" instead of "empty".
+    /// Always written, also when empty: nil means that the archive was made before snippets were archived.
+    var snippets: [ArchivedSnippet]?
+    /// Random bytes. The manifest holds a plain digest of this payload, which released versions
+    /// require; without these bytes anyone could test a guess about the contents against it.
+    var digestSalt: Data?
 }
 
+/// The five counts released versions compare. A new kind of item must not be added here.
 struct TermexArchiveCountsV2: Codable, Hashable {
     var servers: Int
     var keys: Int
@@ -183,6 +219,59 @@ private struct ArchivedServer: Codable {
     var preferredKeyRecordIDs: [UUID]
     var preferredCertificateIDs: [UUID]
     var passwordData: Data?
+    /// Always written: nil means that the archive was made before these settings were archived.
+    var settings: ArchivedServerSettings?
+}
+
+/// The settings of one server that archives left out at first. One value holds them all, because
+/// JSON leaves out nil: inside it an absent field means "not set", and only when the whole value
+/// is absent are the settings unknown.
+private struct ArchivedServerSettings: Codable {
+    var connectionTransportRaw: String?
+    var terminalTypeOverride: String?
+    var textEncodingRaw: String?
+    var mouseReportingOverride: Bool?
+    var optionAsMetaOverride: Bool?
+    var deleteSendsBackspaceOverride: Bool?
+    var forceLineModeOverride: Bool?
+    var allowClipboardWritingOverride: Bool?
+    var closeOnDisconnectOverride: Bool?
+    var keepAliveIntervalOverride: Int?
+    var sshfpCheckOverride: Bool?
+    var agentForwardingOverride: Bool?
+    var isFavorite: Bool
+
+    init(_ server: ServerProfile) {
+        connectionTransportRaw = server.connectionTransportRaw
+        terminalTypeOverride = server.terminalTypeOverride
+        textEncodingRaw = server.textEncodingRaw
+        mouseReportingOverride = server.mouseReportingOverride
+        optionAsMetaOverride = server.optionAsMetaOverride
+        deleteSendsBackspaceOverride = server.deleteSendsBackspaceOverride
+        forceLineModeOverride = server.forceLineModeOverride
+        allowClipboardWritingOverride = server.allowClipboardWritingOverride
+        closeOnDisconnectOverride = server.closeOnDisconnectOverride
+        keepAliveIntervalOverride = server.keepAliveIntervalOverride
+        sshfpCheckOverride = server.sshfpCheckOverride
+        agentForwardingOverride = server.agentForwardingOverride
+        isFavorite = server.isFavorite
+    }
+
+    func apply(to server: ServerProfile) {
+        server.connectionTransportRaw = connectionTransportRaw
+        server.terminalTypeOverride = terminalTypeOverride
+        server.textEncodingRaw = textEncodingRaw
+        server.mouseReportingOverride = mouseReportingOverride
+        server.optionAsMetaOverride = optionAsMetaOverride
+        server.deleteSendsBackspaceOverride = deleteSendsBackspaceOverride
+        server.forceLineModeOverride = forceLineModeOverride
+        server.allowClipboardWritingOverride = allowClipboardWritingOverride
+        server.closeOnDisconnectOverride = closeOnDisconnectOverride
+        server.keepAliveIntervalOverride = keepAliveIntervalOverride
+        server.sshfpCheckOverride = sshfpCheckOverride
+        server.agentForwardingOverride = agentForwardingOverride
+        server.isFavorite = isFavorite
+    }
 }
 
 private extension ArchivedServer {
@@ -323,13 +412,45 @@ struct ArchivedKnownHost: Codable {
     var port: Int
     var keyFingerprint: String
     var keyType: String
+    /// Absent in archives made before it was archived, and when the record has none.
+    var publicKeyLine: String?
     var createdAt: Date
+}
+
+private extension ArchivedKnownHost {
+    /// The host with its fingerprint in the padded form that connecting stores, and without a key
+    /// line that is not the pinned key: a later known_hosts export would hand out the wrong key.
+    var normalized: ArchivedKnownHost {
+        var host = self
+        host.keyFingerprint = ImportPlan.paddedFingerprint(keyFingerprint)
+        if let publicKeyLine, !isPinnedKey(publicKeyLine) {
+            host.publicKeyLine = nil
+        }
+        return host
+    }
+
+    private func isPinnedKey(_ line: String) -> Bool {
+        guard !line.contains(where: \.isNewline), let key = OpenSSHPublicKeyParser.parse(line) else { return false }
+        return key.type == keyType
+            && ImportPlan.canonicalFingerprint("SHA256:\(OpenSSHPublicKeyParser.fingerprint(for: key.data))")
+            == ImportPlan.canonicalFingerprint(keyFingerprint)
+    }
 }
 
 private struct ArchivedWorkplace: Codable {
     var id: UUID
     var name: String
     var serverIDs: [UUID]
+}
+
+private struct ArchivedSnippet: Codable {
+    var id: UUID
+    var name: String
+    var command: String
+    var createdAt: Date
+    var sortOrderValue: Int?
+    var insertModeRaw: String?
+    var sendModeRaw: String?
 }
 
 private struct TermexArchiveEnvelope: Codable {
@@ -642,6 +763,7 @@ private struct TermexArchivePayloadBuilder {
         let certificates = try context.fetch(FetchDescriptor<CertificateRecord>())
         let knownHosts = try context.fetch(FetchDescriptor<KnownHostRecord>())
         let workplaces = try context.fetch(FetchDescriptor<Workplace>())
+        let snippets = try context.fetch(FetchDescriptor<Snippet>())
 
         let keyByKeychainID = Dictionary(keys.map { ($0.keychainID, $0) }, uniquingKeysWith: { first, _ in first })
 
@@ -664,7 +786,8 @@ private struct TermexArchivePayloadBuilder {
                 environmentVariables: server.environmentVariables,
                 preferredKeyRecordIDs: server.preferredKeyIDs.compactMap { keyByKeychainID[$0]?.id },
                 preferredCertificateIDs: server.preferredCertificateIDs,
-                passwordData: try secureStore.secret(for: server.passwordKeychainID, label: "the password for \(server.displayName)")
+                passwordData: try secureStore.secret(for: server.passwordKeychainID, label: "the password for \(server.displayName)"),
+                settings: ArchivedServerSettings(server)
             )
         }
 
@@ -705,12 +828,25 @@ private struct TermexArchivePayloadBuilder {
                     port: record.port,
                     keyFingerprint: record.keyFingerprint,
                     keyType: record.keyType,
+                    publicKeyLine: record.publicKeyLine,
                     createdAt: record.createdAt
                 )
             }
 
         let archivedWorkplaces = workplaces.map { workplace in
             ArchivedWorkplace(id: workplace.id, name: workplace.name, serverIDs: workplace.serverIDs)
+        }
+
+        let archivedSnippets = snippets.map { snippet in
+            ArchivedSnippet(
+                id: snippet.id,
+                name: snippet.name,
+                command: snippet.command,
+                createdAt: snippet.createdAt,
+                sortOrderValue: snippet.sortOrderValue,
+                insertModeRaw: snippet.insertModeRaw,
+                sendModeRaw: snippet.sendModeRaw
+            )
         }
 
         // Every record is exported, including several records that share an id (synced
@@ -723,7 +859,9 @@ private struct TermexArchivePayloadBuilder {
             keys: archivedKeys,
             certificates: archivedCertificates,
             knownHosts: archivedKnownHosts,
-            workplaces: archivedWorkplaces
+            workplaces: archivedWorkplaces,
+            snippets: archivedSnippets,
+            digestSalt: TermexArchiveTransfer.randomData(count: 32)
         )
     }
 }
@@ -911,15 +1049,21 @@ private final class LoginTargets {
 
 @MainActor
 enum TermexArchiveTransfer {
-    private static let archiveExtension = "termexarchive"
-    private static let archiveDirectoryName = "TermexServerArchives"
-    private static let archiveRetention: TimeInterval = 24 * 60 * 60
-    private static let manifestPolicy = TermexArchiveManifestPolicy()
+    /// Applies to exports only: archives made with a shorter password must still import.
+    nonisolated static let minimumExportPasswordLength = 12
+
+    private nonisolated static let archiveExtension = "termexarchive"
+    private nonisolated static let archiveDirectoryName = "TermexServerArchives"
+    private nonisolated static let archiveRetention: TimeInterval = 24 * 60 * 60
+    private nonisolated static let manifestPolicy = TermexArchiveManifestPolicy()
     private static let restorePolicy = TermexArchiveRestorePolicy()
-    private static let pbkdf2Iterations = 200_000
-    private static let minimumPBKDF2Iterations = 50_000
-    private static let maximumPBKDF2Iterations = 500_000
-    private static let maximumArchiveBytes = 8 * 1024 * 1024
+    /// Versions released before the higher maximum below accept no more than this. Raise it to at
+    /// least 600,000 once that maximum has been out for one or two releases.
+    private nonisolated static let pbkdf2Iterations = 500_000
+    private nonisolated static let minimumPBKDF2Iterations = 50_000
+    /// Bounds the work a hostile file can ask for, with room for a higher export cost later.
+    private nonisolated static let maximumPBKDF2Iterations = 2_000_000
+    private nonisolated static let maximumArchiveBytes = 8 * 1024 * 1024
     private static let validPorts = 1...65_535
 
     /// Names the secrets that an archive exported now could not restore, or nil when there are none:
@@ -956,23 +1100,56 @@ enum TermexArchiveTransfer {
         password: String,
         secureStore: SecureStoreAdapter
     ) throws -> URL {
+        let password = try validatedExportPassword(password)
+        return try writeArchive(makePayload(from: context, secureStore: secureStore), password: password)
+    }
+
+    /// Exports without blocking the screen while the key is derived. When the calling task is
+    /// cancelled, no archive is left behind.
+    static func exportArchiveInBackground(from context: ModelContext, password: String) async throws -> URL {
+        let password = try validatedExportPassword(password)
+        let payload = try makePayload(from: context, secureStore: .live)
+        let url = try await Task.detached(priority: .userInitiated) {
+            try Self.writeArchive(payload, password: password)
+        }.value
+        guard !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: url)
+            throw CancellationError()
+        }
+        return url
+    }
+
+    /// The password as an export uses it, without surrounding spaces. Throws when it is too weak.
+    static func validatedExportPassword(_ password: String) throws -> String {
         let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPassword.isEmpty else {
             throw TermexArchiveTransferError.emptyPassword
         }
+        guard trimmedPassword.count >= minimumExportPasswordLength else {
+            throw TermexArchiveTransferError.passwordTooShort(minimum: minimumExportPasswordLength)
+        }
+        return trimmedPassword
+    }
 
-        try cleanupGeneratedArchives(removeAll: false)
-
-        let payload = try TermexArchivePayloadBuilder(
+    private static func makePayload(
+        from context: ModelContext,
+        secureStore: SecureStoreAdapter
+    ) throws -> TermexArchivePayload {
+        try TermexArchivePayloadBuilder(
             manifestPolicy: manifestPolicy,
             restorePolicy: restorePolicy,
             secureStore: secureStore
         ).build(from: context)
+    }
+
+    private nonisolated static func writeArchive(_ payload: TermexArchivePayload, password: String) throws -> URL {
+        try cleanupGeneratedArchives(removeAll: false)
+
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let plaintext = try encoder.encode(payload)
-        let envelope = try encrypt(plaintext, password: trimmedPassword)
+        let envelope = try encrypt(plaintext, password: password)
         let manifest = manifestPolicy.makeManifest(
             appVersion: payload.appVersion,
             createdAt: Date(),
@@ -981,12 +1158,13 @@ enum TermexArchiveTransfer {
         )
         let document = TermexArchiveDocumentV2(manifest: manifest, envelope: envelope)
 
-        let archiveURL = archiveBaseURL()
-            .appendingPathComponent(archiveName(), isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: archiveBaseURL(),
-            withIntermediateDirectories: true
-        )
+        var folder = archiveBaseURL()
+        let archiveURL = folder.appendingPathComponent(archiveName(), isDirectory: false)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The file only waits for the share sheet, so it must not reach a device backup.
+        var folderValues = URLResourceValues()
+        folderValues.isExcludedFromBackup = true
+        try? folder.setResourceValues(folderValues)
         let archiveData = try encoder.encode(document)
         try archiveData.write(to: archiveURL, options: [.atomic, .completeFileProtection])
         return archiveURL
@@ -1005,7 +1183,34 @@ enum TermexArchiveTransfer {
         secureStore: SecureStoreAdapter,
         options: TermexArchiveImportOptions = TermexArchiveImportOptions()
     ) throws -> TermexImportSummary {
-        let payload = try readPayload(from: url, password: password)
+        try importPayload(
+            readPayload(from: url, password: password), into: context, secureStore: secureStore, options: options
+        )
+    }
+
+    /// Imports without blocking the screen while the file is decrypted. The records change on the
+    /// main actor in one step; when the calling task is cancelled before that, nothing changes.
+    static func importArchiveInBackground(
+        from url: URL,
+        password: String,
+        into context: ModelContext,
+        secureStore: SecureStoreAdapter = .live
+    ) async throws -> TermexImportSummary {
+        let payload = try await Task.detached(priority: .userInitiated) {
+            try Self.readPayload(from: url, password: password)
+        }.value
+        try Task.checkCancellation()
+        return try importPayload(
+            payload, into: context, secureStore: secureStore, options: TermexArchiveImportOptions()
+        )
+    }
+
+    private static func importPayload(
+        _ payload: TermexArchivePayload,
+        into context: ModelContext,
+        secureStore: SecureStoreAdapter,
+        options: TermexArchiveImportOptions
+    ) throws -> TermexImportSummary {
         let prepared = try makePlan(for: payload, in: context, secureStore: secureStore, options: options)
         return try apply(prepared.plan, payload: prepared.payload, into: context, secureStore: secureStore, options: options)
     }
@@ -1023,7 +1228,7 @@ enum TermexArchiveTransfer {
         ).plan
     }
 
-    private static func readPayload(from url: URL, password: String) throws -> TermexArchivePayload {
+    private nonisolated static func readPayload(from url: URL, password: String) throws -> TermexArchivePayload {
         let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPassword.isEmpty else {
             throw TermexArchiveTransferError.emptyPassword
@@ -1082,10 +1287,23 @@ enum TermexArchiveTransfer {
             describe: \.skippedCopy
         )
         payload.keys = try payload.keys.compactMap { key -> ArchivedKey? in
+            if let privateKeyData = key.privateKeyData, SecureEnclaveKeyStore.isStoredReference(privateKeyData),
+               !options.canOpenSecureEnclaveKey(privateKeyData) {
+                plan.rejections.append(ImportPlan.Rejection(
+                    reason: .secureEnclaveKey, label: key.name.isEmpty ? key.keyType : key.name
+                ))
+                return nil
+            }
             let stored = key.storedTargets(in: storedKeysByID[key.id] ?? [])
             switch try key.privateKeyFit(to: stored, secureStore: secureStore) {
             case .writable:
-                return key
+                // A passphrase without its private key cannot be matched to the key this device
+                // holds, so it replaces nothing that this device has saved.
+                guard key.privateKeyData == nil, key.passphraseData != nil,
+                      stored.contains(where: { holdsSecrets(of: $0, in: secureStore) }) else { return key }
+                var withoutPassphrase = key
+                withoutPassphrase.passphraseData = nil
+                return withoutPassphrase
             case .sameKey:
                 // The archived passphrase belongs to the archived bytes, so both stay out.
                 var withoutSecrets = key
@@ -1117,14 +1335,18 @@ enum TermexArchiveTransfer {
                 return false
             }
         }
-        payload.knownHosts = plan.uniqueIncoming(payload.knownHosts, kind: .knownHost, id: \.id)
+        payload.knownHosts = plan.uniqueIncoming(payload.knownHosts, kind: .knownHost, id: \.id).map(\.normalized)
         payload.workplaces = plan.uniqueIncoming(payload.workplaces, kind: .workplace, id: \.id)
+        payload.snippets = payload.snippets.map { plan.uniqueIncoming($0, kind: .snippet, id: \.id) }
 
         let certificates = plan.groupExisting(try context.fetch(FetchDescriptor<CertificateRecord>()), kind: .certificate, id: \.id)
         let keys = plan.groupExisting(storedKeys, kind: .key, id: \.id)
         let storedServers = try context.fetch(FetchDescriptor<ServerProfile>())
         let servers = plan.groupExisting(storedServers, kind: .server, id: \.id)
         let workplaces = plan.groupExisting(try context.fetch(FetchDescriptor<Workplace>()), kind: .workplace, id: \.id)
+        let snippets = payload.snippets == nil
+            ? [:]
+            : plan.groupExisting(try context.fetch(FetchDescriptor<Snippet>()), kind: .snippet, id: \.id)
 
         for certificate in payload.certificates {
             plan.entries.append(ImportPlan.Entry(
@@ -1203,7 +1425,21 @@ enum TermexArchiveTransfer {
             ))
         }
 
+        for snippet in payload.snippets ?? [] {
+            plan.entries.append(ImportPlan.Entry(
+                kind: .snippet, id: snippet.id, label: snippet.name,
+                action: snippets[snippet.id] == nil ? .add : .update
+            ))
+        }
+
         return (plan, payload)
+    }
+
+    /// Whether this device holds the record's private key or passphrase, or may hold one that
+    /// cannot be read now.
+    private static func holdsSecrets(of record: KeyRecord, in secureStore: SecureStoreAdapter) -> Bool {
+        let ids: [String?] = [record.keychainID, record.passphraseKeychainID]
+        return ids.compactMap { $0 }.contains { secureStore.presenceStatus($0) != .missing }
     }
 
     private static func secretChange(
@@ -1230,6 +1466,8 @@ enum TermexArchiveTransfer {
         options: TermexArchiveImportOptions
     ) throws -> TermexImportSummary {
         var summary = TermexImportSummary(plan: plan)
+        summary.serversWithoutSettings = payload.servers.filter { $0.settings == nil }.count
+        summary.archiveLacksSnippets = payload.snippets == nil
         let autosaveWasEnabled = context.autosaveEnabled
         context.autosaveEnabled = false
         defer {
@@ -1247,6 +1485,9 @@ enum TermexArchiveTransfer {
             let existingKeys = Dictionary(grouping: try context.fetch(FetchDescriptor<KeyRecord>()), by: \.id)
             let existingCertificates = Dictionary(grouping: try context.fetch(FetchDescriptor<CertificateRecord>()), by: \.id)
             let existingWorkplaces = Dictionary(grouping: try context.fetch(FetchDescriptor<Workplace>()), by: \.id)
+            let existingSnippets = payload.snippets == nil
+                ? [:]
+                : Dictionary(grouping: try context.fetch(FetchDescriptor<Snippet>()), by: \.id)
 
             for duplicate in restorePolicy.prepareKnownHosts(try context.fetch(FetchDescriptor<KnownHostRecord>())).duplicatesToDelete {
                 context.delete(duplicate)
@@ -1335,6 +1576,7 @@ enum TermexArchiveTransfer {
                 }
                 var unboundThisServer = false
                 var disabledForwardingForThisServer = false
+                var enabledForwardingForThisServer = false
                 for record in records {
                     let loginTargetChanged = !loginTargets.isSame(record, as: server)
                     let destinationChanged = !loginTargets.keepsDestination(record, as: server)
@@ -1375,7 +1617,14 @@ enum TermexArchiveTransfer {
                         record.passwordKeychainID = nil
                         unboundThisServer = true
                     }
-                    if destinationChanged, record.agentForwardingOverride == true {
+                    let allowedForwarding = record.agentForwardingOverride == true
+                    server.settings?.apply(to: record)
+                    if server.settings?.agentForwardingOverride == true {
+                        // The archive allows it for the destination that the archive carries.
+                        if destinationChanged || !allowedForwarding {
+                            enabledForwardingForThisServer = true
+                        }
+                    } else if destinationChanged, allowedForwarding {
                         // Off rather than unset: unset falls back to ssh_config and the app default.
                         record.agentForwardingOverride = false
                         disabledForwardingForThisServer = true
@@ -1386,6 +1635,9 @@ enum TermexArchiveTransfer {
                 }
                 if disabledForwardingForThisServer {
                     summary.disabledAgentForwarding += 1
+                }
+                if enabledForwardingForThisServer {
+                    summary.enabledAgentForwarding += 1
                 }
             }
             let incomingServerIDs = Set(payload.servers.map(\.id))
@@ -1407,6 +1659,7 @@ enum TermexArchiveTransfer {
                     port: knownHost.port,
                     keyFingerprint: knownHost.keyFingerprint,
                     keyType: knownHost.keyType,
+                    publicKeyLine: knownHost.publicKeyLine,
                     createdAt: knownHost.createdAt
                 ))
                 summary.insertedKnownHosts += 1
@@ -1425,6 +1678,22 @@ enum TermexArchiveTransfer {
                 for record in records {
                     record.name = workplace.name
                     record.serverIDs = workplace.serverIDs
+                }
+            }
+
+            for snippet in payload.snippets ?? [] where writes[.snippet]?.contains(snippet.id) == true {
+                let records = upsert(
+                    existingSnippets[snippet.id], into: context,
+                    inserted: &summary.insertedSnippets, updated: &summary.updatedSnippets
+                ) {
+                    Snippet(id: snippet.id, name: snippet.name, command: snippet.command, createdAt: snippet.createdAt)
+                }
+                for record in records {
+                    record.name = snippet.name
+                    record.command = snippet.command
+                    record.sortOrderValue = snippet.sortOrderValue
+                    record.insertModeRaw = snippet.insertModeRaw
+                    record.sendModeRaw = snippet.sendModeRaw
                 }
             }
 
@@ -1465,7 +1734,7 @@ enum TermexArchiveTransfer {
         return [record]
     }
 
-    private static func encrypt(_ plaintext: Data, password: String) throws -> TermexArchiveEnvelope {
+    private nonisolated static func encrypt(_ plaintext: Data, password: String) throws -> TermexArchiveEnvelope {
         let salt = randomData(count: 16)
         let keyData = pbkdf2SHA256(
             password: Data(password.utf8),
@@ -1487,7 +1756,7 @@ enum TermexArchiveTransfer {
         )
     }
 
-    private static func decrypt(_ envelope: TermexArchiveEnvelope, password: String) throws -> Data {
+    private nonisolated static func decrypt(_ envelope: TermexArchiveEnvelope, password: String) throws -> Data {
         guard envelope.iterations >= minimumPBKDF2Iterations,
               envelope.iterations <= maximumPBKDF2Iterations else {
             throw TermexArchiveTransferError.unsupportedSecurityParameters
@@ -1508,7 +1777,7 @@ enum TermexArchiveTransfer {
         }
     }
 
-    private static func pbkdf2SHA256(password: Data, salt: Data, iterations: Int, keyLength: Int) -> Data {
+    private nonisolated static func pbkdf2SHA256(password: Data, salt: Data, iterations: Int, keyLength: Int) -> Data {
         var derived = Data(count: keyLength)
         let status = derived.withUnsafeMutableBytes { derivedBytes in
             password.withUnsafeBytes { passwordBytes in
@@ -1531,11 +1800,11 @@ enum TermexArchiveTransfer {
         return derived
     }
 
-    private static func randomData(count: Int) -> Data {
+    fileprivate nonisolated static func randomData(count: Int) -> Data {
         Data((0..<count).map { _ in UInt8.random(in: 0...UInt8.max) })
     }
 
-    private static func readArchiveData(from url: URL) throws -> Data {
+    private nonisolated static func readArchiveData(from url: URL) throws -> Data {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer {
             if didAccess {
@@ -1550,7 +1819,7 @@ enum TermexArchiveTransfer {
         return try Data(contentsOf: url)
     }
 
-    private static func archiveBaseURL() -> URL {
+    private nonisolated static func archiveBaseURL() -> URL {
         let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
@@ -1558,24 +1827,39 @@ enum TermexArchiveTransfer {
 
     /// Archives were written to Caches (purgeable, unprotected) before v3.2;
     /// sweep any that remain there.
-    private static func legacyArchiveBaseURL() -> URL {
+    private nonisolated static func legacyArchiveBaseURL() -> URL {
         let baseURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
 
-    private static func archiveName() -> String {
+    private nonisolated static func archiveName() -> String {
         let formatter = ISO8601DateFormatter()
         let timestamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
         return "\(timestamp).\(archiveExtension)"
     }
 
-    private static func cleanupGeneratedArchives(removeAll: Bool) throws {
+    /// Removes archives left behind when the app ended while the share sheet was open. For the app
+    /// launch, when no share sheet can be using one.
+    static func removeLeftoverArchives() {
+        do {
+            try cleanupGeneratedArchives(removeAll: true)
+        } catch {
+            Log.diagnosticsError("Failed to remove leftover archives: \(error.localizedDescription)")
+        }
+    }
+
+    private nonisolated static func cleanupGeneratedArchives(removeAll: Bool) throws {
         let fileManager = FileManager.default
         try? fileManager.removeItem(at: legacyArchiveBaseURL())
         let baseURL = archiveBaseURL()
 
         guard fileManager.fileExists(atPath: baseURL.path) else { return }
+        if removeAll {
+            // The whole folder, so that an unfinished write under a hidden name goes too.
+            try fileManager.removeItem(at: baseURL)
+            return
+        }
 
         let entries = try fileManager.contentsOfDirectory(
             at: baseURL,
@@ -1584,15 +1868,6 @@ enum TermexArchiveTransfer {
         )
 
         for entry in entries {
-            if removeAll {
-                do {
-                    try fileManager.removeItem(at: entry)
-                } catch {
-                    Log.diagnosticsError("Failed to remove cached archive \(entry.lastPathComponent): \(error.localizedDescription)")
-                }
-                continue
-            }
-
             let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
             let modifiedAt = values?.contentModificationDate ?? .distantPast
             if Date().timeIntervalSince(modifiedAt) > archiveRetention {

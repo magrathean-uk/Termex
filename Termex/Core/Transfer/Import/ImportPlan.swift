@@ -13,6 +13,7 @@ struct ImportPlan: Equatable, Sendable {
         case certificate
         case knownHost
         case workplace
+        case snippet
     }
 
     enum Action: Equatable, Sendable {
@@ -106,6 +107,8 @@ struct ImportPlan: Equatable, Sendable {
             case forwardPort
             /// The private key is not the key this device holds under the id. The whole key is left out.
             case differentPrivateKey
+            /// The key lives in the Secure Enclave of another device. The whole key is left out.
+            case secureEnclaveKey
         }
 
         var reason: Reason
@@ -238,6 +241,15 @@ struct ImportPlan: Equatable, Sendable {
         var body = Substring(fingerprint.dropFirst("SHA256:".count))
         while body.hasSuffix("=") { body = body.dropLast() }
         return "SHA256:" + body
+    }
+
+    /// A SHA-256 host key fingerprint in the padded form that KnownHostsStore writes. Anything that
+    /// is not the unpadded base64 of 32 bytes is returned unchanged.
+    static func paddedFingerprint(_ fingerprint: String) -> String {
+        let padded = canonicalFingerprint(fingerprint) + "="
+        guard fingerprint.hasPrefix("SHA256:"),
+              Data(base64Encoded: String(padded.dropFirst("SHA256:".count)))?.count == 32 else { return fingerprint }
+        return padded
     }
 
     /// The shared trust rule for host keys: the same key is unchanged, a different key

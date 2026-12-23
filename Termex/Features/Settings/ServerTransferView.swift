@@ -14,6 +14,8 @@ struct ServerTransferView: View {
     @State private var exportURL: URL?
     @State private var exportWarning: String?
     @State private var showingImporter = false
+    /// The running export or import; only one runs at a time.
+    @State private var work: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -24,12 +26,20 @@ struct ServerTransferView: View {
                 SecureField("Confirm Password", text: $confirmExportPassword)
                     .textContentType(.newPassword)
                     .autocorrectionDisabled()
+                Text(passwordHint)
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
 
                 Button("Export Termex Archive") {
                     exportArchive()
                 }
+                .disabled(work != nil)
 
-                Text("Exports servers, keys, certificates, known hosts, and workplaces into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide. The system share sheet opens next, where you choose where the archive goes.")
+                Text("Exports servers with their settings, keys, certificates, known hosts, workplaces and snippets into one encrypted archive. Keychain-backed secrets stay encrypted with the password you provide. The system share sheet opens next, where you choose where the archive goes.")
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+
+                Text("App settings are not included, and Secure Enclave keys work only on the device that made them. Without the password, the file still shows its date, the app version and how many items it holds. Older versions of Termex import the archive without the connection type, terminal options and other per-server settings, and without snippets.")
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
 
@@ -48,6 +58,7 @@ struct ServerTransferView: View {
                 Button("Import Termex Archive") {
                     showingImporter = true
                 }
+                .disabled(work != nil)
 
                 Text("Import updates records with the same IDs and saves the archive's secrets to this device. Host keys and keys this device already holds are never replaced by different ones, and a server whose route (host, port, username, jump host chain or ssh_config alias) changes without a password has its saved password binding cleared; add the password again in the server's settings.")
                     .font(TermexDesign.Typography.caption)
@@ -64,6 +75,10 @@ struct ServerTransferView: View {
                         .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.red)
                 }
+            }
+
+            if work != nil {
+                ProgressView("Working on the archive…")
             }
         }
         .navigationTitle("Server Transfer")
@@ -105,7 +120,25 @@ struct ServerTransferView: View {
             }
         }
         .onDisappear {
+            work?.cancel()
             cleanupExportURL()
+        }
+    }
+
+    private var passwordHint: String {
+        let minimum = TermexArchiveTransfer.minimumExportPasswordLength
+        let count = exportPassword.trimmingCharacters(in: .whitespacesAndNewlines).count
+        guard count > 0, count < minimum else {
+            return "At least \(minimum) characters. A longer password is harder to guess for anyone who gets the file."
+        }
+        return "Too short: \(count) of at least \(minimum) characters."
+    }
+
+    private func start(_ operation: @escaping @MainActor () async -> Void) {
+        guard work == nil else { return }
+        work = Task {
+            await operation()
+            work = nil
         }
     }
 
@@ -114,9 +147,7 @@ struct ServerTransferView: View {
         importSuccessMessage = nil
 
         do {
-            guard !exportPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw TermexArchiveTransferError.emptyPassword
-            }
+            _ = try TermexArchiveTransfer.validatedExportPassword(exportPassword)
             guard exportPassword == confirmExportPassword else {
                 throw TermexArchiveTransferError.passwordMismatch
             }
@@ -131,10 +162,17 @@ struct ServerTransferView: View {
     }
 
     private func writeArchive() {
-        do {
-            exportURL = try TermexArchiveTransfer.exportArchive(from: modelContext, password: exportPassword)
-        } catch {
-            exportErrorMessage = error.localizedDescription
+        let password = exportPassword
+        start {
+            do {
+                exportURL = try await TermexArchiveTransfer.exportArchiveInBackground(
+                    from: modelContext, password: password
+                )
+            } catch is CancellationError {
+                // The screen closed. No archive was kept.
+            } catch {
+                exportErrorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -142,11 +180,18 @@ struct ServerTransferView: View {
         importErrorMessage = nil
         importSuccessMessage = nil
 
-        do {
-            let summary = try TermexArchiveTransfer.importArchive(from: url, password: importPassword, into: modelContext)
-            importSuccessMessage = summary.summaryText
-        } catch {
-            importErrorMessage = error.localizedDescription
+        let password = importPassword
+        start {
+            do {
+                let summary = try await TermexArchiveTransfer.importArchiveInBackground(
+                    from: url, password: password, into: modelContext
+                )
+                importSuccessMessage = summary.summaryText
+            } catch is CancellationError {
+                importErrorMessage = "The import stopped because this screen was closed. Nothing was changed."
+            } catch {
+                importErrorMessage = error.localizedDescription
+            }
         }
     }
 

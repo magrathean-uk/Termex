@@ -168,7 +168,6 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         for _ in 0..<10 { await Task.yield() }
 
         let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
-        XCTAssertEqual(coordinator.pendingRequest?.id, visibleRequest.id)
         XCTAssertEqual(
             coordinator.queuedRequestCount,
             0,
@@ -936,6 +935,9 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
         XCTAssertTrue(config.contains("Host Prod-Host"))
         XCTAssertTrue(config.contains("  HostName prod.example.com"))
+        // Both options belong to the first server alone.
+        XCTAssertEqual(config.components(separatedBy: "\n  ForwardAgent yes\n").count, 2, config)
+        XCTAssertEqual(config.components(separatedBy: "\n  IdentitiesOnly yes\n").count, 2, config)
         XCTAssertTrue(config.contains("  ProxyJump jump@jump.example.com:2200"))
         XCTAssertTrue(config.contains("  LocalForward 127.0.0.1:8080 127.0.0.1:80"))
         XCTAssertFalse(config.contains("secret-id"))
