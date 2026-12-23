@@ -82,6 +82,27 @@ func shouldForwardTerminalGeneratedInput(
     return true
 }
 
+/// The terminal's own answer to a query, not something the user did. Mouse reports and
+/// kitty key codes have the same shape, but they come from the user.
+func isAutomaticTerminalReply(_ data: ArraySlice<UInt8>) -> Bool {
+    guard LineModeEscape.isReplyOnly(data) else { return false }
+    guard data.starts(with: [0x1B, 0x5B]) else { return true }
+    let parameters = data.dropFirst(2)
+    if parameters.first == UInt8(ascii: "<") || parameters.first == UInt8(ascii: "M") { return false }
+    return data.last != UInt8(ascii: "u") || parameters.first == UInt8(ascii: "?")
+}
+
+/// What is typed into a new shell without tmux: the environment, then the commands. A leading
+/// space keeps a line out of the history in every shell that honours it. Only the first line of
+/// a command gets one, because in a later line it could change text or code.
+func startupInput(environment: [ServerEnvironmentVariable], commands: [String]) -> String? {
+    let exports = environment
+        .sorted { $0.key < $1.key }
+        .compactMap { StartupCommandPlan.script(environmentVariables: [$0], startupCommands: []) }
+    let lines = exports + commands.compactMap { StartupCommandPlan.joinCommands([$0]) }
+    return lines.isEmpty ? nil : lines.map { " " + $0 }.joined(separator: "\n") + "\n"
+}
+
 func inactiveForwardMessage(for forward: SSHForward) -> String {
     switch forward.kind {
     case .local:
@@ -237,7 +258,8 @@ final class TerminalSessionEngine {
     @ObservationIgnored private var lastFedGeneration: UInt64?
     /// Identifies the passphrase request that owns `passphraseContinuation`.
     @ObservationIgnored private var passphraseRequestID: UUID?
-    private let persistentTmuxAttachTimeout: Duration = .seconds(20)
+    /// How long an attach may stay without confirmation.
+    @ObservationIgnored var persistentTmuxAttachTimeout: Duration = .seconds(20)
     private var configuredForwards: [SSHForward] = []
     private var cachedProxyHops: [SSHProxyHop] = []
     private var cachedAuth: SSHAuthentication?
@@ -261,6 +283,15 @@ final class TerminalSessionEngine {
     private var pendingReconnectWithoutPersistentTmux = false
     private var pendingTmuxAttachMode: PendingTmuxAttachMode = .none
     private var pendingTmuxAttachOutputBuffer: [UInt8] = []
+    /// The attach script, until the loader on the server asks for it.
+    private var pendingTmuxScript: String?
+    /// The server ended the session instead of running the loader command. Later connections
+    /// type it into the login shell.
+    private var serverIgnoresTerminalCommand = false
+    /// What the attach script reported when the tmux client of this connection stopped.
+    private var tmuxClientEnd: TmuxClientEnd?
+    /// The engine closed the login shell that was left after the tmux client stopped.
+    private var closedAfterTmuxClientEnd = false
     private var tmuxResumeCoordinator: TmuxResumeCoordinator?
     private var pendingTmuxStartupCommandFailure = false
     private var didPresentTmuxStartupCommandFailure = false
@@ -405,7 +436,12 @@ final class TerminalSessionEngine {
     }
 
     var canRetryWithoutTmux: Bool {
-        pendingTmuxRecoveryResult == .tmuxMissing
+        switch pendingTmuxRecoveryResult {
+        case .tmuxMissing, .tmuxTooOld, .attachFailed, .workingDirectoryMissing:
+            return true
+        case .attached, .created, .sessionGone, .startupCommandFailed, nil:
+            return false
+        }
     }
 
     /// The saved tmux session is gone; the user can explicitly start a fresh one.
@@ -479,6 +515,9 @@ final class TerminalSessionEngine {
         lifecycleState = reconnectAttempt > 0 ? .reconnecting : .connecting
         pendingTmuxAttachMode = .none
         pendingTmuxAttachOutputBuffer = []
+        pendingTmuxScript = nil
+        tmuxClientEnd = nil
+        closedAfterTmuxClientEnd = false
         tmuxResumeCoordinator = nil
         pendingTmuxStartupCommandFailure = false
         didPresentTmuxStartupCommandFailure = false
@@ -596,7 +635,7 @@ final class TerminalSessionEngine {
                     )
                 }
 
-                let tmuxConfig = self.startupTmuxConfig
+                let tmuxConfig = self.startupTmuxConfig(textEncoding: runtimeSettings.textEncoding)
 
                 try Task.checkCancellation()
                 await MainActor.run {
@@ -613,6 +652,10 @@ final class TerminalSessionEngine {
                     for: ([host.hostname] + proxyHops.map(\.host.hostname))
                 )
                 let termSize = await MainActor.run { self.terminalController.terminalSize }
+                let shouldUsePersistentTmux = self.server.usePersistentTmux && !self.bypassPersistentTmuxForNextConnect
+                let tmuxLoader = shouldUsePersistentTmux && !self.serverIgnoresTerminalCommand
+                    ? TmuxSessionPlan.loaderCommand
+                    : nil
                 try Task.checkCancellation()
                 await MainActor.run {
                     self.startTrustPromptMonitor()
@@ -629,7 +672,8 @@ final class TerminalSessionEngine {
                             rows: termSize?.rows ?? 24
                         ),
                         timeouts: timeouts,
-                        runtimeSettings: runtimeSettings
+                        runtimeSettings: runtimeSettings,
+                        command: tmuxLoader
                     ),
                     progress: { [weak self] progress in
                         Task { @MainActor [weak self] in
@@ -672,7 +716,6 @@ final class TerminalSessionEngine {
                         self.backgroundTaskID = .invalid
                     }
                     self.startStallWatchdog()
-                    let shouldUsePersistentTmux = self.server.usePersistentTmux && !self.bypassPersistentTmuxForNextConnect
                     if shouldUsePersistentTmux {
                         // A session the app already attached to must never be replaced silently,
                         // and one it never attached to cannot have ended. How this connection
@@ -692,13 +735,20 @@ final class TerminalSessionEngine {
                         )
                         self.beginPendingTmuxAttach(resumedConnection: intent == .restore)
                         self.startNewTmuxForNextConnect = false
-                        self.sendSnippet(TmuxSessionPlan.attachCommand(for: tmuxConfig, intent: intent))
+                        self.pendingTmuxScript = TmuxSessionPlan.attachCommand(for: tmuxConfig, intent: intent)
+                        if tmuxLoader == nil || terminalSession.needsTypedCommand {
+                            self.recordEvent(
+                                kind: "tmux.attach.typed",
+                                message: "The server runs no commands on a terminal. Typing the tmux start command into the login shell."
+                            )
+                            self.transmit(Array(TmuxSessionPlan.loaderInput.utf8)[...])
+                        }
                     } else {
                         self.bypassPersistentTmuxForNextConnect = false
                         self.startNewTmuxForNextConnect = false
                         self.finishTransportConnection(resumedConnection: reconnectingFromResume, kind: .plainShell)
-                        if let startup = self.startupCommand {
-                            self.sendSnippet(startup)
+                        if let startup = self.startupTyping {
+                            self.send(Array(startup.utf8)[...])
                         }
                         self.reportSkippedStartupSnippets()
                     }
@@ -722,7 +772,11 @@ final class TerminalSessionEngine {
                     if Task.isCancelled { break }
 
                     await MainActor.run {
-                        self.recordActivity()
+                        // The status line of tmux changes every minute, so output says nothing
+                        // about the user there. In a plain shell it can be a running job.
+                        if self.establishedSessionKind != .persistentTmux {
+                            self.recordActivity()
+                        }
                         if self.pendingReconnectContainer != nil, !self.appInBackground, self.isConnected {
                             self.pendingReconnectContainer = nil
                             self.pendingReconnectWithoutPersistentTmux = false
@@ -754,11 +808,24 @@ final class TerminalSessionEngine {
                             if self.pendingTmuxAttachMode != .none, !self.appInBackground {
                                 self.noteShellClosedBeforeTmuxAttach()
                             }
+                            if self.pendingTmuxScript != nil, tmuxLoader != nil, case .exited = terminalSession.end {
+                                self.noteLoaderIgnored()
+                            }
+                            // The user's own Reconnect and the idle policy have their own outcome.
+                            let endMessage = self.userReconnectPending || self.idleDisconnectMessage != nil
+                                ? nil
+                                : self.normalEndMessage(of: terminalSession)
+                            if endMessage != nil {
+                                self.pendingReconnectContainer = nil
+                                self.pendingReconnectWithoutPersistentTmux = false
+                                self.autoResumeReconnectBudget.clear()
+                            }
                             let bypassedPersistentTmux = self.hasBypassedPersistentTmux
                             self.pendingTmuxAttachTask?.cancel()
                             self.pendingTmuxAttachTask = nil
                             self.pendingTmuxAttachMode = .none
                             self.pendingTmuxAttachOutputBuffer = []
+                            self.pendingTmuxScript = nil
                             self.tmuxResumeCoordinator = nil
                             self.establishedSessionKind = nil
                             self.isConnected = false
@@ -770,6 +837,7 @@ final class TerminalSessionEngine {
                             let plannedIdleMessage = self.idleDisconnectMessage
                             let shouldAttemptPersistentTmuxReconnect = !userRetryPending
                                 && plannedIdleMessage == nil
+                                && endMessage == nil
                                 && shouldAutoReconnectPersistentTmux(
                                     appInBackground: self.appInBackground,
                                     usePersistentTmux: self.server.usePersistentTmux && !bypassedPersistentTmux,
@@ -787,12 +855,16 @@ final class TerminalSessionEngine {
                             // A tmux failure (timeout, tmux missing, session gone) keeps its
                             // reason and its recovery choices through the close, until the
                             // user retries or disconnects.
-                            self.recordEvent(
-                                kind: "network.lost",
-                                message: self.appInBackground
-                                    ? "Connection paused while the app was in the background."
-                                    : "Connection closed unexpectedly."
-                            )
+                            if let endMessage {
+                                self.recordEvent(kind: "session.ended", message: endMessage)
+                            } else {
+                                self.recordEvent(
+                                    kind: "network.lost",
+                                    message: self.appInBackground
+                                        ? "Connection paused while the app was in the background."
+                                        : "Connection closed unexpectedly."
+                                )
+                            }
                             self.markActiveForwardsInactive(reason: "connection closed")
                             if let plannedIdleMessage {
                                 // Planned: the idle policy closed it. Keep its explanation.
@@ -802,6 +874,12 @@ final class TerminalSessionEngine {
                                 self.statusText = plannedIdleMessage
                                 self.connectionReport.lastStatus = plannedIdleMessage
                                 self.connectionReport.lastError = nil
+                                self.showReconnectPrompt = true
+                            } else if let endMessage {
+                                self.backgroundDisconnectMessagePending = false
+                                self.lifecycleState = .idle
+                                self.setConnectionPhase(.idle, status: endMessage)
+                                self.sessionBadge = nil
                                 self.showReconnectPrompt = true
                             } else if self.appInBackground {
                                 self.lifecycleState = .suspended
@@ -870,6 +948,7 @@ final class TerminalSessionEngine {
         trustPromptMonitorTask?.cancel()
         trustPromptMonitorTask = nil
         pendingTmuxAttachOutputBuffer = []
+        pendingTmuxScript = nil
         tmuxResumeCoordinator = nil
         pendingTmuxStartupCommandFailure = false
         didPresentTmuxStartupCommandFailure = false
@@ -1097,16 +1176,14 @@ final class TerminalSessionEngine {
         terminalController.feed(bytes: bytes[...])
     }
 
-    private var startupCommand: String? {
-        StartupCommandPlan.script(
-            environmentVariables: server.environmentVariables,
-            startupCommands: runnableStartupCommands
-        )
+    private var startupTyping: String? {
+        startupInput(environment: server.environmentVariables, commands: runnableStartupCommands)
     }
 
-    private var startupTmuxConfig: TmuxSessionConfig {
+    private func startupTmuxConfig(textEncoding: TerminalTextEncoding) -> TmuxSessionConfig {
         var config = server.tmuxSessionConfig
         config.startupCommand = StartupCommandPlan.joinCommands(runnableStartupCommands)
+        config.terminalIsUTF8 = textEncoding == .utf8
         return config
     }
 
@@ -1150,10 +1227,18 @@ final class TerminalSessionEngine {
 
     func send(_ data: ArraySlice<UInt8>) {
         guard !data.isEmpty else { return }
+        // Until tmux is attached the loader reads the terminal: a key would end up in the script.
+        guard pendingTmuxAttachMode == .none else { return }
         if data.contains(where: { $0 == 0x0D || $0 == 0x0A }) {
             invalidateReportedRemoteFolder()
         }
-        recordActivity()
+        if establishedSessionKind != .persistentTmux || !isAutomaticTerminalReply(data) {
+            recordActivity()
+        }
+        transmit(data)
+    }
+
+    private func transmit(_ data: ArraySlice<UInt8>) {
         guard let session else { return }
         // One FIFO writer keeps keystroke order — independent detached tasks
         // carry no ordering guarantee, so rapid input (or a split paste) could
@@ -1961,6 +2046,7 @@ final class TerminalSessionEngine {
         pendingTmuxAttachTask = nil
         pendingTmuxAttachMode = .none
         pendingTmuxAttachOutputBuffer = []
+        pendingTmuxScript = nil
         tmuxResumeCoordinator = nil
         establishedSessionKind = nil
         isReconnectingAutomatically = false
@@ -1997,6 +2083,51 @@ final class TerminalSessionEngine {
             eventKind: presentation.eventKind,
             eventMessage: presentation.eventMessage
         )
+    }
+
+    /// The session ended without the loader. A restricted account can do that while its login
+    /// shell works, so the next connection types the command there.
+    private func noteLoaderIgnored() {
+        serverIgnoresTerminalCommand = true
+        let message = "The server did not run the command that starts tmux. The next connection types it into the login shell."
+        recordEvent(kind: "tmux.attach.commandIgnored", message: message)
+        Log.sessionInfo(message, serverID: server.id)
+    }
+
+    /// The message for a session that ended because the user left it, or nil when the
+    /// connection was lost. Any exit status counts, because a shell passes on the status of its
+    /// last command. Mosh reports none, but its client stops only when the remote command has.
+    private func normalEndMessage(of endedSession: any TerminalTransportSession) -> String? {
+        guard let kind = establishedSessionKind else { return nil }
+        if !closedAfterTmuxClientEnd {
+            switch endedSession.end {
+            case .exited:
+                break
+            case nil where activeConnectionTransport == .mosh:
+                break
+            case .signalled, .connectionLost, .closedLocally, nil:
+                return nil
+            }
+        }
+        guard kind == .persistentTmux else { return "Session ended." }
+        switch tmuxClientEnd {
+        case .detached:
+            return "Detached from tmux. The session keeps running on the server."
+        case .sessionEnded:
+            return "The tmux session has ended."
+        case nil:
+            return "The tmux client has stopped. Reconnect to check the session."
+        }
+    }
+
+    /// The attach script reported that the tmux client stopped. The shell around it exits by
+    /// itself, except the login shell into which the loader was typed: close that one, so
+    /// nobody works on in it under the tmux label.
+    private func noteTmuxClientStopped(_ end: TmuxClientEnd?) {
+        tmuxClientEnd = end
+        guard let session, session.needsTypedCommand || serverIgnoresTerminalCommand else { return }
+        closedAfterTmuxClientEnd = true
+        Task { await session.close() }
     }
 
     private func scheduleReconnect(using modelContext: ModelContext, status: String, allowActiveOutputTask: Bool = false) {
@@ -2109,13 +2240,18 @@ final class TerminalSessionEngine {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard self.pendingTmuxAttachMode != .none, self.session != nil else { return }
+                // The server may be waiting for an answer, such as a new password. Show it.
+                self.feedTerminal(self.pendingTmuxAttachOutputBuffer)
+                let commandNeverRan = self.pendingTmuxScript != nil
                 _ = self.tmuxResumeCoordinator?.timeout()
                 self.tmuxResumeCoordinator = nil
                 self.failPendingTmuxAttach(
                     result: .attachFailed,
                     statusText: "Timed out waiting for tmux attach confirmation.",
                     lastStatus: "tmux attach timed out",
-                    lastError: "Persistent tmux session did not confirm that the client attached.",
+                    lastError: commandNeverRan
+                        ? "The server did not run the command that starts tmux. The terminal shows what the server printed instead."
+                        : "Persistent tmux session did not confirm that the client attached.",
                     eventKind: "tmux.attach.timeout",
                     eventMessage: "Timed out waiting for persistent tmux attach confirmation."
                 )
@@ -2193,6 +2329,10 @@ final class TerminalSessionEngine {
         if result.startupCommandFailed {
             pendingTmuxStartupCommandFailure = true
         }
+        if result.scriptReady, let script = pendingTmuxScript {
+            pendingTmuxScript = nil
+            transmit(Array(TmuxSessionPlan.scriptInput(for: script).utf8)[...])
+        }
 
         if result.attachResult == .attached || result.attachResult == .created {
             pendingTmuxAttachTask?.cancel()
@@ -2217,6 +2357,7 @@ final class TerminalSessionEngine {
             // Startup commands only run in a session this connection created.
             if createdNew { reportSkippedStartupSnippets() }
             presentStartupCommandFailureIfNeeded()
+            if let end = result.clientEnd { noteTmuxClientStopped(end) }
             return attachedOutput
         }
 
@@ -2472,6 +2613,10 @@ final class TerminalSessionEngine {
             pendingTmuxStartupCommandFailure = true
             presentStartupCommandFailureIfNeeded()
         }
+        if establishedSessionKind == .persistentTmux,
+           resolution.clientEnd != nil || resolution.attachResult == .attachFailed {
+            noteTmuxClientStopped(resolution.clientEnd)
+        }
         return resolution.cleanedBuffer
     }
 
@@ -2526,6 +2671,14 @@ final class TerminalSessionEngine {
                 "Persistent tmux requires tmux to be installed on the remote host.",
                 "tmux.attach.tmuxMissing",
                 "Persistent tmux is unavailable because tmux is not installed on the remote host."
+            )
+        case .tmuxTooOld:
+            return (
+                "tmux on this server is too old.",
+                "tmux too old",
+                "Persistent tmux requires tmux \(TmuxSessionPlan.minimumTmuxVersion) or later on the remote host.",
+                "tmux.attach.tooOld",
+                "Persistent tmux is unavailable because tmux on the remote host is too old."
             )
         case .attachFailed:
             return (

@@ -61,6 +61,10 @@ struct TmuxAttachMonitor {
         var attachResult: TmuxAttachResult?
         var cleanedBuffer: [UInt8]
         var startupCommandFailed: Bool
+        /// The loader on the server waits for the attach script.
+        var scriptReady: Bool
+        /// The tmux client stopped after it was attached.
+        var clientEnd: TmuxClientEnd?
     }
 
     /// All tmux markers share this prefix. `resolve` searches a chunk once for
@@ -77,21 +81,25 @@ struct TmuxAttachMonitor {
     /// text would destroy that character.
     static func resolve(buffer: [UInt8]) -> Resolution {
         var cleaned = buffer
-        let startupCommandFailed = removeMarker(of: .startupCommandFailed, from: &cleaned)
+        let startupCommandFailed = removeMarker(TmuxAttachResult.startupCommandFailed.marker, from: &cleaned)
+        let scriptReady = removeMarker(TmuxSessionPlan.scriptReadyMarker, from: &cleaned)
+        let clientEnd = TmuxClientEnd.allCases.first { removeMarker($0.marker, from: &cleaned) }
         let attachResults: [TmuxAttachResult] = [
-            .attached, .created, .sessionGone, .tmuxMissing, .workingDirectoryMissing, .attachFailed
+            .attached, .created, .sessionGone, .tmuxMissing, .tmuxTooOld, .workingDirectoryMissing, .attachFailed
         ]
-        let attachResult = attachResults.first { removeMarker(of: $0, from: &cleaned) }
+        let attachResult = attachResults.first { removeMarker($0.marker, from: &cleaned) }
 
         return Resolution(
             attachResult: attachResult,
             cleanedBuffer: cleaned,
-            startupCommandFailed: startupCommandFailed
+            startupCommandFailed: startupCommandFailed,
+            scriptReady: scriptReady,
+            clientEnd: clientEnd
         )
     }
 
-    private static func removeMarker(of result: TmuxAttachResult, from buffer: inout [UInt8]) -> Bool {
-        let marker = Array(result.marker.utf8)
+    private static func removeMarker(_ text: String, from buffer: inout [UInt8]) -> Bool {
+        let marker = Array(text.utf8)
         var found = false
         while let range = buffer.firstRange(of: marker) {
             buffer.removeSubrange(range)

@@ -44,6 +44,18 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(91)))
     }
 
+    /// The idle timeout must not mistake an answer of the terminal for the user, or the reverse.
+    func testAutomaticTerminalRepliesAreToldApartFromInput() {
+        let replies = ["\u{1B}[?65;4;1;2;6;21;22;17;28c", "\u{1B}[>0;276;0c", "\u{1B}[12;40R", "\u{1B}[0n", "\u{1B}[?1u", "\u{1B}]11;rgb:0000/0000/0000\u{1B}\\"]
+        for reply in replies {
+            XCTAssertTrue(isAutomaticTerminalReply(Array(reply.utf8)[...]), reply.debugDescription)
+        }
+        let input = ["a", "\r", "\u{03}", "\u{1B}", "\u{1B}[A", "\u{1B}OP", "\u{1B}[<64;10;5M", "\u{1B}[<0;10;5m", "\u{1B}[M !!", "\u{1B}[97;5u", "\u{1B}[200~x\u{1B}[201~"]
+        for bytes in input {
+            XCTAssertFalse(isAutomaticTerminalReply(Array(bytes.utf8)[...]), bytes.debugDescription)
+        }
+    }
+
     func testTerminalSessionViewStateOwnsStatusOverlayPolicy() {
         XCTAssertTrue(TerminalSessionViewState(statusText: "Connecting", isConnected: false, sessionBadge: nil).showsProgress)
         XCTAssertFalse(TerminalSessionViewState(statusText: "Connected", isConnected: true, sessionBadge: nil).showsProgress)
@@ -1526,7 +1538,7 @@ private actor RecordingSSHTransport {
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { [self] _, _, _, _, _, _, _, _, _, _ in
+            openShell: { [self] _, _, _, _, _, _, _, _, _, _, _ in
                 await recordOpenShell()
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
@@ -1591,7 +1603,7 @@ private enum RecordingSSHTransportError: Error {
 private actor TrustProgressSSHTransport {
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { _, _, _, _, _, _, _, _, _, progress in
+            openShell: { _, _, _, _, _, _, _, _, _, _, progress in
                 progress?(.authenticating)
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 throw CancellationError()
@@ -1614,7 +1626,7 @@ private actor ForwardRecoverySSHTransport {
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { _, _, _, _, _, _, _, _, _, _ in
+            openShell: { _, _, _, _, _, _, _, _, _, _, _ in
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
             disconnect: { _ in },

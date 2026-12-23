@@ -15,6 +15,8 @@ struct TmuxResumeConsumeResult: Equatable {
     var attachResult: TmuxAttachResult?
     var cleanedOutput: [UInt8]
     var startupCommandFailed: Bool
+    var scriptReady: Bool
+    var clientEnd: TmuxClientEnd?
 }
 
 struct TmuxResumeCoordinator {
@@ -32,7 +34,9 @@ struct TmuxResumeCoordinator {
         return TmuxResumeConsumeResult(
             attachResult: resolution.attachResult,
             cleanedOutput: resolution.cleanedBuffer,
-            startupCommandFailed: resolution.startupCommandFailed
+            startupCommandFailed: resolution.startupCommandFailed,
+            scriptReady: resolution.scriptReady,
+            clientEnd: resolution.clientEnd
         )
     }
 
@@ -54,6 +58,11 @@ struct TmuxResumeCoordinator {
             )
         case .tmuxMissing:
             return TmuxResumePresentation(title: "tmux unavailable", message: "Install tmux on this server, then reconnect.")
+        case .tmuxTooOld:
+            return TmuxResumePresentation(
+                title: "tmux too old",
+                message: "Install tmux \(TmuxSessionPlan.minimumTmuxVersion) or later on this server, then reconnect."
+            )
         case .workingDirectoryMissing:
             return TmuxResumePresentation(title: "Working directory missing", message: "The saved tmux working directory was not found.")
         case .attachFailed:

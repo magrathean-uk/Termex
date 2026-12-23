@@ -282,7 +282,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
     private func connectTmuxEngine() async throws -> (TerminalSessionEngine, LifecycleDriverState, ModelContext) {
         let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
         engine.start(using: context)
-        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching)
         return (engine, driver, context)
     }
@@ -327,7 +327,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
         // The connection drops; the engine reconnects to restore the saved session.
         driver.session(attempt: 0)?.endOutput()
-        let restoring = await eventually(timeout: 8) { driver.session(attempt: 1)?.sentText.contains("tmux attach-session") == true }
+        let restoring = await eventually(timeout: 8) { driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(restoring)
         let restoreScript = try XCTUnwrap(driver.session(attempt: 1)).sentText
         XCTAssertTrue(restoreScript.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a reconnect must use the restore script")
@@ -346,7 +346,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(driver.openCount(), 2, "restore must not retry on its own")
 
         engine.requestStartNewTmuxSession(using: context)
-        let starting = await eventually(timeout: 5) { driver.session(attempt: 2)?.sentText.contains("tmux attach-session") == true }
+        let starting = await eventually(timeout: 5) { driver.session(attempt: 2)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(starting)
         let startNewScript = try XCTUnwrap(driver.session(attempt: 2)).sentText
         XCTAssertFalse(startNewScript.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#))
@@ -648,7 +648,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.establishedSessionKind, .plainShell)
         XCTAssertEqual(engine.establishedSessionKind?.label, "Shell · No tmux")
         XCTAssertFalse(engine.canResumePersistentTmux, "a bypassed shell must not create a resume record")
-        XCTAssertFalse(driver.session(attempt: 1)?.sentText.contains("tmux attach-session") ?? false)
+        XCTAssertFalse(driver.session(attempt: 1)?.sentText.contains("attach-session -t") ?? false)
 
         engine.disconnect()
         XCTAssertNil(engine.establishedSessionKind)
@@ -685,7 +685,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let closeGate = Gate()
         driver.holdClose(attempt: 0, until: closeGate)
         engine.start(using: context)
-        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching)
         driver.session(attempt: 0)?.emit(TmuxAttachResult.tmuxMissing.marker + "\r\n")
         let failed = await eventually { engine.pendingTmuxFailure == .tmuxMissing }
@@ -703,6 +703,198 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.establishedSessionKind, .plainShell)
         XCTAssertFalse(engine.showReconnectPrompt)
         engine.disconnect()
+    }
+
+    // MARK: How a session ended
+
+    func testExitOfAPlainShellIsNotReportedAsALostConnection() async throws {
+        let (engine, _, driver, _) = try await connectedSSHEngine()
+        driver.session(attempt: 0)?.endOutput(.exited(status: 130))
+        let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(engine.statusText, "Session ended.")
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertNotEqual(engine.sessionBadge, .error)
+        XCTAssertNil(engine.connectionReport.lastError)
+        engine.disconnect()
+    }
+
+    func testDetachingFromTmuxDoesNotAttachAgain() async throws {
+        for (end, status) in [
+            (TmuxClientEnd.detached, "Detached from tmux. The session keeps running on the server."),
+            (.sessionEnded, "The tmux session has ended."),
+        ] as [(TmuxClientEnd, String)] {
+            let (engine, driver, _) = try await connectTmuxEngine()
+            driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+            let connected = await eventually { engine.isConnected }
+            XCTAssertTrue(connected)
+            driver.session(attempt: 0)?.emit("[detached]\r\n" + end.marker + "\r\n")
+            driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+
+            let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+            XCTAssertTrue(ended)
+            XCTAssertEqual(engine.statusText, status)
+            let reopened = await eventually(timeout: 2) { driver.openCount() > 1 }
+            XCTAssertFalse(reopened, "the app attached again after the user had left tmux")
+            engine.disconnect()
+        }
+    }
+
+    func testDetachInTheBackgroundIsNotUndoneOnReturn() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        engine.applicationDidEnterBackground()
+        driver.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
+        driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+        let ended = await eventually { !engine.isConnected }
+        XCTAssertTrue(ended)
+
+        engine.applicationDidBecomeActive(using: context)
+        let reopened = await eventually(timeout: 2) { driver.openCount() > 1 }
+        XCTAssertFalse(reopened)
+        XCTAssertTrue(engine.showReconnectPrompt)
+        engine.disconnect()
+    }
+
+    /// Anything in the pane can print the marker. Only the end of the connection counts.
+    func testLostConnectionReconnectsEvenAfterADetachMarker() async throws {
+        let (engine, driver, _) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        driver.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
+        driver.session(attempt: 0)?.endOutput(.connectionLost)
+        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
+        XCTAssertTrue(reopened)
+        engine.disconnect()
+    }
+
+    // MARK: Starting tmux without the login shell
+
+    func testAttachScriptGoesOnlyToTheLoader() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        driver.holdLoader(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { engine.connectionPhase == .attachingTmux }
+        XCTAssertTrue(attaching)
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        XCTAssertEqual(session.command, TmuxSessionPlan.loaderCommand)
+
+        engine.send(ArraySlice(Array("x".utf8)))
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(session.sentText, "", "something was typed into a program that never asked for the script")
+
+        session.emit(TmuxSessionPlan.scriptReadyMarker + "\r\n")
+        let sent = await eventually { session.sentText.contains("attach-session -t") }
+        XCTAssertTrue(sent)
+        engine.disconnect()
+    }
+
+    func testServerThatRefusesCommandsGetsTheLoaderTyped() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        driver.refuseCommand(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(attaching)
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        XCTAssertTrue(session.sentText.hasPrefix(TmuxSessionPlan.loaderInput))
+        session.emit(TmuxAttachResult.created.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+
+        // The login shell is still there after a detach. Nobody may work on in it.
+        session.emit(TmuxClientEnd.detached.marker)
+        let closed = await eventually { session.isClosed && engine.showReconnectPrompt }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
+        XCTAssertEqual(driver.openCount(), 1)
+        engine.disconnect()
+    }
+
+    func testAccountThatEndsInsteadOfRunningTheCommandGetsTheLoaderTypedNextTime() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        driver.holdLoader(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { engine.connectionPhase == .attachingTmux }
+        XCTAssertTrue(attaching)
+        driver.session(attempt: 0)?.endOutput(.exited(status: 1))
+
+        let typed = await eventually(timeout: 5) {
+            driver.session(attempt: 1)?.sentText.hasPrefix(TmuxSessionPlan.loaderInput) == true
+        }
+        XCTAssertTrue(typed)
+        XCTAssertNil(driver.session(attempt: 1)?.command)
+        engine.disconnect()
+    }
+
+    func testEveryAttachFailureOffersAConnectionWithoutTmux() async throws {
+        for result in [TmuxAttachResult.tmuxTooOld, .attachFailed, .workingDirectoryMissing] {
+            let (engine, driver, _) = try await connectTmuxEngine()
+            driver.session(attempt: 0)?.emit(result.marker + "\r\n")
+            let failed = await eventually { engine.pendingTmuxFailure == result }
+            XCTAssertTrue(failed)
+            XCTAssertTrue(engine.canRetryWithoutTmux, "\(result)")
+            engine.disconnect()
+        }
+    }
+
+    func testAttachTimeoutShowsWhatTheServerPrinted() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        engine.persistentTmuxAttachTimeout = .milliseconds(500)
+        driver.holdLoader(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0) != nil }
+        XCTAssertTrue(attaching)
+        driver.session(attempt: 0)?.emit("You must change your password now.\r\n")
+
+        let failed = await eventually(timeout: 5) { engine.pendingTmuxFailure == .attachFailed }
+        XCTAssertTrue(failed)
+        XCTAssertTrue(engine.terminalController.transcriptText().contains("You must change your password now."))
+        XCTAssertTrue(engine.canRetryWithoutTmux)
+        engine.disconnect()
+    }
+
+    // MARK: Idle timeout
+
+    func testTmuxOutputDoesNotCountAsActivityButPlainShellOutputDoes() async throws {
+        for persistentTmux in [true, false] {
+            let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: persistentTmux)
+            engine.start(using: context)
+            let opened = await eventually { driver.session(attempt: 0) != nil }
+            XCTAssertTrue(opened)
+            if persistentTmux { driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker) }
+            let connected = await eventually { engine.isConnected }
+            XCTAssertTrue(connected)
+
+            engine.recordActivity(at: Date(timeIntervalSinceNow: -600))
+            driver.session(attempt: 0)?.emit("12:01\r\n")
+            let drawn = await eventually { engine.terminalController.transcriptText().contains("12:01") }
+            XCTAssertTrue(drawn)
+            XCTAssertEqual(engine.hasExceededIdleTimeout(300), persistentTmux)
+
+            engine.send(ArraySlice(Array("\u{1B}[0n".utf8)))
+            XCTAssertEqual(engine.hasExceededIdleTimeout(300), persistentTmux)
+            engine.send(ArraySlice(Array("a".utf8)))
+            XCTAssertFalse(engine.hasExceededIdleTimeout(300))
+            engine.disconnect()
+        }
+    }
+
+    func testStartupLinesKeepOutOfTheShellHistory() {
+        let input = startupInput(
+            environment: [
+                ServerEnvironmentVariable(key: "EXAMPLE_B", value: "it's"),
+                ServerEnvironmentVariable(key: "EXAMPLE_A", value: "synthetic"),
+            ],
+            commands: ["  uptime ", "", "cat <<END\nkept\nEND"]
+        )
+        XCTAssertEqual(
+            input,
+            " export EXAMPLE_A='synthetic'\n export EXAMPLE_B='it'\"'\"'s'\n uptime\n cat <<END\nkept\nEND\n"
+        )
+        XCTAssertNil(startupInput(environment: [], commands: [" "]))
     }
 
     func testInterruptedConnectionKeepsReasonAndOffersReconnect() async throws {
@@ -851,7 +1043,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.networkDidRestore(using: context)
         XCTAssertEqual(engine.statusText, "Network restored. Attempting to reconnect")
         let attaching = await eventually(timeout: 5) {
-            driver.session(attempt: 3)?.sentText.contains("tmux attach-session") == true
+            driver.session(attempt: 3)?.sentText.contains("attach-session -t") == true
         }
         XCTAssertTrue(attaching)
         driver.session(attempt: 3)?.emit(TmuxAttachResult.attached.marker + "\r\n")
@@ -948,7 +1140,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let (engine, driver, _) = try await connectTmuxEngine()
         for attempt in 0..<3 {
             let attaching = await eventually(timeout: 5) {
-                driver.session(attempt: attempt)?.sentText.contains("tmux attach-session") == true
+                driver.session(attempt: attempt)?.sentText.contains("attach-session -t") == true
             }
             XCTAssertTrue(attaching)
             driver.session(attempt: attempt)?.emit("This account is not available.\r\n")
@@ -995,14 +1187,14 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let resumed = await eventually(timeout: 5) { engine.isConnected }
         XCTAssertTrue(resumed)
         XCTAssertEqual(engine.establishedSessionKind, .plainShell)
-        XCTAssertEqual(driver.session(attempt: 2)?.sentText.contains("tmux attach-session"), false)
+        XCTAssertEqual(driver.session(attempt: 2)?.sentText.contains("attach-session -t"), false)
         engine.disconnect()
     }
 
     func testSavedSessionOfAnEarlierLaunchIsRestoredNotReplaced() async throws {
         let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true, savedTmuxSession: true)
         engine.start(using: context)
-        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching)
         let script = try XCTUnwrap(driver.session(attempt: 0)).sentText
         XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a saved session that ended would be replaced silently")
@@ -1024,7 +1216,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
         engine.applicationDidBecomeActive(using: context)
         let attaching = await eventually(timeout: 5) {
-            driver.session(attempt: 1)?.sentText.contains("tmux attach-session") == true
+            driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true
         }
         XCTAssertTrue(attaching)
         let script = try XCTUnwrap(driver.session(attempt: 1)).sentText
@@ -1143,7 +1335,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let mosh = MoshTerminalTransportDriver(
             clientCoreFactory: { connectInfo, _ in
                 await bootstrap.noteClient(address: connectInfo.serverAddress)
-                return shells.makeNextSession()
+                return shells.makeNextSession(command: TmuxSessionPlan.loaderCommand)
             },
             commandExecutorFactory: { _ in bootstrap },
             addressResolver: { _ in "192.0.2.10" }
@@ -1151,10 +1343,11 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let (engine, _, _, context) = try makeSSHEngine(persistentTmux: true, moshDriver: AnyTerminalTransportDriver(mosh))
 
         engine.start(using: context)
-        let attaching = await eventually { shells.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { shells.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching, "the Mosh shell never got the attach script")
         let command = await bootstrap.command ?? ""
         XCTAssertTrue(command.contains("mosh-server new"))
+        XCTAssertTrue(command.hasSuffix(" -- " + TmuxSessionPlan.loaderCommand))
         XCTAssertFalse(command.contains("tmux"), "a second tmux session would hide the one SSH uses")
         let address = await bootstrap.clientAddress
         XCTAssertEqual(address, "192.0.2.10", "the Mosh client only takes a numeric address")
@@ -1163,6 +1356,13 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let connected = await eventually { engine.isConnected }
         XCTAssertTrue(connected)
         XCTAssertEqual(engine.establishedSessionKind, .persistentTmux)
+
+        // Mosh reports no exit status, but its client stops only when the command has.
+        shells.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
+        shells.session(attempt: 0)?.endOutput()
+        let detached = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(detached)
+        XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
         engine.disconnect()
     }
 
@@ -1321,7 +1521,7 @@ private actor ForwardCheckTransport {
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { _, _, _, _, _, _, _, _, _, _ in throw ChannelError.ioOnClosedChannel },
+            openShell: { _, _, _, _, _, _, _, _, _, _, _ in throw ChannelError.ioOnClosedChannel },
             disconnect: { _ in },
             startForward: { [self] _, _, forward, _, _, _, _ in try await start(forward) },
             stopForward: { [self] _, handle in await stop(handle) },
@@ -1398,7 +1598,13 @@ private final class LifecycleDriverState: @unchecked Sendable {
     private var closeGates: [Int: Gate] = [:]
     private var openErrors: [Int: any Error] = [:]
     private var banners: [Int: String] = [:]
+    private var heldLoaders: Set<Int> = []
+    private var refusedCommands: Set<Int> = []
 
+    /// The session does not answer like the loader, as when something else runs on the terminal.
+    func holdLoader(attempt: Int) { lock.withLock { _ = heldLoaders.insert(attempt) } }
+    /// The server opens a login shell instead of running the command.
+    func refuseCommand(attempt: Int) { lock.withLock { _ = refusedCommands.insert(attempt) } }
     func failOpen(attempt: Int, with error: any Error) { lock.withLock { openErrors[attempt] = error } }
     func openError(attempt: Int) -> (any Error)? { lock.withLock { openErrors[attempt] } }
     func setBanner(_ banner: String, attempt: Int) { lock.withLock { banners[attempt] = banner } }
@@ -1414,16 +1620,23 @@ private final class LifecycleDriverState: @unchecked Sendable {
         }
     }
 
-    func makeSession(attempt: Int) -> LifecycleSession {
+    func makeSession(attempt: Int, command: String? = nil) -> LifecycleSession {
         lock.withLock {
-            let session = LifecycleSession(closeGate: closeGates[attempt], bannerMessage: banners[attempt])
+            let refused = refusedCommands.contains(attempt)
+            let session = LifecycleSession(
+                closeGate: closeGates[attempt],
+                bannerMessage: banners[attempt],
+                command: refused ? nil : command,
+                needsTypedCommand: refused,
+                answersLoader: !heldLoaders.contains(attempt)
+            )
             sessions[attempt] = session
             return session
         }
     }
 
-    func makeNextSession() -> LifecycleSession {
-        makeSession(attempt: beginOpen().attempt)
+    func makeNextSession(command: String? = nil) -> LifecycleSession {
+        makeSession(attempt: beginOpen().attempt, command: command)
     }
 }
 
@@ -1442,36 +1655,76 @@ private struct LifecycleSSHDriver: TerminalTransportDriver {
         await gate?.wait()
         if let error = state.openError(attempt: attempt) { throw error }
         progress?(.openingShell)
-        return state.makeSession(attempt: attempt)
+        return state.makeSession(attempt: attempt, command: context.command)
     }
 }
 
 private final class LifecycleSession: TerminalTransportSession, @unchecked Sendable {
     let output: AsyncStream<[UInt8]>
     let bannerMessage: String?
+    /// What the server runs on the terminal; nil for a login shell.
+    let command: String?
+    let needsTypedCommand: Bool
+    private let answersLoader: Bool
     private let continuation: AsyncStream<[UInt8]>.Continuation
     private let closeGate: Gate?
     private let lock = NSLock()
     private var closed = false
     private var sent = Data()
 
-    init(closeGate: Gate?, bannerMessage: String?) {
+    init(closeGate: Gate?, bannerMessage: String?, command: String?, needsTypedCommand: Bool, answersLoader: Bool) {
         let (stream, continuation) = AsyncStream.makeStream(of: [UInt8].self)
         output = stream
         self.continuation = continuation
         self.closeGate = closeGate
         self.bannerMessage = bannerMessage
+        self.command = command
+        self.needsTypedCommand = needsTypedCommand
+        self.answersLoader = answersLoader
         continuation.yield(Array("~$ ".utf8))
+        if command != nil { answerLoader() }
     }
 
     var isClosed: Bool { lock.withLock { closed } }
 
     /// Server output, and a server-side shell exit (EOF) without a client close.
     func emit(_ text: String) { continuation.yield(Array(text.utf8)) }
-    func endOutput() { continuation.finish() }
-    var sentText: String { lock.withLock { String(decoding: sent, as: UTF8.self) } }
+    func endOutput(_ end: SSHShellEnd? = nil) {
+        lock.withLock { _end = end }
+        continuation.finish()
+    }
+    private var _end: SSHShellEnd?
+    var end: SSHShellEnd? { lock.withLock { _end } }
 
-    func send(_ data: Data) async throws { lock.withLock { sent.append(data) } }
+    private func answerLoader() {
+        guard answersLoader else { return }
+        emit("\r\n" + TmuxSessionPlan.scriptReadyMarker + "\r\n")
+    }
+
+    /// What was sent, followed by the attach script in it, if any, as the loader reads it.
+    var sentText: String {
+        let raw = lock.withLock { String(decoding: sent, as: UTF8.self) }
+        guard let script = raw.components(separatedBy: TmuxSessionPlan.loaderInput).last,
+              script.contains(#"\0"#) else { return raw }
+        var bytes: [UInt8] = []
+        var rest = Array(script.utf8).filter { $0 != UInt8(ascii: "\n") }[...]
+        while let byte = rest.first {
+            if rest.starts(with: Array(#"\0"#.utf8)),
+               let value = UInt8(String(decoding: rest.dropFirst(2).prefix(3), as: UTF8.self), radix: 8) {
+                bytes.append(value)
+                rest = rest.dropFirst(5)
+            } else {
+                bytes.append(byte)
+                rest = rest.dropFirst()
+            }
+        }
+        return raw + String(decoding: bytes, as: UTF8.self)
+    }
+
+    func send(_ data: Data) async throws {
+        lock.withLock { sent.append(data) }
+        if data.starts(with: Data(TmuxSessionPlan.loaderInput.utf8)) { answerLoader() }
+    }
     func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {}
 
     /// nil: no probe. Otherwise the answer; false also closes the stream, as a real probe closes its channel.

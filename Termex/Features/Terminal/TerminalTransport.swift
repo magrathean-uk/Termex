@@ -6,6 +6,11 @@ import TerminalKit
 protocol TerminalTransportSession: Sendable {
     var output: AsyncStream<[UInt8]> { get }
     var bannerMessage: String? { get }
+    /// How the remote side ended, known once `output` has finished. nil: this transport cannot tell.
+    var end: SSHShellEnd? { get }
+    /// The server would not run the command of the context, so this is a login shell
+    /// and the command has to be typed.
+    var needsTypedCommand: Bool { get }
 
     func send(_ data: Data) async throws
     func send(_ text: String) async throws
@@ -18,6 +23,9 @@ protocol TerminalTransportSession: Sendable {
 }
 
 extension TerminalTransportSession {
+    var end: SSHShellEnd? { nil }
+    var needsTypedCommand: Bool { false }
+
     func checkConnectionLiveness() async -> Bool? { nil }
 
     func send(_ text: String) async throws {
@@ -104,19 +112,23 @@ struct TerminalTransportContext: Sendable {
     var terminalSize: TerminalTransportSize
     var timeouts: SSHConnectionTimeouts
     var runtimeSettings: TerminalRuntimeSettings
+    /// Runs on the terminal in place of the login shell. One line, valid in every login shell.
+    var command: String?
 
     init(
         server: ServerSnapshot,
         connectionPlan: ConnectionPlan?,
         terminalSize: TerminalTransportSize,
         timeouts: SSHConnectionTimeouts = .default,
-        runtimeSettings: TerminalRuntimeSettings = TerminalRuntimeSettings()
+        runtimeSettings: TerminalRuntimeSettings = TerminalRuntimeSettings(),
+        command: String? = nil
     ) {
         self.server = server
         self.connectionPlan = connectionPlan
         self.terminalSize = terminalSize
         self.timeouts = timeouts
         self.runtimeSettings = runtimeSettings
+        self.command = command
     }
 }
 
@@ -219,7 +231,34 @@ struct SSHTerminalTransportDriver: TerminalTransportDriver {
             throw TerminalTransportError.missingConnectionPlan(kind)
         }
 
-        let shell = try await transport.openShell(
+        guard let command = context.command else {
+            return SSHTerminalTransportSession(
+                try await openShell(plan: plan, context: context, command: nil, progress: progress)
+            )
+        }
+        do {
+            return SSHTerminalTransportSession(
+                try await openShell(plan: plan, context: context, command: command, progress: progress)
+            )
+        } catch let refusal as SSHRequestRefusedError {
+            Log.sshInfo(
+                "The server did not run a command on the terminal (\(refusal.localizedDescription)) Opening a shell to type it into.",
+                serverID: context.server.id
+            )
+            return SSHTerminalTransportSession(
+                try await openShell(plan: plan, context: context, command: nil, progress: progress),
+                needsTypedCommand: true
+            )
+        }
+    }
+
+    private func openShell(
+        plan: ConnectionPlan,
+        context: TerminalTransportContext,
+        command: String?,
+        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+    ) async throws -> SSHShellSession {
+        try await transport.openShell(
             plan.host,
             plan.auth,
             plan.proxyHops,
@@ -229,18 +268,24 @@ struct SSHTerminalTransportDriver: TerminalTransportDriver {
             plan.keepAliveInterval,
             context.terminalSize.columns,
             context.terminalSize.rows,
+            command,
             progress
         )
-        return SSHTerminalTransportSession(shell)
     }
 }
 
 final class SSHTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
     /// The pooled SSH shell; disconnect hands it back so only its own lease is released.
     let shell: SSHShellSession
+    let needsTypedCommand: Bool
 
-    init(_ shell: SSHShellSession) {
+    init(_ shell: SSHShellSession, needsTypedCommand: Bool = false) {
         self.shell = shell
+        self.needsTypedCommand = needsTypedCommand
+    }
+
+    var end: SSHShellEnd? {
+        shell.end
     }
 
     var output: AsyncStream<[UInt8]> {
@@ -550,14 +595,18 @@ struct MoshTerminalTransportDriver: TerminalTransportDriver {
         }
 
         progress?(.openingShell)
-        // Always a plain login shell: the session engine attaches tmux in it, as it does over SSH.
+        // Never the plan's own tmux session: the engine's command attaches the one that SSH uses.
+        // That command also sets the environment of the tmux session, and of nothing else.
         let bootstrapPlan = MoshBootstrapPlan.make(
             serverID: context.server.id,
             usePersistentTmux: false,
-            environment: StartupCommandPlan.environmentDictionary(from: context.server.environmentVariables)
+            environment: context.command == nil
+                ? StartupCommandPlan.environmentDictionary(from: context.server.environmentVariables)
+                : [:]
         )
+        let startCommand = context.command.map { "\(bootstrapPlan.command) -- \($0)" } ?? bootstrapPlan.command
         let commandResult = try await commandExecutorFactory(connectionPlan)
-            .execute(bootstrapPlan.command)
+            .execute(startCommand)
         let serverAddress = try await addressResolver(connectionPlan.host.hostname)
         let connectInfo = try MoshBootstrapParser.parse(
             stdout: commandResult.stdout,
