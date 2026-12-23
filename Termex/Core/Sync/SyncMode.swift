@@ -26,7 +26,7 @@ enum SyncMode: String, CaseIterable, Identifiable {
         case .localOnly:
             return "Keep server metadata on this device and disable iCloud sync."
         case .appleCloud:
-            return "Sync server metadata through iCloud. Passwords, private keys, and passphrases stay on this device."
+            return "Sync servers, certificates, public key details, workplaces, snippets, startup commands and environment variables through iCloud. Passwords, private keys, and passphrases stay on this device. Do not keep secrets in snippets, startup commands or environment variables."
         }
     }
 
@@ -39,8 +39,13 @@ enum SyncMode: String, CaseIterable, Identifiable {
         }
     }
 
-    static var current: SyncMode {
-        let defaults = UserDefaults.standard
+    /// The mode to open the store with.
+    static var current: SyncMode { current(in: .standard) }
+
+    static func current(in defaults: UserDefaults) -> SyncMode {
+        // The samples of Demo Mode must not reach the user's other devices. The saved choice stays.
+        guard !AppModeManager.isDemoModeEnabled(in: defaults) else { return .localOnly }
+
         if let rawValue = defaults.string(forKey: defaultsKey),
            let mode = SyncMode(rawValue: rawValue) {
             return mode

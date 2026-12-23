@@ -17,16 +17,8 @@ struct AppSettingsValues: Equatable {
     var bellMode: BellMode
     var linkHandlingMode: LinkHandlingMode
     var syncMode: SyncMode
-    var defaultTerminalType: String
-    var defaultTerminalTextEncoding: TerminalTextEncoding
-    var defaultMouseReporting: Bool
-    var defaultOptionAsMeta: Bool
-    var defaultDeleteSendsBackspace: Bool
-    var defaultForceLineMode: Bool
     var defaultAllowClipboardWriting: Bool
-    var defaultCloseOnDisconnect: Bool
-    var defaultSSHFPCheck: Bool
-    var defaultAgentForwarding: Bool
+    var defaultSSHFPCheck = false
 
     static var defaults: Self {
         Self(
@@ -45,18 +37,22 @@ struct AppSettingsValues: Equatable {
             bellMode: .haptic,
             linkHandlingMode: .automatic,
             syncMode: SyncMode.defaultMode,
-            defaultTerminalType: "xterm-256color",
-            defaultTerminalTextEncoding: .utf8,
-            defaultMouseReporting: true,
-            defaultOptionAsMeta: true,
-            defaultDeleteSendsBackspace: false,
-            defaultForceLineMode: false,
-            defaultAllowClipboardWriting: true,
-            defaultCloseOnDisconnect: false,
-            defaultSSHFPCheck: false,
-            defaultAgentForwarding: false
+            defaultAllowClipboardWriting: true
         )
     }
+}
+
+/// What a server gets where it has no value of its own. The server form is the place to change
+/// these. Values that earlier versions stored for them are left alone and not read.
+extension AppSettingsValues {
+    var defaultTerminalType: String { "xterm-256color" }
+    var defaultTerminalTextEncoding: TerminalTextEncoding { .utf8 }
+    var defaultMouseReporting: Bool { true }
+    var defaultOptionAsMeta: Bool { true }
+    var defaultDeleteSendsBackspace: Bool { false }
+    var defaultForceLineMode: Bool { false }
+    var defaultCloseOnDisconnect: Bool { false }
+    var defaultAgentForwarding: Bool { false }
 }
 
 struct AppSettingsDefaultsStore: Sendable {
@@ -76,16 +72,7 @@ struct AppSettingsDefaultsStore: Sendable {
         static let bellMode = "bellMode"
         static let linkHandlingMode = "linkHandlingMode"
         static let syncMode = SyncMode.defaultsKey
-        static let defaultTerminalType = "defaultTerminalType"
-        static let defaultTerminalTextEncoding = "defaultTerminalTextEncoding"
-        static let defaultMouseReporting = "defaultMouseReporting"
-        static let defaultOptionAsMeta = "defaultOptionAsMeta"
-        static let defaultDeleteSendsBackspace = "defaultDeleteSendsBackspace"
-        static let defaultForceLineMode = "defaultForceLineMode"
         static let defaultAllowClipboardWriting = "defaultAllowClipboardWriting"
-        static let defaultCloseOnDisconnect = "defaultCloseOnDisconnect"
-        static let defaultSSHFPCheck = "defaultSSHFPCheck"
-        static let defaultAgentForwarding = "defaultAgentForwarding"
     }
 
     static let live = Self(defaults: .live)
@@ -127,18 +114,7 @@ struct AppSettingsDefaultsStore: Sendable {
                 rawValue: defaults.string(Keys.linkHandlingMode) ?? fallback.linkHandlingMode.rawValue
             ) ?? fallback.linkHandlingMode,
             syncMode: SyncMode(rawValue: defaults.string(Keys.syncMode) ?? fallback.syncMode.rawValue) ?? fallback.syncMode,
-            defaultTerminalType: defaults.string(Keys.defaultTerminalType) ?? fallback.defaultTerminalType,
-            defaultTerminalTextEncoding: TerminalTextEncoding(
-                rawValue: defaults.string(Keys.defaultTerminalTextEncoding) ?? fallback.defaultTerminalTextEncoding.rawValue
-            ) ?? fallback.defaultTerminalTextEncoding,
-            defaultMouseReporting: bool(Keys.defaultMouseReporting, fallback: fallback.defaultMouseReporting),
-            defaultOptionAsMeta: bool(Keys.defaultOptionAsMeta, fallback: fallback.defaultOptionAsMeta),
-            defaultDeleteSendsBackspace: bool(Keys.defaultDeleteSendsBackspace, fallback: fallback.defaultDeleteSendsBackspace),
-            defaultForceLineMode: bool(Keys.defaultForceLineMode, fallback: fallback.defaultForceLineMode),
-            defaultAllowClipboardWriting: bool(Keys.defaultAllowClipboardWriting, fallback: fallback.defaultAllowClipboardWriting),
-            defaultCloseOnDisconnect: bool(Keys.defaultCloseOnDisconnect, fallback: fallback.defaultCloseOnDisconnect),
-            defaultSSHFPCheck: bool(Keys.defaultSSHFPCheck, fallback: fallback.defaultSSHFPCheck),
-            defaultAgentForwarding: bool(Keys.defaultAgentForwarding, fallback: fallback.defaultAgentForwarding)
+            defaultAllowClipboardWriting: bool(Keys.defaultAllowClipboardWriting, fallback: fallback.defaultAllowClipboardWriting)
         )
     }
 
@@ -206,44 +182,8 @@ struct AppSettingsDefaultsStore: Sendable {
         defaults.setString(value.rawValue, Keys.syncMode)
     }
 
-    func saveDefaultTerminalType(_ value: String) {
-        defaults.setString(value, Keys.defaultTerminalType)
-    }
-
-    func saveDefaultTerminalTextEncoding(_ value: TerminalTextEncoding) {
-        defaults.setString(value.rawValue, Keys.defaultTerminalTextEncoding)
-    }
-
-    func saveDefaultMouseReporting(_ value: Bool) {
-        defaults.setBool(value, Keys.defaultMouseReporting)
-    }
-
-    func saveDefaultOptionAsMeta(_ value: Bool) {
-        defaults.setBool(value, Keys.defaultOptionAsMeta)
-    }
-
-    func saveDefaultDeleteSendsBackspace(_ value: Bool) {
-        defaults.setBool(value, Keys.defaultDeleteSendsBackspace)
-    }
-
-    func saveDefaultForceLineMode(_ value: Bool) {
-        defaults.setBool(value, Keys.defaultForceLineMode)
-    }
-
     func saveDefaultAllowClipboardWriting(_ value: Bool) {
         defaults.setBool(value, Keys.defaultAllowClipboardWriting)
-    }
-
-    func saveDefaultCloseOnDisconnect(_ value: Bool) {
-        defaults.setBool(value, Keys.defaultCloseOnDisconnect)
-    }
-
-    func saveDefaultSSHFPCheck(_ value: Bool) {
-        defaults.setBool(value, Keys.defaultSSHFPCheck)
-    }
-
-    func saveDefaultAgentForwarding(_ value: Bool) {
-        defaults.setBool(value, Keys.defaultAgentForwarding)
     }
 
     private func bool(_ key: String, fallback: Bool) -> Bool {

@@ -52,9 +52,18 @@ enum DemoSamples {
 
     // MARK: Seeding
 
-    /// Inserts any sample that is missing. Safe to call repeatedly.
+    struct StoreIsSyncing: LocalizedError {
+        var errorDescription: String? { "The samples wait for the next launch, which opens the store without iCloud." }
+    }
+
+    /// Inserts any sample that is missing. Safe to call repeatedly. Refuses while the store syncs,
+    /// because the samples would appear on the user's other devices.
     @MainActor
-    static func seed(in context: ModelContext) throws {
+    static func seed(
+        in context: ModelContext,
+        isSyncing: Bool = TermexModelContainerFactory.launchSyncMode == .appleCloud
+    ) throws {
+        guard !isSyncing else { throw StoreIsSyncing() }
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let workplaces = try context.fetch(FetchDescriptor<Workplace>())
         let snippets = try context.fetch(FetchDescriptor<Snippet>())
@@ -185,8 +194,8 @@ enum DemoSamples {
         // Kept workplaces must not point at deleted samples.
         let doomedWorkplaceIDs = Set(doomedWorkplaces.map(\.id))
         for workplace in workplaces where !doomedWorkplaceIDs.contains(workplace.id) {
-            let valid = Set(servers.map(\.id)).subtracting(doomedServers)
-            workplace.retainOnlyServerIDs(valid)
+            // Only the samples: a server that is missing here may still be on its way from iCloud.
+            for serverID in doomedServers { workplace.removeServerID(serverID) }
         }
 
         try context.save()

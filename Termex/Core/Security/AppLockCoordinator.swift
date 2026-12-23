@@ -21,6 +21,7 @@ final class AppLockCoordinator {
                 shouldUnlockOnNextActive = false
                 lastErrorMessage = nil
             }
+            turnOffMessage = nil
         }
     }
 
@@ -29,6 +30,8 @@ final class AppLockCoordinator {
     private(set) var isBiometricAvailable = false
     private(set) var biometryType: LABiometryType = .none
     private(set) var lastErrorMessage: String?
+    /// Why the lock is still on after the user tried to switch it off. The screen clears it.
+    var turnOffMessage: String?
 
     private var shouldUnlockOnNextActive = false
 
@@ -136,6 +139,41 @@ final class AppLockCoordinator {
         }
     }
 
+    /// Switches the lock off once the owner has confirmed it, so that nobody who picks up the
+    /// unlocked device can remove it. The lock stays on after a failure or a cancelled prompt.
+    func turnOff() async {
+        guard isEnabled, !isAuthenticating else { return }
+        turnOffMessage = nil
+        isAuthenticating = true
+        defer { isAuthenticating = false }
+        do {
+            let success: Bool
+            if let authenticationOverride {
+                success = try await authenticationOverride()
+            } else {
+                success = try await LAContext().evaluatePolicy(
+                    .deviceOwnerAuthentication,
+                    localizedReason: "Turn off App Lock"
+                )
+            }
+            if success {
+                isEnabled = false
+                return
+            }
+        } catch {
+            guard (error as? LAError)?.code == .passcodeNotSet else {
+                turnOffMessage = Self.turnOffRefused
+                return
+            }
+            turnOffMessage = "Set a device passcode first. Termex needs it to confirm that App Lock may be turned off."
+            return
+        }
+        turnOffMessage = Self.turnOffRefused
+    }
+
+    private static let turnOffRefused =
+        "App Lock is still on. To turn it off, confirm with Face ID, Touch ID or your device passcode."
+
     private func userFacingError(for error: Error) -> String {
         guard let laError = error as? LAError else {
             return error.localizedDescription
@@ -153,7 +191,7 @@ final class AppLockCoordinator {
         case .biometryNotAvailable:
             return "\(biometryName) is not available right now. Try again or use your device passcode."
         case .authenticationFailed:
-            return "\(biometryName) did not recognize you. Try again."
+            return "\(biometryName) did not recognise you. Try again."
         default:
             return laError.localizedDescription
         }

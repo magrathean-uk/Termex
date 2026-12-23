@@ -480,6 +480,43 @@ final class LiveTransferRepairTests: XCTestCase {
 }
 
 @MainActor
+final class UploadStagingRepairTests: XCTestCase {
+    func testStagedFileSavedUnderAnEarlierAppContainerIsKept() throws {
+        let fileManager = FileManager.default
+        let serverID = UUID()
+        let place = "Library/Application Support/UploadStaging/\(serverID.uuidString)/\(UUID().uuidString)/report.txt"
+        let file = URL(fileURLWithPath: AppContainerPath.current(
+            "/var/mobile/Containers/Data/Application/\(UUID().uuidString)/\(place)"
+        ))
+        try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: file.deletingLastPathComponent().deletingLastPathComponent()) }
+        try Data("synthetic".utf8).write(to: file)
+        let context = try ArchiveImportFixture.makeContext()
+        let record = TransferRecord(
+            serverID: serverID.uuidString, kind: .upload,
+            localPath: "/var/mobile/Containers/Data/Application/\(UUID().uuidString)/\(place)",
+            remotePath: "/report.txt", bytesTotal: 9
+        )
+        record.state = .paused
+        context.insert(record)
+        try context.save()
+        let suite = "UploadStagingRepairTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        _ = try AppDataMaintenance.repairDanglingReferences(
+            in: context,
+            secureStore: ArchiveImportMemoryStore().adapter,
+            policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
+            protectedUploadPaths: { [] },
+            liveTransferIDs: { [] }
+        )
+
+        XCTAssertTrue(fileManager.fileExists(atPath: file.path))
+    }
+}
+
+@MainActor
 final class CertificateLinkTests: XCTestCase {
     private let publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID601iXLwG17idO07JY97IculkPogOTke9+IHMA1ooe/"
     private let certificateText = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIJGGSkOzsXqyP86iSKAz6GD3b7Le6dfMF8/rbGgRJlU7AAAAID601iXLwG17idO07JY97IculkPogOTke9+IHMA1ooe/AAAAAAAAAAAAAAABAAAAC3Rlcm1leC10ZXN0AAAAEgAAAAZkZXBsb3kAAAAEcm9vdAAAAABqOrccAAAAAGo8CN0AAAAAAAAAggAAABVwZXJtaXQtWDExLWZvcndhcmRpbmcAAAAAAAAAF3Blcm1pdC1hZ2VudC1mb3J3YXJkaW5nAAAAAAAAABZwZXJtaXQtcG9ydC1mb3J3YXJkaW5nAAAAAAAAAApwZXJtaXQtcHR5AAAAAAAAAA5wZXJtaXQtdXNlci1yYwAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACAwtrhaR6VTIPkhgLyLRwKUoUiu1t+FWfntBo6hc1FwPQAAAFMAAAALc3NoLWVkMjU1MTkAAABAlDXXxDaAW+2NNxi36t9wIcGUNEglDeGHBZmU7NO8fyZg2p2RFMVonLAnmliDMe0dhEt3WIkH/M1SdHwvgjIYCA=="

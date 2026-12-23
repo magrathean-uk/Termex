@@ -113,6 +113,25 @@ final class AppLockCoordinatorTests: XCTestCase {
         XCTAssertEqual(prompts, 1)
     }
 
+    func testTurningTheLockOffNeedsTheOwner() async throws {
+        let (defaults, cleanup) = try makeDefaults(enabled: true)
+        defer { cleanup() }
+        for answer in [Result<Bool, any Error>.success(false), .failure(LAError(.userCancel))] {
+            let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { try answer.get() })
+            await coordinator.turnOff()
+            XCTAssertTrue(coordinator.isEnabled)
+            XCTAssertTrue(defaults.bool(forKey: "appLockEnabled"))
+            XCTAssertNotNil(coordinator.turnOffMessage)
+            XCTAssertFalse(coordinator.isAuthenticating)
+        }
+
+        let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+        await coordinator.turnOff()
+        XCTAssertFalse(coordinator.isEnabled)
+        XCTAssertFalse(coordinator.isLocked)
+        XCTAssertFalse(defaults.bool(forKey: "appLockEnabled"))
+    }
+
     func testLockedStateIsWhatDrivesTheShield() throws {
         // ContentGate presents AppLockWindowShield while `isLocked`; see
         // AppLockWindowShieldTests for the window behaviour itself.

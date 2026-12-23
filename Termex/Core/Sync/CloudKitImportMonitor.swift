@@ -52,13 +52,17 @@ final class CloudKitImportMonitor {
             queue: .main
         ) { notification in
             guard let event = notification.userInfo?[NSPersistentCloudKitContainer.eventNotificationUserInfoKey]
-                as? NSPersistentCloudKitContainer.Event,
-                event.type == .import
+                as? NSPersistentCloudKitContainer.Event
             else { return }
             // Copy the Sendable fields here; the event object stays on this side.
-            let update = ImportEvent(id: event.identifier, ended: event.endDate != nil, succeeded: event.succeeded)
+            // Only imports count for the repair. The status in Settings takes every kind.
+            let update = event.type == .import
+                ? ImportEvent(id: event.identifier, ended: event.endDate != nil, succeeded: event.succeeded)
+                : nil
+            let ended = CloudKitSyncStatus.EndedEvent(event)
             MainActor.assumeIsolated {
-                CloudKitImportMonitor.shared.record(update)
+                if let update { CloudKitImportMonitor.shared.record(update) }
+                if let ended { CloudKitSyncStatus.shared.record(ended) }
             }
         }
     }()

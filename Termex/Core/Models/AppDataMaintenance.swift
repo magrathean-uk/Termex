@@ -364,6 +364,7 @@ enum AppDataMaintenance {
             try commit(context)
             if !hasOtherCopy {
                 try? reclaimUploadStaging(in: context, serverID: serverID, liveUploads: liveUploads)
+                RemoteEditorDraftStore.live.removeAll(serverID: serverID)
             }
             // The pending item was recorded before the save, so it also survives a crash
             // between model commit and the Keychain operation.
@@ -466,7 +467,8 @@ enum AppDataMaintenance {
             + persistedContext.fetch(FetchDescriptor<TransferRecord>())
         let paths = (records.flatMap { [$0.localPath, $0.temporaryPath].compactMap { $0 } } + liveUploads)
             .filter { $0.hasPrefix("/") }
-            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+            // A saved path can still name the app container of an earlier installation.
+            .map { URL(fileURLWithPath: AppContainerPath.current($0)).standardizedFileURL.path }
         let servers = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         for server in servers {
             guard let id = UUID(uuidString: server.lastPathComponent),
@@ -516,6 +518,8 @@ enum AppDataMaintenance {
 
         // Transfer records are local to this device, independent of CloudKit imports.
         try? reclaimUploadStaging(in: context, liveUploads: protectedUploadPaths())
+        // Unsaved text of remote files must not stay when Files is never opened again.
+        RemoteEditorDraftStore.live.removeExpired()
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())

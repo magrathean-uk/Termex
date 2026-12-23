@@ -54,7 +54,7 @@ enum AppDataWipeError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .transferStillStopping:
-            return "A file transfer is still stopping. Nothing was deleted. Wait a moment, then try again."
+            return "A file transfer is still stopping. Your transfers were cancelled, but nothing was deleted. Wait a moment, then try again."
         }
     }
 }
@@ -139,13 +139,15 @@ struct AppDataWipePolicy {
         let fileManager = FileManager.default
         var items = [
             applicationSupport.appendingPathComponent("UploadStaging"),
+            applicationSupport.appendingPathComponent("DownloadStaging"),
+            applicationSupport.appendingPathComponent(RemoteEditorDraftStore.folderName),
             applicationSupport.appendingPathComponent("TermexServerArchives"),
             applicationSupport.appendingPathComponent("TermexDemoServer"),
             caches.appendingPathComponent("RemoteFileCache"),
             caches.appendingPathComponent("TermexServerArchives"),
             caches.appendingPathComponent("TermexExports"),
             temporary.appendingPathComponent("TermexExports"),
-        ]
+        ] + EarlierStoreTakeover.leftovers(in: applicationSupport)
         for folder in downloads {
             let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
             items += names.filter { $0.hasPrefix(".termex-tmp-") }.map { folder.appendingPathComponent($0) }
