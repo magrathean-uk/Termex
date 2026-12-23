@@ -84,7 +84,7 @@ final class OnboardingFlowPolicyTests: XCTestCase {
         )
         let recorder = ProbeTimeoutRecorder()
         let transport = SSHTransportAdapter(
-            openShell: { _, _, _, _, _, timeouts, _, _, _, _ in
+            openShell: { _, _, _, _, _, timeouts, _, _, _, _, _ in
                 await recorder.record(timeouts)
                 throw CancellationError()
             },

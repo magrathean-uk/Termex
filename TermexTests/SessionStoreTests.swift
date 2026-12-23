@@ -391,7 +391,7 @@ final class SessionStoreTests: XCTestCase {
                         server: server,
                         isDemoModeEnabled: { false },
                         transport: SSHTransportAdapter(
-                            openShell: { _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
+                            openShell: { _, _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
                             disconnect: { _ in },
                             startForward: { _, _, _, _, _, _, _ in throw StubFailure() },
                             stopForward: { _, _ in },
