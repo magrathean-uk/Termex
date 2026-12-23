@@ -37,7 +37,7 @@ let package = Package(
         .executable(name: "seedgen", targets: ["seedgen"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.103.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
         .package(url: "https://github.com/apple/swift-crypto", from: "5.0.0"),
         .package(url: "https://github.com/apple/swift-atomics.git", from: "1.3.1"),
         .package(path: "../Packages/TerminalKit"),

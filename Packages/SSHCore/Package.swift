@@ -11,7 +11,7 @@ let package = Package(
         .library(name: "SSHCore", targets: ["SSHCore"])
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.103.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
         .package(path: "../swift-nio-ssh"),
         .package(url: "https://github.com/apple/swift-crypto", from: "5.0.0"),
         .package(path: "../AgentKit")
