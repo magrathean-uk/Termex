@@ -30,6 +30,28 @@ public enum OpenSSHKeyParserError: LocalizedError {
     }
 }
 
+/// A key file that was understood but cannot be used, with a text that says what to do.
+public enum OpenSSHKeyFileError: LocalizedError, Equatable, Sendable {
+    case wrongPassphrase
+    case publicKeyMismatch
+    case encryptedPEM
+    case unsupportedRSAKeySize
+
+    public var errorDescription: String? {
+        switch self {
+        case .wrongPassphrase:
+            return "The passphrase did not unlock this key."
+        case .publicKeyMismatch:
+            return "The public and private parts of this key file do not belong together, so the file was damaged or changed."
+        case .encryptedPEM:
+            return "This key is encrypted in an older format that Termex can't open. "
+                + "Run `ssh-keygen -p -f <file>` on a computer to rewrite it in OpenSSH format, then import it again."
+        case .unsupportedRSAKeySize:
+            return "Termex supports RSA keys from 2048 to 8192 bits."
+        }
+    }
+}
+
 public struct OpenSSHPublicKeyInfo: Sendable {
     public let type: String
     public let data: Data
@@ -216,6 +238,19 @@ public extension OpenSSHSecurityKeyInfo {
 }
 
 public struct OpenSSHPrivateKeyParser {
+    /// The largest RSA key file has a few kilobytes. Anything far above that is not a key.
+    static let maximumKeyFileBytes = 256 * 1024
+
+    private static let supportedKeyTypes: Set<String> = [
+        "ssh-ed25519",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "ssh-rsa",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    ]
+
     public static func parse(_ data: Data, passphrase: String?) throws -> NIOSSHPrivateKey {
         guard let text = String(data: data, encoding: .utf8) else {
             throw OpenSSHKeyParserError.invalidFormat
@@ -240,6 +275,8 @@ public struct OpenSSHPrivateKeyParser {
         return privateKeys(from: parsed)
     }
 
+    /// The public key as the file states it. In an encrypted file nothing proves that it belongs to the private key,
+    /// so use `verifiedPublicKeyInfo` before a server is told to trust it.
     public static func publicKeyInfo(_ data: Data) throws -> OpenSSHPublicKeyInfo {
         guard let text = String(data: data, encoding: .utf8) else {
             throw OpenSSHKeyParserError.invalidFormat
@@ -248,6 +285,13 @@ public struct OpenSSHPrivateKeyParser {
     }
 
     public static func publicKeyInfo(_ text: String) throws -> OpenSSHPublicKeyInfo {
+        if let pemKey = try parsePEMKey(from: text) {
+            let publicKeyData = try signer(from: pemKey).publicKeyBlob()
+            guard let keyType = readKeyType(from: publicKeyData) else {
+                throw OpenSSHKeyParserError.invalidKeyData
+            }
+            return OpenSSHPublicKeyInfo(type: keyType, data: publicKeyData)
+        }
         let header = try parseHeader(from: text)
         guard header.publicKeys.count == 1,
               let publicKeyData = header.publicKeys.first else {
@@ -256,7 +300,22 @@ public struct OpenSSHPrivateKeyParser {
         guard let keyType = readKeyType(from: publicKeyData) else {
             throw OpenSSHKeyParserError.invalidKeyData
         }
+        guard supportedKeyTypes.contains(keyType) else {
+            throw OpenSSHKeyParserError.invalidKeyType
+        }
         return OpenSSHPublicKeyInfo(type: keyType, data: publicKeyData)
+    }
+
+    /// The public key after a check that it belongs to the private key. An encrypted key needs its passphrase.
+    public static func verifiedPublicKeyInfo(_ data: Data, passphrase: String?) throws -> OpenSSHPublicKeyInfo {
+        let info = try publicKeyInfo(data)
+        // Reading the private key throws when the two do not belong together.
+        if info.type.hasPrefix("sk-") {
+            _ = try securityKeyInfo(data, passphrase: passphrase)
+        } else {
+            _ = try parse(data, passphrase: passphrase)
+        }
+        return info
     }
 
     public static func securityKeyInfo(_ data: Data, passphrase: String?) throws -> OpenSSHSecurityKeyInfo {
@@ -267,10 +326,12 @@ public struct OpenSSHPrivateKeyParser {
     }
 
     public static func securityKeyInfo(_ text: String, passphrase: String?) throws -> OpenSSHSecurityKeyInfo {
-        var privateKeyBuffer = try parsePrivateKeyBuffer(from: text, passphrase: passphrase)
+        let unlocked = try parsePrivateKeyBuffer(from: text, passphrase: passphrase)
+        var privateKeyBuffer = unlocked.privateKey
         guard let keyType = privateKeyBuffer.readSSHStringAsString() else {
             throw OpenSSHKeyParserError.invalidKeyType
         }
+        let info: OpenSSHSecurityKeyInfo
         switch keyType {
         case "sk-ecdsa-sha2-nistp256@openssh.com":
             guard let curveName = privateKeyBuffer.readSSHStringAsString(),
@@ -282,7 +343,7 @@ public struct OpenSSHPrivateKeyParser {
             else {
                 throw OpenSSHKeyParserError.invalidKeyData
             }
-            return OpenSSHSecurityKeyInfo(
+            info = OpenSSHSecurityKeyInfo(
                 type: keyType,
                 publicKey: publicKey,
                 application: application,
@@ -300,7 +361,7 @@ public struct OpenSSHPrivateKeyParser {
             else {
                 throw OpenSSHKeyParserError.invalidKeyData
             }
-            return OpenSSHSecurityKeyInfo(
+            info = OpenSSHSecurityKeyInfo(
                 type: keyType,
                 publicKey: publicKey,
                 application: application,
@@ -311,6 +372,18 @@ public struct OpenSSHPrivateKeyParser {
         default:
             throw OpenSSHKeyParserError.invalidKeyType
         }
+
+        var publicKeyBlob = SSHWireWriter()
+        publicKeyBlob.writeString(info.type.utf8)
+        if let curveName = info.curveName {
+            publicKeyBlob.writeString(curveName.utf8)
+        }
+        publicKeyBlob.writeString(info.publicKey)
+        publicKeyBlob.writeString(info.application.utf8)
+        guard publicKeyBlob.data == unlocked.publicKey else {
+            throw OpenSSHKeyFileError.publicKeyMismatch
+        }
+        return info
     }
 
     public static func isEncrypted(_ data: Data) throws -> Bool {
@@ -321,6 +394,9 @@ public struct OpenSSHPrivateKeyParser {
     }
 
     public static func isEncrypted(_ text: String) throws -> Bool {
+        if try parsePEMKey(from: text) != nil {
+            return false
+        }
         let header = try parseHeader(from: text)
         return header.cipherName != "none"
     }
@@ -364,6 +440,9 @@ public struct OpenSSHPrivateKeyParser {
     }
 
     private static func parseHeader(from text: String) throws -> OpenSSHKeyHeader {
+        guard text.utf8.count <= maximumKeyFileBytes else {
+            throw OpenSSHKeyParserError.invalidFormat
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----") else {
             throw OpenSSHKeyParserError.invalidFormat
@@ -437,34 +516,160 @@ public struct OpenSSHPrivateKeyParser {
     }
 
     private static func parseKeyMaterial(from text: String, passphrase: String?) throws -> ParsedKeyMaterial {
-        var privateKeyBuffer = try parsePrivateKeyBuffer(from: text, passphrase: passphrase)
+        if let pemKey = try parsePEMKey(from: text) {
+            return pemKey
+        }
+        let unlocked = try parsePrivateKeyBuffer(from: text, passphrase: passphrase)
+        var privateKeyBuffer = unlocked.privateKey
         guard let keyType = privateKeyBuffer.readSSHStringAsString() else {
             throw OpenSSHKeyParserError.invalidKeyType
         }
 
+        let parsed: ParsedKeyMaterial
         switch keyType {
         case "ssh-ed25519":
-            return .ed25519(try parseEd25519Key(from: &privateKeyBuffer))
+            parsed = .ed25519(try parseEd25519Key(from: &privateKeyBuffer))
         case "ecdsa-sha2-nistp256":
-            return try parseECDSAKey(from: &privateKeyBuffer, curve: .p256)
+            parsed = try parseECDSAKey(from: &privateKeyBuffer, curve: .p256)
         case "ecdsa-sha2-nistp384":
-            return try parseECDSAKey(from: &privateKeyBuffer, curve: .p384)
+            parsed = try parseECDSAKey(from: &privateKeyBuffer, curve: .p384)
         case "ecdsa-sha2-nistp521":
-            return try parseECDSAKey(from: &privateKeyBuffer, curve: .p521)
+            parsed = try parseECDSAKey(from: &privateKeyBuffer, curve: .p521)
         case "ssh-rsa":
-            return .rsa(try parseRSAKey(from: &privateKeyBuffer))
+            parsed = .rsa(try parseRSAKey(from: &privateKeyBuffer))
+        default:
+            throw OpenSSHKeyParserError.invalidKeyType
+        }
+
+        // The public key is stored outside the encrypted part, so anyone who can write to the file can swap it.
+        guard try signer(from: parsed).publicKeyBlob() == unlocked.publicKey else {
+            throw OpenSSHKeyFileError.publicKeyMismatch
+        }
+        return parsed
+    }
+
+    /// PEM files as OpenSSL, cloud consoles and old versions of ssh-keygen write them.
+    private enum PEMKeyFormat: String, CaseIterable {
+        case pkcs1 = "RSA PRIVATE KEY"
+        case sec1 = "EC PRIVATE KEY"
+        case pkcs8 = "PRIVATE KEY"
+        case encryptedPKCS8 = "ENCRYPTED PRIVATE KEY"
+    }
+
+    private enum PEMKeyAlgorithm {
+        static let rsa: [UInt8] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]
+        static let ellipticCurve: [UInt8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01]
+        static let ed25519: [UInt8] = [0x2B, 0x65, 0x70]
+    }
+
+    /// The key in a PEM file, or nil when the text is not one. Such a file has no separate public key.
+    private static func parsePEMKey(from text: String) throws -> ParsedKeyMaterial? {
+        guard text.utf8.count <= maximumKeyFileBytes else {
+            throw OpenSSHKeyParserError.invalidFormat
+        }
+        for format in PEMKeyFormat.allCases {
+            // Other blocks, such as the curve parameters, can come first.
+            guard let begin = text.range(of: "-----BEGIN \(format.rawValue)-----"),
+                  let end = text.range(of: "-----END \(format.rawValue)-----", range: begin.upperBound ..< text.endIndex) else {
+                continue
+            }
+            let body = text[begin.upperBound ..< end.lowerBound]
+            // Only encrypted keys have headers in front of the base64 text.
+            guard format != .encryptedPKCS8, !body.contains("Proc-Type:") else {
+                throw OpenSSHKeyFileError.encryptedPEM
+            }
+            guard let der = Data(base64Encoded: String(body.filter { !$0.isWhitespace })) else {
+                throw OpenSSHKeyParserError.invalidFormat
+            }
+            let bytes = [UInt8](der)[...]
+            switch format {
+            case .pkcs1:
+                return .rsa(try parsePKCS1Key(bytes))
+            case .sec1:
+                return try parseSEC1Key(bytes, curve: nil)
+            case .pkcs8, .encryptedPKCS8:
+                return try parsePKCS8Key(bytes)
+            }
+        }
+        return nil
+    }
+
+    /// RFC 8017, appendix A.1.2.
+    private static func parsePKCS1Key(_ der: ArraySlice<UInt8>) throws -> RSAKeyMaterial {
+        var file = DERReader(der)
+        var fields = DERReader(file.read(.sequence) ?? [])
+        // Another version than 0 has more than two primes.
+        guard fields.read(.integer) == [0],
+              let modulus = fields.read(.integer),
+              let publicExponent = fields.read(.integer),
+              let privateExponent = fields.read(.integer),
+              let prime1 = fields.read(.integer),
+              let prime2 = fields.read(.integer) else {
+            throw OpenSSHKeyParserError.invalidKeyData
+        }
+        let material = RSAKeyMaterial(
+            modulus: Data(modulus),
+            publicExponent: Data(publicExponent),
+            privateExponent: Data(privateExponent),
+            prime1: Data(prime1),
+            prime2: Data(prime2)
+        )
+        try RSAKeySupport.checkPrivateKey(material)
+        return material
+    }
+
+    /// RFC 5915. Inside PKCS #8 the curve is named outside of this structure.
+    private static func parseSEC1Key(_ der: ArraySlice<UInt8>, curve: ECDSACurve?) throws -> ParsedKeyMaterial {
+        var file = DERReader(der)
+        var fields = DERReader(file.read(.sequence) ?? [])
+        guard fields.read(.integer) == [1], let scalar = fields.read(.octetString) else {
+            throw OpenSSHKeyParserError.invalidKeyData
+        }
+        var parameters = DERReader(fields.read(.curveParameters) ?? [])
+        guard let curve = curve ?? parameters.read(.objectIdentifier).flatMap(ECDSACurve.init(objectIdentifier:)) else {
+            throw OpenSSHKeyParserError.invalidKeyType
+        }
+        return try makeECDSAKey(scalar: Data(scalar), curve: curve)
+    }
+
+    /// RFC 5958.
+    private static func parsePKCS8Key(_ der: ArraySlice<UInt8>) throws -> ParsedKeyMaterial {
+        var file = DERReader(der)
+        var fields = DERReader(file.read(.sequence) ?? [])
+        guard fields.read(.integer) != nil,
+              let algorithm = fields.read(.sequence),
+              let key = fields.read(.octetString) else {
+            throw OpenSSHKeyParserError.invalidKeyData
+        }
+        var identifiers = DERReader(algorithm)
+        let algorithmIdentifier = [UInt8](identifiers.read(.objectIdentifier) ?? [])
+        switch algorithmIdentifier {
+        case PEMKeyAlgorithm.rsa:
+            return .rsa(try parsePKCS1Key(key))
+        case PEMKeyAlgorithm.ellipticCurve:
+            let curve = identifiers.read(.objectIdentifier).flatMap(ECDSACurve.init(objectIdentifier:))
+            return try parseSEC1Key(key, curve: curve)
+        case PEMKeyAlgorithm.ed25519:
+            var inner = DERReader(key)
+            guard let seed = inner.read(.octetString), seed.count == 32 else {
+                throw OpenSSHKeyParserError.invalidKeyData
+            }
+            return .ed25519(try Curve25519.Signing.PrivateKey(rawRepresentation: Data(seed)))
         default:
             throw OpenSSHKeyParserError.invalidKeyType
         }
     }
 
-    private static func parsePrivateKeyBuffer(from text: String, passphrase: String?) throws -> ByteBuffer {
+    private static func parsePrivateKeyBuffer(
+        from text: String,
+        passphrase: String?
+    ) throws -> (privateKey: ByteBuffer, publicKey: Data) {
         let header = try parseHeader(from: text)
         if header.cipherName != "none", passphrase == nil {
             throw OpenSSHKeyParserError.encryptedKeyUnsupported
         }
 
-        guard header.publicKeys.count == 1 else {
+        guard header.publicKeys.count == 1, let publicKey = header.publicKeys.first else {
             throw OpenSSHKeyParserError.invalidFormat
         }
 
@@ -485,8 +690,11 @@ public struct OpenSSHPrivateKeyParser {
             }
 
             let options = try parseBcryptOptions(from: header.kdfOptions)
+            guard !passphrase.isEmpty else {
+                throw OpenSSHKeyFileError.wrongPassphrase
+            }
             let passwordData = Data(passphrase.utf8)
-            let keyMaterial: Data
+            var keyMaterial: Data
             do {
                 keyMaterial = try BcryptKDF.deriveKey(
                     password: passwordData,
@@ -497,10 +705,11 @@ public struct OpenSSHPrivateKeyParser {
             } catch BcryptKDFError.tooManyRounds {
                 throw OpenSSHKeyParserError.unsupportedKDFRounds
             }
-            let key = keyMaterial.prefix(cipher.keyLength)
-            let iv = keyMaterial.suffix(cipher.ivLength)
-            let nonce = try AES._CTR.Nonce(nonceBytes: iv)
-            privateKeyData = try AES._CTR.decrypt(header.privateKeyData, using: SymmetricKey(data: key), nonce: nonce)
+            // SymmetricKey wipes its own copy.
+            let key = SymmetricKey(data: keyMaterial.prefix(cipher.keyLength))
+            let nonce = try AES._CTR.Nonce(nonceBytes: keyMaterial.suffix(cipher.ivLength))
+            keyMaterial.resetBytes(in: keyMaterial.startIndex ..< keyMaterial.endIndex)
+            privateKeyData = try AES._CTR.decrypt(header.privateKeyData, using: key, nonce: nonce)
         }
 
         var privateKeyBuffer = ByteBuffer(data: privateKeyData)
@@ -508,10 +717,13 @@ public struct OpenSSHPrivateKeyParser {
         guard let check1 = privateKeyBuffer.readInteger(as: UInt32.self),
               let check2 = privateKeyBuffer.readInteger(as: UInt32.self),
               check1 == check2 else {
+            if header.cipherName != "none" {
+                throw OpenSSHKeyFileError.wrongPassphrase
+            }
             throw OpenSSHKeyParserError.invalidKeyData
         }
 
-        return privateKeyBuffer
+        return (privateKeyBuffer, publicKey)
     }
 
     private static func privateKeys(from parsed: ParsedKeyMaterial) -> [NIOSSHPrivateKey] {
@@ -558,7 +770,7 @@ public struct OpenSSHPrivateKeyParser {
         return try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
     }
 
-    fileprivate enum ECDSACurve {
+    fileprivate enum ECDSACurve: CaseIterable {
         case p256
         case p384
         case p521
@@ -578,6 +790,21 @@ public struct OpenSSHPrivateKeyParser {
             case .p521: return 66
             }
         }
+
+        private var objectIdentifier: [UInt8] {
+            switch self {
+            case .p256: return [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]
+            case .p384: return [0x2B, 0x81, 0x04, 0x00, 0x22]
+            case .p521: return [0x2B, 0x81, 0x04, 0x00, 0x23]
+            }
+        }
+
+        init?(objectIdentifier: ArraySlice<UInt8>) {
+            guard let curve = Self.allCases.first(where: { $0.objectIdentifier.elementsEqual(objectIdentifier) }) else {
+                return nil
+            }
+            self = curve
+        }
     }
 
     private static func parseECDSAKey(from buffer: inout ByteBuffer, curve: ECDSACurve) throws -> ParsedKeyMaterial {
@@ -589,15 +816,23 @@ public struct OpenSSHPrivateKeyParser {
             throw OpenSSHKeyParserError.invalidKeyData
         }
 
-        let raw = normalizeBigInt(privateKeyMPInt, to: curve.keySize)
+        return try makeECDSAKey(scalar: privateKeyMPInt, curve: curve)
+    }
 
-        switch curve {
-        case .p256:
-            return .ecdsaP256(try P256.Signing.PrivateKey(rawRepresentation: raw))
-        case .p384:
-            return .ecdsaP384(try P384.Signing.PrivateKey(rawRepresentation: raw))
-        case .p521:
-            return .ecdsaP521(try P521.Signing.PrivateKey(rawRepresentation: raw))
+    private static func makeECDSAKey(scalar: Data, curve: ECDSACurve) throws -> ParsedKeyMaterial {
+        let raw = try normalizeBigInt(scalar, to: curve.keySize)
+        do {
+            switch curve {
+            case .p256:
+                return .ecdsaP256(try P256.Signing.PrivateKey(rawRepresentation: raw))
+            case .p384:
+                return .ecdsaP384(try P384.Signing.PrivateKey(rawRepresentation: raw))
+            case .p521:
+                return .ecdsaP521(try P521.Signing.PrivateKey(rawRepresentation: raw))
+            }
+        } catch {
+            // The number is zero or larger than the curve allows.
+            throw OpenSSHKeyParserError.invalidKeyData
         }
     }
 
@@ -611,25 +846,39 @@ public struct OpenSSHPrivateKeyParser {
             throw OpenSSHKeyParserError.invalidKeyData
         }
 
-        return RSAKeyMaterial(
+        let material = RSAKeyMaterial(
             modulus: modulus,
             publicExponent: publicExponent,
             privateExponent: privateExponent,
             prime1: prime1,
             prime2: prime2
         )
+        try RSAKeySupport.checkPrivateKey(material)
+        return material
     }
 
-    fileprivate static func normalizeBigInt(_ data: Data, to size: Int) -> Data {
-        var bytes = [UInt8](data)
-        while bytes.first == 0 && bytes.count > 1 {
-            bytes.removeFirst()
+    /// The number with exactly `size` bytes. A longer one is refused, because cutting it would make another key.
+    private static func normalizeBigInt(_ data: Data, to size: Int) throws -> Data {
+        let significant = data.drop(while: { $0 == 0 })
+        guard significant.count <= size else {
+            throw OpenSSHKeyParserError.invalidKeyData
         }
-        if bytes.count < size {
-            let padding = Array(repeating: UInt8(0), count: size - bytes.count)
-            bytes = padding + bytes
+        return Data(repeating: 0, count: size - significant.count) + significant
+    }
+
+    private static func signer(from parsed: ParsedKeyMaterial) -> SSHKeySigner {
+        switch parsed {
+        case .ed25519(let key):
+            return .ed25519(key)
+        case .ecdsaP256(let key):
+            return .ecdsaP256(key)
+        case .ecdsaP384(let key):
+            return .ecdsaP384(key)
+        case .ecdsaP521(let key):
+            return .ecdsaP521(key)
+        case .rsa(let material):
+            return .rsa(material)
         }
-        return Data(bytes.prefix(size))
     }
 }
 
@@ -704,19 +953,7 @@ public extension OpenSSHPrivateKeyParser {
     }
 
     static func parseSigner(_ text: String, passphrase: String?) throws -> SSHKeySigner {
-        let parsed = try OpenSSHPrivateKeyParser.parseKeyMaterial(from: text, passphrase: passphrase)
-        switch parsed {
-        case .ed25519(let key):
-            return .ed25519(key)
-        case .ecdsaP256(let key):
-            return .ecdsaP256(key)
-        case .ecdsaP384(let key):
-            return .ecdsaP384(key)
-        case .ecdsaP521(let key):
-            return .ecdsaP521(key)
-        case .rsa(let material):
-            return .rsa(material)
-        }
+        signer(from: try parseKeyMaterial(from: text, passphrase: passphrase))
     }
 }
 
@@ -729,15 +966,39 @@ private func encodeECDSASignature(_ raw: Data, partSize: Int) -> Data {
     return writer.data
 }
 
-private func encodeMPInt(_ data: Data) -> Data {
-    var bytes = [UInt8](data)
-    while bytes.first == 0 && bytes.count > 1 {
-        bytes.removeFirst()
+/// Reads the few DER elements that PEM private keys are made of.
+private struct DERReader {
+    enum Tag: UInt8 {
+        case integer = 0x02
+        case octetString = 0x04
+        case objectIdentifier = 0x06
+        case sequence = 0x30
+        /// Context tag 0 of an elliptic curve key.
+        case curveParameters = 0xA0
     }
-    if let first = bytes.first, first & 0x80 != 0 {
-        bytes.insert(0, at: 0)
+
+    private var bytes: ArraySlice<UInt8>
+
+    init(_ bytes: ArraySlice<UInt8>) {
+        self.bytes = bytes
     }
-    return Data(bytes)
+
+    /// The content of the next element. It is nil, and nothing is read, when that has another tag or does not fit.
+    mutating func read(_ tag: Tag) -> ArraySlice<UInt8>? {
+        var rest = bytes
+        guard rest.popFirst() == tag.rawValue, let first = rest.popFirst() else { return nil }
+        var length = Int(first)
+        if first >= 0x80 {
+            let lengthBytes = rest.prefix(length - 0x80)
+            // Three bytes cover the largest key file.
+            guard (1 ... 3).contains(lengthBytes.count), lengthBytes.count == length - 0x80 else { return nil }
+            rest = rest.dropFirst(lengthBytes.count)
+            length = lengthBytes.reduce(0) { $0 << 8 | Int($1) }
+        }
+        guard length <= rest.count else { return nil }
+        bytes = rest.dropFirst(length)
+        return rest.prefix(length)
+    }
 }
 
 private struct SSHWireWriter {

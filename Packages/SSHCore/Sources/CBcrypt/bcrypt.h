@@ -1,3 +1,6 @@
+#ifndef CITADEL_BCRYPT_H
+#define CITADEL_BCRYPT_H
+
 #include <sys/types.h>
 #include <string.h>
 #include <stdio.h>
@@ -17,7 +20,16 @@ typedef uint64_t u_int64_t;
 #include <stdint.h>
 #endif
 
-#define explicit_bzero(s,n) memset(s, 0, n)
+/* The compiler may drop a memset of memory that is not read again. It has to keep volatile writes. */
+static inline void
+citadel_wipe(void *memory, size_t length)
+{
+    volatile unsigned char *bytes = memory;
+    while (length-- > 0)
+        *bytes++ = 0;
+}
+
+#define explicit_bzero(s,n) citadel_wipe(s, n)
 #define DEF_WEAK(f)
 
 
@@ -37,3 +49,5 @@ typedef uint64_t u_int64_t;
 
 int citadel_bcrypt_hashpass(const char *key, const char *salt, char *encrypted, size_t encryptedlen);
 int citadel_encode_base64(char *, const u_int8_t *, size_t);
+
+#endif /* CITADEL_BCRYPT_H */
