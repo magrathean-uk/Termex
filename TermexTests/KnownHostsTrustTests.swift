@@ -181,7 +181,8 @@ final class KnownHostsTrustTests: XCTestCase {
     /// The first line counts too when an editor has put a byte order mark in front of it.
     func testRevokedKeyInTheFirstLineOfAFileWithAByteOrderMarkIsNotImported() throws {
         let container = try makeContainer()
-        let key = "ssh-ed25519 \(Data(repeating: 7, count: 51).base64EncodedString())"
+        // A whole ssh-ed25519 blob. Fifty-one arbitrary bytes are refused as a damaged key before revocation is read.
+        let key = "ssh-ed25519 \(Self.ed25519Blob(7).base64EncodedString())"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("known_hosts-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
         try (Data([0xEF, 0xBB, 0xBF]) + Data("@revoked * \(key)\n\(hostname) \(key)\n".utf8)).write(to: url)
@@ -279,6 +280,20 @@ final class KnownHostsTrustTests: XCTestCase {
 
     private func fingerprint(_ byte: UInt8) -> String {
         "SHA256:\(Data(repeating: byte, count: 32).base64EncodedString())"
+    }
+
+    /// Public key blob: length-prefixed type, then a 32-byte key.
+    private static func ed25519Blob(_ byte: UInt8) -> Data {
+        var blob = Data()
+        let type = Data("ssh-ed25519".utf8)
+        var typeLength = UInt32(type.count).bigEndian
+        blob.append(Data(bytes: &typeLength, count: 4))
+        blob.append(type)
+        let key = Data(repeating: byte, count: 32)
+        var keyLength = UInt32(key.count).bigEndian
+        blob.append(Data(bytes: &keyLength, count: 4))
+        blob.append(key)
+        return blob
     }
 
     private func sshfpRecord(_ byte: UInt8) -> SSHFPRecord {
