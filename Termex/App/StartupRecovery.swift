@@ -17,7 +17,7 @@ enum StartupRecoveryContent {
         "If trying again doesn't help, share diagnostics with support. They contain logs, which can include server names and addresses, but not your passwords or keys."
 
     static let lastResortNote =
-        "Last resort: deleting and reinstalling Termex removes all local data, including servers and keys that are not synced. Contact support before doing this."
+        "Last resort: deleting and reinstalling Termex removes all servers and settings that are not synced. Saved passwords and private keys can stay in the iPhone or iPad Keychain; after reinstalling, delete them under Keys > Unused Secrets. Contact support before doing this."
 
     /// Reading order of the guidance, top to bottom.
     static let guidance: [String] = [preservationNote, supportGuidance, lastResortNote]
