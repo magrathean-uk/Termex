@@ -4,8 +4,7 @@ This page says what is unfinished. Rewrite it when that changes. Tasks are track
 
 ## Known problems
 
-- After the server forces a new key exchange (OpenSSH 10.5 with a small `RekeyLimit`), both sides finish it, and then the client sends nothing and the session hangs. This happens with both curve25519 and the hybrid key exchange. It is older than version 6.4.
-- When a jump host stops answering, closing a route through it waits until the jump host's own keepalive gives up.
+- Channel messages now wait while the server forces a new key exchange, so the session should no longer hang after it. Only package tests cover this. It still needs a try against OpenSSH 10.5 with a small `RekeyLimit`, with both curve25519 and the hybrid key exchange.
 - An agent provider that is a value type makes active forwards report as inactive and leaves closed connections in the pool.
 - The time limit for a remote command covers the whole command, not only its start.
 - In Force Line Mode, Backspace after Alt with some emoji removes too little, and keys in the Kitty "report all" format are not handled.

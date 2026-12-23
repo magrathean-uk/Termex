@@ -24,7 +24,7 @@ This file is public. Leave out quotes from private conversations, names of peopl
 - **D60.** A session forwards only an agent that its own caller supplied. Connections are shared only between sessions with the same agent.
 - **D36.** Opening a shell, SFTP or command channel counts as successful only when the server confirms the channel.
 - **D44.** `IdentitiesOnly`, `ForwardAgent` and `IdentityFile` come only from `Host` blocks that match. A configuration that contains a `Match` block resolves `ForwardAgent` to no, because Termex does not evaluate `Match`.
-- **D47.** Known limit: the default key name can take the place of a key that was selected by hand. Negated host patterns and several `IdentityFile` lines across blocks are not supported.
+- **D47.** Known limit: negated host patterns and `IdentityFile` lines from more than one matching block are not supported. A default key name such as `id_ed25519` never takes the place of a key that was selected by hand.
 - **D71.** A saved port is replaced only when a matching `Host` block names a port. The host name comes from the block that really applies.
 - **D61.** On a server that answers keepalives but never confirms a channel, waiting channels can pile up. This is accepted, because closing the shared connection would end other sessions.
 

@@ -3,6 +3,32 @@
 Termex uses calendar versions from 2026.12.0. App Store "What's New" copy is approved separately and kept with the
 release metadata, not here.
 
+## Unreleased
+
+- SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
+  forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
+  stopped answering no longer delays closing the route.
+- A server's own login method, keys and jump hosts win over the imported `ssh_config`. A `ProxyCommand` or a jump
+  host in a `Match` block that Termex cannot follow is refused instead of ignored. A new host is not offered for
+  trust while its SSHFP check fails, and revoked host keys are not imported.
+- SSH and Mosh attach the same tmux session. The session is still found after the host or user name of its server
+  changes. A lost session keeps retrying while the app is in front, and a memory warning ends only sessions that had
+  already stopped.
+- Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra
+  keys act at once and repeat while held. The shell integration has to be removed and installed again to get its
+  changes.
+- Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
+  strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
+- Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
+  readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
+  connection no longer fails the queue, and waiting or paused transfers can be cancelled.
+- Wipe All App Data names every device that it reaches, stops transfers first and removes transcripts and temporary
+  files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
+  with an impossible port and keys that do not match the ones on this device.
+- Nothing connects before App Lock is unlocked, and diagnostics are redacted from the text without its colour codes.
+- A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
+  when it is used, and 0 means no keepalive.
+
 ## 2027.1.1 (build 34), in App Review
 
 - Launch no longer freezes on device. Re-registering a window with the same scene session wrote an unchanged

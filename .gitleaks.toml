@@ -17,18 +17,17 @@ paths = [
   '''TermexTests/ThrowawayKeyFixtures\.swift''',
 ]
 
-# RSA keys made for the parser tests and never used anywhere, and dummy text between key markers.
+# RSA keys made for the parser tests and never used anywhere, and dummy text between key markers. Only these
+# values are let through: another key in the same files is still reported. There is no `paths` here on purpose,
+# because `gitleaks dir` skips a listed file completely, whatever the condition says.
 [[allowlists]]
 description = "test keys and dummy key text"
-paths = [
-  '''Packages/SSHCore/Tests/SSHCoreTests/OpenSSHKeyParserTests\.swift''',
-  '''TermexTests/RuntimeReliabilityTests\.swift''',
+regexTarget = "match"
+regexes = [
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABFwAAAAdzc2gtcn\s+NhAAAAAwEAAQAAAQEAmeXOq5hnDRZlFRwne798eCRsClxWBqS/hFnj9bNh''',
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCepJJYxt\s+Y7yMT5KmQVxA4TAAAABAAAAAEAAAEXAAAAB3NzaC1yc2EAAAADAQABAAAB''',
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+\\\(raw\.base64EncodedString\(\)\)\s+-----END OPENSSH PRIVATE KEY-----$''',
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+super-secret-key-material\s+-----END OPENSSH PRIVATE KEY-----$''',
+  # The parser names the marker lines that it looks for. There is no key between them.
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----"\) else \{''',
 ]
-
-# The parser names the marker lines it looks for. There is no key between them.
-[[allowlists]]
-description = "key markers in the parser"
-condition = "AND"
-paths = ['''Packages/SSHCore/Sources/SSHCore/OpenSSHKeyParser\.swift''']
-regexTarget = "line"
-regexes = ['''"-----BEGIN OPENSSH PRIVATE KEY-----"''']
