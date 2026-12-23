@@ -1,55 +1,27 @@
 import ConfigKit
-@preconcurrency import NIOSSH
 import os
-import SSHCore
 import SwiftData
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-struct OnboardingJumpHostDraft: Equatable {
-    var name: String
-    var hostname: String
-    var port: Int
-    var username: String
-    var password: String
-    var authMode: AuthMode
-    var preferredKeyIDs: [String]
-    var preferredCertificateIDs: [UUID]
-    var identitiesOnly: Bool
-}
-
-struct OnboardingServerDraft: Equatable {
-    var name: String
-    var hostname: String
-    var port: Int
-    var username: String
-    var password: String
-    var authMode: AuthMode
-    var preferredKeyIDs: [String]
-    var preferredCertificateIDs: [UUID]
-    var identitiesOnly: Bool
-    var portForwards: [PortForwardConfig]
-    var jumpHostID: UUID?
-    var usePersistentTmux: Bool = false
-    var tmuxWorkingDirectory: String? = nil
-    var startupCommand: String = ""
-    var startupSnippetIDs: [UUID] = []
-    var startupSnippetCommands: [String] = []
-    var environmentVariables: [ServerEnvironmentVariable] = []
-    var connectionTransport: ConnectionTransport = .ssh
-    var terminalTypeOverride: String? = nil
-    var textEncoding: TerminalTextEncoding? = nil
-    var mouseReportingOverride: Bool? = nil
-    var optionAsMetaOverride: Bool? = nil
-    var deleteSendsBackspaceOverride: Bool? = nil
-    var forceLineModeOverride: Bool? = nil
-    var allowClipboardWritingOverride: Bool? = nil
-    var closeOnDisconnectOverride: Bool? = nil
-    var keepAliveIntervalOverride: Int? = nil
-    var sshfpCheckOverride: Bool? = nil
-    var agentForwardingOverride: Bool? = nil
-    var customJumpHost: OnboardingJumpHostDraft?
+extension ServerProfileDraftBuilder {
+    /// Whether the form holds something that the user would have to enter again. The port and the
+    /// switches have a preset value, so they do not count on their own.
+    var hasEnteredDetails: Bool {
+        var texts = [name, hostname, username, password, tmuxWorkingDirectory, startupCommand]
+        var hasSelection = !selectedKeyIDs.isEmpty || !selectedCertificateIDs.isEmpty || !portForwards.isEmpty
+        switch jumpHost {
+        case .direct:
+            break
+        case let .existing(id):
+            hasSelection = hasSelection || id != nil
+        case let .custom(fields):
+            texts += [fields.name, fields.hostname, fields.username, fields.password]
+            hasSelection = hasSelection || !fields.selectedKeyIDs.isEmpty || !fields.selectedCertificateIDs.isEmpty
+        }
+        return hasSelection || texts.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
 }
 
 enum OnboardingAuthenticationValidation {
@@ -97,6 +69,12 @@ private enum OnboardingDocumentImportRequest: Identifiable, Equatable {
     }
 }
 
+/// The two ways to leave onboarding without saving the server in the form.
+private enum OnboardingExit {
+    case withoutServer
+    case demoMode
+}
+
 /// Guided onboarding + first server setup shown on first app launch.
 struct OnboardingView: View {
     let onComplete: (OnboardingServerDraft?) -> Void
@@ -130,7 +108,8 @@ struct OnboardingView: View {
     @State private var configImport = SSHConfigFormImport()
     @State private var jumpHostMode: JumpHostMode = UITestBootstrap.autoOpenJumpHostSetup ? .custom : .direct
     @State private var selectedJumpHostID: UUID?
-    @State private var usePersistentTmux = false
+    /// On for a new server, so that its session outlives a dropped connection.
+    @State private var usePersistentTmux = true
     @State private var tmuxWorkingDirectory = ""
     @State private var startupCommand = ""
     @State private var jumpName = ""
@@ -154,8 +133,8 @@ struct OnboardingView: View {
     @State private var showSSHConfig = false
     @State private var showJumpHost = UITestBootstrap.autoOpenJumpHostSetup
     @State private var showPortForwarding = false
-    @State private var probeTracker = OnboardingProbeTracker()
-    @State private var sshProbeTask: Task<Void, Never>?
+    @State private var connectionTest = ServerConnectionTestModel()
+    @State private var pendingExit: OnboardingExit?
     @FocusState private var focusedField: Field?
 
     init(
@@ -167,6 +146,30 @@ struct OnboardingView: View {
     }
 
     var body: some View {
+        flow
+            .alert(
+                "Discard This Server?",
+                isPresented: Binding(
+                    get: { pendingExit != nil },
+                    set: { if !$0 { pendingExit = nil } }
+                ),
+                presenting: pendingExit
+            ) { exit in
+                Button("Discard", role: .destructive) {
+                    leave(exit)
+                }
+                Button("Keep Editing", role: .cancel) {}
+            } message: { _ in
+                Text("The server details that you entered are not saved.")
+            }
+            .connectionTestPassphrasePrompt(connectionTest)
+            .onDisappear {
+                // A test must not go on, or wait for a passphrase, behind the next screen.
+                connectionTest.cancel()
+            }
+    }
+
+    private var flow: some View {
         NavigationStack {
             animatedContent
                 .frame(maxWidth: OnboardingLayoutMetrics.maxContentWidth, maxHeight: .infinity, alignment: .top)
@@ -176,7 +179,9 @@ struct OnboardingView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 .background(Color(.systemGroupedBackground).ignoresSafeArea())
-                .navigationBarTitleDisplayMode(.inline)
+                // The welcome step shows its title below the icon.
+                .navigationTitle(step == .welcome ? "" : step.title)
+                .toolbarTitleDisplayMode(step == .welcome ? .inline : .inlineLarge)
                 .toolbar {
                     // Navigation stays in the bar so it is reachable with the keyboard up.
                     if step != .welcome {
@@ -188,8 +193,8 @@ struct OnboardingView: View {
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Set up later") {
-                            onComplete(nil)
+                        Button("Set Up Later") {
+                            requestExit(.withoutServer)
                         }
                         .accessibilityIdentifier("onboarding.addLater")
                     }
@@ -231,7 +236,8 @@ struct OnboardingView: View {
             case let .success(urls):
                 guard let url = urls.first else { return }
                 do {
-                    try ConfigStore.saveBookmark(for: url)
+                    // Names what the config changes for saved servers and what Termex does not use.
+                    errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
                     loadConfigHosts()
                 } catch {
                     errorMessage = UserFacingMessage.config(error)
@@ -242,12 +248,7 @@ struct OnboardingView: View {
         }
         .onChange(of: currentProbeFingerprint) { _, fingerprint in
             // Any edit to the tested details drops the shown result and orphans a run in flight.
-            let before = probeTracker.generation
-            probeTracker.draftChanged(to: fingerprint)
-            if probeTracker.generation != before {
-                sshProbeTask?.cancel()
-                sshProbeTask = nil
-            }
+            connectionTest.draftChanged(to: fingerprint)
         }
         .onChange(of: jumpHostMode) { _, newValue in
             if newValue != .existing {
@@ -265,6 +266,24 @@ struct OnboardingView: View {
             case nil:
                 Log.general.debug("onboarding activeDocumentImport cleared")
             }
+        }
+    }
+
+    private func requestExit(_ exit: OnboardingExit) {
+        if serverDraftBuilder.hasEnteredDetails {
+            focusedField = nil
+            pendingExit = exit
+        } else {
+            leave(exit)
+        }
+    }
+
+    private func leave(_ exit: OnboardingExit) {
+        switch exit {
+        case .withoutServer:
+            onComplete(nil)
+        case .demoMode:
+            onDemoMode?()
         }
     }
 
@@ -309,7 +328,7 @@ struct OnboardingView: View {
 
     private var welcomeStep: some View {
         onboardingStepForm(
-            title: "Termex",
+            heroTitle: "Termex",
             subtitle: "Set up one server now, or jump into demo mode.",
             showsAppIcon: true
         ) {
@@ -324,7 +343,7 @@ struct OnboardingView: View {
                     icon: "key.horizontal.fill",
                     tint: .green,
                     title: "Local keys",
-                    text: "Private keys, certificates, and passwords stay on this device."
+                    text: "Private keys and passwords stay on this device. iCloud sync never uploads them."
                 )
                 introFact(
                     icon: "rectangle.connected.to.line.below",
@@ -332,6 +351,29 @@ struct OnboardingView: View {
                     title: "tmux resume",
                     text: "Keep work alive across disconnects and app relaunches."
                 )
+            }
+
+            Section {
+                NavigationLink {
+                    OnboardingRestoreView {
+                        requestExit(.withoutServer)
+                    }
+                } label: {
+                    introFact(
+                        icon: "arrow.down.circle.fill",
+                        tint: .orange,
+                        title: "I already use Termex",
+                        text: "Bring your servers with an archive or iCloud sync."
+                    )
+                }
+                .accessibilityIdentifier("onboarding.restore")
+
+                if !allServers.isEmpty {
+                    Button("Show My Servers") {
+                        requestExit(.withoutServer)
+                    }
+                    .accessibilityIdentifier("onboarding.showServers")
+                }
             }
         }
     }
@@ -354,7 +396,6 @@ struct OnboardingView: View {
 
     private var serverStep: some View {
         onboardingStepForm(
-            title: OnboardingStep.server.title,
             subtitle: "Connection and access in one place."
         ) {
             serverConnectionSection
@@ -387,7 +428,7 @@ struct OnboardingView: View {
             Section {
                 disclosure(
                     title: "Port Forwarding",
-                    subtitle: portForwards.isEmpty ? "No tunnels" : "\(portForwards.count) tunnel(s)",
+                    subtitle: portForwards.isEmpty ? "No tunnels" : TermexDesign.plural(portForwards.count, "tunnel"),
                     systemImage: "arrow.left.and.right",
                     accessibilityID: "onboarding.section.portForwarding",
                     isExpanded: $showPortForwarding
@@ -406,7 +447,6 @@ struct OnboardingView: View {
 
     private var finishStep: some View {
         onboardingStepForm(
-            title: OnboardingStep.finish.title,
             subtitle: "Check the setup, optionally test it, then save the server and connect."
         ) {
             reviewSummarySection
@@ -452,10 +492,11 @@ struct OnboardingView: View {
         id: String,
         focus: Field? = nil,
         submitLabel: SubmitLabel = .done,
+        contentType: UITextContentType? = nil,
         onSubmit: (() -> Void)? = nil
     ) -> some View {
         let field = TextField(prompt, text: text)
-            .textContentType(.none)
+            .textContentType(contentType)
             .accessibilityIdentifier(id)
             .submitLabel(submitLabel)
             .onSubmit { onSubmit?() }
@@ -472,7 +513,7 @@ struct OnboardingView: View {
     private func passwordRow(_ title: String, prompt: String, text: Binding<String>, id: String? = nil) -> some View {
         LabeledContent(title) {
             SecureField(prompt, text: text)
-                .textContentType(.oneTimeCode)
+                .textContentType(.password)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier(id ?? prompt)
@@ -527,7 +568,8 @@ struct OnboardingView: View {
                 prompt: "root",
                 text: $username,
                 id: "onboarding.connection.username",
-                focus: .username
+                focus: .username,
+                contentType: .username
             )
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -536,7 +578,13 @@ struct OnboardingView: View {
 
     private var authenticationSection: some View {
         Section("Access") {
-            Picker("Auth Mode", selection: $authMode) {
+            Picker("Auth Mode", selection: Binding(
+                get: { authMode },
+                set: { mode in
+                    authMode = mode
+                    selectedKeyIDs = preselectingDefaultKey(in: selectedKeyIDs, for: mode)
+                }
+            )) {
                 Text("Password").tag(AuthMode.password)
                 Text("Key").tag(AuthMode.key)
             }
@@ -548,6 +596,9 @@ struct OnboardingView: View {
 
             if authMode == .key {
                 Toggle("IdentitiesOnly", isOn: $identitiesOnly)
+                Text("When on, only the keys selected here are offered. When off and no key is selected, Termex offers up to four of your keys.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 destinationKeyContent
                 destinationCertificateContent
                 selectedKeyCertificateSummary
@@ -561,6 +612,10 @@ struct OnboardingView: View {
             beginKeyImport(for: .destination)
         }
         .accessibilityIdentifier("onboarding.importKey.destination")
+
+        GenerateKeyRows(accessibilityIdentifier: "onboarding.generateKey.destination") { key in
+            selectedKeyIDs.insert(key.keychainID)
+        }
 
         if keys.isEmpty {
             Text("No keys imported yet.")
@@ -597,6 +652,16 @@ struct OnboardingView: View {
                 )
             }
         }
+    }
+
+    private func preselectingDefaultKey(in selected: Set<String>, for mode: AuthMode) -> Set<String> {
+        ServerKeySelection.preselecting(
+            AppSettings.shared.defaultKeyID,
+            in: selected,
+            authMode: mode,
+            isNewServer: true,
+            listed: keys.map(\.keychainID)
+        )
     }
 
     private func selectionToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
@@ -793,7 +858,8 @@ struct OnboardingView: View {
             text: $jumpUsername,
             id: "onboarding.jump.username",
             focus: .jumpUsername,
-            submitLabel: .done
+            submitLabel: .done,
+            contentType: .username
         ) {
             focusedField = nil
         }
@@ -810,7 +876,13 @@ struct OnboardingView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } else {
-            Picker("Jump Auth Mode", selection: $jumpAuthMode) {
+            Picker("Jump Auth Mode", selection: Binding(
+                get: { jumpAuthMode },
+                set: { mode in
+                    jumpAuthMode = mode
+                    jumpSelectedKeyIDs = preselectingDefaultKey(in: jumpSelectedKeyIDs, for: mode)
+                }
+            )) {
                 Text("Password").tag(AuthMode.password)
                 Text("Key").tag(AuthMode.key)
             }
@@ -822,11 +894,18 @@ struct OnboardingView: View {
 
             if jumpAuthMode == .key {
                 Toggle("Jump IdentitiesOnly", isOn: $jumpIdentitiesOnly)
+                Text("When on, only the keys selected here are offered. When off and no key is selected, Termex offers up to four of your keys.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
 
                 Button("Import Key", systemImage: "key.horizontal") {
                     beginKeyImport(for: .jumpHost)
                 }
                 .accessibilityIdentifier("onboarding.importKey.jumpHost")
+
+                GenerateKeyRows(accessibilityIdentifier: "onboarding.generateKey.jumpHost") { key in
+                    jumpSelectedKeyIDs.insert(key.keychainID)
+                }
 
                 Button("Import Certificate", systemImage: "checkmark.seal") {
                     beginCertificateImport(for: .jumpHost)
@@ -913,7 +992,7 @@ struct OnboardingView: View {
     }
 
     private var terminalSection: some View {
-        Section("Terminal") {
+        Section {
             Toggle("Persistent tmux", isOn: $usePersistentTmux)
                 .accessibilityIdentifier("onboarding.tmux.enabled")
 
@@ -924,6 +1003,12 @@ struct OnboardingView: View {
                     text: $tmuxWorkingDirectory,
                     id: "onboarding.tmux.directory"
                 )
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+                Text("If tmux is not installed on the server, Termex offers to connect without it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             textRow(
@@ -932,6 +1017,12 @@ struct OnboardingView: View {
                 text: $startupCommand,
                 id: "onboarding.startupCommand"
             )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+        } header: {
+            Text("Terminal")
+        } footer: {
+            Text("Persistent tmux keeps your session running on the server when the connection drops.")
         }
     }
 
@@ -940,34 +1031,16 @@ struct OnboardingView: View {
     }
 
     private var sshProbeStatus: OnboardingSSHProbeStatus {
-        probeTracker.visibleStatus(for: currentProbeFingerprint)
+        connectionTest.status(for: currentProbeFingerprint)
     }
 
     private var testConnectionSection: some View {
         Section {
-            switch sshProbeStatus {
-            case .idle:
-                EmptyView()
-            case .testing:
-                OnboardingInlineNotice(text: "Testing SSH connection", kind: .info)
-            case let .success(message):
-                OnboardingInlineNotice(text: message, kind: .success)
-            case let .failure(message):
-                OnboardingInlineNotice(text: message, kind: .error)
-            }
-
-            Button {
-                testSSHConnection()
-            } label: {
-                HStack(spacing: 8) {
-                    if sshProbeStatus.isTesting {
-                        ProgressView()
-                    }
-                    Text(sshProbeStatus.isTesting ? "Testing" : "Test Connection")
-                }
-            }
-            .disabled(sshProbeStatus.isTesting)
-            .accessibilityIdentifier("onboarding.testConnection")
+            ServerConnectionTestRows(
+                status: sshProbeStatus,
+                accessibilityIdentifier: "onboarding.testConnection",
+                onTest: testSSHConnection
+            )
         } header: {
             Text("Test")
         } footer: {
@@ -978,7 +1051,7 @@ struct OnboardingView: View {
     }
 
     private func onboardingStepForm<Content: View>(
-        title: String,
+        heroTitle: String? = nil,
         subtitle: String? = nil,
         showsAppIcon: Bool = false,
         @ViewBuilder content: () -> Content
@@ -986,12 +1059,11 @@ struct OnboardingView: View {
         Form {
             Section {
                 OnboardingStepHeader(
-                    title: title,
+                    title: heroTitle,
                     subtitle: subtitle,
                     progress: currentProgress,
                     showsAppIcon: showsAppIcon
                 )
-                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                 .listRowBackground(Color.clear)
             }
 
@@ -999,6 +1071,7 @@ struct OnboardingView: View {
         }
         .formStyle(.grouped)
         .scrollDismissesKeyboard(.interactively)
+        .plainPunctuationInCommandFields()
     }
 
     private var footer: some View {
@@ -1023,9 +1096,9 @@ struct OnboardingView: View {
             .termexPrimaryAction()
             .accessibilityIdentifier(primaryButtonAccessibilityIdentifier)
 
-            if step == .welcome, let onDemoMode {
+            if step == .welcome, onDemoMode != nil {
                 Button(isDemoModeEnabled ? "Demo Enabled" : "Try Demo") {
-                    onDemoMode()
+                    requestExit(.demoMode)
                 }
                 .buttonStyle(.glass)
                 .tint(isDemoModeEnabled ? .green : nil)
@@ -1169,6 +1242,16 @@ struct OnboardingView: View {
             return false
         }
 
+        // Saving refuses a jump host that is saved with another login, so say it while it can be changed.
+        if let jumpHost = serverDraftBuilder.makeDraft()?.customJumpHost {
+            do {
+                try ServerProfileWriter.savedJumpHost(for: jumpHost, context: modelContext)
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
+        }
+
         return true
     }
 
@@ -1210,35 +1293,7 @@ struct OnboardingView: View {
         errorMessage = nil
         guard validateConnection(), validateAuthentication(), validateJumpHost() else { return }
         guard let draft = buildServerDraft() else { return }
-
-        sshProbeTask?.cancel()
-        let token = probeTracker.begin(for: OnboardingProbeFingerprint(draft))
-
-        if OnboardingSSHProbe.usesFastUITestProbeFailure {
-            probeTracker.complete(
-                generation: token,
-                status: .failure("Connection test failed. UI test simulated failure.")
-            )
-            return
-        }
-
-        sshProbeTask = Task { @MainActor in
-            do {
-                try await OnboardingSSHProbe.run(draft: draft, modelContext: modelContext)
-                // Ignored when the draft changed or a newer test started while this one ran.
-                probeTracker.complete(
-                    generation: token,
-                    status: .success("Connected to \(draft.username)@\(draft.hostname):\(draft.port).")
-                )
-            } catch is CancellationError {
-                probeTracker.complete(generation: token, status: .idle)
-            } catch {
-                probeTracker.complete(
-                    generation: token,
-                    status: .failure("Connection test failed. \(UserFacingMessage.ssh(error))")
-                )
-            }
-        }
+        connectionTest.start(draft, container: modelContext.container)
     }
 
     private var isDemoModeEnabled: Bool {
@@ -1304,6 +1359,10 @@ struct OnboardingView: View {
                     configHosts = hosts
                     configError = nil
                 }
+            } catch ConfigStoreError.missingBookmark {
+                // Nothing is imported yet, which needs no attention.
+                configHosts = []
+                configError = nil
             } catch {
                 await MainActor.run {
                     configHosts = []
@@ -1502,7 +1561,7 @@ struct OnboardingView: View {
     }
 
     private var jumpReuseSummary: String {
-        "Jump host will use \(authMode.rawValue.capitalized) auth with \(selectedKeyIDs.count) keys and \(selectedCertificateIDs.count) certificates selected on this server."
+        "Jump host will use \(authMode.rawValue.capitalized) auth with \(TermexDesign.plural(selectedKeyIDs.count, "key")) and \(TermexDesign.plural(selectedCertificateIDs.count, "certificate")) selected on this server."
     }
 
     private var jumpHostSummary: String {
@@ -1525,27 +1584,20 @@ struct OnboardingView: View {
         }
     }
 
-    private var jumpAuthSummary: String {
-        if jumpReuseMainAuthentication {
-            return "Same as destination (\(authMode.rawValue.capitalized))"
-        }
-        return jumpAuthMode.rawValue.capitalized
-    }
-
     private var sshConfigSummary: String {
         if !configHosts.isEmpty {
-            return "\(configHosts.count) host(s) found"
+            return "\(TermexDesign.plural(configHosts.count, "host")) found"
         }
         if configError != nil {
             return "Needs attention"
         }
-        return "Import or refresh"
+        return "Optional"
     }
 
     private var footerPrimaryButtonTitle: String {
         switch step {
         case .welcome:
-            return "Set up server"
+            return "Set Up Server"
         case .server:
             return "Continue"
         case .finish:
@@ -1567,20 +1619,6 @@ struct OnboardingView: View {
 
 enum OnboardingFlowPolicy {
     static let baseSteps: [OnboardingStep] = [.welcome, .server, .finish]
-
-    static func next(after step: OnboardingStep) -> OnboardingStep? {
-        guard let index = baseSteps.firstIndex(of: step), index < baseSteps.index(before: baseSteps.endIndex) else {
-            return nil
-        }
-        return baseSteps[baseSteps.index(after: index)]
-    }
-
-    static func previous(before step: OnboardingStep) -> OnboardingStep? {
-        guard let index = baseSteps.firstIndex(of: step), index > baseSteps.startIndex else {
-            return nil
-        }
-        return baseSteps[baseSteps.index(before: index)]
-    }
 
     static func progress(for step: OnboardingStep) -> (current: Int, total: Int)? {
         guard let index = baseSteps.firstIndex(of: step) else { return nil }
@@ -1647,8 +1685,73 @@ enum OnboardingLayoutMetrics {
     static let maxContentWidth: CGFloat = TermexDesign.contentMaxWidth
 }
 
+/// The ways back to servers that the user already has in Termex on another device.
+private struct OnboardingRestoreView: View {
+    let onShowServers: () -> Void
+
+    @Bindable private var settings = AppSettings.shared
+    @Query private var servers: [ServerProfile]
+    private let launchSyncMode = TermexModelContainerFactory.launchSyncMode
+
+    init(onShowServers: @escaping () -> Void) {
+        self.onShowServers = onShowServers
+    }
+
+    var body: some View {
+        Form {
+            if !servers.isEmpty {
+                Section {
+                    LabeledContent("Servers on This Device", value: servers.count.formatted())
+                    Button("Show My Servers", action: onShowServers)
+                        .accessibilityIdentifier("onboarding.restore.showServers")
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    ServerTransferView()
+                } label: {
+                    Label("Import Archive", systemImage: "square.and.arrow.down")
+                }
+                .accessibilityIdentifier("onboarding.restore.archive")
+            } footer: {
+                Text("On your other device, export an archive under Settings, Server Transfer. It holds your servers with their passwords and keys, protected by the archive password. A key made in the Secure Enclave cannot move.")
+            }
+
+            Section {
+                Toggle("Use iCloud Sync", isOn: Binding(
+                    get: { settings.syncMode == .appleCloud },
+                    set: { settings.syncMode = $0 ? .appleCloud : .localOnly }
+                ))
+                .accessibilityIdentifier("onboarding.restore.sync")
+
+                if let syncStatus {
+                    OnboardingInlineNotice(text: syncStatus, kind: .info)
+                }
+            } footer: {
+                Text("\(SyncMode.appleCloud.detail) After a sync, add your passwords and keys again on this device. Sync has to be on in Termex on your other device as well.")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("I Already Use Termex")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The store is opened once per launch, so a change of the switch waits for the next one.
+    private var syncStatus: String? {
+        guard settings.syncMode == launchSyncMode else {
+            return settings.syncMode == .appleCloud
+                ? "Close Termex completely and open it again to start the sync."
+                : "Sync stops the next time Termex launches."
+        }
+        guard settings.syncMode == .appleCloud, servers.isEmpty else { return nil }
+        return "Sync is on. Your servers appear here when iCloud has delivered them."
+    }
+}
+
 private struct OnboardingStepHeader: View {
-    let title: String
+    /// Nil when the navigation bar shows the title.
+    let title: String?
     let subtitle: String?
     let progress: (current: Int, total: Int)?
     let showsAppIcon: Bool
@@ -1672,12 +1775,14 @@ private struct OnboardingStepHeader: View {
                     .accessibilityHidden(true)
             }
 
-            Text(title)
-                .font(.largeTitle.bold())
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let title {
+                Text(title)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if let subtitle {
                 Text(subtitle)
@@ -1693,8 +1798,6 @@ private struct OnboardingStepHeader: View {
 
 private struct OnboardingInlineNotice: View {
     enum Kind {
-        case error
-        case success
         case info
         case warning
     }
@@ -1715,10 +1818,8 @@ private struct OnboardingInlineNotice: View {
 
     private var iconName: String {
         switch kind {
-        case .error, .warning:
+        case .warning:
             return "exclamationmark.triangle.fill"
-        case .success:
-            return "checkmark.circle.fill"
         case .info:
             return "info.circle.fill"
         }
@@ -1726,179 +1827,10 @@ private struct OnboardingInlineNotice: View {
 
     private var tint: Color {
         switch kind {
-        case .error:
-            return .red
-        case .success:
-            return .green
         case .info:
             return .blue
         case .warning:
             return .orange
-        }
-    }
-}
-
-enum OnboardingSSHProbeStatus: Equatable {
-    case idle
-    case testing
-    case success(String)
-    case failure(String)
-
-    var isTesting: Bool {
-        if case .testing = self {
-            return true
-        }
-        return false
-    }
-}
-
-enum OnboardingSSHProbe {
-    static var usesFastUITestProbeFailure: Bool {
-        ProcessInfo.processInfo.environment["TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE"] == "1"
-            || ProcessInfo.processInfo.arguments.contains("-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
-    }
-
-    @MainActor
-    static func run(
-        draft: OnboardingServerDraft,
-        modelContext: ModelContext,
-        transport: SSHTransportAdapter = .live
-    ) async throws {
-        try Task.checkCancellation()
-        if usesFastUITestProbeFailure {
-            throw URLError(.cannotConnectToHost)
-        }
-        let securityKeyProvider = SecurityKeySignProviderFactory.makeProvider()
-        let keyResolver = KeyMaterialResolver(securityKeyProvider: securityKeyProvider) { prompt in
-            await MainActor.run {
-                KeyUnlockCache.shared.passphrase(for: prompt.keychainID)
-            }
-        }
-
-        let snapshot = ServerSnapshot(
-            id: UUID(),
-            name: draft.name,
-            hostname: draft.hostname,
-            port: draft.port,
-            username: draft.username,
-            passwordKeychainID: nil,
-            authMode: draft.authMode,
-            preferredKeyIDs: draft.preferredKeyIDs,
-            preferredCertificateIDs: draft.preferredCertificateIDs,
-            identitiesOnly: draft.identitiesOnly,
-            portForwards: [],
-            jumpHostID: draft.jumpHostID,
-            usePersistentTmux: false
-        )
-
-        let config = try resolveConfig(for: snapshot)
-        let authOutcome = try await resolveAuthentication(
-            server: snapshot,
-            config: config,
-            context: modelContext,
-            keyResolver: keyResolver,
-            passwordOverride: draft.password
-        )
-        var proxyHops = try await resolveProxyHops(
-            from: config,
-            server: snapshot,
-            context: modelContext,
-            keyResolver: keyResolver
-        ).hops
-
-        if let customJumpHost = draft.customJumpHost {
-            let jumpAuth = try await authentication(
-                mode: customJumpHost.authMode,
-                password: customJumpHost.password,
-                preferredKeyIDs: customJumpHost.preferredKeyIDs,
-                preferredCertificateIDs: customJumpHost.preferredCertificateIDs,
-                identitiesOnly: customJumpHost.identitiesOnly,
-                modelContext: modelContext,
-                keyResolver: keyResolver
-            )
-            proxyHops.append(
-                SSHProxyHop(
-                    host: SSHHost(
-                        hostname: customJumpHost.hostname,
-                        port: customJumpHost.port,
-                        username: customJumpHost.username
-                    ),
-                    authentication: jumpAuth
-                )
-            )
-        }
-
-        let host = SSHHost(
-            hostname: config?.hostName ?? draft.hostname,
-            port: config?.port ?? draft.port,
-            username: config?.user ?? draft.username
-        )
-        await LocalNetworkPermissionTrigger.requestIfNeeded(
-            for: [host.hostname] + proxyHops.map(\.host.hostname)
-        )
-        try Task.checkCancellation()
-        let session = try await transport.openShell(
-            host,
-            authOutcome.auth,
-            proxyHops,
-            false,
-            nil,
-            .default,
-            nil,
-            80,
-            24,
-            nil
-        )
-        await session.close()
-        await transport.disconnect(session)
-    }
-
-    @MainActor
-    private static func authentication(
-        mode: AuthMode,
-        password: String,
-        preferredKeyIDs: [String],
-        preferredCertificateIDs: [UUID],
-        identitiesOnly: Bool,
-        modelContext: ModelContext,
-        keyResolver: KeyMaterialResolver
-    ) async throws -> SSHAuthentication {
-        let keys = (try? modelContext.fetch(FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
-        let certificates =
-            (try? modelContext.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
-        let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let keyResult = await keyResolver.loadKeyMaterials(
-            records: keys,
-            certificateLookup: certificateLookup,
-            identitiesOnly: identitiesOnly,
-            preferredKeyIDs: preferredKeyIDs,
-            preferredCertificateIDs: preferredCertificateIDs
-        )
-        let materials = keyResult.materials
-        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        switch mode {
-        case .password:
-            guard !trimmedPassword.isEmpty else { throw AuthResolutionError.missingPassword }
-            return .password(password)
-        case .key:
-            guard !materials.isEmpty else {
-                if !keyResult.readFailures.isEmpty { throw AuthResolutionError.keyUnreadable(keyResult.readFailures) }
-                throw AuthResolutionError.missingKeys
-            }
-            return .keys(materials)
-        case .auto:
-            if !materials.isEmpty, !trimmedPassword.isEmpty {
-                return .keysThenPassword(keys: materials, password: password)
-            }
-            if !materials.isEmpty {
-                return .keys(materials)
-            }
-            guard !trimmedPassword.isEmpty else {
-                if !keyResult.readFailures.isEmpty { throw AuthResolutionError.keyUnreadable(keyResult.readFailures) }
-                throw AuthResolutionError.missingPassword
-            }
-            return .password(password)
         }
     }
 }

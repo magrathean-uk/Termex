@@ -3,6 +3,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 @preconcurrency import NIOSSH
+import os
 import SSHCore
 import XCTest
 
@@ -23,10 +24,21 @@ final class SSHClientLoginRejectionTests: XCTestCase {
         }
     }
 
+    /// It accepts each key as one step and always wants another one.
+    func testAServerThatNeverHasEnoughStepsIsAFailedLogin() async throws {
+        let offers = OSAllocatedUnfairLock(initialState: 0)
+        let error = try await loginError(maxAuthAttempts: 100) { _ in AnotherStepPlease(offers: offers) }
+        guard case .authenticationFailed? = error as? SSHCoreError else {
+            return XCTFail("expected a failed login, got \(error)")
+        }
+        XCTAssertLessThan(offers.withLock { $0 }, 10, "the same key was offered again and again")
+    }
+
     private struct UnexpectedLogin: Error {}
 
-    /// The server allows one login attempt and disconnects at the second.
+    /// The server disconnects at the attempt after `maxAuthAttempts`.
     private func loginError(
+        maxAuthAttempts: Int = 1,
         answeredBy makeDelegate: @escaping @Sendable (Channel) -> NIOSSHServerUserAuthenticationDelegate
     ) async throws -> Error {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -35,7 +47,7 @@ final class SSHClientLoginRejectionTests: XCTestCase {
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     var configuration = SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: makeDelegate(channel))
-                    configuration.maxAuthAttempts = 1
+                    configuration.maxAuthAttempts = maxAuthAttempts
                     let handler = NIOSSHHandler(
                         role: .server(configuration),
                         allocator: channel.allocator,
@@ -73,6 +85,19 @@ private final class RejectAllUsers: NIOSSHServerUserAuthenticationDelegate, @unc
     var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods { [.publicKey, .password] }
     func requestReceived(request: NIOSSHUserAuthenticationRequest, responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
         responsePromise.succeed(.failure)
+    }
+}
+
+private final class AnotherStepPlease: NIOSSHServerUserAuthenticationDelegate, @unchecked Sendable {
+    private let offers: OSAllocatedUnfairLock<Int>
+
+    init(offers: OSAllocatedUnfairLock<Int>) { self.offers = offers }
+
+    var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods { .publicKey }
+
+    func requestReceived(request: NIOSSHUserAuthenticationRequest, responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        offers.withLock { $0 += 1 }
+        responsePromise.succeed(.partialSuccess(remainingMethods: .publicKey))
     }
 }
 

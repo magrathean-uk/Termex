@@ -2,21 +2,22 @@ import XCTest
 @testable import SSHCore
 
 final class ForwardLeaseRegistryTests: XCTestCase {
-    func testActiveEntryRejectsReusedRouteWithDifferentConnectionID() {
+    func testAnEntryKeepsTheConnectionItWasBoundToUntilItIsRemoved() {
         var registry = ForwardLeaseRegistry<String>()
         let handle = SSHForwardHandle()
-        let oldConnectionID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let other = SSHForwardHandle()
+        let connectionID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let newConnectionID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
 
-        registry.bind(handle, owner: "route-a", connectionID: oldConnectionID)
+        registry.bind(handle, owner: "route-a", connectionID: connectionID)
+        // The same route again, over a connection that replaced the first one.
+        registry.bind(other, owner: "route-a", connectionID: newConnectionID)
 
-        XCTAssertNil(
-            registry.activeEntry(for: handle, currentConnectionID: newConnectionID)
-        )
-        XCTAssertEqual(
-            registry.activeEntry(for: handle, currentConnectionID: oldConnectionID),
-            .init(owner: "route-a", connectionID: oldConnectionID)
-        )
+        let entry = ForwardLeaseRegistry<String>.Entry(owner: "route-a", connectionID: connectionID)
+        XCTAssertEqual(registry.entry(for: handle), entry)
+        XCTAssertEqual(registry.remove(handle), entry)
+        XCTAssertNil(registry.entry(for: handle))
+        XCTAssertEqual(registry.entry(for: other)?.connectionID, newConnectionID)
     }
 
     func testRemoveAllFiltersEntriesByOwner() {
@@ -31,10 +32,10 @@ final class ForwardLeaseRegistryTests: XCTestCase {
         registry.removeAll { $0.owner == "drop" }
 
         XCTAssertNotNil(
-            registry.activeEntry(for: keepHandle, currentConnectionID: connectionID)
+            registry.entry(for: keepHandle)
         )
         XCTAssertNil(
-            registry.activeEntry(for: removeHandle, currentConnectionID: connectionID)
+            registry.entry(for: removeHandle)
         )
     }
 }

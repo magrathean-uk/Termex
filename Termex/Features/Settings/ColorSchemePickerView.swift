@@ -15,7 +15,7 @@ struct ColorSchemePickerView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Color Scheme")
+        .navigationTitle("Colour Scheme")
         .navigationBarTitleDisplayMode(.inline)
     }
 

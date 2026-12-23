@@ -6,8 +6,7 @@ This page says what is unfinished. Rewrite it when that changes. Tasks are track
 
 - Channel messages now wait while the server forces a new key exchange, so the session should no longer hang after it. Only package tests cover this. It still needs a try against OpenSSH 10.5 with a small `RekeyLimit`, with both curve25519 and the hybrid key exchange.
 - An agent provider that is a value type makes active forwards report as inactive and leaves closed connections in the pool.
-- The time limit for a remote command covers the whole command, not only its start.
-- In Force Line Mode, Backspace after Alt with some emoji removes too little, and keys in the Kitty "report all" format are not handled.
+- In Force Line Mode, keys in the Kitty "report all" format are not handled.
 - `testLateStartedProbeKeepsItsWindow` and `SSHClientChannelConfirmationTests` depend on real time and can fail on a busy machine.
 
 ## What reviews keep finding

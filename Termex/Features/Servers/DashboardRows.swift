@@ -36,7 +36,7 @@ struct ServerRowLabel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if isPinned {
-                Image(systemName: "star.fill")
+                Image(systemName: "pin.fill")
                     .font(TermexDesign.Typography.chromeMeta)
                     .foregroundStyle(.yellow)
                     .accessibilityLabel("Pinned")

@@ -4,20 +4,21 @@ import SSHCore
 
 enum SecurityKeySignProviderFactory {
     static var isCTAPAvailable: Bool {
-        if ProcessInfo.processInfo.environment["TERMEX_FAKE_FIDO_SIGNER"] == "1" {
-            return true
-        }
-        return false
+        makeProvider() != nil
     }
 
+    /// Nothing signs with a hardware key yet. Debug builds can use the fake one.
     static func makeProvider() -> (any OpenSSHSecurityKeySignProvider)? {
-        if ProcessInfo.processInfo.environment["TERMEX_FAKE_FIDO_SIGNER"] == "1" {
+        #if DEBUG
+        if UITestBootstrap.usesFakeSecurityKeySigner {
             return FakeOpenSSHSecurityKeySignProvider()
         }
+        #endif
         return nil
     }
 }
 
+#if DEBUG
 actor FakeOpenSSHSecurityKeySignProvider: OpenSSHSecurityKeySignProvider {
     private var counter: UInt32 = 1
 
@@ -37,3 +38,4 @@ actor FakeOpenSSHSecurityKeySignProvider: OpenSSHSecurityKeySignProvider {
         return OpenSSHSecurityKeySignResponse(signature: material, flags: 0x01, counter: counter)
     }
 }
+#endif

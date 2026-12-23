@@ -3,56 +3,10 @@ import SwiftData
 import XCTest
 @testable import Termex
 
-/// Covers the iOS 26 hardening pass: versioned-schema container open, the
-/// shortcut-snippet expiry guard, the tmux-marker prefilter, the
-/// size-proportional integrity-verify timeout, and transfers that meet a
-/// launch, a background pause or the deletion of their server.
+/// Covers the iOS 26 hardening pass: the shortcut-snippet expiry guard, the
+/// tmux-marker prefilter, the size-proportional integrity-verify timeout, and
+/// transfers that meet a launch, a background pause or the deletion of their server.
 final class Phase0HardeningTests: XCTestCase {
-    func testVersionedContainerOpensAndPersistsAcrossReopen() throws {
-        let baselineID = ObjectIdentifier(TermexSchemaV1.self)
-        let migrationPlanHasBaseline = TermexMigrationPlan.schemas.contains { ObjectIdentifier($0) == baselineID }
-        XCTAssertTrue(migrationPlanHasBaseline, "Migration plan must declare the V1 baseline")
-
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("termex-migration-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        let storeURL = url.appendingPathComponent("Synced.store")
-
-        let serverID = UUID()
-        do {
-            let container = try ModelContainer(
-                for: ServerProfile.self,
-                migrationPlan: TermexMigrationPlan.self,
-                configurations: ModelConfiguration(url: storeURL, cloudKitDatabase: .none)
-            )
-            let context = ModelContext(container)
-            context.insert(
-                ServerProfile(
-                    id: serverID,
-                    name: "Box",
-                    hostname: "example.com",
-                    port: 22,
-                    username: "root",
-                    authModeRaw: AuthMode.auto.rawValue
-                )
-            )
-            try context.save()
-        }
-
-        // Reopen the same on-disk store with the migration plan and assert data
-        // survives — guards against a future schema change bricking launch.
-        let reopened = try ModelContainer(
-            for: ServerProfile.self,
-            migrationPlan: TermexMigrationPlan.self,
-            configurations: ModelConfiguration(url: storeURL, cloudKitDatabase: .none)
-        )
-        let context = ModelContext(reopened)
-        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
-        XCTAssertEqual(servers.count, 1)
-        XCTAssertEqual(servers.first?.id, serverID)
-    }
-
     private func makeShortcutStore() -> TermexShortcutRequestStore {
         TermexShortcutRequestStore(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
     }
@@ -177,11 +131,13 @@ final class Phase0HardeningTests: XCTestCase {
         defer { engine.testTearDown() }
         record.state = .running
 
-        XCTAssertNil(try StartupMaintenance.repair(in: context, transfers: registry))
+        XCTAssertEqual(try StartupMaintenance.run(in: context, transfers: registry).failedStaleRunningTransfers, 0)
         XCTAssertEqual(record.state, .running)
 
         // Without an engine that runs it, the record is left over from an earlier launch.
-        XCTAssertNotNil(try StartupMaintenance.repair(in: context, transfers: TransferEngineRegistry()))
+        XCTAssertEqual(
+            try StartupMaintenance.run(in: context, transfers: TransferEngineRegistry()).failedStaleRunningTransfers, 1
+        )
         XCTAssertEqual(record.state, .failed)
     }
 

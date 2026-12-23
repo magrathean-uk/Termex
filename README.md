@@ -15,7 +15,7 @@
 
 - Native **iOS** app in Swift and SwiftUI, with a local package for SSH, terminal and configuration code.
 - Sessions run in **tmux** on the server, so they survive a disconnect or an app relaunch.
-- Secrets stay in Keychain-backed storage; an optional Apple/iCloud mode syncs non-secret metadata.
+- Passwords, passphrases and private keys stay in Keychain-backed storage on the device. Optional iCloud sync covers servers, certificates, public key details, workplaces, snippets, startup commands and environment variables, so do not keep secrets in those.
 - Free and open source, with no in-app purchases or subscription.
 - Sends anonymous usage counts to Magrathean's own statistics server, with no identifier, host name, command or key.
   There is no setting for this in the app. Crash reports stay on the device unless you share them.
@@ -34,23 +34,24 @@ iOS simulator. The command-line build is in [AGENTS.md](AGENTS.md#build-and-test
 
 ## Features
 
-- Native terminal sessions with tmux attach and resume.
+- Native terminal sessions with tmux attach and resume. The server needs tmux 2.2 or later.
 - SFTP file transfer with a remote file browser and text editor.
 - Jump hosts, port forwarding, SOCKS5 proxying and agent forwarding.
+- Login with a password, an SSH key or both. Keyboard-interactive login, for example with one-time codes, is not supported yet.
 - Tailnet import.
-- Known-host trust with explicit prompts for unknown or changed keys.
+- Known-host trust: Termex asks before it trusts a new host key and refuses a changed one until you accept it.
 - Face ID App Lock and system Liquid Glass controls.
 - Unlimited servers, workspaces and snippets.
 
 ## Screenshots
 
 <p>
-  <img src="marketing/app-store/2027.1.0/screenshots/iPhone17ProMax/01-ssh-terminal.png" width="200" alt="SSH terminal">
-  <img src="marketing/app-store/2027.1.0/screenshots/iPhone17ProMax/02-sftp-file-transfers.png" width="200" alt="SFTP file transfers">
-  <img src="marketing/app-store/2027.1.0/screenshots/iPhone17ProMax/03-tmux-session-resume.png" width="200" alt="tmux session resume">
+  <img src="marketing/app-store/screenshots/iPhone17ProMax/01-ssh-terminal.png" width="200" alt="SSH terminal">
+  <img src="marketing/app-store/screenshots/iPhone17ProMax/02-sftp-file-transfers.png" width="200" alt="SFTP file transfers">
+  <img src="marketing/app-store/screenshots/iPhone17ProMax/03-tmux-session-resume.png" width="200" alt="tmux session resume">
 </p>
 
-More are in [marketing/app-store](marketing/app-store).
+More are in [marketing/app-store/screenshots](marketing/app-store/screenshots).
 
 ## Security
 

@@ -5,6 +5,11 @@ public struct OSC7Parser {
     public private(set) var latestCWD: String?
     /// Number of valid OSC 7 reports seen, including repeats of the same path.
     public private(set) var reportCount = 0
+    /// Host name in the most recent report, lower case; empty when the report named none. It is printed text
+    /// like the path, so it can be forged: good for noticing a second ssh, not as proof of anything.
+    public private(set) var latestHost: String?
+    /// Host name in the first report since the start or the last `forgetFirstHost()`.
+    public private(set) var firstHost: String?
 
     private enum State {
         case scanning
@@ -25,9 +30,25 @@ public struct OSC7Parser {
     }
 
     public mutating func feed(_ bytes: Data) {
-        for byte in bytes {
-            consume(byte)
+        feed(Array(bytes)[...])
+    }
+
+    public mutating func feed(_ bytes: ArraySlice<UInt8>) {
+        var index = bytes.startIndex
+        while index < bytes.endIndex {
+            if state == .scanning {
+                // Nothing before the next ESC can start a report.
+                guard let escape = bytes[index...].firstIndex(of: 0x1B) else { return }
+                index = escape
+            }
+            consume(bytes[index])
+            index += 1
         }
+    }
+
+    /// The next report names the host to compare with again, as after a new connection.
+    public mutating func forgetFirstHost() {
+        firstHost = nil
     }
 
     private mutating func consume(_ byte: UInt8) {
@@ -79,16 +100,13 @@ public struct OSC7Parser {
         }
 
         let rest = urlString.dropFirst("file://".count)
-        let path: Substring
-        if let slash = rest.firstIndex(of: "/") {
-            path = rest[slash...]
-        } else {
-            path = ""
-        }
-
-        let rawPath = String(path)
+        let slash = rest.firstIndex(of: "/") ?? rest.endIndex
+        let rawPath = String(rest[slash...])
         guard let decodedPath = rawPath.removingPercentEncoding else { return }
+        let host = rest[..<slash].lowercased()
         latestCWD = decodedPath
+        latestHost = host
+        if firstHost == nil { firstHost = host }
         reportCount += 1
     }
 }

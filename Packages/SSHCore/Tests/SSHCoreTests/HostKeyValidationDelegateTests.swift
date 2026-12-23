@@ -1,4 +1,5 @@
 import Crypto
+import Foundation
 import NIOCore
 import NIOPosix
 @preconcurrency import NIOSSH
@@ -6,90 +7,171 @@ import NIOPosix
 import XCTest
 
 final class HostKeyValidationDelegateTests: XCTestCase {
-    func testValidationTaskCancelledWhenDelegateReleased() async throws {
-        let validator = SlowHostKeyValidator()
-        var delegate: HostKeyValidationDelegate? = HostKeyValidationDelegate(
-            host: SSHHost(hostname: "example.com", port: 22, username: "tester"),
-            validator: validator
-        )
+    private let host = SSHHost(hostname: "example.com", port: 22, username: "tester")
 
+    // MARK: Later key exchanges
+
+    func testTheAcceptedKeyIsNotCheckedAgain() async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let eventLoop = group.next()
-        let promise = eventLoop.makePromise(of: Void.self)
+        let validator = CountingValidator()
+        let delegate = HostKeyValidationDelegate(host: host, validator: validator)
+        let key = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()).publicKey
 
-        // Generate a real ed25519 NIOSSHPublicKey so the protocol payload is
-        // well-formed. Validator records cancellation regardless of key value.
-        let nioPrivateKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey())
-        let hostKey = nioPrivateKey.publicKey
-
-        delegate!.validateHostKey(hostKey: hostKey, validationCompletePromise: promise)
-
-        await validator.state.waitUntilValidationStarted()
-
-        // Drop the only strong reference. Pre-fix the Task captures self and
-        // pins the delegate alive — wasCancelled stays false. Post-fix the
-        // Task captures locals only, deinit fires, validationTask?.cancel()
-        // propagates to validator.
-        delegate = nil
-
-        let deadline = Date().addingTimeInterval(2.0)
-        while Date() < deadline {
-            if await validator.state.wasCancelled { break }
-            try? await Task.sleep(nanoseconds: 10_000_000)
+        for _ in 0..<3 {
+            let promise = group.next().makePromise(of: Void.self)
+            delegate.validateHostKey(hostKey: key, validationCompletePromise: promise)
+            try await promise.futureResult.get()
         }
-        let cancelled = await validator.state.wasCancelled
-        XCTAssertTrue(
-            cancelled,
-            "Validator must propagate cancellation when the delegate is released — channel teardown should kill UI prompt zombies."
-        )
 
-        // Cleanup: fail the promise so NIO doesn't see a leaked one, then
-        // shut down the event loop group from the async context.
-        promise.fail(SSHCoreError.connectionLost)
+        XCTAssertEqual(validator.calls, 1)
         try await group.shutdownGracefully()
     }
+
+    func testAnotherKeyLaterInTheConnectionIsRefusedWithoutAQuestion() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let validator = CountingValidator()
+        let delegate = HostKeyValidationDelegate(host: host, validator: validator)
+        let accepted = group.next().makePromise(of: Void.self)
+        delegate.validateHostKey(
+            hostKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()).publicKey,
+            validationCompletePromise: accepted
+        )
+        try await accepted.futureResult.get()
+
+        let refused = group.next().makePromise(of: Void.self)
+        delegate.validateHostKey(
+            hostKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()).publicKey,
+            validationCompletePromise: refused
+        )
+        do {
+            try await refused.futureResult.get()
+            XCTFail("a different key must end the connection")
+        } catch {
+            XCTAssertTrue(error is SSHHostKeyChangedInSessionError, "\(error)")
+        }
+
+        XCTAssertEqual(validator.calls, 1, "a changed key must never be offered for trust")
+        try await group.shutdownGracefully()
+    }
+
+    // MARK: Connections that end during the check
+
+    func testAnApprovalAfterTheLoginWasGivenUpIsNotAccepted() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let delegate = HostKeyValidationDelegate(host: host, validator: CountingValidator())
+        delegate.cancelValidation()
+        let promise = group.next().makePromise(of: Void.self)
+        delegate.validateHostKey(
+            hostKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()).publicKey,
+            validationCompletePromise: promise
+        )
+        do {
+            try await promise.futureResult.get()
+            XCTFail("the key must not be accepted")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        try await group.shutdownGracefully()
+    }
+
+    func testTheTimeOfTheQuestionDoesNotCountTowardsTheLogin() async throws {
+        let server = try await LoopbackSSHServer.start()
+        let client = SSHClient()
+        await client.setHostKeyValidator(SlowValidator())
+
+        let shell = try await client.openShell(
+            on: server.host,
+            auth: .password(LoopbackSSHServer.password),
+            timeouts: SSHConnectionTimeouts(transportConnect: 5, interactiveHandshake: 2, shellChannelOpen: 5)
+        )
+
+        await shell.close()
+        try await client.shutdown()
+        try await server.stop()
+    }
+
+    /// With the real NIOSSHHandler, whose waiting promise keeps the delegate alive.
+    func testAServerThatHangsUpEndsTheOpenCheck() async throws {
+        let server = try await LoopbackSSHServer.start()
+        let client = SSHClient()
+        let validator = WaitingValidator(acceptedPort: nil)
+        await client.setHostKeyValidator(validator)
+        let host = server.host
+        let open = Task {
+            try await client.openShell(on: host, auth: .password(LoopbackSSHServer.password))
+        }
+        let asked = try await waitUntil { validator.isWaiting }
+        XCTAssertTrue(asked)
+
+        try await server.stop()
+
+        let cancelled = try await waitUntil(seconds: 2) { validator.wasCancelled }
+        XCTAssertTrue(cancelled)
+        _ = try? await open.value
+        try await client.shutdown()
+    }
+
+    func testCancellingTheConnectEndsTheCheckOfATargetBehindAJumpHost() async throws {
+        let jump = try await LoopbackSSHServer.start()
+        let target = try await LoopbackSSHServer.start()
+        let client = SSHClient()
+        let validator = WaitingValidator(acceptedPort: jump.port)
+        await client.setHostKeyValidator(validator)
+        let host = target.host
+        let hop = jump.hop
+        let open = Task {
+            try await client.openShell(on: host, auth: .password(LoopbackSSHServer.password), proxyHops: [hop])
+        }
+        let asked = try await waitUntil { validator.isWaiting }
+        XCTAssertTrue(asked)
+
+        open.cancel()
+
+        let cancelled = try await waitUntil(seconds: 2) { validator.wasCancelled }
+        XCTAssertTrue(cancelled)
+        _ = try? await open.value
+        try await client.shutdown()
+        try await jump.stop()
+        try await target.stop()
+    }
 }
 
-// `NIOSSHPublicKey` is not Sendable, so an actor's `validate(...)` cannot
-// receive it across isolation. Wrap state in a sibling actor instead and keep
-// the conforming type a Sendable struct that runs on the caller's domain.
-private struct SlowHostKeyValidator: SSHHostKeyValidating {
-    let state: SlowValidatorState
-
-    init() {
-        self.state = SlowValidatorState()
-    }
+private final class CountingValidator: SSHHostKeyValidating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var calls: Int { lock.withLock { count } }
 
     func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
-        await state.signalStarted()
-        do {
-            try await Task.sleep(nanoseconds: 5_000_000_000)
-        } catch is CancellationError {
-            await state.markCancelled()
-            throw CancellationError()
-        }
+        lock.withLock { count += 1 }
     }
 }
 
-private actor SlowValidatorState {
-    private(set) var wasCancelled = false
-    private var started = false
-    private var startContinuation: CheckedContinuation<Void, Never>?
-
-    func signalStarted() {
-        started = true
-        startContinuation?.resume()
-        startContinuation = nil
+/// Answers after more than the time that the login may take.
+private struct SlowValidator: SSHHostKeyValidating {
+    func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
+        try await Task.sleep(nanoseconds: 3_000_000_000)
     }
+}
 
-    func markCancelled() {
-        wasCancelled = true
-    }
+/// Waits like a trust prompt that nobody answers, except for one trusted server.
+private final class WaitingValidator: SSHHostKeyValidating, @unchecked Sendable {
+    private let acceptedPort: Int?
+    private let lock = NSLock()
+    private var waiting = false
+    private var cancelled = false
+    var isWaiting: Bool { lock.withLock { waiting } }
+    var wasCancelled: Bool { lock.withLock { cancelled } }
 
-    func waitUntilValidationStarted() async {
-        if started { return }
-        await withCheckedContinuation { continuation in
-            startContinuation = continuation
+    init(acceptedPort: Int?) { self.acceptedPort = acceptedPort }
+
+    func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
+        guard host.port != acceptedPort else { return }
+        lock.withLock { waiting = true }
+        do {
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+        } catch {
+            lock.withLock { cancelled = true }
+            throw error
         }
     }
 }

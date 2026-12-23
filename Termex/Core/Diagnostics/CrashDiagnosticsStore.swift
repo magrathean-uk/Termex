@@ -2,9 +2,9 @@ import Foundation
 import MetricKit
 import os
 
-/// On-device MetricKit subscriber. MetricKit is OS-delivered and never leaves
-/// the device, so it satisfies the post-mortem crash/hang/jetsam gap while
-/// honoring the no-external-telemetry invariant. Payloads are delivered by the
+/// On-device MetricKit subscriber for crashes, hangs and memory terminations.
+/// The payloads stay on the device unless the user shares the diagnostics
+/// bundle; no crash service receives them. Payloads are delivered by the
 /// OS at most ~once/24h on a later launch — this is for field triage via the
 /// shared diagnostics bundle, not live debugging.
 final class CrashDiagnosticsStore: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
@@ -23,8 +23,8 @@ final class CrashDiagnosticsStore: NSObject, MXMetricManagerSubscriber, @uncheck
         MXMetricManager.shared.add(self)
     }
 
-    /// Redacted JSON blobs of the most recent diagnostic payloads, for folding
-    /// into the diagnostics archive.
+    /// The most recent diagnostic payloads as JSON, not redacted. The diagnostics
+    /// archive redacts them when it takes them in.
     func storedPayloadJSON() -> [Data] {
         queue.sync {
             (UserDefaults.standard.array(forKey: Self.storageKey) as? [Data]) ?? []

@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: tells which keys can take long to sign.
 
 import Crypto
 import Foundation
@@ -73,6 +74,23 @@ public struct NIOSSHPrivateKey {
         #if canImport(Darwin)
         case .secureEnclaveP256:
             return ["ecdsa-sha2-nistp256"]
+        #endif
+        }
+    }
+}
+
+extension NIOSSHPrivateKey {
+    /// Whether a signature can wait for a person or a device, so that it must not be made on the event loop.
+    internal var signingMayBlock: Bool {
+        switch self.backingKey {
+        case .ed25519, .ecdsaP256, .ecdsaP384, .ecdsaP521:
+            return false
+        case .custom(let key):
+            return key.signingMayBlock
+        #if canImport(Darwin)
+        case .secureEnclaveP256:
+            // The key doesn't tell whether it needs Face ID or a passcode.
+            return true
         #endif
         }
     }

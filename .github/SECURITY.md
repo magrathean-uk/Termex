@@ -9,7 +9,8 @@ material, local application data, archive import, and network routing.
 
 The source currently stores private keys, passwords, and passphrases in the
 device Keychain. Server metadata can remain local or, when the user selects
-Apple-only sync, use CloudKit. The implementation also contains optional
+Apple-only sync, use CloudKit. This includes snippets, startup commands and environment
+variables, which users should keep free of secrets. The implementation also contains optional
 DNS-over-HTTPS SSHFP lookup, which sends the configured host name to its
 resolver when that feature is enabled. This policy describes intended controls;
 it is not a security audit or a statement of data-retention terms.
@@ -24,6 +25,8 @@ it is not a security audit or a statement of data-retention terms.
 - Anonymous usage counts go to Magrathean's own statistics server. They must never contain host names, user names, commands, keys or identifiers.
 
 ## Reporting a vulnerability
+
+Do not open a public issue, discussion or pull request for a suspected vulnerability.
 
 Report vulnerabilities to [contact@magrathean.uk](mailto:contact@magrathean.uk?subject=SECURITY%3A%20Termex).
 Include the affected version or commit, platform, topology, reproduction steps,

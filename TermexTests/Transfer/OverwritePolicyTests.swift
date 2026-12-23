@@ -6,7 +6,7 @@ final class OverwritePolicyTests: XCTestCase {
     func testOverwriteWithoutApplyToAllReprompts() async {
         let policy = OverwritePolicy()
         var calls = 0
-        policy.uiPresenter = { _, _ in
+        policy.uiPresenter = { _, _, _ in
             calls += 1
             return .overwrite(applyToAll: false)
         }
@@ -23,13 +23,13 @@ final class OverwritePolicyTests: XCTestCase {
         let policy = OverwritePolicy()
         let batchID = UUID()
         var calls = 0
-        policy.uiPresenter = { _, _ in
+        policy.uiPresenter = { _, _, _ in
             calls += 1
             return .rename(applyToAll: true)
         }
 
         let first = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
-        policy.uiPresenter = { _, _ in
+        policy.uiPresenter = { _, _, _ in
             calls += 1
             return .cancel
         }
@@ -45,11 +45,11 @@ final class OverwritePolicyTests: XCTestCase {
     func testApplyToAllSurvivesAChoiceInAnotherBatch() async {
         let policy = OverwritePolicy()
         let batchID = UUID()
-        policy.uiPresenter = { _, _ in .overwrite(applyToAll: true) }
+        policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: true) }
         _ = await policy.resolve(path: "/a", batchID: batchID, batchSize: 2)
-        policy.uiPresenter = { _, _ in .rename(applyToAll: true) }
+        policy.uiPresenter = { _, _, _ in .rename(applyToAll: true) }
         _ = await policy.resolve(path: "/other", batchID: UUID(), batchSize: 2)
-        policy.uiPresenter = { _, _ in .cancel }
+        policy.uiPresenter = { _, _, _ in .cancel }
 
         let decision = await policy.resolve(path: "/b", batchID: batchID, batchSize: 2)
 
@@ -59,10 +59,10 @@ final class OverwritePolicyTests: XCTestCase {
     func testRenameForAllIsNotReusedWhenTheTargetCanBeOwnWork() async {
         let policy = OverwritePolicy()
         let batchID = UUID()
-        policy.uiPresenter = { _, _ in .rename(applyToAll: true) }
+        policy.uiPresenter = { _, _, _ in .rename(applyToAll: true) }
         _ = await policy.resolve(path: "/a", batchID: batchID, batchSize: 2)
         var asked: [String] = []
-        policy.uiPresenter = { path, _ in
+        policy.uiPresenter = { path, _, _ in
             asked.append(path)
             return .overwrite(applyToAll: false)
         }
@@ -71,5 +71,23 @@ final class OverwritePolicyTests: XCTestCase {
 
         XCTAssertEqual(decision, .overwrite)
         XCTAssertEqual(asked, ["/a"])
+    }
+
+    func testSkipAllIsRememberedForTheBatchButNotForARetry() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        var calls = 0
+        policy.uiPresenter = { _, _, _ in
+            calls += 1
+            return .skipAll
+        }
+        let first = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
+        let second = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3)
+        XCTAssertEqual([first, second], [.cancel, .cancel])
+        XCTAssertEqual(calls, 1)
+
+        policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: false) }
+        let retried = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3, reusesStickySkip: false)
+        XCTAssertEqual(retried, .overwrite)
     }
 }

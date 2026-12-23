@@ -53,7 +53,6 @@ private final class SecureStoreRecorder: @unchecked Sendable {
             read: { _ in nil },
             presenceStatus: { _ in .missing },
             save: { _, _ in },
-            saveSensitive: { _, _ in },
             delete: { _ in }
         )
     }

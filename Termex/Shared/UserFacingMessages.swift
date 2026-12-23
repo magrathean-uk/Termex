@@ -15,11 +15,11 @@ enum UserFacingMessage {
         if let configError = error as? ConfigStoreError {
             switch configError {
             case .missingBookmark:
-                return "Select your `~/.ssh/config` file or `.ssh` folder to import SSH config hosts."
+                return "Select your ~/.ssh/config file or .ssh folder to import SSH config hosts."
             case .accessDenied:
                 return "Termex couldn't access the selected SSH config location. Re-import it and allow access."
             case .configFileMissing:
-                return "The selected SSH config location does not contain a `config` file."
+                return "The selected SSH config location does not contain a config file."
             }
         }
 
@@ -30,7 +30,7 @@ enum UserFacingMessage {
         if let parserError = error as? OpenSSHKeyParserError {
             switch parserError {
             case .invalidFormat:
-                return "This key is not a valid OpenSSH private key."
+                return "This is not a private key that Termex can read. To convert an older key, run ssh-keygen -p -f <file> on a computer and import the result."
             case .unsupportedCipher:
                 return "This encrypted key uses a cipher that Termex does not support yet."
             case .invalidKeyType:
@@ -44,6 +44,10 @@ enum UserFacingMessage {
             }
         }
 
+        if let fileError = error as? OpenSSHKeyFileError {
+            return fileError.localizedDescription
+        }
+
         return "Couldn't import the key. \(error.localizedDescription)"
     }
 
@@ -53,8 +57,12 @@ enum UserFacingMessage {
             case .empty:
                 return "Certificate text is required."
             case .invalidFormat:
-                return "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in `-cert-v01@openssh.com`."
+                return "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in -cert-v01@openssh.com."
             }
+        }
+
+        if let typeError = error as? UnsupportedCertificateTypeError {
+            return typeError.localizedDescription
         }
 
         return "Couldn't import the certificate. \(error.localizedDescription)"

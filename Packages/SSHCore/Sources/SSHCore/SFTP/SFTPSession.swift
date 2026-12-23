@@ -35,6 +35,8 @@ public struct SFTPReplacementTarget: Equatable, Sendable {
 public actor SFTPSession {
     private struct Pending {
         let path: String?
+        /// OPEN or OPENDIR: the server answers with a handle that has to be closed.
+        let opensHandle: Bool
         let continuation: CheckedContinuation<SFTPPacket, Error>
         // The unstructured Task that flushes the request packet to the writer.
         // Tracked here so a parent cancellation tears the in-flight write down
@@ -52,11 +54,16 @@ public actor SFTPSession {
     // down rather than leaving an orphan that still INITs the SFTP server.
     private var initializeWriteTask: Task<Void, Never>?
     private var pending: [UInt32: Pending] = [:]
+    /// Cancelled requests whose handle may still arrive. It is closed then.
+    private var abandonedOpens: Set<UInt32> = []
     private var closed = false
     /// Extensions the server advertised in its VERSION packet.
     private var serverExtensions: [String: String] = [:]
 
     static let posixRenameExtension = "posix-rename@openssh.com"
+    /// READDIR requests that a listing keeps outstanding once a folder has
+    /// proved to be large.
+    static let maximumReadDirectoryRequests = 8
 
     public init(writer: SFTPWriter, channel: Channel? = nil, onClose: (@Sendable () async -> Void)? = nil) {
         self.writer = writer
@@ -109,13 +116,22 @@ public actor SFTPSession {
                 continuation.resume(throwing: SFTPError.unsupportedVersion(received: version))
             }
         case .status(let id, let code, let message, _):
-            guard let pendingRequest = pending.removeValue(forKey: id) else { return }
+            guard let pendingRequest = pending.removeValue(forKey: id) else {
+                abandonedOpens.remove(id)
+                return
+            }
             if let error = SFTPError.status(code, message: message, path: pendingRequest.path) {
                 pendingRequest.continuation.resume(throwing: error)
             } else {
                 pendingRequest.continuation.resume(returning: packet)
             }
-        case .handle(let id, _), .data(let id, _), .name(let id, _), .attrs(let id, _):
+        case .handle(let id, let handle):
+            if let pendingRequest = pending.removeValue(forKey: id) {
+                pendingRequest.continuation.resume(returning: packet)
+            } else if abandonedOpens.remove(id) != nil {
+                Task { try? await self.close(handle: handle) }
+            }
+        case .data(let id, _), .name(let id, _), .attrs(let id, _):
             pending.removeValue(forKey: id)?.continuation.resume(returning: packet)
         default:
             break
@@ -129,6 +145,7 @@ public actor SFTPSession {
         initializeContinuation = nil
         let pendingRequests = pending
         pending.removeAll()
+        abandonedOpens.removeAll()
         for request in pendingRequests.values {
             request.writeTask?.cancel()
             request.continuation.resume(throwing: error)
@@ -255,20 +272,54 @@ public actor SFTPSession {
 
     public func listDirectory(path: String) async throws -> [SFTPNameItem] {
         let handle = try await openDirectory(path: path)
-        var items: [SFTPNameItem] = []
         do {
-            while true {
-                do {
-                    items.append(contentsOf: try await readDirectory(handle: handle))
-                } catch SFTPError.endOfFile {
-                    break
-                }
-            }
+            let items = try await readWholeDirectory(handle: handle)
             try await close(handle: handle)
             return items
         } catch {
-            try? await close(handle: handle)
+            // Also after a cancellation, which would stop a plain CLOSE.
+            await sftpBestEffort { try await self.close(handle: handle) }
             throw error
+        }
+    }
+
+    /// Reads until the end of the directory. A server returns about 100 names
+    /// per reply, so after the second reply several requests are kept
+    /// outstanding. All of them are answered before this returns.
+    private func readWholeDirectory(handle: SFTPHandle) async throws -> [SFTPNameItem] {
+        try await withThrowingTaskGroup(of: Result<[SFTPNameItem], SFTPError>.self) { group in
+            var items: [SFTPNameItem] = []
+            var replies = 0
+            var outstanding = 0
+            var window = 1
+            var reachedEnd = false
+            while true {
+                while !reachedEnd, outstanding < window {
+                    group.addTask {
+                        do {
+                            return .success(try await self.readDirectory(handle: handle))
+                        } catch let error as SFTPError where error.isServerReply {
+                            return .failure(error)
+                        }
+                    }
+                    outstanding += 1
+                }
+                guard outstanding > 0, let reply = try await group.next() else { break }
+                outstanding -= 1
+                switch reply {
+                case .success(let names):
+                    items.append(contentsOf: names)
+                    replies += 1
+                    if replies > 1 {
+                        window = min(window * 2, Self.maximumReadDirectoryRequests)
+                    }
+                case .failure(let error):
+                    // Past the end, a server may refuse the other requests in its own way.
+                    guard reachedEnd || error == .endOfFile else { throw error }
+                    reachedEnd = true
+                }
+            }
+            return items
         }
     }
 
@@ -491,16 +542,22 @@ public actor SFTPSession {
         guard !closed else { return }
         closed = true
         fail(SFTPError.channelClosed)
-        try? await channel?.close(mode: .all).get()
+        // Sent, not awaited: a server that no longer answers must not hold the
+        // caller, nor the lease that `onClose` gives back.
+        channel?.close(mode: .all, promise: nil)
         await onClose?()
     }
 
     private func request(_ packet: SFTPPacket, id: UInt32, path: String?) async throws -> SFTPPacket {
         try Task.checkCancellation()
         let writer = self.writer
+        let opensHandle = switch packet {
+        case .open, .opendir: true
+        default: false
+        }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                pending[id] = Pending(path: path, continuation: continuation)
+                pending[id] = Pending(path: path, opensHandle: opensHandle, continuation: continuation)
                 let writeTask = Task {
                     do {
                         try await writer.write(packet)
@@ -527,12 +584,16 @@ public actor SFTPSession {
     }
 
     private func failRequest(id: UInt32, error: Error) {
+        abandonedOpens.remove(id)
         pending.removeValue(forKey: id)?.continuation.resume(throwing: error)
     }
 
     private func cancelRequest(id: UInt32) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         entry.writeTask?.cancel()
+        if entry.opensHandle {
+            abandonedOpens.insert(id)
+        }
         entry.continuation.resume(throwing: CancellationError())
     }
 

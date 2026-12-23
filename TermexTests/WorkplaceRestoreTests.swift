@@ -29,6 +29,28 @@ final class WorkplaceRestoreTests: XCTestCase {
         XCTAssertEqual(decoded.id, workplaceID)
         XCTAssertTrue(decoded.serverIDs.isEmpty)
         XCTAssertNil(decoded.focusedPaneID)
+        XCTAssertTrue(decoded.temporaryServerIDs.isEmpty)
+        XCTAssertTrue(decoded.closedServerIDs.isEmpty)
+    }
+
+    func testTemporaryAndClosedPanesSurviveARestore() throws {
+        // The workplace lists a and b. In this window c was added and a was closed.
+        let route = PersistedRootRoute.workplace(
+            workplaceID, serverIDs: [b, c], temporaryServerIDs: [c], closedServerIDs: [a]
+        )
+        let saved = try JSONDecoder().decode(PersistedRootRoute.self, from: JSONEncoder().encode(route))
+        func restored(workplace: [UUID]) -> [UUID] {
+            WorkplaceMembers.merged(
+                savedRouteIDs: saved.serverIDs,
+                workplaceIDs: workplace,
+                temporaryIDs: saved.temporaryServerIDs,
+                closedIDs: saved.closedServerIDs
+            )
+        }
+        XCTAssertEqual(restored(workplace: [a, b]), [b, c])
+        // b was removed from the workplace meanwhile, and a new member was added to it.
+        let d = UUID()
+        XCTAssertEqual(restored(workplace: [a, d]), [c, d])
     }
 
     func testRemovingOneSessionKeepsSavedWorkplaceRoute() {
@@ -76,7 +98,7 @@ final class WorkplaceRestoreTests: XCTestCase {
         XCTAssertNil(WorkplaceMembers.retainedFocus(nil, members: [a, b]))
     }
 
-    func testResumeTargetInsideSavedWorkplaceDoesNotDisplaceIt() {
+    func testNoResumeTargetDisplacesASavedWorkplace() {
         let route = PersistedRootRoute(
             kind: .workplace, id: workplaceID, serverIDs: [a, b],
             updatedAt: Date(timeIntervalSince1970: 100)
@@ -92,6 +114,6 @@ final class WorkplaceRestoreTests: XCTestCase {
             expectsPersistentTmux: true, lastUpdatedAt: Date(timeIntervalSince1970: 200)
         )
         XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(inside, over: route))
-        XCTAssertTrue(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(outside, over: route))
+        XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(outside, over: route))
     }
 }

@@ -165,6 +165,80 @@ enum AuthResolutionError: LocalizedError {
     }
 }
 
+/// The login that a typed password was asked for: a password never goes to another one.
+struct JumpHostLogin: Hashable, Sendable {
+    let hostname: String
+    let port: Int
+    let username: String
+
+    init(hostname: String, port: Int, username: String) {
+        self.hostname = hostname.lowercased()
+        self.port = port
+        self.username = username
+    }
+
+    init(_ host: SSHHost) {
+        self.init(hostname: host.hostname, port: host.port, username: host.username)
+    }
+}
+
+/// What the user typed after refused logins, each password for the one server that refused it.
+struct TypedPasswords: Sendable {
+    private(set) var destination: String?
+    private(set) var jumpHosts: [JumpHostLogin: String] = [:]
+
+    /// `jumpHost` is nil when the destination asked.
+    mutating func set(_ password: String, for jumpHost: JumpHostLogin?) {
+        if let jumpHost {
+            jumpHosts[jumpHost] = password
+        } else {
+            destination = password
+        }
+    }
+}
+
+/// The credentials of a jump host cannot be used. It says which host needs them, because the user
+/// opened another server and must not correct or answer for that one.
+struct JumpHostCredentialsError: LocalizedError {
+    let name: String
+    let host: SSHHost
+    let reason: AuthResolutionError
+
+    var login: JumpHostLogin { JumpHostLogin(host) }
+
+    var errorDescription: String? {
+        "\(jumpHostLabel(name, host)): \(reason.localizedDescription)"
+    }
+}
+
+/// A saved password or key exists, or may exist, and could not be read. Nothing is wrong with the
+/// server or the key, so the user can simply try again.
+struct SecretUnavailableError: LocalizedError, Equatable {
+    let message: String
+
+    var errorDescription: String? { message }
+
+    init(message: String) {
+        self.message = message
+    }
+
+    /// Nil when none of the failures is of this kind.
+    init?(_ failures: [KeyReadFailure]) {
+        let messages = failures.filter(\.isTemporary).map(\.message)
+        guard !messages.isEmpty else { return nil }
+        self.init(message: messages.joined(separator: "\n"))
+    }
+
+    /// The same for a jump host, so that the user knows which host it is about.
+    func naming(jumpHost name: String, _ host: SSHHost) -> SecretUnavailableError {
+        SecretUnavailableError(message: "\(jumpHostLabel(name, host)): \(message)")
+    }
+}
+
+private func jumpHostLabel(_ name: String, _ host: SSHHost) -> String {
+    "Jump host \(name) (\(host.username)@\(host.hostname):\(host.port))"
+}
+
 struct KeyPrompt: Sendable {
     let keychainID: String
     let displayName: String
@@ -181,6 +255,8 @@ struct KeyReadFailure: Sendable {
     let keychainID: String
     let displayName: String
     let reason: String
+    /// The key is stored, or may be, and only could not be read at this moment.
+    var isTemporary = false
 
     var message: String {
         "Key \(displayName) could not be read: \(reason)."
@@ -191,6 +267,8 @@ struct KeyResolutionResult: Sendable {
     let materials: [SSHKeyMaterial]
     let unlockFailures: [KeyUnlockFailure]
     var readFailures: [KeyReadFailure] = []
+    /// Chosen certificates that belong to none of the keys.
+    var unusedCertificates: [String] = []
 }
 
 struct AuthResolutionOutcome: Sendable {
@@ -198,6 +276,8 @@ struct AuthResolutionOutcome: Sendable {
     let unlockFailures: [KeyUnlockFailure]
     /// Keys that were left out while another login method remained.
     var readFailures: [KeyReadFailure] = []
+    /// What else the connection report says about the choice of keys and certificates.
+    var notes: [String] = []
 }
 
 struct KeyMaterialResolver {
@@ -249,8 +329,26 @@ struct KeyMaterialResolver {
         var materials: [SSHKeyMaterial] = []
         var failures: [KeyUnlockFailure] = []
         var readFailures: [KeyReadFailure] = []
+        let attachedCertificateIDs = Set(orderedKeys.flatMap(\.certificateIDs))
+        let unusedCertificates = orderedKeys.isEmpty ? [] : preferredCertificateIDs
+            .filter { !attachedCertificateIDs.contains($0) }
+            .compactMap { certificateLookup[$0]?.displayName }
         for record in orderedKeys {
-            guard let keyData = secureStore.read(record.keychainID) else {
+            func reportUnavailable(_ subject: String, _ cause: SecretUnavailability) {
+                readFailures.append(
+                    KeyReadFailure(
+                        keychainID: record.keychainID,
+                        displayName: record.displayName,
+                        reason: cause.message(for: subject),
+                        isTemporary: true
+                    )
+                )
+            }
+            let keyData: Data
+            switch secureStore.lookUp(record.keychainID) {
+            case .found(let data):
+                keyData = data
+            case .missing:
                 readFailures.append(
                     KeyReadFailure(
                         keychainID: record.keychainID,
@@ -259,13 +357,25 @@ struct KeyMaterialResolver {
                     )
                 )
                 continue
+            case .unavailable(let cause):
+                reportUnavailable("its data", cause)
+                continue
             }
 
             let prompt = KeyPrompt(keychainID: record.keychainID, displayName: record.displayName)
-            let storedPassphrase = loadSecureString(
-                id: record.passphraseKeychainID,
-                secureStore: secureStore
-            )
+            var storedPassphrase: String?
+            switch secureStore.lookUpText(record.passphraseKeychainID) {
+            case .found(let passphrase):
+                storedPassphrase = passphrase
+            case .missing:
+                break
+            case .unavailable(let cause):
+                // Asking for it would look as if none had been saved.
+                if (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) == true {
+                    reportUnavailable("its saved passphrase", cause)
+                    continue
+                }
+            }
             let (privateKeys, didFailPassphrase, failureReason) = await resolvePrivateKeys(
                 from: keyData,
                 prompt: prompt,
@@ -303,7 +413,12 @@ struct KeyMaterialResolver {
                 materials.append(SSHKeyMaterial(privateKey: privateKey))
             }
         }
-        return KeyResolutionResult(materials: materials, unlockFailures: failures, readFailures: readFailures)
+        return KeyResolutionResult(
+            materials: materials,
+            unlockFailures: failures,
+            readFailures: readFailures,
+            unusedCertificates: unusedCertificates
+        )
     }
 
     /// Returns the usable keys, whether a supplied passphrase failed, and, when
@@ -327,7 +442,7 @@ struct KeyMaterialResolver {
         }
 
         do {
-            let parsedKeys = try parseAuthenticationPrivateKeys(keyData, passphrase: nil)
+            let parsedKeys = try await parseAuthenticationPrivateKeys(keyData, passphrase: nil)
             await MainActor.run {
                 KeyUnlockCache.shared.markUnlocked(id: prompt.keychainID)
             }
@@ -339,7 +454,7 @@ struct KeyMaterialResolver {
 
         if let storedPassphrase {
             do {
-                let parsedKeys = try parseAuthenticationPrivateKeys(
+                let parsedKeys = try await parseAuthenticationPrivateKeys(
                     keyData,
                     passphrase: storedPassphrase
                 )
@@ -347,7 +462,7 @@ struct KeyMaterialResolver {
                     KeyUnlockCache.shared.storePassphrase(storedPassphrase, for: prompt.keychainID)
                 }
                 return (parsedKeys, false, nil)
-            } catch OpenSSHKeyParserError.invalidKeyData {
+            } catch OpenSSHKeyFileError.wrongPassphrase {
                 await MainActor.run {
                     KeyUnlockCache.shared.clear(id: prompt.keychainID)
                 }
@@ -361,7 +476,7 @@ struct KeyMaterialResolver {
         }
 
         do {
-            let parsedKeys = try parseAuthenticationPrivateKeys(
+            let parsedKeys = try await parseAuthenticationPrivateKeys(
                 keyData,
                 passphrase: passphrase
             )
@@ -369,24 +484,34 @@ struct KeyMaterialResolver {
                 KeyUnlockCache.shared.storePassphrase(passphrase, for: prompt.keychainID)
             }
             return (parsedKeys, false, nil)
-        } catch OpenSSHKeyParserError.invalidKeyData {
+        } catch OpenSSHKeyFileError.wrongPassphrase {
             await MainActor.run {
                 KeyUnlockCache.shared.clear(id: prompt.keychainID)
             }
             return ([], true, "the passphrase did not unlock it")
         } catch {
             // The prompt may have stored the passphrase already. One that opened nothing must not stay,
-            // or the next attempt uses it again without asking. An empty one fails in the key derivation.
+            // or the next attempt uses it again without asking.
             await MainActor.run {
                 KeyUnlockCache.shared.clear(id: prompt.keychainID)
             }
-            return passphrase.isEmpty
-                ? ([], true, "the passphrase did not unlock it")
-                : ([], false, Self.readReason(error))
+            return ([], false, Self.readReason(error))
         }
     }
 
     private static func readReason(_ error: Error) -> String {
+        if let fileError = error as? OpenSSHKeyFileError {
+            switch fileError {
+            case .wrongPassphrase:
+                return "the passphrase did not unlock it"
+            case .publicKeyMismatch:
+                return "its public and private parts do not belong together"
+            case .encryptedPEM:
+                return "it is encrypted in an older format; run ssh-keygen -p -f <file> on a computer and import the result"
+            case .unsupportedRSAKeySize:
+                return "it is an RSA key outside the supported 2048 to 8192 bits"
+            }
+        }
         guard let parserError = error as? OpenSSHKeyParserError else {
             return error.localizedDescription
         }
@@ -406,10 +531,29 @@ struct KeyMaterialResolver {
         }
     }
 
+    /// A passphrase can take seconds to turn into a key, and the connection is set up on the main actor.
     private func parseAuthenticationPrivateKeys(
         _ keyData: Data,
         passphrase: String?
-    ) throws -> [NIOSSHPrivateKey] {
+    ) async throws -> [NIOSSHPrivateKey] {
+        try await Self.parsePrivateKeys(
+            keyData,
+            passphrase: passphrase,
+            securityKeyProvider: securityKeyProvider
+        ).keys
+    }
+
+    /// The library does not mark its keys as Sendable. Nothing else holds these.
+    private struct ParsedPrivateKeys: @unchecked Sendable {
+        let keys: [NIOSSHPrivateKey]
+    }
+
+    @concurrent
+    private static func parsePrivateKeys(
+        _ keyData: Data,
+        passphrase: String?,
+        securityKeyProvider: (any OpenSSHSecurityKeySignProvider)?
+    ) async throws -> ParsedPrivateKeys {
         if let securityKeyProvider,
            let privateKey = try? OpenSSHPrivateKeyParser.securityKeyPrivateKey(
                keyData,
@@ -417,9 +561,11 @@ struct KeyMaterialResolver {
                provider: securityKeyProvider
            )
         {
-            return [privateKey]
+            return ParsedPrivateKeys(keys: [privateKey])
         }
-        return try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: passphrase)
+        return ParsedPrivateKeys(
+            keys: try OpenSSHPrivateKeyParser.parseKeyVariants(keyData, passphrase: passphrase)
+        )
     }
 
     /// Loads key materials by reading key files directly from the filesystem.
@@ -434,8 +580,9 @@ struct KeyMaterialResolver {
             let filename = URL(fileURLWithPath: expandedPath).lastPathComponent
             let prompt = KeyPrompt(keychainID: "fs:\(expandedPath)", displayName: filename)
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: expandedPath)) else {
+                let shownPath = (expandedPath as NSString).abbreviatingWithTildeInPath
                 readFailures.append(
-                    KeyReadFailure(keychainID: prompt.keychainID, displayName: filename, reason: "the file could not be opened")
+                    KeyReadFailure(keychainID: prompt.keychainID, displayName: filename, reason: "it is not imported, and \(shownPath) could not be opened")
                 )
                 continue
             }
@@ -462,40 +609,40 @@ struct KeyMaterialResolver {
         return KeyResolutionResult(materials: materials, unlockFailures: unlockFailures, readFailures: readFailures)
     }
 
-    /// Newest first and without the expired ones, because a server counts every refused offer. A
-    /// renewed certificate from the same authority stands in for an expired ticked one. If none is
-    /// valid the newest is still offered: the clock of the device may be wrong.
-    private func offeredCertificates(
-        from certificates: [CertificateRecord],
-        preferredCertificateIDs: [UUID]
-    ) -> [CertificateRecord] {
-        let now = Date()
-        func isValid(_ certificate: CertificateRecord) -> Bool {
-            (certificate.validAfter ?? .distantPast) <= now && now < (certificate.validBefore ?? .distantFuture)
-        }
-
-        let newestFirst = certificates.sorted {
-            ($0.validAfter ?? .distantPast) > ($1.validAfter ?? .distantPast)
-        }
-        let selected = preferredCertificateIDs.isEmpty
-            ? newestFirst
-            : newestFirst.filter { preferredCertificateIDs.contains($0.id) }
-        let valid = selected.filter(isValid)
-        guard valid.isEmpty else { return valid }
-
-        let signers = Set(selected.compactMap(\.signerKeyID))
-        let renewed = newestFirst.filter { certificate in
-            isValid(certificate) && certificate.signerKeyID.map { signers.contains($0) } == true
-        }
-        return renewed.isEmpty ? Array(selected.prefix(1)) : renewed
-    }
-
     private func certifiedKey(from record: CertificateRecord) -> NIOSSHCertifiedPublicKey? {
         let encoded = record.publicKeyData.base64EncodedString()
         let line = ([record.certType, encoded, record.comment].compactMap { $0 }).joined(separator: " ")
         guard let publicKey = try? NIOSSHPublicKey(openSSHPublicKey: line) else { return nil }
         return NIOSSHCertifiedPublicKey(publicKey)
     }
+}
+
+/// Newest first and without the expired ones, because a server counts every refused offer. A
+/// renewed certificate from the same authority stands in for an expired ticked one. If none is
+/// valid the newest is still offered: the clock of the device may be wrong.
+func offeredCertificates(
+    from certificates: [CertificateRecord],
+    preferredCertificateIDs: [UUID]
+) -> [CertificateRecord] {
+    let now = Date()
+    func isValid(_ certificate: CertificateRecord) -> Bool {
+        (certificate.validAfter ?? .distantPast) <= now && now < (certificate.validBefore ?? .distantFuture)
+    }
+
+    let newestFirst = certificates.sorted {
+        ($0.validAfter ?? .distantPast) > ($1.validAfter ?? .distantPast)
+    }
+    let selected = preferredCertificateIDs.isEmpty
+        ? newestFirst
+        : newestFirst.filter { preferredCertificateIDs.contains($0.id) }
+    let valid = selected.filter(isValid)
+    guard valid.isEmpty else { return valid }
+
+    let signers = Set(selected.compactMap(\.signerKeyID))
+    let renewed = newestFirst.filter { certificate in
+        isValid(certificate) && certificate.signerKeyID.map { signers.contains($0) } == true
+    }
+    return renewed.isEmpty ? Array(selected.prefix(1)) : renewed
 }
 
 func resolveSavedConfig(
@@ -511,29 +658,47 @@ func resolveSavedConfig(
     return try lookup(hostname)
 }
 
+/// The SSH config of a saved server, with the host, port and user that a connection uses. What is
+/// saved wins, as an option on the command line does in ssh, so an edit always takes effect and a
+/// new config never sends a saved password to another host. The config fills in what is left open:
+/// the address behind an alias that is saved as the host name, and the port while the saved one is
+/// 22, which is also what a server has whose port nobody entered.
 func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
     do {
-        let config = try resolveSavedConfig(
-            name: server.name,
-            hostname: server.hostname,
-            lookup: { try ConfigStore.resolveHost($0, savedPort: server.port) }
-        )
-        return expandingLoginTokens(in: config, user: server.username, port: server.port)
+        return try resolveConfig(
+            name: server.name, hostname: server.hostname, port: server.port, username: server.username
+        ) { try ConfigStore.resolveHost($0, savedPort: server.port) }
     } catch ConfigStoreError.missingBookmark {
         return nil
     }
 }
 
-/// ConfigKit leaves `%r` and `%p` in an IdentityFile when the config sets no User or Port. When it
-/// sets one, ConfigKit has expanded that token already, so a remaining one is an escaped `%%`.
+/// The same with any config, so that an import compares the routes that connections really take.
+func resolveConfig(
+    name: String,
+    hostname: String,
+    port: Int,
+    username: String,
+    lookup: (String) throws -> ResolvedHostConfig?
+) rethrows -> ResolvedHostConfig? {
+    let saved = try resolveSavedConfig(name: name, hostname: hostname, lookup: lookup)
+    guard var config = expandingLoginTokens(in: saved, user: username, port: port) else { return nil }
+    if config.hostAlias != hostname {
+        // Found by the name of the server, which stands for no address of its own.
+        config.hostName = try lookup(hostname)?.hostName ?? hostname
+    }
+    if port != 22 {
+        config.port = port
+    }
+    if !username.isEmpty {
+        config.user = username
+    }
+    return config
+}
+
 private func expandingLoginTokens(in config: ResolvedHostConfig?, user: String, port: Int) -> ResolvedHostConfig? {
-    guard var config else { return nil }
-    if config.user == nil {
-        config.identityFiles = config.identityFiles.map { $0.replacingOccurrences(of: "%r", with: user) }
-    }
-    if config.port == nil {
-        config.identityFiles = config.identityFiles.map { $0.replacingOccurrences(of: "%p", with: String(port)) }
-    }
+    var config = config
+    config?.expandLoginTokens(user: user, port: port)
     return config
 }
 
@@ -542,12 +707,7 @@ func loadPassword(from server: ServerSnapshot, secureStore: SecureStoreAdapter =
 }
 
 func loadSecureString(id: String?, secureStore: SecureStoreAdapter = .live) -> String? {
-    guard let id,
-          let data = secureStore.read(id),
-          let value = String(data: data, encoding: .utf8),
-          !value.isEmpty else {
-        return nil
-    }
+    guard case .found(let value) = secureStore.lookUpText(id) else { return nil }
     return value
 }
 
@@ -559,11 +719,33 @@ func resolveAuthentication(
     passwordOverride: String? = nil,
     secureStore: SecureStoreAdapter = .live
 ) async throws -> AuthResolutionOutcome {
-    let password = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        ?? loadPassword(from: server, secureStore: secureStore)
-    if server.authMode == .password, let password {
-        // Before any key is read: unlocking one would ask for a passphrase that this login does not need.
+    // Exactly as typed: a password can start or end with a space.
+    var password = passwordOverride?.nonEmpty
+    var passwordProblem: SecretUnavailableError?
+    // In Auto the SSH config may rule a saved password out. One that the user typed just now counts.
+    let mayUseSavedPassword = server.authMode != .auto || config?.allowsPassword ?? true
+    if password == nil, mayUseSavedPassword {
+        switch secureStore.lookUpText(server.passwordKeychainID) {
+        case .found(let saved):
+            password = saved
+        case .missing:
+            break
+        case .unavailable(let cause):
+            passwordProblem = SecretUnavailableError(
+                message: cause.message(for: "The saved password for \(server.displayName)") + "."
+            )
+        }
+    }
+    // Before any key is read: unlocking one would ask for a passphrase that this login does not need.
+    let needsPassword = server.authMode == .password || (server.authMode == .auto && config?.allowsKeys == false)
+    if needsPassword, let password {
         return AuthResolutionOutcome(auth: .password(password), unlockFailures: [])
+    }
+    if needsPassword, let passwordProblem {
+        throw passwordProblem
+    }
+    if needsPassword, server.authMode == .auto {
+        throw AuthResolutionError.missingPassword
     }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let records = (try? context.fetch(descriptor)) ?? []
@@ -600,18 +782,32 @@ func resolveAuthentication(
     let readFailures = keyResult.readFailures + fsResult.readFailures
     let unlockFailureName = unlockFailures.first?.displayName
     // Keys were configured but none is usable: fail naming them rather than try `none`.
-    let unusableKeysError: AuthResolutionError? = readFailures.isEmpty ? nil : .keyUnreadable(readFailures)
+    var unusableKeysError: (any Error)? = SecretUnavailableError(readFailures)
+    if unusableKeysError == nil, !readFailures.isEmpty {
+        unusableKeysError = AuthResolutionError.keyUnreadable(readFailures)
+    }
+
+    var notes = keyResult.unusedCertificates.map {
+        "Certificate \($0) was not offered: it belongs to none of the keys for this login."
+    } + identityFilesMatchedByNameOnly(config: config, records: records)
+    if server.authMode == .auto, let passwordProblem {
+        notes.append(passwordProblem.message)
+    }
+    func outcome(_ auth: SSHAuthentication) -> AuthResolutionOutcome {
+        AuthResolutionOutcome(
+            auth: auth,
+            unlockFailures: unlockFailures,
+            readFailures: readFailures,
+            notes: notes
+        )
+    }
 
     switch server.authMode {
     case .password:
         guard !keyMaterials.isEmpty else {
             throw unusableKeysError ?? AuthResolutionError.missingPassword
         }
-        return AuthResolutionOutcome(
-            auth: .keys(keyMaterials),
-            unlockFailures: unlockFailures,
-            readFailures: readFailures
-        )
+        return outcome(.keys(keyMaterials))
     case .key:
         guard !keyMaterials.isEmpty else {
             if let unusableKeysError {
@@ -622,32 +818,19 @@ func resolveAuthentication(
             }
             throw AuthResolutionError.missingKeys
         }
-        return AuthResolutionOutcome(
-            auth: .keys(keyMaterials),
-            unlockFailures: unlockFailures,
-            readFailures: readFailures
-        )
+        return outcome(.keys(keyMaterials))
     case .auto:
         if !keyMaterials.isEmpty, let password {
-            return AuthResolutionOutcome(
-                auth: .keysThenPassword(keys: keyMaterials, password: password),
-                unlockFailures: unlockFailures,
-                readFailures: readFailures
-            )
+            return outcome(.keysThenPassword(keys: keyMaterials, password: password))
         }
         if !keyMaterials.isEmpty {
-            return AuthResolutionOutcome(
-                auth: .keys(keyMaterials),
-                unlockFailures: unlockFailures,
-                readFailures: readFailures
-            )
+            return outcome(.keys(keyMaterials))
         }
         if let password {
-            return AuthResolutionOutcome(
-                auth: .password(password),
-                unlockFailures: unlockFailures,
-                readFailures: readFailures
-            )
+            return outcome(.password(password))
+        }
+        if let passwordProblem {
+            throw passwordProblem
         }
         if let unusableKeysError {
             throw unusableKeysError
@@ -659,34 +842,70 @@ func resolveAuthentication(
     }
 }
 
-/// A password that the user types after a failed login goes to the destination only. So a jump host
-/// without one must not ask for it as the destination does: every retry would fail the same way.
-private func resolveJumpHostAuthentication(
+/// The credentials for one login, the destination or a jump host. `typedPassword` is what the user
+/// entered for exactly this login after it was refused.
+func resolveLogin(
     server: ServerSnapshot,
     config: ResolvedHostConfig?,
     context: ModelContext,
     keyResolver: KeyMaterialResolver,
+    typedPassword: String?,
+    secureStore: SecureStoreAdapter
+) async throws -> AuthResolutionOutcome {
+    if server.authMode != .auto, let typedPassword, !typedPassword.isEmpty {
+        // It goes alone: sending the refused keys again would use up the attempts that the server
+        // allows. Auto keeps its keys, because a server can ask for a key and a password together.
+        return AuthResolutionOutcome(auth: .password(typedPassword), unlockFailures: [])
+    }
+    return try await resolveAuthentication(
+        server: server,
+        config: config,
+        context: context,
+        keyResolver: keyResolver,
+        passwordOverride: typedPassword,
+        secureStore: secureStore
+    )
+}
+
+/// Like `resolveLogin`, but an error names the jump host. Its missing password must not look like
+/// one that the destination asks for.
+private func resolveJumpHostLogin(
+    server: ServerSnapshot,
+    config: ResolvedHostConfig?,
+    host: SSHHost,
+    context: ModelContext,
+    keyResolver: KeyMaterialResolver,
+    typedPasswords: [JumpHostLogin: String],
     secureStore: SecureStoreAdapter
 ) async throws -> AuthResolutionOutcome {
     do {
-        return try await resolveAuthentication(
+        return try await resolveLogin(
             server: server,
             config: config,
             context: context,
             keyResolver: keyResolver,
+            typedPassword: typedPasswords[JumpHostLogin(host)],
             secureStore: secureStore
         )
-    } catch AuthResolutionError.missingPassword {
-        throw AuthResolutionError.missingProxyJumpCredentials(server.displayName)
+    } catch let reason as AuthResolutionError {
+        throw JumpHostCredentialsError(name: server.displayName, host: host, reason: reason)
+    } catch let error as SecretUnavailableError {
+        throw error.naming(jumpHost: server.displayName, host)
     }
 }
 
-/// Where a server is reached: the SSH config's values where it has any, else the saved ones.
-private func resolvedEndpoint(of server: ServerSnapshot, config: ResolvedHostConfig?) -> SSHHost {
+/// Where a server is reached. `config` comes from `resolveConfig(for:)`, which decides between the
+/// saved values and those of the SSH config.
+func resolvedEndpoint(
+    of server: ServerSnapshot,
+    config: ResolvedHostConfig?,
+    sshfpCheckDefault: Bool = false
+) -> SSHHost {
     SSHHost(
         hostname: config?.hostName ?? server.hostname,
         port: config?.port ?? server.port,
-        username: config?.user ?? server.username
+        username: config?.user ?? server.username,
+        sshfpCheck: server.sshfpCheckOverride ?? sshfpCheckDefault
     )
 }
 
@@ -765,6 +984,13 @@ private func resolveConfiguredJumpHost(
     )
 }
 
+struct ProxyHopsOutcome {
+    var hops: [SSHProxyHop]
+    var unlockFailures: [KeyUnlockFailure]
+    var readFailures: [KeyReadFailure]
+    var notes: [String]
+}
+
 /// The jump host saved with the server decides the route. Without one the SSH config does, as in
 /// ssh: the first ProxyJump host is reached through its own jump host, each later one through the
 /// one before it.
@@ -774,12 +1000,15 @@ func resolveProxyHops(
     context: ModelContext,
     keyResolver: KeyMaterialResolver,
     secureStore: SecureStoreAdapter = .live,
+    typedPasswords: [JumpHostLogin: String] = [:],
     visited: Set<UUID> = [],
     visitedEndpoints: [SSHHost] = []
-) async throws -> (hops: [SSHProxyHop], unlockFailures: [KeyUnlockFailure], readFailures: [KeyReadFailure]) {
+) async throws -> ProxyHopsOutcome {
     var hops: [SSHProxyHop] = []
     var failures: [KeyUnlockFailure] = []
     var readFailures: [KeyReadFailure] = []
+    var notes: [String] = []
+    let sshfpCheckDefault = await MainActor.run { AppSettings.shared.defaultSSHFPCheck }
     var visited = visited
     visited.insert(server.id)
     let ownEndpoint = resolvedEndpoint(of: server, config: config)
@@ -813,23 +1042,30 @@ func resolveProxyHops(
             context: context,
             keyResolver: keyResolver,
             secureStore: secureStore,
+            typedPasswords: typedPasswords,
             visited: visited,
             visitedEndpoints: visitedEndpoints
         )
         failures.append(contentsOf: jumpProxyOutcome.unlockFailures)
         readFailures.append(contentsOf: jumpProxyOutcome.readFailures)
+        notes.append(contentsOf: jumpProxyOutcome.notes)
         hops.append(contentsOf: jumpProxyOutcome.hops)
 
-        let jumpHost = resolvedEndpoint(of: jumpSnapshot, config: jumpConfig)
-        let jumpOutcome = try await resolveJumpHostAuthentication(
+        let jumpHost = resolvedEndpoint(
+            of: jumpSnapshot, config: jumpConfig, sshfpCheckDefault: sshfpCheckDefault
+        )
+        let jumpOutcome = try await resolveJumpHostLogin(
             server: jumpSnapshot,
             config: jumpConfig,
+            host: jumpHost,
             context: context,
             keyResolver: keyResolver,
+            typedPasswords: typedPasswords,
             secureStore: secureStore
         )
         failures.append(contentsOf: jumpOutcome.unlockFailures)
         readFailures.append(contentsOf: jumpOutcome.readFailures)
+        notes.append(contentsOf: jumpOutcome.notes)
         // Hops only carry direct-tcpip channels, so the agent is never offered to a jump host (#33 review M1).
         hops.append(SSHProxyHop(host: jumpHost, authentication: jumpOutcome.auth, forwardAgent: false))
 
@@ -847,7 +1083,9 @@ func resolveProxyHops(
         )
     }
 
-    guard !jumpHosts.isEmpty else { return (hops, failures, readFailures) }
+    guard !jumpHosts.isEmpty else {
+        return ProxyHopsOutcome(hops: hops, unlockFailures: failures, readFailures: readFailures, notes: notes)
+    }
     let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
     let configRecords = (try? context.fetch(descriptor)) ?? []
     let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
@@ -865,32 +1103,48 @@ func resolveProxyHops(
                 context: context,
                 keyResolver: keyResolver,
                 secureStore: secureStore,
+                typedPasswords: typedPasswords,
                 visited: visited,
                 visitedEndpoints: visitedEndpoints
             )
             failures.append(contentsOf: routeOutcome.unlockFailures)
             readFailures.append(contentsOf: routeOutcome.readFailures)
+            notes.append(contentsOf: routeOutcome.notes)
             hops.append(contentsOf: routeOutcome.hops)
         }
 
+        var hopHost = jumpHost.host
+        hopHost.sshfpCheck = jumpHost.server.sshfpCheckOverride ?? sshfpCheckDefault
+
         if jumpHost.isSaved {
-            let hopOutcome = try await resolveJumpHostAuthentication(
+            let hopOutcome = try await resolveJumpHostLogin(
                 server: jumpHost.server,
                 config: jumpHost.config,
+                host: hopHost,
                 context: context,
                 keyResolver: keyResolver,
+                typedPasswords: typedPasswords,
                 secureStore: secureStore
             )
             failures.append(contentsOf: hopOutcome.unlockFailures)
             readFailures.append(contentsOf: hopOutcome.readFailures)
-            hops.append(SSHProxyHop(host: jumpHost.host, authentication: hopOutcome.auth, forwardAgent: false))
+            notes.append(contentsOf: hopOutcome.notes)
+            hops.append(SSHProxyHop(host: hopHost, authentication: hopOutcome.auth, forwardAgent: false))
             continue
+        }
+
+        if let typedPassword = typedPasswords[JumpHostLogin(hopHost)], !typedPassword.isEmpty {
+            hops.append(SSHProxyHop(host: hopHost, authentication: .password(typedPassword), forwardAgent: false))
+            continue
+        }
+        func unusable(_ reason: AuthResolutionError) -> JumpHostCredentialsError {
+            JumpHostCredentialsError(name: jumpHost.host.hostname, host: hopHost, reason: reason)
         }
 
         // OpenSSH's default identity names apply when no IdentityFile is set (#33).
         let hasIdentityFiles = !(jumpHost.config?.identityFilesForKeyMatching.isEmpty ?? true)
         guard hasIdentityFiles else {
-            throw AuthResolutionError.missingProxyJumpCredentials(jumpHost.host.hostname)
+            throw unusable(.missingProxyJumpCredentials(jumpHost.host.hostname))
         }
 
         let preferredIDs = preferredKeyIDs(from: jumpHost.config, records: configRecords)
@@ -910,16 +1164,20 @@ func resolveProxyHops(
 
         if !hopMaterials.isEmpty {
             readFailures.append(contentsOf: hopReadFailures)
+            notes.append(contentsOf: identityFilesMatchedByNameOnly(config: jumpHost.config, records: configRecords))
             let auth: SSHAuthentication = .keys(hopMaterials)
-            hops.append(SSHProxyHop(host: jumpHost.host, authentication: auth, forwardAgent: false))
+            hops.append(SSHProxyHop(host: hopHost, authentication: auth, forwardAgent: false))
             continue
         }
-        if !hopReadFailures.isEmpty {
-            throw AuthResolutionError.keyUnreadable(hopReadFailures)
+        if let unavailable = SecretUnavailableError(hopReadFailures) {
+            throw unavailable.naming(jumpHost: jumpHost.host.hostname, hopHost)
         }
-        throw AuthResolutionError.missingProxyJumpCredentials(jumpHost.host.hostname)
+        if !hopReadFailures.isEmpty {
+            throw unusable(.keyUnreadable(hopReadFailures))
+        }
+        throw unusable(.missingProxyJumpCredentials(jumpHost.host.hostname))
     }
-    return (hops, failures, readFailures)
+    return ProxyHopsOutcome(hops: hops, unlockFailures: failures, readFailures: readFailures, notes: notes)
 }
 
 func preferredKeyIDs(
@@ -966,6 +1224,11 @@ func unmatchedIdentityFilePaths(config: ResolvedHostConfig?, records: [KeyRecord
 /// full file name. A default name never does: `id_ed25519.work` is not the key `id_ed25519`.
 private func importedKeyRecords(matchingIdentityFile path: String, in records: [KeyRecord]) -> [KeyRecord] {
     let fileName = URL(fileURLWithPath: path).lastPathComponent
+    // Two folders can hold a file of the same name. A key named after its folder too, such as
+    // `acme/id_ed25519`, is the one meant.
+    let folderMatches = records.filter { isNamedAfterFolder($0, of: path) }
+    guard folderMatches.isEmpty else { return folderMatches }
+
     let exactMatches = records.filter { $0.name == fileName || $0.displayName == fileName }
     guard exactMatches.isEmpty else { return exactMatches }
 
@@ -974,6 +1237,28 @@ private func importedKeyRecords(matchingIdentityFile path: String, in records: [
         ($0 as NSString).lastPathComponent == stem
     }
     return isDefaultName ? [] : records.filter { $0.name == stem || $0.displayName == stem }
+}
+
+private func isNamedAfterFolder(_ record: KeyRecord, of path: String) -> Bool {
+    let suffix = "/" + record.name
+    guard record.name.contains("/") else { return false }
+    // An import drops the extension of the file name.
+    return path.hasSuffix(suffix) || (path as NSString).deletingPathExtension.hasSuffix(suffix)
+}
+
+/// For the connection report. A key from the `.ssh` folder is named after its file, so the file of
+/// another folder can have the same name and be another key: that choice is only a guess.
+private func identityFilesMatchedByNameOnly(config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
+    guard let config else { return [] }
+    return config.identityFiles.compactMap { path in
+        let file = URL(fileURLWithPath: path)
+        let folder = file.deletingLastPathComponent().lastPathComponent
+        guard path.contains("/"), folder != ".ssh",
+              let match = importedKeyRecords(matchingIdentityFile: path, in: records).first,
+              !isNamedAfterFolder(match, of: path) else { return nil }
+        return "Key \(match.displayName) stands for \((path as NSString).abbreviatingWithTildeInPath) "
+            + "because of its file name only. If that is another key, import it as \(folder)/\(file.lastPathComponent)."
+    }
 }
 
 func orderedKeyRecords(
@@ -1010,10 +1295,11 @@ func orderedKeyRecords(
 func matchingImportedKeyIDs(for config: ResolvedHostConfig?, records: [KeyRecord]) -> [String] {
     // Explicit IdentityFile entries, else OpenSSH's default names, as ssh does (#33).
     guard let config, !config.identityFilesForKeyMatching.isEmpty else { return [] }
-    let matchedIDs = Set(config.identityFilesForKeyMatching.flatMap {
-        importedKeyRecords(matchingIdentityFile: $0, in: records).map(\.keychainID)
-    })
-    return records.map(\.keychainID).filter { matchedIDs.contains($0) }
+    // In the order of the config lines: a server may allow only a few attempts.
+    var seen = Set<String>()
+    return config.identityFilesForKeyMatching
+        .flatMap { importedKeyRecords(matchingIdentityFile: $0, in: records).map(\.keychainID) }
+        .filter { seen.insert($0).inserted }
 }
 
 /// The stored keys that an explicit IdentityFile names, without OpenSSH's default names.
@@ -1041,22 +1327,14 @@ func effectivePreferredKeyIDs(
 }
 
 func parseProxyJumpToken(_ token: String) -> (user: String?, host: String, port: Int?) {
-    let parts = token.split(separator: "@", maxSplits: 1).map(String.init)
-    let hostPart: String
-    let userPart: String?
-    if parts.count == 2 {
-        userPart = parts[0]
-        hostPart = parts[1]
-    } else {
-        userPart = nil
-        hostPart = token
+    // The host may be an IPv6 address in brackets.
+    let separator = token.lastIndex(of: "@")
+    let user = separator.map { String(token[..<$0]) }?.nonEmpty
+    let hostPart = separator.map { String(token[token.index(after: $0)...]) } ?? token
+    guard let address = SSHConfigAddress(hostPart), !address.host.isEmpty else {
+        return (user, hostPart, nil)
     }
-
-    let hostParts = hostPart.split(separator: ":", maxSplits: 1).map(String.init)
-    if hostParts.count == 2, let port = Int(hostParts[1]) {
-        return (userPart, hostParts[0], port)
-    }
-    return (userPart, hostPart, nil)
+    return (user, address.host, address.port)
 }
 
 func configForwards(from config: ResolvedHostConfig?) -> [SSHForward] {

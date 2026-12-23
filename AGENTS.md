@@ -85,6 +85,8 @@ Demo mode never connects to a server. App Review uses it to reach every feature,
 - Do not edit `Packages/magrathean-stats` here. The next copy would overwrite the change.
 - Use made-up hosts, accounts, keys and output in tests, screenshots and issues. Never commit a real endpoint, terminal content, a transfer or a path from your own machine.
 - A fix needs a test that fails without it. Search for the other places that do the same job, because a fix often reaches only one of them.
+- A UI test runs in the full gate by default. Name one that needs a server in `UI_LIVE_TESTS` in `scripts/ui_test_common.sh`.
+- After a dependency change, correct `NOTICE` and run `scripts/check_third_party_versions.py`. The pages in `docs/legal/` need approval.
 - New user-visible behaviour goes into `CHANGELOG.md`. Changed commands or setup go into the runbook.
 
 ## What needs separate approval
@@ -92,7 +94,7 @@ Demo mode never connects to a server. App Review uses it to reach every feature,
 Get the owner's approval for each of these before you start. They reach other machines, the store or users:
 
 - Any run against a server that is not on your own machine. `scripts/run_live_ui_tests.sh`, `scripts/run_vm_matrix_ui_tests.sh`, `scripts/prepare_live_ssh_ui_fixture.sh` and `scripts/run_full_feature_gate.sh` always need approval. The runbook lists what each one needs and changes.
-- Signing, uploading, submitting or releasing a build, and any change in App Store Connect. `scripts/release_to_asc.sh` needs approval with any flags: `--skip-upload` alone still changes the store listing.
+- Signing, uploading, submitting or releasing a build, and any change in App Store Connect. `scripts/release_to_asc.sh` needs approval with any flags, because it signs the build with the account's key even when `--skip-upload` leaves the store unchanged.
 - Changing the SwiftData schema, the archive format or `LICENSE`, `NOTICE` and `docs/legal/`.
 - Switching hosted CI on.
 

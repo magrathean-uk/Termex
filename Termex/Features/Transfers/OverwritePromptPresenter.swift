@@ -150,7 +150,9 @@ private final class OverwritePromptController: UIHostingController<OverwriteShee
     init(prompt: OverwritePrompt, onResolve: @escaping (OverwritePolicy.UIDecision) -> Void) {
         promptID = prompt.id
         self.onResolve = onResolve
-        super.init(rootView: OverwriteSheet(path: prompt.path, batchSize: prompt.batchSize, onResolve: onResolve))
+        super.init(rootView: OverwriteSheet(
+            path: prompt.path, batchSize: prompt.batchSize, canReplace: prompt.canReplace, onResolve: onResolve
+        ))
         modalPresentationStyle = .pageSheet
         if let sheet = sheetPresentationController {
             sheet.detents = [.medium(), .large()]
@@ -166,7 +168,7 @@ private final class OverwritePromptController: UIHostingController<OverwriteShee
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // Swipe-down, or the sheet underneath going away, ends the prompt as
-        // Cancel so the waiting transfer always resumes. Button choices have
+        // Skip so the waiting transfer always resumes. Button choices have
         // already resolved it, and the registry ignores repeats.
         if presentedViewController == nil {
             onResolve(.cancel)

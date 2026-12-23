@@ -1,4 +1,5 @@
 import Foundation
+import SSHCore
 import XCTest
 @testable import Termex
 
@@ -26,6 +27,39 @@ final class OpenSSHPublicKeyParserHardeningTests: XCTestCase {
                 "payload length \(payload.count) should not parse"
             )
         }
+    }
+
+    func testRSACertificateIsNamedAsUnsupported() {
+        let type = "ssh-rsa-cert-v01@openssh.com"
+        let line = "\(type) \(sshString(type).base64EncodedString()) user@example.com"
+
+        XCTAssertEqual(OpenSSHPublicKeyParser.unsupportedCertificateType(line), type)
+        XCTAssertNil(OpenSSHPublicKeyParser.unsupportedCertificateType(authorizedKeyLine(Data())))
+        XCTAssertNil(OpenSSHPublicKeyParser.unsupportedCertificateType("ssh-rsa \(sshString("ssh-rsa").base64EncodedString())"))
+        XCTAssertTrue(UserFacingMessage.certificateImport(UnsupportedCertificateTypeError(type: type)).contains(type))
+    }
+
+    func testInstallableKeyComesFromTheUnlockedPrivateKey() throws {
+        let keyData = Data(ThrowawayKeyFixtures.encryptedEd25519FixturePass.utf8)
+        func read(_ passphrase: String?) throws -> InstallablePublicKey {
+            try InstallablePublicKey(keyData: keyData, passphrase: passphrase, comment: "deploy\nssh-ed25519 AAAA")
+        }
+
+        XCTAssertThrowsError(try read(nil)) {
+            XCTAssertEqual($0 as? OpenSSHKeyParserError, .encryptedKeyUnsupported)
+        }
+        XCTAssertThrowsError(try read("wrong")) {
+            XCTAssertEqual($0 as? OpenSSHKeyFileError, .wrongPassphrase)
+            XCTAssertEqual(UserFacingMessage.keyImport($0), "The passphrase did not unlock this key.")
+        }
+        XCTAssertThrowsError(try InstallablePublicKey(keyData: nil, passphrase: nil, comment: "")) {
+            XCTAssertEqual($0 as? InstallablePublicKey.ReadError, .privateKeyMissing)
+        }
+
+        let key = try read("fixture-pass")
+        let publicKey = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData).data
+        XCTAssertEqual(key.line, "ssh-ed25519 \(publicKey.base64EncodedString()) deploy ssh-ed25519 AAAA")
+        XCTAssertEqual(key.fingerprint, OpenSSHPublicKeyParser.fingerprint(for: publicKey))
     }
 
     private func authorizedKeyLine(_ payload: Data) -> String {

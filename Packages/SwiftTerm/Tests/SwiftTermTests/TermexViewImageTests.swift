@@ -44,6 +44,23 @@ import Testing
         #expect(!TermexImageLimits.canDecode(Data("no image".utf8)))
     }
 
+    @Test func largePhotoIsDrawnFromASmallerCopy() throws {
+        let limit = TermexImageLimits.maxSourcePixels
+        #expect(TermexImageLimits.canDecode(width: 8064, height: 6048, limit: limit))
+        #expect(!TermexImageLimits.canDecode(width: 10_000, height: 10_000, limit: limit))
+
+        let photo = try png(width: 6000, height: 3000)
+        #expect(!TermexImageLimits.canDecode(photo))
+        let copy = try #require(TermexImageLimits.image(from: photo))
+        #expect(copy.size == CGSize(width: 4096, height: 2048))
+        #expect(TermexImageLimits.image(from: Data("no image".utf8)) == nil)
+
+        let view = makeView()
+        let terminal: Terminal = view.terminal
+        view.createImage(source: terminal, data: photo, width: .auto, height: .auto, preserveAspectRatio: true)
+        #expect(terminal.buffer.hasAnyImages)
+    }
+
     @Test func tallImageTakesAtMostFourScreens() throws {
         let view = makeView()
         let terminal: Terminal = view.terminal

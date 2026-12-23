@@ -230,6 +230,15 @@ class VMFixtureGenerationTests(unittest.TestCase):
             }
             subprocess.run([str(PREFLIGHT)], cwd=REPO_ROOT, env=env, check=True)
 
+            # The matrix runner needs both of these, so they have to fail here and not half-way through a run.
+            for field in ("name", "guest_ssh_port"):
+                broken = json.loads(json.dumps(matrix))
+                del broken["fedora"][field]
+                login_path.write_text(json.dumps(broken), encoding="utf-8")
+                result = subprocess.run([str(PREFLIGHT)], cwd=REPO_ROOT, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"fedora missing '{field}'", result.stderr)
+
     def test_start_vm_exports_routed_colima_and_docker_state(self):
         with tempfile.TemporaryDirectory(prefix="termex-vm-fixtures-") as tmp:
             tmp_path = Path(tmp)

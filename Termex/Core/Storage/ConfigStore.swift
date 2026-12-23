@@ -1,5 +1,6 @@
-import Foundation
 import ConfigKit
+import Foundation
+import SwiftData
 
 enum ConfigStoreError: Error, LocalizedError {
     case missingBookmark
@@ -18,14 +19,43 @@ enum ConfigStoreError: Error, LocalizedError {
     }
 }
 
+/// The imported config as the screens show it.
+struct SSHConfigOverview: Sendable {
+    var hosts: [ResolvedHostConfig]
+    /// What the config asks for and Termex does not do, in sentences.
+    var notices: [String]
+}
+
 struct ConfigStore {
     private static let bookmarkKey = "settings.sshConfigBookmark"
     private static let importedDescriptionKey = "settings.sshConfigImportedDescription"
     private static let importedDirectoryName = "SSHConfig"
     private static let importedFileName = "config"
 
+    /// Without a look at the saved servers. A screen uses `importConfig(from:in:)`.
     static func saveBookmark(for url: URL) throws {
-        try importConfig(from: url)
+        try store(prepareImport(from: url))
+    }
+
+    /// Imports the config and returns what the user has to know about it, nil when there is nothing.
+    @MainActor
+    static func importConfig(from url: URL, in context: ModelContext) throws -> String? {
+        let prepared = try prepareImport(from: url)
+        let redirected = try changingConfig(to: prepared.resolver, in: context) {
+            try store(prepared)
+        }
+        let notices = redirectNotice(redirected)
+            + SSHConfigImportSupport.notices(for: prepared.resolver, hosts: prepared.resolver.resolveAllHosts())
+        return notices.isEmpty ? nil : notices.joined(separator: "\n\n")
+    }
+
+    /// Removes the config and returns what the user has to know about it, nil when there is nothing.
+    @MainActor
+    static func clearConfig(in context: ModelContext) throws -> String? {
+        let redirected = try changingConfig(to: nil, in: context) {
+            clearBookmark()
+        }
+        return redirectNotice(redirected).first
     }
 
     static func clearBookmark() {
@@ -45,6 +75,21 @@ struct ConfigStore {
         return url.path
     }
 
+    static func overview() throws -> SSHConfigOverview {
+        let resolver = try loadResolver()
+        let hosts = resolver.resolveAllHosts()
+        return SSHConfigOverview(
+            hosts: hosts,
+            notices: SSHConfigImportSupport.notices(for: resolver, hosts: hosts)
+        )
+    }
+
+    /// Changes with every import, nil without one.
+    static func lastImportDate() -> Date? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: importedConfigURL().path)
+        return attributes?[.modificationDate] as? Date
+    }
+
     static func resolveHosts() throws -> [ResolvedHostConfig] {
         let resolver = try loadResolver()
         return resolver.resolveAllHosts()
@@ -55,8 +100,14 @@ struct ConfigStore {
         return resolver.resolve(host: host, savedPort: savedPort)
     }
 
-    @discardableResult
-    static func importConfig(from url: URL) throws -> [ResolvedHostConfig] {
+    private struct PreparedImport {
+        var contents: String
+        var resolver: SSHConfigResolver
+        var description: String
+    }
+
+    /// Reads and checks the picked file or folder. Nothing is stored yet.
+    private static func prepareImport(from url: URL) throws -> PreparedImport {
         let expanded = try withSourceConfigURL(for: url) { sourceURL in
             try SSHConfigLoader().expandedContents(from: sourceURL)
         }
@@ -69,18 +120,70 @@ struct ConfigStore {
         guard resolver.hasHostBlocks else {
             throw SSHConfigError.invalidConfig("The file has no Host entries. Nothing was saved.")
         }
-        let hosts = resolver.resolveAllHosts()
+        return PreparedImport(contents: expanded, resolver: resolver, description: url.path)
+    }
 
+    private static func store(_ prepared: PreparedImport) throws {
         let destinationURL = importedConfigURL()
         try FileManager.default.createDirectory(
             at: destinationURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try expanded.write(to: destinationURL, atomically: true, encoding: .utf8)
+        try prepared.contents.write(to: destinationURL, atomically: true, encoding: .utf8)
         removeLeftoverImport()
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
-        UserDefaults.standard.set(url.path, forKey: importedDescriptionKey)
-        return hosts
+        UserDefaults.standard.set(prepared.description, forKey: importedDescriptionKey)
+    }
+
+    /// Another config can send a saved server to another host, and a saved password must not follow
+    /// it there. So that server loses its link to the password before the config changes, and the
+    /// next connection asks. The password itself stays in the Keychain. Returns the names of these
+    /// servers.
+    @MainActor
+    private static func changingConfig(
+        to newResolver: SSHConfigResolver?,
+        in context: ModelContext,
+        _ change: () throws -> Void
+    ) throws -> [String] {
+        // No connection works with a config that cannot be read, so it counts as none.
+        let oldResolver = try? loadResolver()
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        let redirected = servers.filter { server in
+            guard server.passwordKeychainID != nil else { return false }
+            let routes = [oldResolver, newResolver].map { resolver in
+                SSHConfigImportSupport.loginRoute(of: server, in: servers) { host, savedPort in
+                    resolver?.resolve(host: host, savedPort: savedPort)
+                }
+            }
+            return routes[0] != routes[1]
+        }
+        guard !redirected.isEmpty else {
+            try change()
+            return []
+        }
+
+        let passwordIDs = redirected.map(\.passwordKeychainID)
+        do {
+            for server in redirected {
+                server.passwordKeychainID = nil
+            }
+            try context.save()
+            try change()
+        } catch {
+            for (server, passwordID) in zip(redirected, passwordIDs) {
+                server.passwordKeychainID = passwordID
+            }
+            try? context.save()
+            throw error
+        }
+        return redirected.map(\.displayName)
+    }
+
+    private static func redirectNotice(_ serverNames: [String]) -> [String] {
+        guard !serverNames.isEmpty else { return [] }
+        let names = SSHConfigImportSupport.shortList(serverNames)
+        return ["This change sends these servers to another host, user or jump host: \(names). "
+            + "Their saved passwords are no longer used. Termex asks for the password at the next connection."]
     }
 
     /// Earlier versions wrote the picked file here before they parsed it, and left it if it was
@@ -108,6 +211,12 @@ struct ConfigStore {
             throw ConfigStoreError.missingBookmark
         }
 
+        // Earlier versions read the picked file in place. A change to it could then send a server
+        // elsewhere without an import, so it becomes a stored copy like any other config.
+        if (try? saveBookmark(for: configURL)) != nil, FileManager.default.fileExists(atPath: importedURL.path) {
+            return try body(importedURL)
+        }
+
         let needsAccess = configURL.startAccessingSecurityScopedResource()
         defer {
             if needsAccess {
@@ -117,6 +226,9 @@ struct ConfigStore {
         let fileURL = configURL.hasDirectoryPath ? configURL.appendingPathComponent("config") : configURL
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             throw ConfigStoreError.configFileMissing
+        }
+        guard FileManager.default.isReadableFile(atPath: fileURL.path) else {
+            throw ConfigStoreError.accessDenied
         }
 
         return try body(fileURL)
@@ -133,19 +245,12 @@ struct ConfigStore {
         #else
         let options: URL.BookmarkResolutionOptions = [.withoutUI, .withSecurityScope]
         #endif
-        guard let url = try? URL(
+        return try? URL(
             resolvingBookmarkData: data,
             options: options,
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
-        ) else {
-            return nil
-        }
-
-        if isStale {
-            try? saveBookmark(for: url)
-        }
-        return url
+        )
     }
 
     private static func withSourceConfigURL<T>(for url: URL, _ body: (URL) throws -> T) throws -> T {
@@ -161,6 +266,9 @@ struct ConfigStore {
         let configURL = isDirectory ? url.appendingPathComponent(importedFileName) : url
         guard FileManager.default.fileExists(atPath: configURL.path) else {
             throw ConfigStoreError.configFileMissing
+        }
+        guard FileManager.default.isReadableFile(atPath: configURL.path) else {
+            throw ConfigStoreError.accessDenied
         }
         return try body(configURL)
     }

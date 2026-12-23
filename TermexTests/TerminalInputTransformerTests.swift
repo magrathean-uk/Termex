@@ -25,6 +25,15 @@ final class TerminalInputTransformerTests: XCTestCase {
             (UInt8(ascii: "@"), 0x00),
             (UInt8(ascii: "/"), 0x1F),
             (UInt8(ascii: "?"), 0x7F),
+            (UInt8(ascii: "1"), UInt8(ascii: "1")),
+            (UInt8(ascii: "2"), 0x00),
+            (UInt8(ascii: "3"), 0x1B),
+            (UInt8(ascii: "4"), 0x1C),
+            (UInt8(ascii: "5"), 0x1D),
+            (UInt8(ascii: "6"), 0x1E),
+            (UInt8(ascii: "7"), 0x1F),
+            (UInt8(ascii: "8"), 0x7F),
+            (UInt8(ascii: "9"), UInt8(ascii: "9")),
         ]
 
         for (input, expected) in cases {
@@ -159,7 +168,7 @@ final class TerminalInputTransformerTests: XCTestCase {
 
         let typed = TerminalInputRouter.applyTypedInput(ArraySlice(Array("ab".utf8)), state: &state, settings: settings)
         let pasted = TerminalInputRouter.applyTypedInput(paste[...], state: &state, settings: settings)
-        let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+        let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings, bracketedPaste: true)
 
         XCTAssertTrue(typed.isEmpty)
         XCTAssertTrue(pasted.isEmpty, "paste must stay in the line buffer, not emit ESC bytes")
@@ -176,7 +185,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         let paste = [UInt8(0x1B)] + Array("[200~hello".utf8) + [0x1B] + Array("[201~".utf8)
 
         let pasted = TerminalInputRouter.applyTypedInput(paste[...], state: &state, settings: settings)
-        let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings)
+        let enter = TerminalInputRouter.applyTypedInput([0x0D][0...], state: &state, settings: settings, bracketedPaste: true)
 
         XCTAssertTrue(pasted.isEmpty)
         XCTAssertEqual(Array(enter), BracketedPaste.startSequence + Array("hello".utf8) + BracketedPaste.endSequence + [0x0D])
@@ -228,7 +237,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         let status = ExtraKeyLineModeStatus(
             isEnabled: true, isHolding: state.isHoldingLine, droppedKeyHint: state.droppedKeyWhileHoldingLine
         )
-        XCTAssertEqual(status.message, "Arrow keys are ignored while line mode holds text")
+        XCTAssertEqual(status.message, "Tab and arrow keys are ignored while line mode holds text")
 
         // The hint goes with the next input, and with the line once it is sent.
         _ = typed("x", &state)
@@ -297,8 +306,14 @@ final class TerminalInputTransformerTests: XCTestCase {
 
     private let lineMode = TerminalRuntimeSettings(forceLineMode: true)
 
-    private func typed(_ bytes: [UInt8], _ state: inout TerminalInputModifierState) -> [UInt8] {
-        Array(TerminalInputRouter.applyTypedInput(bytes[...], state: &state, settings: lineMode))
+    private func typed(
+        _ bytes: [UInt8],
+        _ state: inout TerminalInputModifierState,
+        bracketedPaste: Bool = false
+    ) -> [UInt8] {
+        Array(TerminalInputRouter.applyTypedInput(
+            bytes[...], state: &state, settings: lineMode, bracketedPaste: bracketedPaste
+        ))
     }
 
     private func typed(_ text: String, _ state: inout TerminalInputModifierState) -> [UInt8] {
@@ -315,7 +330,7 @@ final class TerminalInputTransformerTests: XCTestCase {
             TerminalPaste(text: "hello\nworld\r\n", bracketed: true), state: &state, settings: lineMode
         )
         XCTAssertTrue(pasted.isEmpty, "nothing pasted may reach the remote before Enter: \(Array(pasted))")
-        XCTAssertEqual(typed([0x0D], &state), bracket("hello\rworld\r") + [0x0D])
+        XCTAssertEqual(typed([0x0D], &state, bracketedPaste: true), bracket("hello\rworld\r") + [0x0D])
         XCTAssertTrue(typed("x", &state).isEmpty, "pending line cleared after Enter")
         XCTAssertEqual(typed([0x0D], &state), Array("x\r".utf8))
     }
@@ -330,12 +345,30 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(typed([0x0D], &state), Array("echo a\rb\r".utf8))
     }
 
+    func testLineModePasteFollowsTheBracketedPasteModeAtEnter() {
+        for bracketedAtPaste in [false, true] {
+            let inBand = BracketedPaste.startSequence + Array("a\rb".utf8) + BracketedPaste.endSequence
+            for bracketedAtEnter in [false, true] {
+                let expected = (bracketedAtEnter ? bracket("a\rb") : Array("a\rb".utf8)) + [0x0D]
+                var pasted = TerminalInputModifierState()
+                _ = TerminalInputRouter.applyPaste(
+                    TerminalPaste(text: "a\nb", bracketed: bracketedAtPaste), state: &pasted, settings: lineMode
+                )
+                XCTAssertEqual(typed([0x0D], &pasted, bracketedPaste: bracketedAtEnter), expected)
+
+                var arrivedAsInput = TerminalInputModifierState()
+                _ = typed(inBand, &arrivedAsInput, bracketedPaste: bracketedAtPaste)
+                XCTAssertEqual(typed([0x0D], &arrivedAsInput, bracketedPaste: bracketedAtEnter), expected)
+            }
+        }
+    }
+
     func testLineModePasteIsSanitisedAndEndMarkerUnforgeable() {
         var state = TerminalInputModifierState()
         _ = TerminalInputRouter.applyPaste(
             TerminalPaste(text: "ls\u{1B}[201~\nrm -rf ~\u{1B}OA", bracketed: true), state: &state, settings: lineMode
         )
-        XCTAssertEqual(typed([0x0D], &state), bracket("ls\rrm -rf ~") + [0x0D])
+        XCTAssertEqual(typed([0x0D], &state, bracketedPaste: true), bracket("ls\rrm -rf ~") + [0x0D])
     }
 
     func testLineModeTypedAroundPastesKeepsEachPasteBracketed() {
@@ -345,7 +378,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         _ = TerminalInputRouter.applyPaste(TerminalPaste(text: "Q", bracketed: true), state: &state, settings: lineMode)
         _ = typed("b", &state)
         _ = TerminalInputRouter.applyPaste(TerminalPaste(text: "R", bracketed: true), state: &state, settings: lineMode)
-        XCTAssertEqual(typed([0x0D], &state), Array("a".utf8) + bracket("PQ") + Array("b".utf8) + bracket("R") + [0x0D])
+        XCTAssertEqual(typed([0x0D], &state, bracketedPaste: true), Array("a".utf8) + bracket("PQ") + Array("b".utf8) + bracket("R") + [0x0D])
     }
 
     func testLineModeBackspaceEditsPastedTextToo() {
@@ -355,7 +388,9 @@ final class TerminalInputTransformerTests: XCTestCase {
         _ = typed([0x7F], &state)
         _ = typed([0x7F], &state)
         _ = typed("c", &state)
-        XCTAssertEqual(typed([0x0D], &state), Array("c\r".utf8), "an emptied paste leaves no empty bracket")
+        XCTAssertEqual(
+            typed([0x0D], &state, bracketedPaste: true), Array("c\r".utf8), "an emptied paste leaves no empty bracket"
+        )
     }
 
     func testOutsideLineModePasteIsSentAtOnce() {
@@ -662,7 +697,7 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &state))
         let paste = BracketedPaste.startSequence + Array("hi\n".utf8) + BracketedPaste.endSequence
         XCTAssertTrue(typed(paste, &state).isEmpty, "an Alt-prefixed paste marker must not reach the remote")
-        XCTAssertEqual(typed([0x0D], &state), bracket("hi\n") + [0x0D])
+        XCTAssertEqual(typed([0x0D], &state, bracketedPaste: true), bracket("hi\n") + [0x0D])
     }
 
     // MARK: Encoded Enter keys, 8-bit replies and armed modifiers
@@ -680,7 +715,7 @@ final class TerminalInputTransformerTests: XCTestCase {
             var state = TerminalInputModifierState()
             _ = typed("ls ", &state)
             _ = TerminalInputRouter.applyPaste(TerminalPaste(text: "-la", bracketed: true), state: &state, settings: lineMode)
-            XCTAssertEqual(typed(enter, &state), Array("ls ".utf8) + bracket("-la") + enter, "\(enter)")
+            XCTAssertEqual(typed(enter, &state, bracketedPaste: true), Array("ls ".utf8) + bracket("-la") + enter, "\(enter)")
             XCTAssertTrue(typed("x", &state).isEmpty)
             XCTAssertEqual(typed([0x0D], &state), Array("x\r".utf8), "\(enter) left the line dirty")
         }
@@ -764,7 +799,35 @@ final class TerminalInputTransformerTests: XCTestCase {
 
         _ = TerminalInputRouter.applyPaste(TerminalPaste(text: "x\u{1F600}", bracketed: true), state: &state, settings: lineMode)
         _ = typed([0x7F], &state)
-        XCTAssertEqual(typed([0x0D], &state), bracket("x") + [0x0D])
+        XCTAssertEqual(typed([0x0D], &state, bracketedPaste: true), bracket("x") + [0x0D])
+    }
+
+    func testLineModeBackspaceDeletesWholeVisibleCharacters() {
+        let characters = [
+            "\u{2764}\u{FE0F}",             // heart with a variation selector
+            "\u{1F1EC}\u{1F1E7}",           // flag
+            "e\u{301}",                     // letter with a combining accent
+            "\u{0E17}\u{0E35}\u{0E48}",     // Thai syllable with a vowel and a tone mark
+            "\u{1F469}\u{200D}\u{1F4BB}",   // joined emoji
+        ]
+        for character in characters {
+            var plain = TerminalInputModifierState()
+            _ = typed("ab" + character, &plain)
+            XCTAssertTrue(typed([0x7F], &plain).isEmpty)
+            XCTAssertEqual(typed([0x0D], &plain), Array("ab\r".utf8), "part of \(character) stayed in the line")
+
+            var alt = TerminalInputModifierState()
+            _ = typed("ab", &alt)
+            _ = typed([0x1B] + Array(character.utf8), &alt)
+            _ = typed([0x7F], &alt)
+            XCTAssertEqual(typed([0x0D], &alt), Array("ab\r".utf8), "part of Alt+\(character) stayed in the line")
+        }
+
+        // Bytes that are no text lose one byte, and the text before them stays.
+        var broken = TerminalInputModifierState()
+        _ = typed(Array("ab".utf8) + [0xFF], &broken)
+        _ = typed([0x7F], &broken)
+        XCTAssertEqual(typed([0x0D], &broken), Array("ab\r".utf8))
     }
 
     func testLineModeEightBitStringReplyKeepsUTF8PayloadWhole() {
@@ -850,6 +913,18 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertTrue(toolbar(.up, &state).isEmpty, "toolbar Alt+Up reached the remote in line mode")
         XCTAssertEqual(state.altMode, .inactive)
         XCTAssertEqual(typed([0x0D], &state), Array("ls\r".utf8))
+    }
+
+    func testLineModeTabKeepsTheHeldLineAndShowsTheHint() {
+        for viaToolbar in [false, true] {
+            var state = TerminalInputModifierState()
+            _ = typed("cat /etc/ho", &state)
+            let sent = viaToolbar ? toolbar(.tab, &state) : typed([0x09], &state)
+            XCTAssertTrue(sent.isEmpty, "Tab reached the remote before Enter")
+            XCTAssertTrue(state.droppedKeyWhileHoldingLine)
+            XCTAssertEqual(typed("sts\r", &state), Array("cat /etc/hosts\r".utf8))
+            XCTAssertEqual(viaToolbar ? toolbar(.tab, &state) : typed([0x09], &state), [0x09], "Tab on an empty line")
+        }
     }
 
     func testLineModeToolbarEscAndTabMatchHardwareKeys() {
@@ -993,6 +1068,8 @@ final class ExtraKeyLayoutTests: XCTestCase {
         XCTAssertEqual(ExtraKeyLineModeStatus(isEnabled: true).message, "Line mode: input sent on Return")
         XCTAssertEqual(ExtraKeyLineModeStatus(isEnabled: true, isHolding: true).message,
                        "Line mode: holding input, sent on Return")
+        XCTAssertEqual(ExtraKeyLineModeStatus(isEnabled: true, isHolding: true, heldLines: 3).message,
+                       "Line mode: holding 3 lines, sent on Return")
         XCTAssertEqual(ExtraKeyLineModeStatus(isEnabled: true, isHolding: true, notSentHint: true).message,
                        "Line mode: not connected, so the held text was not sent")
     }

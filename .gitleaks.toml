@@ -17,7 +17,7 @@ paths = [
   '''TermexTests/ThrowawayKeyFixtures\.swift''',
 ]
 
-# RSA keys made for the parser tests and never used anywhere, and dummy text between key markers. Only these
+# Keys made for the parser and interface tests and never used anywhere, and dummy text between key markers. Only these
 # values are let through: another key in the same files is still reported. There is no `paths` here on purpose,
 # because `gitleaks dir` skips a listed file completely, whatever the condition says.
 [[allowlists]]
@@ -28,6 +28,8 @@ regexes = [
   '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCepJJYxt\s+Y7yMT5KmQVxA4TAAAABAAAAAEAAAEXAAAAB3NzaC1yc2EAAAADAQABAAAB''',
   '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+\\\(raw\.base64EncodedString\(\)\)\s+-----END OPENSSH PRIVATE KEY-----$''',
   '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+super-secret-key-material\s+-----END OPENSSH PRIVATE KEY-----$''',
+  # The key of the interface tests (comment "termex-ui-test").
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\s+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\s+QyNTUxOQAAACCsahUJmYTcpJAnst/Rq3Rs5XOS3OVWV/quh2NwrHM1tAAAAJjQOeo30Dnq''',
   # The parser names the marker lines that it looks for. There is no key between them.
   '''^-----BEGIN OPENSSH PRIVATE KEY-----"\) else \{''',
 ]

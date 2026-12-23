@@ -42,6 +42,28 @@ enum UITestBootstrap {
         hasEnvironmentFlag("TERMEX_UI_TEST_AUTO_JUMP")
     }
 
+    static var usesFakeSecurityKeySigner: Bool {
+        hasEnvironmentFlag("TERMEX_FAKE_FIDO_SIGNER")
+    }
+
+    static var usesFastSSHProbeFailure: Bool {
+        hasArgument("-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
+            || hasEnvironmentFlag("TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
+    }
+
+    /// Set while pictures for the store are taken, which must show the app as users see it.
+    static var isCapturingScreenshots: Bool {
+        hasArgument("-TERMEX_UI_TEST_CAPTURE")
+    }
+
+    static var usesFakeSharedServers: Bool {
+        hasArgument("-TERMEX_UI_TEST_FAKE_SHARED_SERVERS")
+    }
+
+    static var seedsTransfers: Bool {
+        hasArgument("-TERMEX_UI_TEST_SEED_TRANSFERS") || hasEnvironmentFlag("TERMEX_UI_TEST_SEED_TRANSFERS")
+    }
+
     static var keyFixture: IdentityFixture? {
         fixture(nameKey: "TERMEX_UI_TEST_KEY_NAME", textKey: "TERMEX_UI_TEST_KEY_TEXT")
     }
@@ -100,9 +122,17 @@ enum UITestBootstrap {
         // Downloads outlive launches; a leftover copy would turn a test's
         // first download into an overwrite prompt.
         let fileManager = FileManager.default
-        if let downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first,
-           let items = try? fileManager.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil) {
+        for downloads in TransferEngine.defaultDownloadRoots {
+            let items = (try? fileManager.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil)) ?? []
             items.forEach { try? fileManager.removeItem(at: $0) }
+        }
+
+        // The demo server keeps its files across launches. A test that deletes one
+        // would otherwise leave the next test with an empty backups folder.
+        let demoServer = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("TermexDemoServer", isDirectory: true)
+        if let demoServer {
+            try? fileManager.removeItem(at: demoServer)
         }
     }
 
@@ -137,7 +167,7 @@ enum UITestBootstrap {
     }
 
     // Release builds never honour UI-test launch arguments or environment.
-    // Every hook reads through these helpers, so they are the single gate.
+    // A hook reads through these helpers or stands in a DEBUG block itself.
     private static func hasArgument(_ argument: String) -> Bool {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains(argument)

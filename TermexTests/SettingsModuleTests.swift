@@ -22,9 +22,7 @@ final class SettingsModuleTests: XCTestCase {
         defaults.strings["bellMode"] = BellMode.both.rawValue
         defaults.strings["linkHandlingMode"] = LinkHandlingMode.confirmAll.rawValue
         defaults.strings[SyncMode.defaultsKey] = SyncMode.localOnly.rawValue
-        defaults.strings["defaultTerminalType"] = "vt100"
-        defaults.strings["defaultTerminalTextEncoding"] = TerminalTextEncoding.isoLatin1.rawValue
-        defaults.bools["defaultDeleteSendsBackspace"] = true
+        defaults.bools["defaultAllowClipboardWriting"] = false
 
         let store = AppSettingsDefaultsStore(defaults: defaults.adapter, environment: [:])
         let values = store.load()
@@ -43,35 +41,43 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertEqual(values.bellMode, .both)
         XCTAssertEqual(values.linkHandlingMode, .confirmAll)
         XCTAssertEqual(values.syncMode, .localOnly)
-        XCTAssertEqual(values.defaultTerminalType, "vt100")
-        XCTAssertEqual(values.defaultTerminalTextEncoding, .isoLatin1)
-        XCTAssertTrue(values.defaultDeleteSendsBackspace)
+        XCTAssertFalse(values.defaultAllowClipboardWriting)
 
         store.saveTerminalFontSize(20)
         store.saveTerminalFontName("Menlo")
         store.saveTerminalColorScheme(.paper)
         store.saveKeepAliveEnabled(true)
         store.saveExtraKeyIDs(["control"])
-        store.saveDefaultTerminalType("ansi")
-        store.saveDefaultTerminalTextEncoding(.utf8)
-        store.saveDefaultDeleteSendsBackspace(false)
+        store.saveDefaultAllowClipboardWriting(true)
 
         XCTAssertEqual(defaults.doubles["terminalFontSize"], 20)
         XCTAssertEqual(defaults.strings["terminalFontName"], "Menlo")
         XCTAssertEqual(defaults.strings["terminalColorScheme"], TerminalColorScheme.paper.rawValue)
         XCTAssertEqual(defaults.bools["keepAliveEnabled"], true)
         XCTAssertEqual(defaults.stringArrays["extraKeyIDs"], ["control"])
-        XCTAssertEqual(defaults.strings["defaultTerminalType"], "ansi")
-        XCTAssertEqual(defaults.strings["defaultTerminalTextEncoding"], TerminalTextEncoding.utf8.rawValue)
-        XCTAssertEqual(defaults.bools["defaultDeleteSendsBackspace"], false)
+        XCTAssertEqual(defaults.bools["defaultAllowClipboardWriting"], true)
+    }
+
+    func testStoredDefaultsWithoutAControlHaveNoEffect() {
+        let defaults = RecordingDefaults()
+        defaults.strings["defaultTerminalType"] = "vt100"
+        defaults.bools["defaultForceLineMode"] = true
+        defaults.bools["defaultAgentForwarding"] = true
+
+        let resolved = TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: ServerProfile(name: "Prod", hostname: "example.com", username: "deploy")),
+            settings: AppSettingsDefaultsStore(defaults: defaults.adapter, environment: [:]).load(),
+            keepAliveInterval: nil
+        )
+
+        XCTAssertEqual(resolved.terminalType, "xterm-256color")
+        XCTAssertFalse(resolved.forceLineMode)
+        XCTAssertFalse(resolved.agentForwarding)
     }
 
     func testRuntimeSettingsResolverUsesServerThenGlobalThenHardDefault() {
         var values = AppSettingsValues.defaults
-        values.defaultTerminalType = "vt100"
-        values.defaultTerminalTextEncoding = .isoLatin1
-        values.defaultMouseReporting = false
-        values.defaultDeleteSendsBackspace = true
+        values.defaultAllowClipboardWriting = false
 
         let server = ServerProfile(name: "Prod", hostname: "example.com", username: "deploy")
         server.terminalTypeOverride = "xterm-direct"
@@ -84,10 +90,16 @@ final class SettingsModuleTests: XCTestCase {
         )
 
         XCTAssertEqual(resolved.terminalType, "xterm-direct")
-        XCTAssertEqual(resolved.textEncoding, .isoLatin1)
         XCTAssertTrue(resolved.mouseReporting)
-        XCTAssertTrue(resolved.deleteSendsBackspace)
+        XCTAssertFalse(resolved.allowClipboardWriting)
         XCTAssertEqual(resolved.keepAliveInterval, 45)
+
+        server.allowClipboardWritingOverride = true
+        XCTAssertTrue(TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: server),
+            settings: values,
+            keepAliveInterval: nil
+        ).allowClipboardWriting)
 
         let hard = TerminalRuntimeSettingsResolver.resolve(
             server: ServerSnapshot(server: ServerProfile(name: "Hard", hostname: "h", username: "u")),
@@ -96,6 +108,7 @@ final class SettingsModuleTests: XCTestCase {
         )
         XCTAssertEqual(hard.terminalType, "xterm-256color")
         XCTAssertEqual(hard.textEncoding, .utf8)
+        XCTAssertTrue(hard.allowClipboardWriting)
     }
 
     func testTerminalFontCatalogKeepsBuiltinsFirstAndDetectsKnownMonospaceFont() {
@@ -294,6 +307,10 @@ final class SettingsModuleTests: XCTestCase {
         }
         let removed = try [
             "support/UploadStaging/server/upload/report.txt",
+            "support/DownloadStaging/.termex-tmp-\(UUID().uuidString)",
+            "support/RemoteEditorDrafts/server/draft.json",
+            "support/default.store",
+            "support/default.store-wal",
             "support/TermexServerArchives/backup.termexarchive",
             "caches/RemoteFileCache/server/listing.json",
             "caches/TermexExports/transcript.txt",
@@ -313,6 +330,16 @@ final class SettingsModuleTests: XCTestCase {
             XCTAssertFalse(fileManager.fileExists(atPath: url.path), url.lastPathComponent)
         }
         XCTAssertTrue(fileManager.fileExists(atPath: finished.path))
+    }
+
+    func testDemoModeWaitsUntilNothingLiveCanEnd() {
+        func blocker(sessions: Bool = false, transfers: Bool = false, syncing: Bool = false) -> String? {
+            AppModeManager.demoModeBlocker(hasSessions: sessions, hasTransfers: transfers, isSyncing: syncing)
+        }
+        XCTAssertNil(blocker())
+        XCTAssertNotNil(blocker(sessions: true))
+        XCTAssertNotNil(blocker(transfers: true))
+        XCTAssertNotNil(blocker(syncing: true))
     }
 
     private func count<T: PersistentModel>(_ type: T.Type, in context: ModelContext) throws -> Int {
@@ -391,7 +418,6 @@ private final class RecordingWipeSecureStore: @unchecked Sendable {
             read: { _ in nil },
             presenceStatus: { _ in .present },
             save: { _, _ in },
-            saveSensitive: { _, _ in },
             delete: { [weak self] id in self?.deletedIDs.append(id) }
         )
     }

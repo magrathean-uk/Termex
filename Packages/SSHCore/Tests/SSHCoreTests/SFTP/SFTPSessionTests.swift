@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import NIOEmbedded
 @testable import SSHCore
 import XCTest
 
@@ -95,6 +96,96 @@ final class SFTPSessionTests: XCTestCase {
         XCTAssertEqual(items.map(\.filename), ["app.log"])
     }
 
+    /// A large folder is read with several requests at once, and the handle is
+    /// closed only after all of them were answered.
+    func testListDirectoryKeepsRequestsOutstandingAndClosesAfterTheLastReply() async throws {
+        let writer = MockSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        let task = Task { try await session.listDirectory(path: "/big") }
+        try await answerOpenDirectory(session, writer: writer)
+
+        for name in ["a", "b"] {
+            let id = try await nextReadDirectory(writer)
+            await session.receive(.name(requestID: id, items: [SFTPNameItem(filename: name, longname: "", attrs: .empty)]))
+        }
+        // Two requests are on their way now. The end arrives before the last names.
+        let third = try await nextReadDirectory(writer)
+        let fourth = try await nextReadDirectory(writer)
+        await session.receive(.status(requestID: fourth, code: .eof, message: "", language: ""))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let early = await writer.queuedPacketCount
+        XCTAssertEqual(early, 0, "The handle was closed while a request was unanswered")
+        await session.receive(.name(requestID: third, items: [SFTPNameItem(filename: "c", longname: "", attrs: .empty)]))
+
+        guard case .close(let closeID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE")
+        }
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        let names = try await task.value.map(\.filename)
+        XCTAssertEqual(names, ["a", "b", "c"])
+    }
+
+    func testCancelledListingClosesItsHandle() async throws {
+        let writer = MockSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        let task = Task { try await session.listDirectory(path: "/big") }
+        try await answerOpenDirectory(session, writer: writer)
+        _ = try await nextReadDirectory(writer)
+
+        task.cancel()
+
+        guard case .close(let closeID, let handle) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE after the cancellation")
+        }
+        XCTAssertEqual(handle, Data([9]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+    }
+
+    /// The reply to a cancelled OPEN can already be on its way.
+    func testHandleThatArrivesAfterCancellationIsClosed() async throws {
+        let writer = MockSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        let task = Task { try await session.openHandle(path: "/file", flags: [.read]) }
+        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected OPEN")
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+
+        await session.receive(.handle(requestID: openID, handle: Data([5])))
+
+        guard case .close(let closeID, let handle) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE of the late handle")
+        }
+        XCTAssertEqual(handle, Data([5]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+    }
+
+    private func answerOpenDirectory(_ session: SFTPSession, writer: MockSFTPWriter) async throws {
+        let packet = try await writer.nextPacket()
+        guard case .opendir(let id, _) = packet else {
+            XCTFail("Expected OPENDIR, got \(packet)")
+            throw CancellationError()
+        }
+        await session.receive(.handle(requestID: id, handle: Data([9])))
+    }
+
+    private func nextReadDirectory(_ writer: MockSFTPWriter) async throws -> UInt32 {
+        let packet = try await writer.nextPacket()
+        guard case .readdir(let id, _) = packet else {
+            XCTFail("Expected READDIR, got \(packet)")
+            throw CancellationError()
+        }
+        return id
+    }
+
     func testCreateAndRemoveDirectorySendSFTPOps() async throws {
         let writer = MockSFTPWriter()
         let session = SFTPSession(writer: writer)
@@ -152,6 +243,31 @@ final class SFTPSessionTests: XCTestCase {
 
         let count = await closeCounter.count
         XCTAssertEqual(count, 1)
+    }
+
+    /// The lease on the connection must go back even when the server never
+    /// confirms that the channel is closed.
+    func testCloseDoesNotWaitForTheServer() async throws {
+        let channel = NIOAsyncTestingChannel()
+        let server = UnansweredClose()
+        try await channel.pipeline.addHandler(server)
+        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
+        let closeCounter = CloseCounter()
+        let session = SFTPSession(writer: MockSFTPWriter(), channel: channel) {
+            await closeCounter.increment()
+        }
+
+        let closing = Task { await session.close() }
+        let deadline = Date().addingTimeInterval(2)
+        while await closeCounter.count == 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let released = await closeCounter.count
+        XCTAssertEqual(released, 1)
+
+        try await channel.testingEventLoop.executeInContext { server.answer() }
+        await closing.value
+        _ = try? await channel.finish(acceptAlreadyClosed: true)
     }
 
     func testCancellingInitializePropagatesCancellation() async throws {
@@ -261,6 +377,8 @@ private actor MockSFTPWriter: SFTPWriter {
         }
     }
 
+    var queuedPacketCount: Int { packets.count }
+
     func nextPacket() async throws -> SFTPPacket {
         if !packets.isEmpty {
             return packets.removeFirst()
@@ -268,6 +386,38 @@ private actor MockSFTPWriter: SFTPWriter {
         return try await withCheckedThrowingContinuation { continuation in
             waiters.append(continuation)
         }
+    }
+}
+
+/// Holds back every close until `answer()`.
+private final class UnansweredClose: ChannelOutboundHandler, @unchecked Sendable {
+    typealias OutboundIn = Any
+    private var context: ChannelHandlerContext?
+    private var held: [EventLoopPromise<Void>] = []
+    private var answers = false
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        self.context = nil
+    }
+
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+        guard !answers else {
+            context.close(mode: mode, promise: promise)
+            return
+        }
+        if let promise { held.append(promise) }
+    }
+
+    func answer() {
+        answers = true
+        let promises = held
+        held = []
+        context?.close(mode: .all, promise: nil)
+        promises.forEach { $0.succeed(()) }
     }
 }
 

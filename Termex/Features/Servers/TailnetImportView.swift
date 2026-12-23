@@ -4,6 +4,7 @@ import SwiftUI
 struct TailnetImportView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(AppModeManager.self) private var appModeManager
     @Query(sort: \ServerProfile.name) private var existingServers: [ServerProfile]
 
     @State private var tailnet = "-"
@@ -23,7 +24,7 @@ struct TailnetImportView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Tailnet") {
+                Section {
                     TextField("Tailnet", text: $tailnet)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -43,7 +44,13 @@ struct TailnetImportView: View {
                             Label("Fetch Devices", systemImage: "arrow.clockwise")
                         }
                     }
-                    .disabled(isLoading || apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isLoading || isTokenMissing)
+                } header: {
+                    Text("Tailnet")
+                } footer: {
+                    if appModeManager.isDemoMode {
+                        Text("Demo Mode lists sample devices. Nothing is sent, and no token is needed or saved.")
+                    }
                 }
 
                 if listState != .loaded || hasFetched || isLoading {
@@ -77,6 +84,7 @@ struct TailnetImportView: View {
                 }
             }
             .navigationTitle("Import Tailnet")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
@@ -94,6 +102,10 @@ struct TailnetImportView: View {
                 loadStoredAccount()
             }
         }
+    }
+
+    private var isTokenMissing: Bool {
+        !appModeManager.isDemoMode && apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var listState: ImportListState {
@@ -154,12 +166,15 @@ struct TailnetImportView: View {
         defer { isLoading = false }
 
         do {
-            try TailnetCredentialStore().save(
-                tailnet: tailnet,
-                apiToken: apiToken,
-                rememberToken: rememberToken
-            )
-            let fetched = try await TailnetAPIClient().devices(
+            let isDemoMode = appModeManager.isDemoMode
+            if !isDemoMode {
+                try TailnetCredentialStore().save(
+                    tailnet: tailnet,
+                    apiToken: apiToken,
+                    rememberToken: rememberToken
+                )
+            }
+            let fetched = try await TailnetAPIClient(isDemoMode: isDemoMode).devices(
                 for: TailnetImportRequest(tailnet: tailnet, apiToken: apiToken)
             )
             // Keep the first of any repeated device id; duplicates would collide in the list.
@@ -187,6 +202,7 @@ struct TailnetImportView: View {
     }
 
     private func loadStoredAccount() {
+        guard !appModeManager.isDemoMode else { return }
         let store = TailnetCredentialStore()
         tailnet = store.loadTailnet()
         let token = store.loadToken()

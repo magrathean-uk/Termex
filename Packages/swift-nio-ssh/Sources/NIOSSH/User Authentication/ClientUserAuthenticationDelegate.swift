@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added the method that tells the delegate how the last offer ended.
 
 import NIOCore
 
@@ -35,4 +36,24 @@ public protocol NIOSSHClientUserAuthenticationDelegate {
     ///     - availableMethods: The authentication methods the server is willing to accept.
     ///     - nextChallengePromise: An `EventLoopPromise` to be fulfilled with the next authentication offer.
     func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods, nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>)
+
+    /// Called when ``NIOSSH`` would like to attempt to offer a new authentication method.
+    ///
+    /// ``NIOSSH`` only calls this method. Its default implementation passes the call on to
+    /// ``nextAuthenticationType(availableMethods:nextChallengePromise:)``. Implement it to learn why another offer is needed and
+    /// which methods the server named, including those that ``NIOSSH`` doesn't have.
+    ///
+    /// This is also called after the key of an offer failed to sign. Do not offer the same key again then: nothing limits how
+    /// often that is repeated.
+    ///
+    /// - parameters:
+    ///     - progress: What happened to the last offer, and what the server is willing to accept now.
+    ///     - nextChallengePromise: An `EventLoopPromise` to be fulfilled with the next authentication offer.
+    func nextAuthenticationType(after progress: NIOSSHUserAuthenticationProgress, nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>)
+}
+
+extension NIOSSHClientUserAuthenticationDelegate {
+    public func nextAuthenticationType(after progress: NIOSSHUserAuthenticationProgress, nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
+        self.nextAuthenticationType(availableMethods: progress.availableMethods, nextChallengePromise: nextChallengePromise)
+    }
 }

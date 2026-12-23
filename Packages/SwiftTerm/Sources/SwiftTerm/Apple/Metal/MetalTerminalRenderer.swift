@@ -947,18 +947,16 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             backgroundQuadCount += rowData.backgroundCells.count
             glyphQuadCount += rowData.glyphCellsGray.count + rowData.glyphCellsColor.count
             if bufferingMode == .perFrameAggregated {
-                if var currentFrame = frameData {
-                    currentFrame.backgroundCells.append(contentsOf: rowData.backgroundCells)
-                    currentFrame.powerlineJoinCells.append(contentsOf: rowData.powerlineJoinCells)
-                    currentFrame.glyphCellsGray.append(contentsOf: rowData.glyphCellsGray)
-                    currentFrame.glyphCellsColor.append(contentsOf: rowData.glyphCellsColor)
-                    currentFrame.decorationCells.append(contentsOf: rowData.decorationCells)
-                    currentFrame.underImageDraws.append(contentsOf: rowData.underImageDraws)
-                    currentFrame.placeholderImageDraws.append(contentsOf: rowData.placeholderImageDraws)
-                    currentFrame.overImageDraws.append(contentsOf: rowData.overImageDraws)
-                    currentFrame.otherImageDraws.append(contentsOf: rowData.otherImageDraws)
-                    frameData = currentFrame
-                }
+                // Termex: append in place. A copy of the frame would duplicate every array for each row.
+                frameData?.backgroundCells.append(contentsOf: rowData.backgroundCells)
+                frameData?.powerlineJoinCells.append(contentsOf: rowData.powerlineJoinCells)
+                frameData?.glyphCellsGray.append(contentsOf: rowData.glyphCellsGray)
+                frameData?.glyphCellsColor.append(contentsOf: rowData.glyphCellsColor)
+                frameData?.decorationCells.append(contentsOf: rowData.decorationCells)
+                frameData?.underImageDraws.append(contentsOf: rowData.underImageDraws)
+                frameData?.placeholderImageDraws.append(contentsOf: rowData.placeholderImageDraws)
+                frameData?.overImageDraws.append(contentsOf: rowData.overImageDraws)
+                frameData?.otherImageDraws.append(contentsOf: rowData.otherImageDraws)
             }
         }
 #if DEBUG

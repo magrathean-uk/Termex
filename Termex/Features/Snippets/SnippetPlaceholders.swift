@@ -3,51 +3,31 @@ import Foundation
 /// Parses and fills `{{name}}` placeholders in snippet commands so a single
 /// snippet can be reused across hosts/contexts (e.g. `tail -f {{logfile}}`).
 /// Pure and deterministic — unit-tested independently of the UI.
+///
+/// A name has letters, digits, spaces, hyphens and underscores only. Everything else between double braces
+/// belongs to the command, such as the template in `docker ps --format '{{.Names}}'`. A template that looks
+/// like a name is written with a backslash: `\{{end}}` is sent as `{{end}}`.
 enum SnippetPlaceholders {
     /// Ordered, de-duplicated placeholder names found in `command`. Names are
     /// trimmed; `{{ host }}` and `{{host}}` collapse to one "host".
     static func names(in command: String) -> [String] {
         var ordered: [String] = []
-        var seen = Set<String>()
-        let scalars = Array(command)
-        var i = 0
-        while i < scalars.count - 1 {
-            if scalars[i] == "{", scalars[i + 1] == "{" {
-                if let close = closingIndex(in: scalars, from: i + 2) {
-                    let raw = String(scalars[(i + 2)..<close]).trimmingCharacters(in: .whitespaces)
-                    if !raw.isEmpty, !raw.contains("{"), !seen.contains(raw) {
-                        seen.insert(raw)
-                        ordered.append(raw)
-                    }
-                    i = close + 2
-                    continue
-                }
-            }
-            i += 1
+        for case .placeholder(let name) in parts(of: command) where !ordered.contains(name) {
+            ordered.append(name)
         }
         return ordered
     }
 
-    /// Replaces every `{{name}}` with its value. Missing values are left blank
-    /// (an empty placeholder substitution), never left as literal braces.
+    /// The command as it is sent: every `{{name}}` becomes its value, and an escaped one loses its backslash.
+    /// Missing values are left blank, never left as literal braces. Apply it once only, because a value can
+    /// contain braces too.
     static func substitute(_ command: String, values: [String: String]) -> String {
-        var result = ""
-        let scalars = Array(command)
-        var i = 0
-        while i < scalars.count {
-            if i < scalars.count - 1, scalars[i] == "{", scalars[i + 1] == "{",
-               let close = closingIndex(in: scalars, from: i + 2) {
-                let raw = String(scalars[(i + 2)..<close]).trimmingCharacters(in: .whitespaces)
-                if !raw.isEmpty, !raw.contains("{") {
-                    result += values[raw] ?? ""
-                    i = close + 2
-                    continue
-                }
+        parts(of: command).map { part in
+            switch part {
+            case .text(let text): text
+            case .placeholder(let name): values[name] ?? ""
             }
-            result.append(scalars[i])
-            i += 1
-        }
-        return result
+        }.joined()
     }
 
     /// Names whose value contains a line break. A line break typed into a value
@@ -60,15 +40,45 @@ enum SnippetPlaceholders {
         !names(in: command).isEmpty
     }
 
-    /// Index of the first character of the closing `}}` at or after `start`.
-    private static func closingIndex(in scalars: [Character], from start: Int) -> Int? {
-        var i = start
-        while i < scalars.count - 1 {
-            if scalars[i] == "}", scalars[i + 1] == "}" {
-                return i
+    private enum Part {
+        case text(String)
+        case placeholder(String)
+    }
+
+    private static func parts(of command: String) -> [Part] {
+        let characters = Array(command)
+        var parts: [Part] = []
+        var text = ""
+        var i = 0
+        while i < characters.count {
+            if characters[i] == "\\", let (_, end) = placeholder(in: characters, at: i + 1) {
+                text += String(characters[(i + 1)..<end])
+                i = end
+            } else if let (name, end) = placeholder(in: characters, at: i) {
+                if !text.isEmpty { parts.append(.text(text)) }
+                text = ""
+                parts.append(.placeholder(name))
+                i = end
+            } else {
+                text.append(characters[i])
+                i += 1
             }
-            i += 1
         }
-        return nil
+        if !text.isEmpty { parts.append(.text(text)) }
+        return parts
+    }
+
+    /// The placeholder that starts at `start`, and the index after it.
+    private static func placeholder(in characters: [Character], at start: Int) -> (name: String, end: Int)? {
+        guard start + 1 < characters.count, characters[start] == "{", characters[start + 1] == "{" else { return nil }
+        var close = start + 2
+        while close < characters.count, isNameCharacter(characters[close]) { close += 1 }
+        guard close + 1 < characters.count, characters[close] == "}", characters[close + 1] == "}" else { return nil }
+        let name = String(characters[(start + 2)..<close]).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : (name, close + 2)
+    }
+
+    private static func isNameCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || character == " " || character == "-" || character == "_"
     }
 }

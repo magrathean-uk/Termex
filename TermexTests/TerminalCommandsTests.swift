@@ -32,7 +32,8 @@ final class TerminalCommandsTests: XCTestCase {
             [
                 .sendEscape: "Esc", .reconnect: "Cmd-R", .closeTerminal: "Cmd-W", .search: "Cmd-F",
                 .forwards: "Cmd-Shift-F", .exportDiagnostics: "Cmd-Shift-E",
-                .clearScreen: "Cmd-K", .clearScrollback: "Cmd-Option-K"
+                .clearScreen: "Cmd-K", .clearScrollback: "Cmd-Option-K",
+                .previousSession: "Cmd-Shift-[", .nextSession: "Cmd-Shift-]"
             ]
         )
     }
@@ -57,6 +58,57 @@ final class TerminalCommandsTests: XCTestCase {
     func testEscapeGoesToAModalBeforeTheTerminal() {
         XCTAssertEqual(TerminalEscapeRoute.route(modalActive: true), .dismissModal)
         XCTAssertEqual(TerminalEscapeRoute.route(modalActive: false), .passToTerminal)
+    }
+
+    func testNothingIsOfferedBehindAPromptOrAppLock() {
+        func offered(isBlocked: Bool, isLocked: Bool) -> TerminalCommandActions {
+            .offered(closeTitle: "Close Pane", isBlocked: isBlocked, isLocked: isLocked) { [.clearScrollback: {}] }
+        }
+        XCTAssertTrue(offered(isBlocked: false, isLocked: false).isEnabled(.clearScrollback))
+        XCTAssertFalse(offered(isBlocked: true, isLocked: false).isEnabled(.clearScrollback))
+        XCTAssertFalse(offered(isBlocked: false, isLocked: true).isEnabled(.clearScrollback))
+    }
+
+    func testEverySessionPromptCountsAndCloses() {
+        let viewModel = TerminalSessionViewModel(
+            server: ServerProfile(name: "Test", hostname: "example.com", username: "root")
+        )
+        XCTAssertFalse(viewModel.hasOpenPrompt)
+        XCTAssertFalse(viewModel.dismissOpenPrompt())
+
+        let prompts: [(TerminalSessionViewModel) -> Void] = [
+            { $0.connectionError = CocoaError(.fileNoSuchFile) },
+            { $0.errorMessage = "No connection" },
+            { $0.passphrasePrompt = PassphrasePrompt(keychainID: "key", message: "Enter the passphrase") }
+        ]
+        for (index, present) in prompts.enumerated() {
+            present(viewModel)
+            XCTAssertTrue(viewModel.hasOpenPrompt, "prompt \(index)")
+            XCTAssertTrue(viewModel.dismissOpenPrompt())
+            XCTAssertFalse(viewModel.hasOpenPrompt, "prompt \(index)")
+        }
+    }
+
+    func testPreviousAndNextSessionGoRound() {
+        let (a, b, c) = (UUID(), UUID(), UUID())
+        XCTAssertEqual(TerminalSessionOrder.neighbour(of: a, in: [a, b, c], step: 1), b)
+        XCTAssertEqual(TerminalSessionOrder.neighbour(of: c, in: [a, b, c], step: 1), a)
+        XCTAssertEqual(TerminalSessionOrder.neighbour(of: a, in: [a, b, c], step: -1), c)
+        XCTAssertNil(TerminalSessionOrder.neighbour(of: a, in: [a], step: 1))
+        XCTAssertNil(TerminalSessionOrder.neighbour(of: a, in: [b, c], step: 1))
+    }
+
+    // MARK: Text of a marked link
+
+    func testVisibleTextOfAMarkedLinkIsWhatTheScreenShows() {
+        let (controller, _) = makeAttachedController()
+        let address = "https://example.net/a;b"
+        controller.ingest(Data("see \u{1B}]8;;\(address)\u{1B}\\example.com\u{1B}]8;;\u{1B}\\ now".utf8))
+
+        XCTAssertEqual(controller.visibleText(ofLink: address), "example.com")
+        // SwiftTerm hands over such an address only up to its semicolon.
+        XCTAssertEqual(controller.visibleText(ofLink: "https://example.net/a"), "example.com")
+        XCTAssertNil(controller.visibleText(ofLink: "https://example.org"))
     }
 
     // MARK: Final close and keyboard focus

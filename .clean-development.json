@@ -34,9 +34,14 @@
       "cmd": "xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath \"$XCODE_DERIVED_DATA_PATH\" -clonedSourcePackagesDirPath \"$SWIFTPM_SHARED_CACHE\" build",
       "reason": "Xcode and iOS Simulator; iOS SwiftUI app with widgets"
     },
+    "script-tests": {
+      "host": "linux",
+      "cmd": "python3 scripts/test_ui_test_scripts.py",
+      "reason": "uses stand-ins for the Xcode tools; bash and Python only"
+    },
     "release-scripts": {
       "host": "mac",
-      "cmd": "./scripts/test_release_dispatch.sh && ./scripts/test_release_paths.sh",
+      "cmd": "./scripts/test_release_dispatch.sh && ./scripts/test_release_paths.sh && ./scripts/test_app_store_metadata.py",
       "reason": "zsh scripts wrap xcodebuild and the signing flow; need build-env.sh"
     }
   }

@@ -1,16 +1,16 @@
 import SwiftUI
 import UIKit
 
-/// Presents the pending host-key prompt as a native sheet from the top of the
-/// presentation stack of the scene that requested verification. Hosting it in
-/// UIKit lets it appear over an existing sheet, and the sheet's own scrolling
-/// and keyboard handling keep details and decisions reachable.
+/// Presents this window's first host-key prompt as a native sheet from the top of
+/// its presentation stack. Hosting it in UIKit lets it appear over an existing
+/// sheet, and the sheet's own scrolling and keyboard handling keep details and
+/// decisions reachable.
 struct KnownHostsPromptPresenter: View {
     var coordinator: KnownHostsPromptCoordinator
 
     var body: some View {
         KnownHostsPromptAnchor(
-            request: coordinator.pendingRequest,
+            requestIDs: coordinator.requests.map(\.id),
             registeredScenes: coordinator.registeredSceneIDs,
             coordinator: coordinator
         )
@@ -20,7 +20,8 @@ struct KnownHostsPromptPresenter: View {
 }
 
 private struct KnownHostsPromptAnchor: UIViewRepresentable {
-    let request: KnownHostPromptRequest?
+    // Both only make SwiftUI update the anchor when they change.
+    let requestIDs: [UUID]
     let registeredScenes: Set<String>
     let coordinator: KnownHostsPromptCoordinator
 
@@ -37,7 +38,7 @@ private struct KnownHostsPromptAnchor: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WindowAnchorView, context: Context) {
-        context.coordinator.update(request: request, window: uiView.window)
+        context.coordinator.update(window: uiView.window)
     }
 
     static func dismantleUIView(_ uiView: WindowAnchorView, coordinator: Presenter) {
@@ -49,7 +50,6 @@ private struct KnownHostsPromptAnchor: UIViewRepresentable {
         private let coordinator: KnownHostsPromptCoordinator
         private weak var window: UIWindow?
         private var sceneID: String?
-        private var request: KnownHostPromptRequest?
         private var controller: KnownHostsPromptController?
         private var retryTask: Task<Void, Never>?
 
@@ -57,8 +57,7 @@ private struct KnownHostsPromptAnchor: UIViewRepresentable {
             self.coordinator = coordinator
         }
 
-        func update(request: KnownHostPromptRequest?, window: UIWindow?) {
-            self.request = request
+        func update(window: UIWindow?) {
             if let window { attach(window) }
             apply()
         }
@@ -75,8 +74,6 @@ private struct KnownHostsPromptAnchor: UIViewRepresentable {
         func teardown() {
             retryTask?.cancel()
             retryTask = nil
-            request = nil
-            // Close our sheet first: dismissing resolves it as Cancel.
             dismissController()
             detachScene()
         }
@@ -95,17 +92,8 @@ private struct KnownHostsPromptAnchor: UIViewRepresentable {
             sceneID = nil
         }
 
-        private var ownsPrompt: Bool {
-            guard let request, let sceneID else { return false }
-            return KnownHostsPromptCoordinator.owningScene(
-                requested: request.sceneID,
-                foreground: KnownHostsPromptCoordinator.foregroundSceneID(),
-                registered: coordinator.registeredSceneIDs
-            ) == sceneID
-        }
-
         private func apply() {
-            guard let request, ownsPrompt else {
+            guard let sceneID, let request = coordinator.requestToShow(in: sceneID) else {
                 retryTask?.cancel()
                 retryTask = nil
                 dismissController()
@@ -126,7 +114,7 @@ private struct KnownHostsPromptAnchor: UIViewRepresentable {
             let coordinator = coordinator
             let controller = KnownHostsPromptController(request: request) { approved in
                 // Ignore repeats (e.g. the dismissal that follows a button).
-                guard coordinator.pendingRequest?.id == request.id else { return }
+                guard coordinator.isWaiting(request) else { return }
                 coordinator.respond(to: request, approved: approved)
             }
             presenter.present(controller, animated: true)
@@ -180,10 +168,7 @@ private final class KnownHostsPromptController: UIHostingController<KnownHostVer
         requestID = request.id
         self.onResolve = onResolve
         super.init(rootView: KnownHostVerificationSheet(
-            hostname: request.hostname,
-            port: request.port,
-            keyType: request.keyType,
-            fingerprint: request.fingerprint,
+            request: request.trustRequest,
             onResolve: onResolve
         ))
         modalPresentationStyle = .pageSheet
@@ -214,10 +199,7 @@ private final class KnownHostsPromptController: UIHostingController<KnownHostVer
 }
 
 struct KnownHostVerificationSheet: View {
-    let hostname: String
-    let port: Int
-    let keyType: String
-    let fingerprint: String
+    let request: KnownHostTrustRequest
     let onResolve: (Bool) -> Void
 
     @State private var copied = false
@@ -225,26 +207,47 @@ struct KnownHostVerificationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Destination") {
-                    LabeledContent("Host", value: "\(hostname):\(port)")
+                Section {
+                    LabeledContent("Host", value: "\(request.hostname):\(request.port)")
                         .textSelection(.enabled)
-                    LabeledContent("Key type", value: keyType)
+                    if !request.jumpHosts.isEmpty {
+                        LabeledContent("Through", value: request.jumpHosts.joined(separator: ", then "))
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("knownHostsPrompt.jumpHosts")
+                    }
+                    LabeledContent("Key type", value: request.keyType)
+                } header: {
+                    Text("Destination")
+                } footer: {
+                    if !request.jumpHosts.isEmpty {
+                        Text("Termex stores one key for each address and port. A different server with the same address behind another jump host will be reported as a changed key.")
+                    }
                 }
 
                 Section {
-                    Text(fingerprint)
+                    Text(request.fingerprint)
                         .font(TermexDesign.Typography.body.monospaced())
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("knownHostsPrompt.fingerprint")
                     Button(copied ? "Copied" : "Copy Fingerprint", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.string = fingerprint
+                        UIPasteboard.general.string = request.fingerprint
                         copied = true
                     }
                 } header: {
                     Text("Received fingerprint")
                 } footer: {
-                    Text("This host has not been trusted before. Trust it only if the fingerprint matches the server you intended to reach. Trusting saves this key for \(hostname):\(port) and the connection then continues.")
+                    Text("This host has not been trusted before. Trust it only if the fingerprint matches the server you intended to reach. Trusting saves this key for \(request.hostname):\(request.port) and the connection then continues.")
+                }
+
+                if let sshfpResult = request.sshfpResult {
+                    Section("SSHFP check") {
+                        Label(
+                            sshfpResult.message,
+                            systemImage: sshfpResult == .matches ? "checkmark.seal" : "exclamationmark.triangle"
+                        )
+                        .accessibilityIdentifier("knownHostsPrompt.sshfp")
+                    }
                 }
             }
             .navigationTitle("Verify Host Key")

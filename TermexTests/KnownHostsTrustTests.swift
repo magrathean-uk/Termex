@@ -4,6 +4,7 @@ import XCTest
 @testable import Termex
 
 /// A stored host key decides at connect: no DNS record, failed lookup or approved prompt replaces it.
+/// A key that is not stored is only trusted by the user.
 @MainActor
 final class KnownHostsTrustTests: XCTestCase {
     private let hostname = "host.example.com"
@@ -28,7 +29,7 @@ final class KnownHostsTrustTests: XCTestCase {
     func testApprovedPromptDoesNotReplaceAKeyStoredWhileItWasOpen() async throws {
         let container = try makeContainer()
 
-        let outcome = await check(fingerprint(2), in: container) {
+        let outcome = await check(fingerprint(2), in: container) { _ in
             try self.store(self.fingerprint(1), in: container)
             return true
         }
@@ -49,12 +50,149 @@ final class KnownHostsTrustTests: XCTestCase {
         XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)])
     }
 
-    func testFailedSSHFPLookupDoesNotOfferANewHostForTrust() async throws {
+    func testStoredKeyWinsOverAnotherSSHFPRecord() async throws {
+        let container = try makeContainer()
+        try store(fingerprint(1), in: container)
+
+        let outcome = await check(fingerprint(1), in: container, dns: .success([sshfpRecord(2)]))
+
+        XCTAssertEqual(outcome, .trusted)
+    }
+
+    func testMatchingSSHFPRecordDoesNotTrustANewKeyWithoutTheUser() async throws {
+        let container = try makeContainer()
+        let dns: Result<[SSHFPRecord], SSHFPResolverError> = .success([sshfpRecord(1)])
+
+        let declined = await check(fingerprint(1), in: container, dns: dns) { request in
+            XCTAssertEqual(request.sshfpResult, .matches)
+            return false
+        }
+        XCTAssertEqual(declined, .declined)
+        XCTAssertEqual(try storedFingerprints(in: container), [])
+
+        let approved = await check(fingerprint(1), in: container, dns: dns) { _ in true }
+        XCTAssertEqual(approved, .trusted)
+        XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)])
+    }
+
+    func testPromptSaysWhyDNSCouldNotConfirmTheKey() async throws {
+        let container = try makeContainer()
+        let rsaRecord = SSHFPRecord(algorithm: 1, fingerprintType: 2, fingerprintHex: "aabb")
+        let sha1Record = SSHFPRecord(algorithm: 4, fingerprintType: 1, fingerprintHex: "aabb")
+        let failure = SSHFPResolverError.dnsStatus(hostname: hostname, status: 2)
+        let cases: [(Result<[SSHFPRecord], SSHFPResolverError>?, SSHFPCheckResult?)] = [
+            (nil, nil),
+            (.success([]), .noRecord),
+            (.success([rsaRecord, sha1Record]), .notComparable),
+            (.failure(failure), .lookupFailed(reason: failure.localizedDescription)),
+        ]
+        for (dns, expected) in cases {
+            let outcome = await check(fingerprint(1), in: container, dns: dns) { request in
+                XCTAssertEqual(request.sshfpResult, expected)
+                return false
+            }
+            XCTAssertEqual(outcome, .declined)
+        }
+    }
+
+    func testOnlyAnotherFingerprintForTheSameAlgorithmIsAnSSHFPMismatch() async throws {
         let container = try makeContainer()
 
-        let outcome = await check(fingerprint(1), in: container, dns: failedLookup)
+        let outcome = await check(fingerprint(1), in: container, dns: .success([sshfpRecord(2)]))
 
-        XCTAssertEqual(outcome, .lookupFailed)
+        XCTAssertEqual(outcome, .dnsMismatch)
+    }
+
+    func testChangedKeyBehindAJumpHostNamesTheRoute() async throws {
+        let container = try makeContainer()
+        try store(fingerprint(1), in: container)
+
+        do {
+            try await KnownHostsStore.shared.validate(
+                KnownHostTrustRequest(
+                    hostname: hostname,
+                    port: 22,
+                    fingerprint: fingerprint(2),
+                    keyType: "ssh-rsa",
+                    jumpHosts: ["jump.example.com"]
+                ),
+                container: container
+            )
+            XCTFail("Another key must stay a changed key")
+        } catch let error as KnownHostsJumpRouteError {
+            XCTAssertEqual(error.jumpHosts, ["jump.example.com"])
+            guard case .keyMismatch = error.mismatch else {
+                return XCTFail("Unexpected error: \(error.mismatch)")
+            }
+        }
+        XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)])
+
+        let refused = await KnownHostsStore.shared.refusedKeyType(fingerprint: fingerprint(2), hostname: hostname, port: 22)
+        XCTAssertEqual(refused, "ssh-rsa")
+    }
+
+    func testTrustedKeyTypeComesFromTheRecordThatDecides() async throws {
+        let container = try makeContainer()
+        let store = KnownHostsStore.shared
+        let unknownHost = await store.trustedKeyTypes(hostname: hostname, port: 22, container: container)
+        XCTAssertEqual(unknownHost, [])
+
+        let context = ModelContext(container)
+        for (keyType, age) in [("ssh-rsa", 100.0), ("ssh-ed25519", 50.0)] {
+            context.insert(KnownHostRecord(
+                hostname: hostname,
+                port: 22,
+                keyFingerprint: "SHA256:\(keyType)",
+                keyType: keyType,
+                createdAt: Date(timeIntervalSinceNow: -age)
+            ))
+        }
+        try context.save()
+
+        let types = await store.trustedKeyTypes(hostname: hostname.uppercased(), port: 22, container: container)
+        XCTAssertEqual(types, ["ssh-rsa"])
+    }
+
+    func testPromptBelongsToTheWindowThatShowsTheConnection() async throws {
+        let container = try makeContainer()
+        let coordinator = KnownHostsPromptCoordinator.shared
+        coordinator.registerScene("window-2")
+        defer { coordinator.unregisterScene("window-2") }
+        let attempt = coordinator.connectionAttemptStarted(
+            to: [KnownHostEndpointKey(hostname: hostname, port: 22)],
+            scene: { "window-2" }
+        )
+
+        var scene: String?
+        _ = await check(fingerprint(1), in: container) { _ in
+            scene = coordinator.pendingRequest?.sceneID
+            return false
+        }
+        XCTAssertEqual(scene, "window-2")
+
+        coordinator.connectionAttemptEnded(attempt)
+        _ = await check(fingerprint(1), in: container) { _ in
+            scene = coordinator.pendingRequest?.sceneID
+            return false
+        }
+        XCTAssertNotEqual(scene, "window-2")
+    }
+
+    /// The first line counts too when an editor has put a byte order mark in front of it.
+    func testRevokedKeyInTheFirstLineOfAFileWithAByteOrderMarkIsNotImported() throws {
+        let container = try makeContainer()
+        // A whole ssh-ed25519 blob. Fifty-one arbitrary bytes are refused as a damaged key before revocation is read.
+        let key = "ssh-ed25519 \(Self.ed25519Blob(7).base64EncodedString())"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("known_hosts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try (Data([0xEF, 0xBB, 0xBF]) + Data("@revoked * \(key)\n\(hostname) \(key)\n".utf8)).write(to: url)
+
+        let summary = try KnownHostsImportExport.importKnownHosts(
+            text: KnownHostsView.knownHostsText(at: url),
+            context: ModelContext(container)
+        )
+
+        XCTAssertEqual(summary.revoked, ["\(hostname):22"])
         XCTAssertEqual(try storedFingerprints(in: container), [])
     }
 
@@ -78,7 +216,8 @@ final class KnownHostsTrustTests: XCTestCase {
     private enum Outcome: Equatable {
         case trusted
         case keyMismatch
-        case lookupFailed
+        case dnsMismatch
+        case declined
         case other(String)
     }
 
@@ -88,7 +227,7 @@ final class KnownHostsTrustTests: XCTestCase {
         _ fingerprint: String,
         in container: ModelContainer,
         dns: Result<[SSHFPRecord], SSHFPResolverError>? = nil,
-        onPrompt: @escaping @MainActor () throws -> Bool = {
+        onPrompt: @escaping @MainActor (KnownHostTrustRequest) throws -> Bool = { _ in
             XCTFail("The check must not ask the user")
             return false
         }
@@ -96,7 +235,7 @@ final class KnownHostsTrustTests: XCTestCase {
         let answer = Task { @MainActor in
             while !Task.isCancelled {
                 if let prompt = KnownHostsPromptCoordinator.shared.pendingRequest {
-                    let approved = (try? onPrompt()) ?? false
+                    let approved = (try? onPrompt(prompt.trustRequest)) ?? false
                     KnownHostsPromptCoordinator.shared.respond(to: prompt, approved: approved)
                     return
                 }
@@ -113,8 +252,10 @@ final class KnownHostsTrustTests: XCTestCase {
             return .trusted
         } catch KnownHostsError.keyMismatch {
             return .keyMismatch
-        } catch is SSHFPResolverError {
-            return .lookupFailed
+        } catch is SSHFPError {
+            return .dnsMismatch
+        } catch KnownHostsError.trustDenied {
+            return .declined
         } catch {
             return .other(String(describing: error))
         }
@@ -139,6 +280,20 @@ final class KnownHostsTrustTests: XCTestCase {
 
     private func fingerprint(_ byte: UInt8) -> String {
         "SHA256:\(Data(repeating: byte, count: 32).base64EncodedString())"
+    }
+
+    /// Public key blob: length-prefixed type, then a 32-byte key.
+    private static func ed25519Blob(_ byte: UInt8) -> Data {
+        var blob = Data()
+        let type = Data("ssh-ed25519".utf8)
+        var typeLength = UInt32(type.count).bigEndian
+        blob.append(Data(bytes: &typeLength, count: 4))
+        blob.append(type)
+        let key = Data(repeating: byte, count: 32)
+        var keyLength = UInt32(key.count).bigEndian
+        blob.append(Data(bytes: &keyLength, count: 4))
+        blob.append(key)
+        return blob
     }
 
     private func sshfpRecord(_ byte: UInt8) -> SSHFPRecord {

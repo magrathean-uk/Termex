@@ -1,3 +1,4 @@
+import Foundation
 import SSHCore
 import SwiftUI
 
@@ -11,6 +12,14 @@ struct ForwardsView: View {
     @State private var bindPort: String = ""
     @State private var targetHost: String = ""
     @State private var targetPort: String = ""
+    /// True while a start from the form is under way, so that a second tap cannot start it twice.
+    @State private var isStarting = false
+    /// Rows whose Retry or Stop is under way.
+    @State private var busyForwardIDs: Set<UUID> = []
+    /// Waits for a start or a retry in order to open its preview; the start itself goes on without this sheet.
+    @State private var previewTask: Task<Void, Never>?
+    /// A start that would let other devices in and waits for the user's consent.
+    @State private var pendingStart: ForwardStart?
     @FocusState private var focusedField: ForwardField?
 
     var body: some View {
@@ -18,7 +27,7 @@ struct ForwardsView: View {
             Form {
                 if viewModel.isDemoSession {
                     Section {
-                        Label("Demo Mode: forwards are simulated and nothing leaves this device.", systemImage: "sparkles")
+                        Label("Demo Mode: forwards are simulated. No connection to a server is opened.", systemImage: "sparkles")
                             .font(TermexDesign.Typography.helper)
                             .accessibilityIdentifier("forwards.demoNotice")
                     }
@@ -30,123 +39,87 @@ struct ForwardsView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(viewModel.activeForwards) { session in
-                            HStack {
-                                Circle()
-                                    .fill(statusColor(for: session.status))
-                                    .frame(width: 8, height: 8)
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(session.directionTitle) • \(session.status.rawValue.capitalized)")
-                                        .font(TermexDesign.Typography.rowTitle)
-                                    Text("Listening: \(session.listeningDescription)")
-                                        .font(TermexDesign.Typography.metadata)
-                                        .monospacedDigit()
-                                        .lineLimit(2)
-                                        .truncationMode(.middle)
-                                        .environment(\.layoutDirection, .leftToRight)
-                                    Text("To: \(session.destinationDescription)")
-                                        .font(TermexDesign.Typography.metadata)
-                                        .monospacedDigit()
-                                        .lineLimit(2)
-                                        .truncationMode(.middle)
-                                        .environment(\.layoutDirection, .leftToRight)
-                                    Text("Source: \(session.source.rawValue.capitalized)")
-                                        .font(TermexDesign.Typography.metadata)
-                                        .foregroundStyle(.secondary)
-                                    if let lastError = session.lastError, !lastError.isEmpty {
-                                        Text(lastError)
-                                            .font(TermexDesign.Typography.metadata)
-                                            .foregroundStyle(.red)
-                                    }
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
-                                Spacer()
-                                // Several buttons share this Form row; borderless
-                                // styles keep a tap from firing all of them.
-                                Group {
-                                    if let previewURL = ForwardWebPreviewPlanner.previewURL(for: session) {
-                                        Button("Preview") {
-                                            onPreview?(previewURL)
-                                        }
-                                    }
-                                    if session.requiresRemoteStop {
-                                        Button(session.actionTitle) {
-                                            Task {
-                                                await viewModel.stopForward(session)
-                                            }
-                                        }
-                                    } else {
-                                        Button("Retry") {
-                                            Task {
-                                                let restarted = await viewModel.retryForward(session)
-                                                if session.source == .preview,
-                                                   let restarted,
-                                                   let previewURL = ForwardWebPreviewPlanner.previewURL(for: restarted) {
-                                                    onPreview?(previewURL)
-                                                }
-                                            }
-                                        }
-                                        Button(session.actionTitle) {
-                                            Task {
-                                                await viewModel.stopForward(session)
-                                            }
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.borderless)
-                            }
+                            forwardRow(session)
                         }
                     }
                 }
 
-                Section("Add Forward") {
+                Section {
                     Picker("Kind", selection: $kind) {
                         Text("Local").tag(SSHForwardKind.local)
                         Text("Remote").tag(SSHForwardKind.remote)
-                        Text("Dynamic").tag(SSHForwardKind.dynamic)
+                        Text("Dynamic (SOCKS5)").tag(SSHForwardKind.dynamic)
                     }
-                    TextField("Bind Address", text: $bindAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textContentType(.none)
-                        .focused($focusedField, equals: .bindAddress)
-                        .simultaneousGesture(TapGesture().onEnded { focusedField = .bindAddress })
-                        .accessibilityIdentifier("forwards.bindAddress")
-                    TextField("Bind Port", text: $bindPort)
-                        .keyboardType(.numberPad)
-                        .textContentType(.none)
-                        .focused($focusedField, equals: .bindPort)
-                        .simultaneousGesture(TapGesture().onEnded { focusedField = .bindPort })
-                        .accessibilityIdentifier("forwards.bindPort")
-
-                    if kind != .dynamic {
-                        TextField("Target Host", text: $targetHost)
+                    LabeledContent("Bind Address") {
+                        TextField("127.0.0.1", text: $bindAddress)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .textContentType(.none)
-                            .submitLabel(.next)
-                            .focused($focusedField, equals: .targetHost)
-                            .onSubmit { focusedField = .targetPort }
-                            .simultaneousGesture(TapGesture().onEnded { focusedField = .targetHost })
-                            .accessibilityIdentifier("forwards.targetHost")
-                        TextField("Target Port", text: $targetPort)
+                            .focused($focusedField, equals: .bindAddress)
+                            .simultaneousGesture(TapGesture().onEnded { focusedField = .bindAddress })
+                            .accessibilityIdentifier("forwards.bindAddress")
+                    }
+                    // Simulated forwards open nothing to the network.
+                    if !viewModel.isDemoSession {
+                        ForwardExposureWarning(bindAddress: bindAddress, listensOnServer: kind == .remote)
+                    }
+                    LabeledContent("Bind Port") {
+                        TextField("Port", text: $bindPort)
                             .keyboardType(.numberPad)
                             .textContentType(.none)
-                            .focused($focusedField, equals: .targetPort)
-                            .simultaneousGesture(TapGesture().onEnded { focusedField = .targetPort })
-                            .accessibilityIdentifier("forwards.targetPort")
+                            .focused($focusedField, equals: .bindPort)
+                            .simultaneousGesture(TapGesture().onEnded { focusedField = .bindPort })
+                            .accessibilityIdentifier("forwards.bindPort")
                     }
 
-                    Button("Start") {
-                        startManualForward()
+                    if kind != .dynamic {
+                        LabeledContent("Target Host") {
+                            TextField("127.0.0.1", text: $targetHost)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .textContentType(.none)
+                                .submitLabel(.next)
+                                .focused($focusedField, equals: .targetHost)
+                                .onSubmit { focusedField = .targetPort }
+                                .simultaneousGesture(TapGesture().onEnded { focusedField = .targetHost })
+                                .accessibilityIdentifier("forwards.targetHost")
+                        }
+                        LabeledContent("Target Port") {
+                            TextField("Port", text: $targetPort)
+                                .keyboardType(.numberPad)
+                                .textContentType(.none)
+                                .focused($focusedField, equals: .targetPort)
+                                .simultaneousGesture(TapGesture().onEnded { focusedField = .targetPort })
+                                .accessibilityIdentifier("forwards.targetPort")
+                        }
                     }
+
+                    Button {
+                        startManualForward()
+                    } label: {
+                        HStack {
+                            Text("Start")
+                            if isStarting {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(isStarting)
                     .accessibilityIdentifier("forwards.start")
 
                     if kind == .local {
                         Button("Start & Preview") {
                             startManualForward(preview: true)
                         }
+                        .disabled(isStarting)
                         .accessibilityIdentifier("forwards.startPreview")
+                    }
+                } header: {
+                    Text("Add Forward")
+                } footer: {
+                    if kind == .dynamic {
+                        Text(Self.socksHint(bindAddress: bindAddress, bindPort: bindPort))
                     }
                 }
 
@@ -162,7 +135,27 @@ struct ForwardsView: View {
                     try? await Task.sleep(for: .seconds(3))
                 }
             }
+            .onDisappear {
+                previewTask?.cancel()
+            }
+            .alert(
+                "Let Other Devices Use This Forward?",
+                isPresented: Binding(
+                    get: { pendingStart != nil },
+                    set: { if !$0 { pendingStart = nil } }
+                ),
+                presenting: pendingStart
+            ) { start in
+                Button("Start Anyway", role: .destructive) {
+                    ForwardExposureApproval.approve(start.forward, serverID: viewModel.server.id)
+                    perform(start)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { start in
+                Text(ForwardExposureApproval.question(for: start.forward))
+            }
             .navigationTitle("Forwards")
+            .screenTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -172,14 +165,101 @@ struct ForwardsView: View {
         .accessibilityIdentifier("terminal.forwardsSheet")
     }
 
+    private func forwardRow(_ session: ForwardSession) -> some View {
+        HStack {
+            Circle()
+                .fill(statusColor(for: session.status))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(session.directionTitle) • \(session.status.rawValue.capitalized)")
+                    .font(TermexDesign.Typography.rowTitle)
+                Text("Listening: \(session.listeningDescription)")
+                    .font(TermexDesign.Typography.metadata)
+                    .monospacedDigit()
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .environment(\.layoutDirection, .leftToRight)
+                Text("To: \(session.destinationDescription)")
+                    .font(TermexDesign.Typography.metadata)
+                    .monospacedDigit()
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .environment(\.layoutDirection, .leftToRight)
+                Text(SavedForwards.contains(session.forward, in: viewModel.server)
+                    ? "Source: \(session.source.rawValue.capitalized) • Saved to Server"
+                    : "Source: \(session.source.rawValue.capitalized)")
+                    .font(TermexDesign.Typography.metadata)
+                    .foregroundStyle(.secondary)
+                if session.status == .active, session.forward.acceptsOtherDevices, !viewModel.isDemoSession {
+                    Label("Reachable from other devices on your network", systemImage: "exclamationmark.triangle.fill")
+                        .font(TermexDesign.Typography.metadata)
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("forwards.reachable")
+                }
+                if let lastError = session.lastError, !lastError.isEmpty {
+                    Text(lastError)
+                        .font(TermexDesign.Typography.metadata)
+                        .foregroundStyle(.red)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            // Several buttons share this Form row; borderless
+            // styles keep a tap from firing all of them.
+            Group {
+                if let previewURL = ForwardWebPreviewPlanner.previewURL(for: session) {
+                    Button("Preview") {
+                        onPreview?(previewURL)
+                    }
+                }
+                if !session.requiresRemoteStop {
+                    Button(session.isStoppedByUser ? "Start" : "Retry") {
+                        request(.retry(session))
+                    }
+                }
+                Button(session.actionTitle) {
+                    stop(session)
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(busyForwardIDs.contains(session.id))
+        }
+        .contextMenu {
+            saveButton(for: session)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            saveButton(for: session)
+                .tint(.blue)
+        }
+    }
+
+    @ViewBuilder
+    private func saveButton(for session: ForwardSession) -> some View {
+        if SavedForwards.canSave(session, to: viewModel.server) {
+            Button("Save to Server", systemImage: "square.and.arrow.down") {
+                do {
+                    try SavedForwards.save(session.forward, to: viewModel.server)
+                } catch {
+                    viewModel.forwardError = "The forward could not be saved. \(error.localizedDescription)"
+                }
+            }
+            .accessibilityIdentifier("forwards.saveToServer")
+        }
+    }
+
     private func startManualForward(preview: Bool = false) {
-        let bindPortValue = Int(bindPort) ?? (preview ? 0 : -1)
-        guard bindPortValue >= 0, bindPortValue < 65536 else {
+        guard var bindPortValue = Self.bindPort(from: bindPort, preview: preview) else {
             viewModel.forwardError = "Valid bind port (1-65535) is required."
             return
         }
+        if bindPortValue == 0, viewModel.isDemoSession {
+            // Nothing binds a simulated forward, so nobody else would choose the free port.
+            bindPortValue = Int.random(in: 49_152...65_535)
+        }
 
-        var forward = SSHForward(kind: kind, bindAddress: bindAddress.trimmingCharacters(in: .whitespaces), bindPort: bindPortValue)
+        let address = bindAddress.trimmingCharacters(in: .whitespaces)
+        var forward = SSHForward(kind: kind, bindAddress: address.isEmpty ? "127.0.0.1" : address, bindPort: bindPortValue)
         if kind != .dynamic {
             let host = targetHost.trimmingCharacters(in: .whitespaces)
             guard !host.isEmpty, let targetPortValue = Int(targetPort), targetPortValue > 0, targetPortValue < 65536 else {
@@ -190,11 +270,74 @@ struct ForwardsView: View {
             forward.targetPort = targetPortValue
         }
 
+        request(.manual(forward, preview: preview))
+    }
+
+    /// The port to listen on, or nil when the text is not one. Only a preview may leave it empty, and then
+    /// 0 asks for a free port.
+    static func bindPort(from text: String, preview: Bool) -> Int? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { return preview ? 0 : nil }
+        guard let port = Int(text), (1...65_535).contains(port) else { return nil }
+        return port
+    }
+
+    static func socksHint(bindAddress: String, bindPort: String) -> String {
+        let address = bindAddress.trimmingCharacters(in: .whitespaces)
+        // An app on this device reaches a listener on all addresses through loopback.
+        let host = ["", "0.0.0.0", "::"].contains(address) ? "127.0.0.1" : address
+        let port = Self.bindPort(from: bindPort, preview: false).map(String.init) ?? "the bind port"
+        return "Dynamic starts a SOCKS5 proxy. In the other app, choose SOCKS5 and enter \(host) as the server and \(port) as the port."
+    }
+
+    /// Starts at once, or asks first when the forward would let other devices in for the first time.
+    private func request(_ start: ForwardStart) {
+        if viewModel.isDemoSession
+            || ForwardExposureApproval.isApproved(start.forward, serverID: viewModel.server.id) {
+            perform(start)
+        } else {
+            pendingStart = start
+        }
+    }
+
+    private func perform(_ start: ForwardStart) {
+        switch start {
+        case let .manual(forward, preview):
+            guard !isStarting else { return }
+            isStarting = true
+            let starting = Task { await viewModel.startForward(forward, source: preview ? .preview : .manual) }
+            openPreview(when: starting, wanted: preview) { isStarting = false }
+        case let .retry(session):
+            guard !busyForwardIDs.contains(session.id) else { return }
+            busyForwardIDs.insert(session.id)
+            let retrying = Task { await viewModel.retryForward(session) }
+            openPreview(when: retrying, wanted: session.source == .preview) { busyForwardIDs.remove(session.id) }
+        }
+    }
+
+    /// Waits apart from the start: closing the sheet must not cancel the start, and a start that ends
+    /// after that must not open a preview.
+    private func openPreview(
+        when start: Task<ForwardSession?, Never>,
+        wanted: Bool,
+        onEnd: @escaping @MainActor () -> Void
+    ) {
+        let waiting = Task {
+            let session = await start.value
+            onEnd()
+            guard wanted, !Task.isCancelled, let session,
+                  let url = ForwardWebPreviewPlanner.previewURL(for: session) else { return }
+            onPreview?(url)
+        }
+        if wanted { previewTask = waiting }
+    }
+
+    private func stop(_ session: ForwardSession) {
+        guard !busyForwardIDs.contains(session.id) else { return }
+        busyForwardIDs.insert(session.id)
         Task {
-            let session = await viewModel.startForward(forward, source: preview ? .preview : .manual)
-            if preview, let session, let url = ForwardWebPreviewPlanner.previewURL(for: session) {
-                onPreview?(url)
-            }
+            await viewModel.stopForward(session)
+            busyForwardIDs.remove(session.id)
         }
     }
 
@@ -212,4 +355,16 @@ private enum ForwardField: Hashable {
     case bindPort
     case targetHost
     case targetPort
+}
+
+private enum ForwardStart {
+    case manual(SSHForward, preview: Bool)
+    case retry(ForwardSession)
+
+    var forward: SSHForward {
+        switch self {
+        case let .manual(forward, _): return forward
+        case let .retry(session): return session.forward
+        }
+    }
 }

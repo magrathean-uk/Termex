@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added the list of certified key names.
 
 import Crypto
 import Dispatch
@@ -331,6 +332,8 @@ extension NIOSSHCertifiedPublicKey {
     static let p521KeyPrefix = "ecdsa-sha2-nistp521-cert-v01@openssh.com".utf8
 
     static let ed25519KeyPrefix = "ssh-ed25519-cert-v01@openssh.com".utf8
+
+    static let keyPrefixes: [String.UTF8View] = [p256KeyPrefix, p384KeyPrefix, p521KeyPrefix, ed25519KeyPrefix]
 
     internal var keyPrefix: String.UTF8View {
         switch self.key.backingKey {

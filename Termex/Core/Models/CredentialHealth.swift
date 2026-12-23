@@ -8,9 +8,8 @@ struct SecretInventory: Equatable {
         case serverPassword
         case privateKey
         case keyPassphrase
-        case archive
 
-        var missingReferenceKind: MissingLocalSecretReference.Kind? {
+        var missingReferenceKind: MissingLocalSecretReference.Kind {
             switch self {
             case .serverPassword:
                 return .serverPassword
@@ -18,8 +17,6 @@ struct SecretInventory: Equatable {
                 return .privateKey
             case .keyPassphrase:
                 return .keyPassphrase
-            case .archive:
-                return nil
             }
         }
     }
@@ -27,7 +24,6 @@ struct SecretInventory: Equatable {
     enum Scope: Hashable {
         case owned
         case preferredByServer(UUID)
-        case archive
     }
 
     struct Entry: Hashable, Identifiable {
@@ -119,10 +115,9 @@ struct SecretInventory: Equatable {
     }
 
     func missingLocalSecretReferences(secureStore: SecureStoreAdapter = .live) -> [MissingLocalSecretReference] {
-        missingEntries(secureStore: secureStore).compactMap { entry in
-            guard let kind = entry.kind.missingReferenceKind else { return nil }
-            return MissingLocalSecretReference(
-                kind: kind,
+        missingEntries(secureStore: secureStore).map { entry in
+            MissingLocalSecretReference(
+                kind: entry.kind.missingReferenceKind,
                 recordID: entry.recordID,
                 recordName: entry.recordName
             )
@@ -407,6 +402,77 @@ enum CertificateLinks {
     }
 }
 
+/// Secrets written ahead of the record that needs them. When that record cannot be saved,
+/// `rollback` removes the new ones and puts the replaced ones back.
+struct StagedSecrets {
+    private struct Entry {
+        var id: String
+        var isNew: Bool
+        var previous: Data?
+    }
+
+    private let secureStore: SecureStoreAdapter
+    private var entries: [Entry] = []
+
+    init(_ secureStore: SecureStoreAdapter) {
+        self.secureStore = secureStore
+    }
+
+    mutating func save(_ id: String, _ data: Data) throws {
+        if !entries.contains(where: { $0.id == id }) {
+            let isNew = secureStore.presenceStatus(id) == .missing
+            entries.append(Entry(id: id, isNew: isNew, previous: isNew ? nil : secureStore.read(id)))
+        }
+        try secureStore.save(id, data)
+    }
+
+    mutating func rollback() {
+        for entry in entries.reversed() {
+            if entry.isNew {
+                secureStore.delete(entry.id)
+            } else if let previous = entry.previous {
+                try? secureStore.save(entry.id, previous)
+            }
+        }
+        entries.removeAll()
+    }
+}
+
+enum KeyRepairError: LocalizedError, Equatable {
+    case wrongPassphrase
+    case passphraseRequired
+    case differentKey
+    case unsupported(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .wrongPassphrase:
+            return "This passphrase does not unlock the key."
+        case .passphraseRequired:
+            return "This key is encrypted. Enter its passphrase."
+        case .differentKey:
+            return "This is a different key. Its fingerprint does not match the saved one. Import it as a new key instead."
+        case .unsupported(let message):
+            return message
+        }
+    }
+}
+
+enum PrivateKeyCheck {
+    /// Reads the whole private key and throws when that fails.
+    static func verify(_ data: Data, keyType: String, passphrase: String?) throws {
+        do {
+            if SecurityKeySSHSupport.detectKeyType(keyType) != .notSecurityKey {
+                _ = try OpenSSHPrivateKeyParser.securityKeyInfo(data, passphrase: passphrase)
+            } else {
+                _ = try OpenSSHPrivateKeyParser.parse(data, passphrase: passphrase)
+            }
+        } catch OpenSSHKeyFileError.wrongPassphrase {
+            throw KeyRepairError.wrongPassphrase
+        }
+    }
+}
+
 @MainActor
 enum CredentialRepair {
     static func savePassword(
@@ -425,27 +491,44 @@ enum CredentialRepair {
         for server: ServerProfile,
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
+        defaults: UserDefaults = .standard,
         save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
         guard let id = server.passwordKeychainID else { return }
         server.passwordKeychainID = nil
         do {
-            try save(context)
+            try AppDataMaintenance.commitRemovingSecrets(
+                [id], in: context, secureStore: secureStore, defaults: defaults
+            ) { try save(context) }
         } catch {
             server.passwordKeychainID = id
             throw error
         }
-        secureStore.delete(id)
     }
 
+    /// Saves a passphrase after trying it on the private key, when that is on this device. A
+    /// failed save restores the record and the previous passphrase.
     static func savePassphrase(
         _ passphrase: String,
         for key: KeyRecord,
-        secureStore: SecureStoreAdapter = .live
+        secureStore: SecureStoreAdapter = .live,
+        save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
-        let id = key.passphraseKeychainID ?? UUID().uuidString
-        try secureStore.saveSensitive(id, Data(passphrase.utf8))
-        key.passphraseKeychainID = id
+        if let keyData = secureStore.read(key.keychainID) {
+            try PrivateKeyCheck.verify(keyData, keyType: key.keyType, passphrase: passphrase)
+        }
+        let previousID = key.passphraseKeychainID
+        let id = previousID ?? UUID().uuidString
+        var staged = StagedSecrets(secureStore)
+        do {
+            try staged.save(id, Data(passphrase.utf8))
+            key.passphraseKeychainID = id
+            if let context = key.modelContext { try save(context) }
+        } catch {
+            key.passphraseKeychainID = previousID
+            staged.rollback()
+            throw error
+        }
         KeyUnlockCache.shared.storePassphrase(passphrase, for: key.keychainID)
     }
 
@@ -455,17 +538,19 @@ enum CredentialRepair {
         for key: KeyRecord,
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
+        defaults: UserDefaults = .standard,
         save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
         guard let id = key.passphraseKeychainID else { return }
         key.passphraseKeychainID = nil
         do {
-            try save(context)
+            try AppDataMaintenance.commitRemovingSecrets(
+                [id], in: context, secureStore: secureStore, defaults: defaults
+            ) { try save(context) }
         } catch {
             key.passphraseKeychainID = id
             throw error
         }
-        secureStore.delete(id)
         KeyUnlockCache.shared.clear(id: key.keychainID)
     }
 
@@ -478,6 +563,7 @@ enum CredentialRepair {
         servers: [ServerProfile],
         in context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
+        defaults: UserDefaults = .standard,
         unlockCache: KeyUnlockCache = .shared,
         save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
@@ -496,12 +582,13 @@ enum CredentialRepair {
             context.delete(key)
         }
         do {
-            try save(context)
+            try AppDataMaintenance.commitRemovingSecrets(
+                removedSecretIDs, in: context, secureStore: secureStore, defaults: defaults
+            ) { try save(context) }
         } catch {
             context.rollback()
             throw error
         }
-        for id in removedSecretIDs { secureStore.delete(id) }
         for id in removedKeyIDs { unlockCache.clear(id: id) }
     }
 
@@ -534,25 +621,58 @@ enum CredentialRepair {
         }
     }
 
+    /// Puts the private key of an existing record back, so the servers that use the record keep
+    /// working. Refuses another key. A failed save restores the record and the old secrets.
+    /// A passphrase is saved when `savesPassphrase` asks for it or the record already had one,
+    /// because the saved one may not fit the new file.
     static func reimportPrivateKey(
         _ privateKeyData: Data,
         for key: KeyRecord,
         passphrase: String? = nil,
-        secureStore: SecureStoreAdapter = .live
+        savesPassphrase: Bool = true,
+        secureStore: SecureStoreAdapter = .live,
+        save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(privateKeyData)
-        let isEncrypted = (try? OpenSSHPrivateKeyParser.isEncrypted(privateKeyData)) ?? false
-        if isEncrypted {
-            _ = try OpenSSHPrivateKeyParser.parse(privateKeyData, passphrase: passphrase)
-        } else {
-            _ = try OpenSSHPrivateKeyParser.parse(privateKeyData, passphrase: nil)
+        if let message = SecurityKeyImportPolicy.rejectionMessage(keyType: publicInfo.type) {
+            throw KeyRepairError.unsupported(message)
         }
-        try secureStore.saveSensitive(key.keychainID, privateKeyData)
-        key.keyType = publicInfo.type
-        key.publicKeyData = publicInfo.data
-        key.fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
-        if let passphrase, !passphrase.isEmpty {
-            try savePassphrase(passphrase, for: key, secureStore: secureStore)
+        let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
+        if let expected = key.comparableFingerprint, expected != fingerprint {
+            throw KeyRepairError.differentKey
         }
+        let passphrase = passphrase.flatMap { $0.isEmpty ? nil : $0 }
+        let isEncrypted = try OpenSSHPrivateKeyParser.isEncrypted(privateKeyData)
+        if isEncrypted, passphrase == nil { throw KeyRepairError.passphraseRequired }
+        try PrivateKeyCheck.verify(
+            privateKeyData, keyType: publicInfo.type, passphrase: isEncrypted ? passphrase : nil
+        )
+
+        let old = (type: key.keyType, publicKey: key.publicKeyData, fingerprint: key.fingerprint, passphraseID: key.passphraseKeychainID)
+        var staged = StagedSecrets(secureStore)
+        var savedPassphrase: String?
+        do {
+            try staged.save(key.keychainID, privateKeyData)
+            if isEncrypted, let passphrase, savesPassphrase || old.passphraseID != nil {
+                let id = old.passphraseID ?? UUID().uuidString
+                try staged.save(id, Data(passphrase.utf8))
+                key.passphraseKeychainID = id
+                savedPassphrase = passphrase
+            }
+            key.keyType = publicInfo.type
+            key.publicKeyData = publicInfo.data
+            key.fingerprint = fingerprint
+            if let context = key.modelContext { try save(context) }
+        } catch {
+            key.keyType = old.type
+            key.publicKeyData = old.publicKey
+            key.fingerprint = old.fingerprint
+            key.passphraseKeychainID = old.passphraseID
+            staged.rollback()
+            throw error
+        }
+        // A remembered passphrase may belong to the replaced file.
+        KeyUnlockCache.shared.clear(id: key.keychainID)
+        if let savedPassphrase { KeyUnlockCache.shared.storePassphrase(savedPassphrase, for: key.keychainID) }
     }
 }

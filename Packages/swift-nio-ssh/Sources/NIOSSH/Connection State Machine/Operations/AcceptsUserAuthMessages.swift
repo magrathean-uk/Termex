@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: passes a user-authentication disconnect message through.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: passes a user-authentication disconnect message through, accepts the answer to a question about a key and can send the banner with a refusal.
 
 import NIOCore
 
@@ -68,12 +68,14 @@ extension AcceptsUserAuthMessages {
         
         if let future = result {
             var banner: SSHServerConfiguration.UserAuthBanner?
+            var sendsBannerWithRefusal = false
             if case .server(let config) = role {
                 banner = config.banner
+                sendsBannerWithRefusal = config.sendsBannerWithFirstAnswer
             }
 
             let connectionAttributes = self.connectionAttributes
-            return .possibleFutureMessage(future.map { Self.transform($0, connectionAttributes: connectionAttributes, username: message.username, banner: banner) })
+            return .possibleFutureMessage(future.map { Self.transform($0, connectionAttributes: connectionAttributes, username: message.username, banner: banner, sendsBannerWithRefusal: sendsBannerWithRefusal) })
         } else {
             return .noMessage
         }
@@ -97,17 +99,31 @@ extension AcceptsUserAuthMessages {
         }
     }
 
+    /// The server would accept a key that we asked about without a signature.
+    mutating func receiveUserAuthPKOK(_ message: SSHMessage.UserAuthPKOKMessage) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        let result = try self.userAuthStateMachine.receiveUserAuthPKOK(message)
+
+        if let future = result {
+            return .possibleFutureMessage(future.map(Self.transform(_:)))
+        } else {
+            return .noMessage
+        }
+    }
+
     mutating func receiveUserAuthBanner(_ message: SSHMessage.UserAuthBannerMessage) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
         try self.userAuthStateMachine.receiveUserAuthBanner(message)
         return .event(NIOUserAuthBannerEvent(message: message.message, languageTag: message.languageTag))
     }
 
-    private static func transform(_ result: NIOSSHUserAuthenticationResponseMessage, connectionAttributes: SSHConnectionStateMachine.Attributes?, username: String, banner: SSHServerConfiguration.UserAuthBanner? = nil) -> SSHMultiMessage {
+    private static func transform(_ result: NIOSSHUserAuthenticationResponseMessage, connectionAttributes: SSHConnectionStateMachine.Attributes, username: String, banner: SSHServerConfiguration.UserAuthBanner?, sendsBannerWithRefusal: Bool) -> SSHMultiMessage {
+        let banner = connectionAttributes.hasSentBanner ? nil : banner
+
         switch result {
         case .success:
-            connectionAttributes?.username = username
+            connectionAttributes.username = username
             
             if let banner = banner {
+                connectionAttributes.hasSentBanner = true
                 // Send banner bundled with auth success to avoid leaking any information to unauthenticated clients.
                 // Note that this is by no means the only option according to RFC 4252
                 return SSHMultiMessage(.userAuthBanner(.init(message: banner.message, languageTag: banner.languageTag)), .userAuthSuccess)
@@ -115,6 +131,11 @@ extension AcceptsUserAuthMessages {
 
             return SSHMultiMessage(.userAuthSuccess)
         case .failure(let message):
+            if sendsBannerWithRefusal, let banner = banner {
+                connectionAttributes.hasSentBanner = true
+                return SSHMultiMessage(.userAuthBanner(.init(message: banner.message, languageTag: banner.languageTag)), .userAuthFailure(message))
+            }
+
             return SSHMultiMessage(.userAuthFailure(message))
         case .publicKeyOK(let message):
             return SSHMultiMessage(.userAuthPKOK(message))

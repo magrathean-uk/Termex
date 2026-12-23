@@ -127,6 +127,21 @@ final class GhosttyImplicitLinkDetectionTests: TerminalDelegate {
         }
     }
 
+    // These characters join with the letter after them, so the link starts inside a Character.
+    @Test(arguments: ["\u{0D4E}", "\u{0600}", "\u{110BD}", "\u{111C2}"])
+    func testCharacterThatJoinsWithTheLink(prefix: String) {
+        let text = prefix + "https://example.com"
+        let start = text.unicodeScalars.index(after: text.startIndex)
+        let terminal = makeTerminal(for: text)
+        #expect(!terminal.suppressGhosttyLikeMatch(start..<text.endIndex, in: text))
+
+        // The pointer looks up every cell that it passes.
+        terminal.feed(text: text)
+        for col in 0..<text.unicodeScalars.count {
+            _ = terminal.link(at: .buffer(Position(col: col, row: 0)), mode: .explicitAndImplicit)
+        }
+    }
+
     @Test func testGhosttyStyleImplicitSpansWrappedRows() {
         let input = "https://example.com/this/is/a/wrapped/link"
         let terminal = Terminal(delegate: self, options: TerminalOptions(cols: 10, rows: 8))

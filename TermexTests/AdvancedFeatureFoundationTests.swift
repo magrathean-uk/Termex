@@ -27,35 +27,20 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         )
     }
 
-    func testMoshBootstrapPlanUsesPersistentTmuxAndUtf8Fallback() {
-        let plan = MoshBootstrapPlan.make(
-            serverID: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!,
-            usePersistentTmux: true,
-            udpPortRange: 60010...60020,
-            environment: ["TERMEX_ENV": "prod value"]
+    /// The arguments of mosh-server are visible to every account of the server, and without the
+    /// variable the process waits for a lost client for ever.
+    func testMoshBootstrapPlanEndsLostServersAndCarriesNoUserValues() {
+        XCTAssertEqual(
+            MoshBootstrapPlan.make(udpPortRange: 60010...60020).command,
+            "env MOSH_SERVER_NETWORK_TMOUT=86400 mosh-server new -s -c 256 -p 60010:60020 -l LANG=en_US.UTF-8 -l LC_CTYPE=en_US.UTF-8"
         )
-
-        XCTAssertTrue(plan.expectsUTF8)
-        XCTAssertTrue(plan.usesPersistentTmux)
-        XCTAssertEqual(plan.udpPortRange, 60010...60020)
-        XCTAssertTrue(plan.command.contains("mosh-server new -s -c 256 -p 60010:60020"))
-        XCTAssertTrue(plan.command.contains("-l LANG=en_US.UTF-8"))
-        XCTAssertTrue(plan.command.contains("-l 'TERMEX_ENV=prod value'"))
-        XCTAssertTrue(plan.command.contains("tmux -u new-session -A -s termex_aaaaaaaabbbb"))
     }
 
-    func testMoshBootstrapPlanQuotesEveryEnvironmentValue() {
-        let plan = MoshBootstrapPlan.make(
-            serverID: UUID(),
-            usePersistentTmux: false,
-            environment: ["A": "x;touch /tmp/p", "B": "$(id)", "C": "it's", "D": "plain", "E": ""]
-        )
-
-        XCTAssertTrue(plan.command.contains("-l 'A=x;touch /tmp/p'"))
-        XCTAssertTrue(plan.command.contains("-l 'B=$(id)'"))
-        XCTAssertTrue(plan.command.contains("-l 'C=it'\"'\"'s'"))
-        XCTAssertTrue(plan.command.contains("-l 'D=plain'"))
-        XCTAssertTrue(plan.command.contains("-l 'E='"))
+    func testMoshRefusesAJumpHost() {
+        XCTAssertNoThrow(try MoshReadiness.requireDirectRoute(jumpHostCount: 0))
+        XCTAssertThrowsError(try MoshReadiness.requireDirectRoute(jumpHostCount: 1)) { error in
+            XCTAssertEqual(error as? MoshBootstrapError, .behindJumpHost)
+        }
     }
 
     func testMoshBootstrapParserExtractsConnectInfo() throws {
@@ -95,11 +80,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
     func testSecurityKeySSHSupportDetectsOpenSSHSkAlgorithms() {
         XCTAssertEqual(
-            SecurityKeySSHSupport.detectPublicKeyLine("sk-ssh-ed25519@openssh.com AAAA comment"),
-            .supported(.ed25519)
-        )
-        XCTAssertEqual(
-            SecurityKeySSHSupport.detectPublicKeyLine("sk-ecdsa-sha2-nistp256@openssh.com AAAA comment"),
+            SecurityKeySSHSupport.detectKeyType("sk-ecdsa-sha2-nistp256@openssh.com"),
             .supported(.ecdsaP256)
         )
         XCTAssertEqual(
@@ -107,11 +88,11 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             .supported(.ed25519)
         )
         XCTAssertEqual(
-            SecurityKeySSHSupport.detectPublicKeyLine("ssh-ed25519 AAAA comment"),
+            SecurityKeySSHSupport.detectKeyType("ssh-ed25519"),
             .notSecurityKey
         )
         XCTAssertEqual(
-            SecurityKeySSHSupport.detectPublicKeyLine("sk-unknown@example.com AAAA comment"),
+            SecurityKeySSHSupport.detectKeyType("sk-unknown@example.com"),
             .unsupportedAlgorithm("sk-unknown@example.com")
         )
     }
@@ -137,13 +118,11 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     func testSecurityKeyImportPolicyFollowsCTAPAvailability() {
         let unavailable = NativeCoreAvailability(
             moshClientCoreAvailable: false,
-            eternalTerminalClientCoreAvailable: false,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
         let available = NativeCoreAvailability(
             moshClientCoreAvailable: false,
-            eternalTerminalClientCoreAvailable: false,
             fidoCTAPAvailable: true,
             secureEnclaveAvailable: true
         )
@@ -172,7 +151,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let keyData = Data(makeSecurityKeyFixture().utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         let store = RecordingSecureStore()
-        try store.adapter.saveSensitive("sk-key", keyData)
+        try store.adapter.save("sk-key", keyData)
         let record = KeyRecord(
             name: "Security Key",
             keyType: publicInfo.type,
@@ -205,7 +184,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let keyData = Data(makeSecurityKeyFixture().utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         let store = RecordingSecureStore()
-        try store.adapter.saveSensitive("sk-key", keyData)
+        try store.adapter.save("sk-key", keyData)
         let record = KeyRecord(
             name: "Security Key",
             keyType: publicInfo.type,
@@ -234,7 +213,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let keyData = Data(makeSecurityKeyFixture().utf8)
         let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         let store = RecordingSecureStore()
-        try store.adapter.saveSensitive("sk-key", keyData)
+        try store.adapter.save("sk-key", keyData)
         let provider = ProbeTermexSecurityKeySignProvider(
             response: OpenSSHSecurityKeySignResponse(
                 signature: .ed25519(Data(repeating: 0xee, count: 64)),
@@ -272,34 +251,26 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(reader.readUInt32(), 11)
     }
 
-    func testAdvancedCapabilityCatalogSurfacesBlockedNativeCores() {
-        let availability = NativeCoreAvailability(
-            moshClientCoreAvailable: false,
-            eternalTerminalClientCoreAvailable: false,
+    func testAdvancedCapabilityCatalogListsOnlyWhatTheBuildHas() {
+        var availability = NativeCoreAvailability(
+            moshClientCoreAvailable: true,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
         let statuses = AdvancedCapabilityCatalog.statuses(availability: availability)
 
-        XCTAssertEqual(statuses.first(where: { $0.capability == .mosh })?.availability, .partial)
-        XCTAssertEqual(
-            statuses.first(where: { $0.capability == .mosh })?.detail,
-            "GPL Mosh path is selected. SSH bootstrap is ready; bundled libmoshios/protobuf bridge is still required before enabling."
-        )
-        XCTAssertEqual(statuses.first(where: { $0.capability == .securityKeySSH })?.availability, .partial)
-        XCTAssertEqual(
-            statuses.first(where: { $0.capability == .securityKeySSH })?.detail,
-            "Hardware-backed FIDO SSH signing is not bundled in this App Store build."
-        )
+        XCTAssertEqual(statuses.first(where: { $0.capability == .mosh })?.availability, .ready)
+        XCTAssertFalse(statuses.contains { $0.capability == .securityKeySSH })
         XCTAssertEqual(statuses.first(where: { $0.capability == .secureEnclaveKeys })?.availability, .ready)
-        XCTAssertEqual(statuses.first(where: { $0.capability == .eternalTerminal })?.availability, .blocked)
-        XCTAssertEqual(AdvancedCapabilityCatalog.summary(statuses: statuses), "6 ready, 1 need configuration, 2 limited, 1 unavailable")
+        XCTAssertEqual(AdvancedCapabilityCatalog.summary(statuses: statuses), "7 ready, 1 need configuration")
+
+        availability.fidoCTAPAvailable = true
+        XCTAssertTrue(AdvancedCapabilityCatalog.statuses(availability: availability).contains { $0.capability == .securityKeySSH })
     }
 
     func testConnectionTransportSelectableReflectsNativeCoreAvailability() {
         let unavailable = NativeCoreAvailability(
             moshClientCoreAvailable: false,
-            eternalTerminalClientCoreAvailable: false,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
@@ -310,12 +281,18 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         let available = NativeCoreAvailability(
             moshClientCoreAvailable: true,
-            eternalTerminalClientCoreAvailable: true,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
         XCTAssertTrue(ConnectionTransport.mosh.isSelectable(in: available))
-        XCTAssertTrue(ConnectionTransport.eternalTerminal.isSelectable(in: available))
+        XCTAssertFalse(ConnectionTransport.eternalTerminal.isSelectable(in: available))
+
+        XCTAssertEqual(ConnectionTransport.offered(savedTransport: nil, in: available), [.ssh, .mosh, .local])
+        XCTAssertEqual(ConnectionTransport.offered(savedTransport: .ssh, in: unavailable), [.ssh, .local])
+        XCTAssertEqual(
+            ConnectionTransport.offered(savedTransport: .eternalTerminal, in: available),
+            [.ssh, .mosh, .eternalTerminal, .local]
+        )
     }
 
     func testNativeAvailabilityDetectsBundledMoshWithoutFIDOCTAP() {
@@ -324,21 +301,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         let statuses = AdvancedCapabilityCatalog.statuses(availability: .current)
         XCTAssertEqual(statuses.first(where: { $0.capability == .mosh })?.availability, .ready)
-        XCTAssertEqual(statuses.first(where: { $0.capability == .securityKeySSH })?.availability, .partial)
-    }
-
-    func testTailnetHostParserAcceptsMagicDNSAndURLForms() throws {
-        let magicDNS = try XCTUnwrap(TailnetHostCandidate.parse("devbox.tailnet.ts.net"))
-        XCTAssertEqual(magicDNS.hostname, "devbox.tailnet.ts.net")
-        XCTAssertEqual(magicDNS.username, nil)
-        XCTAssertEqual(magicDNS.port, 22)
-        XCTAssertTrue(magicDNS.isLikelyTailnet)
-
-        let url = try XCTUnwrap(TailnetHostCandidate.parse("ssh://root@build.tailnet.ts.net:2222"))
-        XCTAssertEqual(url.username, "root")
-        XCTAssertEqual(url.hostname, "build.tailnet.ts.net")
-        XCTAssertEqual(url.port, 2222)
-        XCTAssertTrue(url.isLikelyTailnet)
+        XCTAssertFalse(statuses.contains { $0.capability == .securityKeySSH })
     }
 
     func testTailnetImportClientDecodesDevicesAndUsesBasicAuth() async throws {
@@ -449,7 +412,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(store.loadToken(), "")
     }
 
-    func testRemoteEditDraftDetectsConflictsAndDisplayName() {
+    func testRemoteEditDraftDisplayName() {
         let draft = RemoteEditDraft(
             serverID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
             remotePath: "/etc/nginx/nginx.conf",
@@ -458,53 +421,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         )
 
         XCTAssertEqual(draft.displayName, "nginx.conf")
-        XCTAssertFalse(draft.hasConflict(currentHash: "abc"))
-        XCTAssertTrue(draft.hasConflict(currentHash: "def"))
-        XCTAssertTrue(draft.hasConflict(currentHash: nil))
-        var unknown = draft
-        unknown.originalHash = nil
-        XCTAssertTrue(unknown.hasConflict(currentHash: "abc"))
-    }
-
-    @MainActor
-    func testSessionLogRetentionKeepsBookmarksAndCapsPerHost() throws {
-        let container = try ModelContainer(
-            for: SessionLogEntry.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        )
-        let context = container.mainContext
-        let serverID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
-        let old = SessionLogEntry(
-            serverID: serverID,
-            hostname: "prod.example.com",
-            title: "old",
-            transcript: "old",
-            createdAt: Date(timeIntervalSince1970: 1)
-        )
-        let bookmarked = SessionLogEntry(
-            serverID: serverID,
-            hostname: "prod.example.com",
-            title: "keep",
-            transcript: "keep",
-            isBookmarked: true,
-            createdAt: Date(timeIntervalSince1970: 2)
-        )
-        let newest = SessionLogEntry(
-            serverID: serverID,
-            hostname: "prod.example.com",
-            title: "new",
-            transcript: "new",
-            createdAt: Date(timeIntervalSince1970: 100)
-        )
-        [old, bookmarked, newest].forEach(context.insert)
-
-        let deleted = SessionLogRetentionPolicy.entriesToDelete(
-            from: [old, bookmarked, newest],
-            settings: SessionLogRetentionSettings(maxEntriesPerHost: 1, maxAgeDays: 1, keepBookmarked: true),
-            now: Date(timeIntervalSince1970: 80_000)
-        )
-
-        XCTAssertEqual(Set(deleted.map(\.id)), [old.id])
     }
 
     func testCommandPaletteRanksExactServerBeforeSettings() {
@@ -589,6 +505,31 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(variables.map { "\($0.key)=\($0.value)" }, ["A_MODE=prod", "B_MODE=test"])
     }
 
+    func testEnvironmentTextNamesTheFirstLineThatCannotBeSaved() {
+        XCTAssertNil(StartupCommandPlan.environmentProblem(in: "A=1\n\n# a note\n_B = x=y\n"))
+        XCTAssertEqual(
+            StartupCommandPlan.environmentProblem(in: "A=1\n\nexport B=2\nC"),
+            "Startup Environment, line 3: \"export B\" is not a valid name. Use only letters, digits and underscores, and do not start with a digit."
+        )
+        XCTAssertEqual(
+            StartupCommandPlan.environmentProblem(in: "A=1\nC"),
+            "Startup Environment, line 2: write each variable as NAME=value."
+        )
+    }
+
+    func testDisabledEnvironmentVariablesSurviveAnEdit() {
+        let stored = [
+            ServerEnvironmentVariable(key: "A", value: "1"),
+            ServerEnvironmentVariable(key: "B", value: "x=y z", enabled: false),
+        ]
+
+        let edited = StartupCommandPlan.parseEnvironmentLines(StartupCommandPlan.environmentText(from: stored) + "\n# a note")
+
+        XCTAssertEqual(edited.map(\.key), ["A", "B"])
+        XCTAssertEqual(edited.map(\.value), ["1", "x=y z"])
+        XCTAssertEqual(edited.map(\.enabled), [true, false])
+    }
+
     @MainActor
     func testKnownHostsImportMergesAndExportsOpenSSHLines() throws {
         let container = try ModelContainer(
@@ -596,7 +537,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let context = container.mainContext
-        let publicBlob = Data("public-key".utf8).base64EncodedString()
+        let publicBlob = hostKey("public-key").base64EncodedString()
         let text = """
         prod.example.com ssh-ed25519 \(publicBlob) prod
         [jump.example.com]:2200 ssh-ed25519 \(publicBlob)
@@ -608,7 +549,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let exported = KnownHostsImportExport.exportKnownHosts(records)
 
         XCTAssertEqual(first.imported, 2)
-        XCTAssertEqual(second, KnownHostsImportExport.Summary(imported: 0, unchanged: 2, skipped: 0))
+        XCTAssertEqual(second, KnownHostsImportExport.Summary(imported: 0, unchanged: 2))
         XCTAssertTrue(exported.contains("prod.example.com ssh-ed25519 \(publicBlob) prod"))
         XCTAssertTrue(exported.contains("[jump.example.com]:2200 ssh-ed25519 \(publicBlob)"))
     }
@@ -620,7 +561,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let context = container.mainContext
-        let key = Data("public-key".utf8).base64EncodedString()
+        let key = hostKey("public-key").base64EncodedString()
         let text = [
             "# lab hosts",
             "a.example.com ssh-ed25519 \(key)",
@@ -631,7 +572,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
         let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
 
-        XCTAssertEqual(summary, KnownHostsImportExport.Summary(imported: 3, unchanged: 0, skipped: 0))
+        XCTAssertEqual(summary, KnownHostsImportExport.Summary(imported: 3, unchanged: 0))
         XCTAssertEqual(Set(records.map(\.hostname)), ["a.example.com", "b.example.com", "c.example.com"])
         XCTAssertEqual(Set(records.map(\.publicKeyLine)), ["ssh-ed25519 \(key)"])
     }
@@ -650,18 +591,18 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         func storeFingerprint(_ blob: Data) -> String {
             "SHA256:\(Data(SHA256.hash(data: blob)).base64EncodedString())"
         }
-        let prodTrusted = Data("prod-trusted".utf8)
-        let otherTrusted = Data("other-trusted".utf8)
-        let jumpKey = Data("jump-key".utf8)
-        let newKey = Data("new-key".utf8)
+        let prodTrusted = hostKey("prod-trusted")
+        let otherTrusted = hostKey("other-trusted")
+        let jumpKey = hostKey("jump-key")
+        let newKey = hostKey("new-key")
         context.insert(KnownHostRecord(hostname: "Prod.Example.com", port: 22, keyFingerprint: storeFingerprint(prodTrusted), keyType: "ssh-ed25519"))
         context.insert(KnownHostRecord(hostname: "other.example.com", port: 22, keyFingerprint: storeFingerprint(otherTrusted), keyType: "ssh-ed25519"))
         context.insert(KnownHostRecord(hostname: "jump.example.com", port: 2200, keyFingerprint: storeFingerprint(jumpKey), keyType: "ssh-ed25519"))
         try context.save()
 
         let text = """
-        prod.example.com ssh-ed25519 \(Data("prod-rotated".utf8).base64EncodedString())
-        other.example.com ssh-ed25519 \(Data("other-rotated".utf8).base64EncodedString())
+        prod.example.com ssh-ed25519 \(hostKey("prod-rotated").base64EncodedString())
+        other.example.com ssh-ed25519 \(hostKey("other-rotated").base64EncodedString())
         [JUMP.example.com]:2200 ssh-ed25519 \(jumpKey.base64EncodedString())
         new.example.com ssh-ed25519 \(newKey.base64EncodedString())
         """
@@ -681,7 +622,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             KnownHostsImportExport.Summary(
                 imported: 1,
                 unchanged: 1,
-                skipped: 0,
                 conflicts: ["prod.example.com:22", "other.example.com:22"]
             )
         )
@@ -706,14 +646,14 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let context = container.mainContext
-        let first = Data("first".utf8)
+        let first = hostKey("first")
         context.insert(KnownHostRecord(hostname: "old.example.com", port: 22, keyFingerprint: "SHA256:old", keyType: "ssh-ed25519"))
         try context.save()
         let text = """
         fresh.example.com ssh-ed25519 \(first.base64EncodedString())
-        FRESH.example.com ssh-ed25519 \(Data("second".utf8).base64EncodedString())
-        fresh.example.com ssh-rsa \(Data("rsa".utf8).base64EncodedString())
-        old.example.com ssh-rsa \(Data("old-rsa".utf8).base64EncodedString())
+        FRESH.example.com ssh-ed25519 \(hostKey("second").base64EncodedString())
+        fresh.example.com ssh-rsa \(hostKey("rsa", type: "ssh-rsa").base64EncodedString())
+        old.example.com ssh-rsa \(hostKey("old-rsa", type: "ssh-rsa").base64EncodedString())
         *.example.com ssh-ed25519 \(first.base64EncodedString())
         @cert-authority *.example.com ssh-ed25519 \(first.base64EncodedString())
         """
@@ -726,7 +666,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             KnownHostsImportExport.Summary(
                 imported: 1,
                 unchanged: 0,
-                skipped: 2,
+                skipped: [.pattern: 1, .marker: 1],
                 conflicts: ["FRESH.example.com:22", "fresh.example.com:22", "old.example.com:22"]
             )
         )
@@ -747,8 +687,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let context = container.mainContext
-        let revoked = Data("revoked-key".utf8)
-        let good = Data("good-key".utf8)
+        let revoked = hostKey("revoked-key")
+        let good = hostKey("good-key")
         func fingerprint(_ blob: Data) -> String {
             "SHA256:\(Data(SHA256.hash(data: blob)).base64EncodedString())"
         }
@@ -769,12 +709,12 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             KnownHostsImportExport.Summary(
                 imported: 1,
                 unchanged: 0,
-                skipped: 1,
+                skipped: [.marker: 1],
                 revoked: ["fresh.example.com:22"],
                 trustedRevoked: ["old.example.com:22"]
             )
         )
-        XCTAssertTrue(summary.message.contains("1 line refused, the file marks the key as revoked: fresh.example.com:22."))
+        XCTAssertTrue(summary.message.contains("1 entry refused, the file marks the key as revoked: fresh.example.com:22."))
         XCTAssertTrue(summary.message.contains("The file marks a key you already trust as revoked: old.example.com:22."))
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: records.map { ($0.hostname, $0.keyFingerprint) }),
@@ -790,7 +730,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let context = container.mainContext
-        let key = Data("db-key".utf8).base64EncodedString()
+        let key = hostKey("db-key").base64EncodedString()
         let text = """
         [db.example.com]:oops ssh-ed25519 \(key)
         [db.example.com] ssh-ed25519 \(key)
@@ -814,7 +754,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             "[]:2222",
             "db.example.com:2222",
         ])
-        XCTAssertTrue(summary.message.contains("6 lines refused, malformed host or port: [db.example.com]:oops"))
+        XCTAssertTrue(summary.message.contains("6 entries refused, malformed host or port: [db.example.com]:oops"))
         XCTAssertEqual(
             Set(records.map { "\($0.hostname):\($0.port)" }),
             ["db.example.com:2222", "::1:22"]
@@ -832,7 +772,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let context = container.mainContext
-        let blob = Data("legacy-key".utf8)
+        let blob = hostKey("legacy-key")
         let padded = "SHA256:\(Data(SHA256.hash(data: blob)).base64EncodedString())"
         let unpadded = padded.trimmingCharacters(in: CharacterSet(charactersIn: "="))
         XCTAssertNotEqual(padded, unpadded)
@@ -845,7 +785,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         )
         let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
 
-        XCTAssertEqual(summary, KnownHostsImportExport.Summary(imported: 0, unchanged: 1, skipped: 0))
+        XCTAssertEqual(summary, KnownHostsImportExport.Summary(imported: 0, unchanged: 1))
         XCTAssertEqual(records.map(\.keyFingerprint), [padded])
         XCTAssertEqual(ImportPlan.hostKeyAction(trustedFingerprint: unpadded, incomingFingerprint: padded), .unchanged)
         XCTAssertNotEqual(
@@ -864,14 +804,14 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let context = container.mainContext
-        let legacyBlob = Data("legacy-key".utf8)
+        let legacyBlob = hostKey("legacy-key")
         let padded = "SHA256:\(Data(SHA256.hash(data: legacyBlob)).base64EncodedString())"
         let unpadded = padded.trimmingCharacters(in: CharacterSet(charactersIn: "="))
         context.insert(KnownHostRecord(hostname: "legacy.example.com", port: 22, keyFingerprint: unpadded, keyType: "ssh-ed25519"))
         try context.save()
         let text = """
         legacy.example.com ssh-ed25519 \(legacyBlob.base64EncodedString())
-        new.example.com ssh-ed25519 \(Data("new-key".utf8).base64EncodedString())
+        new.example.com ssh-ed25519 \(hostKey("new-key").base64EncodedString())
         """
 
         XCTAssertThrowsError(
@@ -886,9 +826,102 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         let retry = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
         records = try context.fetch(FetchDescriptor<KnownHostRecord>())
-        XCTAssertEqual(retry, KnownHostsImportExport.Summary(imported: 1, unchanged: 1, skipped: 0))
+        XCTAssertEqual(retry, KnownHostsImportExport.Summary(imported: 1, unchanged: 1))
         XCTAssertEqual(records.count, 2)
         XCTAssertEqual(records.first { $0.hostname == "legacy.example.com" }?.keyFingerprint, padded)
+    }
+
+    /// A line can list several names for one key. Each name is pinned under the same rules.
+    @MainActor
+    func testKnownHostsImportPinsEveryNameOfALine() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        context.insert(KnownHostRecord(hostname: "other.example.com", port: 22, keyFingerprint: "SHA256:other", keyType: "ssh-ed25519"))
+        try context.save()
+        let key = hostKey("db").base64EncodedString()
+
+        let summary = try KnownHostsImportExport.importKnownHosts(
+            text: "db.example.com,192.0.2.4,[db.example.com]:2222,other.example.com,*.example.com,[db ssh-ed25519 \(key)",
+            context: context
+        )
+        let records = try context.fetch(FetchDescriptor<KnownHostRecord>())
+
+        XCTAssertEqual(
+            summary,
+            KnownHostsImportExport.Summary(
+                imported: 3,
+                skipped: [.pattern: 1],
+                conflicts: ["other.example.com:22"],
+                refused: ["[db"]
+            )
+        )
+        XCTAssertEqual(
+            Set(records.filter { $0.keyFingerprint != "SHA256:other" }.map { "\($0.hostname):\($0.port)" }),
+            ["db.example.com:22", "192.0.2.4:22", "db.example.com:2222"]
+        )
+    }
+
+    @MainActor
+    func testKnownHostsImportSaysWhyEntriesWereSkipped() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let key = hostKey("db").base64EncodedString()
+        let text = """
+        |1|c2FsdA==|aGFzaA== ssh-ed25519 \(key)
+        |1|c2FsdA==|b3RoZXI= ssh-ed25519 \(key)
+        db.example.com ssh-dss \(key)
+        db.example.com ssh-ed25519
+        """
+
+        let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: container.mainContext)
+
+        XCTAssertEqual(
+            summary,
+            KnownHostsImportExport.Summary(skipped: [.hashedName: 2, .unsupportedKeyType: 1, .incomplete: 1])
+        )
+        XCTAssertTrue(summary.message.hasPrefix("Imported 0, unchanged 0, skipped 4. Skipped entries: 2 with a hashed host name, 1 with a key type"))
+    }
+
+    /// Pinning such a key would report the real server as changed at the next connection.
+    @MainActor
+    func testKnownHostsImportRefusesDamagedAndMislabelledKeys() throws {
+        let container = try ModelContainer(
+            for: KnownHostRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = container.mainContext
+        let key = hostKey("db").base64EncodedString()
+        let text = """
+        cut.example.com ssh-ed25519 \(key.prefix(48))
+        mislabelled.example.com ssh-rsa \(key)
+        text.example.com ssh-ed25519 \(Data("not a key".utf8).base64EncodedString())
+        """
+
+        let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: context)
+
+        XCTAssertEqual(
+            summary,
+            KnownHostsImportExport.Summary(damaged: ["cut.example.com:22", "mislabelled.example.com:22", "text.example.com:22"])
+        )
+        XCTAssertTrue(summary.message.contains("3 entries refused, the key is damaged"))
+        XCTAssertTrue(try context.fetch(FetchDescriptor<KnownHostRecord>()).isEmpty)
+    }
+
+    @MainActor
+    func testKnownHostsExportSaysHowManyHostsItLeavesOut() {
+        let complete = KnownHostRecord(
+            hostname: "a.example.com", port: 22, keyFingerprint: "SHA256:a", keyType: "ssh-ed25519", publicKeyLine: "ssh-ed25519 AAAA"
+        )
+        let restored = KnownHostRecord(hostname: "b.example.com", port: 22, keyFingerprint: "SHA256:b", keyType: "ssh-ed25519")
+
+        XCTAssertNil(KnownHostsImportExport.exportNotice(for: [complete]))
+        XCTAssertTrue(KnownHostsImportExport.exportNotice(for: [complete, restored])?.hasPrefix("1 host is not in") == true)
+        XCTAssertTrue(KnownHostsImportExport.exportNotice(for: [restored, restored])?.hasPrefix("2 hosts are not in") == true)
     }
 
     func testOfflineRemoteFileCacheUsesStableSafeNames() {
@@ -983,58 +1016,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertFalse(viewModel.hasConfirmedMetadata)
         XCTAssertNil(viewModel.entries[0].attrs.permissions)
         XCTAssertNil(viewModel.entries[0].attrs.size)
-    }
-
-    @MainActor
-    func testRemoteBrowserDownloadableEntriesIncludeFoldersAndSkipUnknownKinds() async throws {
-        let backend = StaticRemoteFileBrowserBackend(entries: [
-            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
-            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
-            .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
-            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
-        ])
-        let viewModel = RemoteFileBrowserViewModel(
-            serverID: UUID(uuidString: "77777777-7777-7777-7777-777777777777")!,
-            initialPath: "/srv/app",
-            backend: backend
-        )
-
-        await viewModel.load()
-        let selected = viewModel.downloadableEntries(matching: [
-            "/srv/app/logs",
-            "/srv/app/app.log",
-            "/srv/app/current"
-        ])
-
-        XCTAssertEqual(selected.map(\.path), ["/srv/app/logs", "/srv/app/app.log"])
-    }
-
-    @MainActor
-    func testRemoteBrowserDownloadSelectionPlanIncludesFoldersAndCountsSkippedItems() async throws {
-        let backend = StaticRemoteFileBrowserBackend(entries: [
-            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
-            .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128), kind: .file),
-            .init(filename: "db.log", path: "/srv/app/db.log", longname: "db.log", attrs: .init(size: 256), kind: .file),
-            .init(filename: "current", path: "/srv/app/current", longname: "current", attrs: .init(), kind: .symlink),
-        ])
-        let viewModel = RemoteFileBrowserViewModel(
-            serverID: UUID(uuidString: "88888888-8888-8888-8888-888888888888")!,
-            initialPath: "/srv/app",
-            backend: backend
-        )
-
-        await viewModel.load()
-        let plan = viewModel.downloadSelectionPlan(matching: [
-            "/srv/app/logs",
-            "/srv/app/db.log",
-            "/srv/app/current"
-        ])
-
-        XCTAssertEqual(plan.entries.map(\.path), ["/srv/app/logs", "/srv/app/db.log"])
-        XCTAssertEqual(plan.skippedCount, 1)
-        XCTAssertEqual(plan.selectedEntryCount, 3)
-        XCTAssertEqual(plan.skippedPaths, ["/srv/app/current"])
-        XCTAssertEqual(plan.skippedMessage, "Skipped 1 item that can't be downloaded.")
     }
 
     @MainActor
@@ -1137,7 +1118,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(removedDirectories, [])
         XCTAssertEqual(
             viewModel.errorMessage,
-            "Deleted 1 item(s). Failed to delete 1 item(s). First failure: logs: boom"
+            "Deleted 1 item. Failed to delete 1 item. First failure: logs: boom"
         )
     }
 
@@ -1197,16 +1178,15 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(chmodPaths, ["/srv/app/app.log"])
         XCTAssertEqual(
             viewModel.errorMessage,
-            "Updated mode for 1 item(s). Failed for 1 item(s). First failure: logs: boom"
+            "Updated mode for 1 item. Failed for 1 item. First failure: logs: boom"
         )
     }
 
-    func testAuthorizedKeysInstallPlanIsIdempotentAndEscapesKey() {
+    func testAuthorizedKeysInstallPlanEscapesKey() {
         let publicKey = "ssh-ed25519 AAAA'test user@example"
         let command = AuthorizedKeysInstallPlan.command(publicKey: publicKey)
 
         XCTAssertTrue(command.contains("mkdir -p ~/.ssh"))
-        XCTAssertTrue(command.contains("grep -qxF"))
         XCTAssertTrue(command.contains("'ssh-ed25519 AAAA'\"'\"'test user@example'"))
         XCTAssertTrue(command.contains("chmod 600 ~/.ssh/authorized_keys"))
     }
@@ -1237,6 +1217,26 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
                 XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), expected)
             }
         }
+    }
+
+    /// A renamed key, or one that another tool installed with its own comment or options, is still
+    /// the same key. One that is commented out is not installed.
+    func testAuthorizedKeysInstallCommandAddsEachKeyOnce() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("authorized-keys-\(UUID().uuidString)", isDirectory: true)
+        let folder = home.appendingPathComponent(".ssh", isDirectory: true)
+        let file = folder.appendingPathComponent("authorized_keys")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let existing = "#ssh-ed25519 AAAA+new= off\nfrom=\"192.0.2.0/24\" ssh-rsa AAAAold= laptop\n"
+        try existing.write(to: file, atomically: true, encoding: .utf8)
+
+        for line in ["ssh-ed25519 AAAA+new= first", "ssh-ed25519 AAAA+new= renamed", "ssh-ed25519 AAAA+new=", "ssh-rsa AAAAold= phone"] {
+            let status = try runShell(AuthorizedKeysInstallPlan.command(publicKey: line), home: home)
+            XCTAssertEqual(status, 0)
+        }
+
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), existing + "ssh-ed25519 AAAA+new= first\n")
     }
 
     /// Runs `command` under `/bin/sh` with its own `HOME`. Skips when the platform cannot spawn a shell.
@@ -1622,27 +1622,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(viewModel.text, "")
         XCTAssertEqual(viewModel.state, .loading)
     }
-
-    func testFakeSecurityKeySignerProducesDeterministicMaterial() async throws {
-        let provider = FakeOpenSSHSecurityKeySignProvider()
-        let request = OpenSSHSecurityKeySignRequest(
-            algorithm: .ed25519,
-            application: "ssh:termex",
-            keyHandle: Data("handle".utf8),
-            flags: [.userPresenceRequired],
-            message: Data("challenge".utf8)
-        )
-
-        let response = try await provider.sign(request)
-
-        if case .ed25519(let signature) = response.signature {
-            XCTAssertEqual(signature.count, 64)
-        } else {
-            XCTFail("Expected ed25519 signature.")
-        }
-        XCTAssertEqual(response.flags, 0x01)
-        XCTAssertEqual(response.counter, 1)
-    }
 }
 
 private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend, @unchecked Sendable {
@@ -1723,6 +1702,17 @@ private actor ProbeTermexSecurityKeySignProvider: OpenSSHSecurityKeySignProvider
     func recordedRequest() -> OpenSSHSecurityKeySignRequest? {
         request
     }
+}
+
+/// A public key blob with the layout of `type`. `seed` tells the keys apart.
+private func hostKey(_ seed: String, type: String = "ssh-ed25519") -> Data {
+    var blob = Data()
+    blob.appendSSHString(Data(type.utf8))
+    if type == "ssh-rsa" {
+        blob.appendSSHString(Data([1, 0, 1]))
+    }
+    blob.appendSSHString(Data(SHA256.hash(data: Data(seed.utf8))))
+    return blob
 }
 
 private func makeSecurityKeyFixture() -> String {
@@ -1829,7 +1819,6 @@ private final class RecordingSecureStore: @unchecked Sendable {
             read: { [weak self] id in self?.data[id] },
             presenceStatus: { [weak self] id in self?.data[id] == nil ? .missing : .present },
             save: { [weak self] id, data in self?.data[id] = data },
-            saveSensitive: { [weak self] id, data in self?.data[id] = data },
             delete: { [weak self] id in self?.data[id] = nil }
         )
     }

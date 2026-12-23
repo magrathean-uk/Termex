@@ -31,7 +31,7 @@ enum PortForwardType: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct PortForwardConfig: Codable, Identifiable, Equatable {
+struct PortForwardConfig: Codable, Identifiable, Hashable {
     var id: UUID
     var type: PortForwardType
     var bindAddress: String
@@ -336,13 +336,6 @@ final class ServerProfile {
             preferredCertificateIDs = filtered
         }
         return removed
-    }
-
-    @discardableResult
-    func clearJumpHost(matching serverID: UUID) -> Bool {
-        guard jumpHostID == serverID else { return false }
-        jumpHostID = nil
-        return true
     }
 }
 

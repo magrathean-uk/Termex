@@ -49,6 +49,10 @@ SwiftTerm rendering is unchanged.
   control, and `.badge()` allows one per row.
 - Host key fingerprint box keeps a system `.fill.quaternary` background so the monospaced fingerprint reads as one value.
 
+## Screen titles
+
+A list that fills the screen uses `screenTitleStyle()` from `Termex/UI/DesignSystem/ScreenTitle.swift`: a large title in one row with the toolbar buttons, without an empty row above it. A pushed screen inherits the style of the screen before it. A sheet with Cancel and Save, a detail screen inside Settings and the terminal use the inline title.
+
 ## Known trade-off
 
 With the system navigation bar on the terminal screen the status bar is visible (UIKit lets a pushed view hide it only
@@ -59,4 +63,4 @@ while the navigation bar is hidden). On iPhone the terminal shows about two fewe
 Before and after, iPhone 17 Pro Max and iPad Pro 13-inch (M5), iOS 27.2 simulator, from
 `MarketingScreenshotTests`: `~/dev/work/design-ios27/termex/{before,after}/{iPhone17ProMax,iPad13}/`.
 
-App Store set for 2027.1.0 (framed, demo data only): `marketing/app-store/2027.1.0/screenshots/`.
+App Store set for 2027.1.0 (framed, demo data only): `marketing/app-store/screenshots/`.

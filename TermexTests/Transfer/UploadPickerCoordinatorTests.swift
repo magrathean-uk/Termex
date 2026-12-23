@@ -69,7 +69,38 @@ final class UploadPickerCoordinatorTests: XCTestCase {
         )
     }
 
+    func testFolderOnAnotherMachineIsNeverTakenAsTheDestination() {
+        let destination = UploadDestination.resolve(
+            reportedPath: "/home/me", reportCount: 3, staleThroughCount: 2, otherHost: "db1"
+        )
+        XCTAssertEqual(destination, .needsConfirmation(lastKnown: "/home/me", otherHost: "db1"))
+        let sut = coordinator(sizes: ["a": 1])
+        sut.submit(urls: urls("a"), engine: FakeUploadEngine(), destination: destination)
+        XCTAssertEqual(sut.prompt?.suggestedFolder, "~")
+        XCTAssertTrue(PreTransferWarningSheet.folderNotice(for: sut.prompt!).contains("db1"))
+    }
+
+    func testInsideTmuxOnlyTheAnswerOfTmuxIsAFolder() {
+        XCTAssertEqual(UploadDestination.folder("/home/me").insideTmux(paneFolder: "/srv/app"), .folder("/srv/app"))
+        XCTAssertEqual(
+            UploadDestination.folder("/home/me").insideTmux(paneFolder: nil),
+            .needsConfirmation(lastKnown: "/home/me")
+        )
+        XCTAssertEqual(UploadDestination.homeFallback.insideTmux(paneFolder: nil), .needsConfirmation(lastKnown: nil))
+    }
+
     // MARK: Warning
+
+    func testTerminalRouteShowsTheDestinationBeforeASmallBatch() {
+        defaults.set(true, forKey: UploadPickerCoordinator.hideLargeTransferWarningKey)
+        let engine = FakeUploadEngine()
+        let sut = coordinator(sizes: ["a": 1])
+        let result = sut.submit(urls: urls("a"), engine: engine, destination: .folder("/srv"), alwaysConfirm: true)
+        XCTAssertEqual(result, .awaitingConfirmation)
+        XCTAssertTrue(engine.uploads.isEmpty)
+        sut.confirm(dontShowAgain: false)
+        XCTAssertEqual(engine.uploads.map(\.folder), ["/srv"])
+    }
 
     func testSmallKnownBatchEnqueuesImmediately() {
         let engine = FakeUploadEngine()

@@ -27,6 +27,14 @@ enum MoshReadiness {
         }
         return .ready
     }
+
+    /// Mosh sends UDP straight from this device to the server, and an SSH jump host cannot carry
+    /// that. Without this check the start on the server succeeds and the terminal stays empty.
+    static func requireDirectRoute(jumpHostCount: Int) throws {
+        if jumpHostCount > 0 {
+            throw MoshBootstrapError.behindJumpHost
+        }
+    }
 }
 
 struct MoshConnectInfo: Equatable, Sendable {
@@ -38,6 +46,7 @@ struct MoshConnectInfo: Equatable, Sendable {
 enum MoshBootstrapError: Equatable, LocalizedError {
     case missingMoshServer
     case nonUTF8Locale
+    case behindJumpHost
     case invalidPort(String)
     case unexpectedOutput(String)
 
@@ -47,6 +56,8 @@ enum MoshBootstrapError: Equatable, LocalizedError {
             return "mosh-server was not found on the remote host."
         case .nonUTF8Locale:
             return "mosh-server needs a UTF-8 locale on the remote host."
+        case .behindJumpHost:
+            return "Mosh cannot go through a jump host, because it connects to the server directly over UDP. Set the transport of this server to SSH."
         case .invalidPort(let value):
             return "mosh-server returned an invalid UDP port: \(value)."
         case .unexpectedOutput(let value):
@@ -56,64 +67,36 @@ enum MoshBootstrapError: Equatable, LocalizedError {
 }
 
 struct MoshBootstrapPlan: Equatable, Sendable {
-    var command: String
-    var expectsUTF8: Bool
-    var usesPersistentTmux: Bool
-    var udpPortRange: ClosedRange<Int>
-    var environment: [String: String]
+    /// Without a limit, mosh-server waits for its client for ever. The app starts a new server for
+    /// each connection, so one whose client was lost would stay with its UDP port. A day is enough
+    /// for a client that iOS suspended overnight.
+    private static let networkTimeoutSeconds = 86_400
 
+    var command: String
+
+    /// Carries no environment values: the arguments of mosh-server are visible to every account of
+    /// the server while the session lasts. The session engine sets the values in the session.
     static func make(
-        serverID: UUID,
-        usePersistentTmux: Bool,
         terminalColors: Int = 256,
-        udpPortRange: ClosedRange<Int> = 60000...61000,
-        environment: [String: String] = [:]
+        udpPortRange: ClosedRange<Int> = 60000...61000
     ) -> MoshBootstrapPlan {
-        let portRange = "\(udpPortRange.lowerBound):\(udpPortRange.upperBound)"
-        var parts = [
+        // `env` sets the variable in every login shell; csh and older fish do not take `NAME=value command`.
+        let parts = [
+            "env",
+            "MOSH_SERVER_NETWORK_TMOUT=\(networkTimeoutSeconds)",
             "mosh-server",
             "new",
             "-s",
             "-c",
             "\(terminalColors)",
             "-p",
-            portRange,
+            "\(udpPortRange.lowerBound):\(udpPortRange.upperBound)",
             "-l",
             "LANG=en_US.UTF-8",
             "-l",
             "LC_CTYPE=en_US.UTF-8",
         ]
-        for (key, value) in environment.filter({ StartupCommandPlan.isValidEnvironmentName($0.key) }).sorted(by: { $0.key < $1.key }) {
-            parts.append("-l")
-            parts.append(shellSingleQuote("\(key)=\(value)"))
-        }
-
-        if usePersistentTmux {
-            parts.append("--")
-            parts.append("tmux")
-            parts.append("-u")
-            parts.append("new-session")
-            parts.append("-A")
-            parts.append("-s")
-            parts.append(managedTmuxSessionName(for: serverID))
-        }
-
-        return MoshBootstrapPlan(
-            command: parts.joined(separator: " "),
-            expectsUTF8: true,
-            usesPersistentTmux: usePersistentTmux,
-            udpPortRange: udpPortRange,
-            environment: environment
-        )
-    }
-
-    private static func managedTmuxSessionName(for serverID: UUID) -> String {
-        let compact = serverID.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        return "termex_\(compact.prefix(12))"
-    }
-
-    private static func shellSingleQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+        return MoshBootstrapPlan(command: parts.joined(separator: " "))
     }
 }
 
@@ -193,7 +176,7 @@ enum StartupCommandPlan {
         let exports = environmentVariables
             .filter { $0.enabled && isValidEnvironmentName($0.key) }
             .sorted { $0.key < $1.key }
-            .map { "export \($0.key)=\(shellSingleQuote($0.value))" }
+            .map { "export \($0.key)=\(ShellQuoting.quote($0.value))" }
         let commands = startupCommands
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -216,21 +199,64 @@ enum StartupCommandPlan {
             }
     }
 
+    private enum EnvironmentLine {
+        /// Blank, or a comment that holds no variable.
+        case ignored
+        case variable(ServerEnvironmentVariable)
+        case missingSeparator
+        case invalidName(String)
+    }
+
+    /// The text that the server form edits: one `NAME=value` line for each variable, with `#` in
+    /// front of a disabled one, so that it survives the edit.
+    static func environmentText(from variables: [ServerEnvironmentVariable]) -> String {
+        variables
+            .map { "\($0.enabled ? "" : "#")\($0.key)=\($0.value)" }
+            .joined(separator: "\n")
+    }
+
+    /// The variables of the lines that are valid. `environmentProblem(in:)` names the first other one.
     static func parseEnvironmentLines(_ text: String) -> [ServerEnvironmentVariable] {
+        environmentLines(text).compactMap { line in
+            guard case .variable(let variable) = line else { return nil }
+            return variable
+        }
+    }
+
+    /// Why the text cannot be saved as it is, or nil when every line is understood.
+    static func environmentProblem(in text: String) -> String? {
+        for (index, line) in environmentLines(text).enumerated() {
+            switch line {
+            case .ignored, .variable:
+                continue
+            case .missingSeparator:
+                return "Startup Environment, line \(index + 1): write each variable as NAME=value."
+            case .invalidName(let name):
+                return "Startup Environment, line \(index + 1): \"\(name)\" is not a valid name. Use only letters, digits and underscores, and do not start with a digit."
+            }
+        }
+        return nil
+    }
+
+    private static func environmentLines(_ text: String) -> [EnvironmentLine] {
         text
             .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .compactMap { rawLine -> ServerEnvironmentVariable? in
-                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !line.isEmpty, !line.hasPrefix("#"),
-                      let separator = line.firstIndex(of: "=")
-                else {
-                    return nil
-                }
-                let key = String(line[..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard isValidEnvironmentName(key) else { return nil }
-                let value = String(line[line.index(after: separator)...])
-                return ServerEnvironmentVariable(key: key, value: value)
-            }
+            .map { environmentLine($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    private static func environmentLine(_ line: String) -> EnvironmentLine {
+        guard !line.isEmpty else { return .ignored }
+        let isComment = line.hasPrefix("#")
+        let content = isComment ? line.dropFirst() : line[...]
+        guard let separator = content.firstIndex(of: "=") else {
+            return isComment ? .ignored : .missingSeparator
+        }
+        let name = content[..<separator].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidEnvironmentName(name) else {
+            return isComment ? .ignored : .invalidName(name)
+        }
+        let value = String(content[content.index(after: separator)...])
+        return .variable(ServerEnvironmentVariable(key: name, value: value, enabled: !isComment))
     }
 
     static func isValidEnvironmentName(_ value: String) -> Bool {
@@ -242,88 +268,6 @@ enum StartupCommandPlan {
         }
         return trimmed.unicodeScalars.dropFirst().allSatisfy {
             CharacterSet.alphanumerics.contains($0) || $0 == "_"
-        }
-    }
-
-    private static func shellSingleQuote(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
-    }
-}
-
-struct SessionLogRetentionSettings: Codable, Equatable, Sendable {
-    var maxEntriesPerHost: Int
-    var maxAgeDays: Int
-    var keepBookmarked: Bool
-
-    init(maxEntriesPerHost: Int = 100, maxAgeDays: Int = 30, keepBookmarked: Bool = true) {
-        self.maxEntriesPerHost = max(1, maxEntriesPerHost)
-        self.maxAgeDays = max(1, maxAgeDays)
-        self.keepBookmarked = keepBookmarked
-    }
-}
-
-enum SessionLogRetentionPolicy {
-    static func entriesToDelete(
-        from entries: [SessionLogEntry],
-        settings: SessionLogRetentionSettings,
-        now: Date = Date()
-    ) -> [SessionLogEntry] {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -settings.maxAgeDays, to: now) ?? now
-        var deleteIDs = Set<UUID>()
-        for entry in entries where entry.createdAt < cutoff && !(settings.keepBookmarked && entry.isBookmarked) {
-            deleteIDs.insert(entry.id)
-        }
-
-        let grouped = Dictionary(grouping: entries) { $0.serverID }
-        for group in grouped.values {
-            let sorted = group.sorted { $0.createdAt > $1.createdAt }
-            for entry in sorted.dropFirst(settings.maxEntriesPerHost) where !(settings.keepBookmarked && entry.isBookmarked) {
-                deleteIDs.insert(entry.id)
-            }
-        }
-        return entries.filter { deleteIDs.contains($0.id) }
-    }
-}
-
-@MainActor
-enum SessionLogWriter {
-    @discardableResult
-    static func save(
-        server: ServerProfile,
-        transcript: String,
-        title: String? = nil,
-        comment: String = "",
-        bookmarked: Bool = false,
-        context: ModelContext,
-        settings: SessionLogRetentionSettings = .init()
-    ) throws -> SessionLogEntry {
-        let entry = SessionLogEntry(
-            serverID: server.id,
-            hostname: server.hostname,
-            title: title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? server.displayName,
-            transcript: transcript,
-            comment: comment,
-            isBookmarked: bookmarked
-        )
-        context.insert(entry)
-        try applyRetention(settings: settings, context: context)
-        try context.save()
-        return entry
-    }
-
-    static func bookmark(_ entry: SessionLogEntry, comment: String? = nil, context: ModelContext) throws {
-        entry.isBookmarked = true
-        if let comment {
-            entry.comment = comment
-        }
-        entry.updatedAt = Date()
-        try context.save()
-    }
-
-    static func applyRetention(settings: SessionLogRetentionSettings, context: ModelContext) throws {
-        let entries = try context.fetch(FetchDescriptor<SessionLogEntry>())
-        for entry in SessionLogRetentionPolicy.entriesToDelete(from: entries, settings: settings) {
-            context.delete(entry)
         }
     }
 }
@@ -475,32 +419,68 @@ enum CommandPaletteIndex {
 }
 
 enum KnownHostsImportExport {
+    /// Why an entry names nothing that can be imported.
+    enum SkipReason: CaseIterable, Hashable, Sendable {
+        case hashedName
+        case pattern
+        case marker
+        case unsupportedKeyType
+        case incomplete
+
+        fileprivate var label: String {
+            switch self {
+            case .hashedName: "with a hashed host name"
+            case .pattern: "with a host pattern"
+            case .marker: "with a certificate authority or revoked key"
+            case .unsupportedKeyType: "with a key type that Termex does not support"
+            case .incomplete: "without a complete key"
+            }
+        }
+    }
+
+    /// Counts entries: a line that lists several names for one key has one entry for each name.
     struct Summary: Equatable, Sendable {
         var imported: Int = 0
         var unchanged: Int = 0
-        var skipped: Int = 0
-        /// One "host:port" label per line whose key (fingerprint or key type) differs from the
+        var skipped: [SkipReason: Int] = [:]
+        /// One "host:port" label per entry whose key (fingerprint or key type) differs from the
         /// trusted key; never applied.
         var conflicts: [String] = []
-        /// The host field of each line refused for a malformed host or port; never guessed.
+        /// Each name refused for a malformed host or port; never guessed.
         var refused: [String] = []
-        /// One "host:port" label per line whose key the same file marks as revoked; never applied.
+        /// One "host:port" label per entry whose key is cut off or is not of the type that the line
+        /// names; pinning it would report the real server as changed.
+        var damaged: [String] = []
+        /// One "host:port" label per entry whose key the same file marks as revoked; never applied.
         var revoked: [String] = []
         /// "host:port" of each trusted key that the file marks as revoked; reported, never removed.
         var trustedRevoked: [String] = []
 
         var message: String {
-            var text = "Imported \(imported), unchanged \(unchanged), skipped \(skipped)."
+            var text = "Imported \(imported), unchanged \(unchanged), skipped \(skipped.values.reduce(0, +))."
+            let reasons = SkipReason.allCases.compactMap { reason in
+                skipped[reason].map { "\($0) \(reason.label)" }
+            }
+            if !reasons.isEmpty {
+                text += " Skipped entries: \(reasons.joined(separator: ", "))."
+            }
+            if skipped[.hashedName] != nil {
+                text += " A hashed name does not show which host it stands for. Termex asks you to check the key when you first connect to that host."
+            }
             if !conflicts.isEmpty {
                 let noun = conflicts.count == 1 ? "conflict" : "conflicts"
                 text += " \(conflicts.count) \(noun) not applied, the key differs from the trusted key: \(Self.uniqueHosts(conflicts))."
             }
             if !refused.isEmpty {
-                let noun = refused.count == 1 ? "line" : "lines"
+                let noun = refused.count == 1 ? "entry" : "entries"
                 text += " \(refused.count) \(noun) refused, malformed host or port: \(Self.uniqueHosts(refused))."
             }
+            if !damaged.isEmpty {
+                let noun = damaged.count == 1 ? "entry" : "entries"
+                text += " \(damaged.count) \(noun) refused, the key is damaged or not of the type that its line names: \(Self.uniqueHosts(damaged))."
+            }
             if !revoked.isEmpty {
-                let noun = revoked.count == 1 ? "line" : "lines"
+                let noun = revoked.count == 1 ? "entry" : "entries"
                 text += " \(revoked.count) \(noun) refused, the file marks the key as revoked: \(Self.uniqueHosts(revoked))."
             }
             if !trustedRevoked.isEmpty {
@@ -523,13 +503,11 @@ enum KnownHostsImportExport {
         var publicKeyLine: String
     }
 
-    private enum ParsedLine {
-        /// Blank line or comment.
-        case ignored
-        /// Hashed host, marker, pattern or undecodable key: names no single importable endpoint.
-        case unsupported
-        /// A host field whose bracketed form or port is malformed.
-        case malformedEndpoint(String)
+    private enum ParsedName {
+        case skipped(SkipReason)
+        /// A name whose bracketed form or port is malformed.
+        case malformed(String)
+        case damagedKey(hostname: String, port: Int)
         case entry(ParsedEntry)
     }
 
@@ -558,16 +536,17 @@ enum KnownHostsImportExport {
         summary.trustedRevoked = Set(
             stored.filter { isRevoked($0.keyFingerprint) }.map { "\($0.hostname):\($0.port)" }
         ).sorted()
-        for line in lines {
+        for name in lines.flatMap(parseKnownHostLine) {
             let parsed: ParsedEntry
-            switch parseKnownHostLine(line) {
-            case .ignored:
+            switch name {
+            case .skipped(let reason):
+                summary.skipped[reason, default: 0] += 1
                 continue
-            case .unsupported:
-                summary.skipped += 1
-                continue
-            case .malformedEndpoint(let hostField):
+            case .malformed(let hostField):
                 summary.refused.append(hostField)
+                continue
+            case .damagedKey(let hostname, let port):
+                summary.damaged.append("\(hostname):\(port)")
                 continue
             case .entry(let entry):
                 parsed = entry
@@ -629,6 +608,8 @@ enum KnownHostsImportExport {
         return summary
     }
 
+    /// A host without its full key becomes a comment, which every reader of the file ignores.
+    /// `exportNotice(for:)` tells the user about those.
     static func exportKnownHosts(_ records: [KnownHostRecord]) -> String {
         records
             .sorted {
@@ -645,32 +626,67 @@ enum KnownHostsImportExport {
             .joined(separator: "\n")
     }
 
-    private static func parseKnownHostLine(_ line: String) -> ParsedLine {
+    /// What to tell the user beside the exported file: how many hosts it leaves out, or nil for none.
+    static func exportNotice(for records: [KnownHostRecord]) -> String? {
+        let count = records.count { ($0.publicKeyLine ?? "").isEmpty }
+        guard count > 0 else { return nil }
+        return count == 1
+            ? "1 host is not in the exported file, because its full key is not stored on this device. Connect to it once and export again."
+            : "\(count) hosts are not in the exported file, because their full keys are not stored on this device. Connect to each one once and export again."
+    }
+
+    /// The host key types that a connection can check.
+    private static let supportedKeyTypes: Set<String> = [
+        "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa",
+    ]
+
+    /// One result for each name on the line; none for a blank line or a comment.
+    private static func parseKnownHostLine(_ line: String) -> [ParsedName] {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return .ignored }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return [] }
         let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
         // Hashed hosts, @cert-authority/@revoked markers and host patterns name no single endpoint.
-        guard parts.count >= 3,
-              !parts[0].hasPrefix("|"),
-              !parts[0].hasPrefix("@"),
-              !parts[0].contains(where: { "*?!".contains($0) })
-        else {
-            return .unsupported
+        if parts[0].hasPrefix("@") { return [.skipped(.marker)] }
+        if parts[0].hasPrefix("|") { return [.skipped(.hashedName)] }
+        // A negated name takes hosts out of the patterns beside it, so the line is one pattern.
+        if parts[0].contains("!") { return [.skipped(.pattern)] }
+        guard parts.count >= 3 else { return [.skipped(.incomplete)] }
+        guard supportedKeyTypes.contains(parts[1]) else { return [.skipped(.unsupportedKeyType)] }
+
+        let publicBlob = Data(base64Encoded: parts[2]).flatMap { isIntact($0, keyType: parts[1]) ? $0 : nil }
+        let names = parts[0].split(separator: ",").map(String.init)
+        guard !names.isEmpty else { return [.malformed(parts[0])] }
+        return names.map { name in
+            if name.contains(where: { "*?".contains($0) }) { return .skipped(.pattern) }
+            guard let endpoint = parseEndpoint(name) else { return .malformed(name) }
+            guard let publicBlob else {
+                return .damagedKey(hostname: endpoint.hostname, port: endpoint.port)
+            }
+            return .entry(ParsedEntry(
+                hostname: endpoint.hostname,
+                port: endpoint.port,
+                keyType: parts[1],
+                fingerprint: fingerprint(of: publicBlob),
+                publicKeyLine: parts.dropFirst().joined(separator: " ")
+            ))
         }
-        guard let endpoint = parseEndpoint(parts[0]) else {
-            return .malformedEndpoint(parts[0])
+    }
+
+    /// Whether the data is a whole public key of this type: fields with their length in front, of
+    /// which the first is the type and the last ends with the data. A key that was cut off fails.
+    private static func isIntact(_ publicBlob: Data, keyType: String) -> Bool {
+        var rest = [UInt8](publicBlob)[...]
+        var fields: [ArraySlice<UInt8>] = []
+        while !rest.isEmpty {
+            guard rest.count >= 4 else { return false }
+            let length = rest.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+            rest = rest.dropFirst(4)
+            guard rest.count >= length else { return false }
+            fields.append(rest.prefix(length))
+            rest = rest.dropFirst(length)
         }
-        guard let publicBlob = Data(base64Encoded: parts[2]) else {
-            return .unsupported
-        }
-        let keyLine = "\(parts[1]) \(parts[2])" + (parts.count > 3 ? " \(parts.dropFirst(3).joined(separator: " "))" : "")
-        return .entry(ParsedEntry(
-            hostname: endpoint.hostname,
-            port: endpoint.port,
-            keyType: parts[1],
-            fingerprint: fingerprint(of: publicBlob),
-            publicKeyLine: keyLine
-        ))
+        guard let type = fields.first, type.elementsEqual(keyType.utf8) else { return false }
+        return fields.count == (keyType == "ssh-ed25519" ? 2 : 3)
     }
 
     /// The key that an `@revoked` line names. Its host field is not read: it is mostly `*`, another
@@ -690,14 +706,13 @@ enum KnownHostsImportExport {
         "SHA256:\(Data(SHA256.hash(data: publicBlob)).base64EncodedString())"
     }
 
-    /// The first host of the field. `[host]:port` must carry a decimal port from 1 to 65535;
+    /// One name of the host field. `[host]:port` must carry a decimal port from 1 to 65535;
     /// any other bracketed form, or stray brackets, is malformed (nil) rather than port 22.
-    private static func parseEndpoint(_ value: String) -> (hostname: String, port: Int)? {
-        let firstHost = value.split(separator: ",", omittingEmptySubsequences: false).first.map(String.init) ?? value
-        if firstHost.hasPrefix("[") {
-            guard let end = firstHost.firstIndex(of: "]") else { return nil }
-            let host = String(firstHost[firstHost.index(after: firstHost.startIndex)..<end])
-            let suffix = firstHost[firstHost.index(after: end)...]
+    private static func parseEndpoint(_ name: String) -> (hostname: String, port: Int)? {
+        if name.hasPrefix("[") {
+            guard let end = name.firstIndex(of: "]") else { return nil }
+            let host = String(name[name.index(after: name.startIndex)..<end])
+            let suffix = name[name.index(after: end)...]
             guard !host.isEmpty, !host.contains("["), suffix.hasPrefix(":") else { return nil }
             let digits = suffix.dropFirst()
             guard !digits.isEmpty, digits.count <= 5,
@@ -709,20 +724,16 @@ enum KnownHostsImportExport {
             return (host, port)
         }
         // A bare "host:port" is not known_hosts syntax (IPv6 literals carry two or more colons).
-        guard !firstHost.isEmpty, !firstHost.contains("["), !firstHost.contains("]"),
-              firstHost.filter({ $0 == ":" }).count != 1
+        guard !name.isEmpty, !name.contains("["), !name.contains("]"),
+              name.filter({ $0 == ":" }).count != 1
         else {
             return nil
         }
-        return (firstHost, 22)
+        return (name, 22)
     }
 }
 
 private extension String {
-    var nilIfEmpty: String? {
-        isEmpty ? nil : self
-    }
-
     var normalizedPaletteToken: String {
         folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -740,14 +751,6 @@ enum SecurityKeySSHSupport {
         case supported(Algorithm)
         case unsupportedAlgorithm(String)
         case notSecurityKey
-    }
-
-    static func detectPublicKeyLine(_ line: String) -> Status {
-        let keyType = line
-            .split(whereSeparator: \.isWhitespace)
-            .first
-            .map(String.init) ?? ""
-        return detectKeyType(keyType)
     }
 
     static func detectKeyType(_ keyType: String) -> Status {
@@ -777,14 +780,12 @@ enum SecurityKeyImportPolicy {
 
 struct NativeCoreAvailability: Equatable, Sendable {
     var moshClientCoreAvailable: Bool
-    var eternalTerminalClientCoreAvailable: Bool
     var fidoCTAPAvailable: Bool
     var secureEnclaveAvailable: Bool
 
     static var current: NativeCoreAvailability {
         NativeCoreAvailability(
             moshClientCoreAvailable: MoshClientCoreProviderFactory.isBundled,
-            eternalTerminalClientCoreAvailable: false,
             fidoCTAPAvailable: SecurityKeySignProviderFactory.isCTAPAvailable,
             secureEnclaveAvailable: SecureEnclave.isAvailable
         )
@@ -799,16 +800,24 @@ extension ConnectionTransport {
         case .mosh:
             return availability.moshClientCoreAvailable
                 ? nil
-                : "Mosh needs a bundled UDP client core before it can be used."
+                : "This version of Termex does not include Mosh. Choose SSH for this server."
         case .eternalTerminal:
-            return availability.eternalTerminalClientCoreAvailable
-                ? nil
-                : "Eternal Terminal needs a bundled client core before it can be used."
+            // Never built. The case stays so that a server saved with it can still be read.
+            return "Termex does not support Eternal Terminal. Choose SSH or Mosh for this server."
         }
     }
 
     func isSelectable(in availability: NativeCoreAvailability = .current) -> Bool {
         unavailableReason(in: availability) == nil
+    }
+
+    /// The transports to offer for a server. One that cannot work is listed only when the server
+    /// is already saved with it, so that its form shows what is set.
+    static func offered(
+        savedTransport: ConnectionTransport?,
+        in availability: NativeCoreAvailability = .current
+    ) -> [ConnectionTransport] {
+        allCases.filter { $0 == savedTransport || $0.isSelectable(in: availability) }
     }
 }
 
@@ -823,7 +832,6 @@ struct AdvancedCapabilityStatus: Equatable, Identifiable, Sendable {
         case securityKeySSH
         case liveActivity
         case shortcuts
-        case eternalTerminal
     }
 
     enum Availability: Equatable, Sendable {
@@ -860,14 +868,14 @@ enum AdvancedCapabilityCatalog {
     static func statuses(
         availability: NativeCoreAvailability = .current
     ) -> [AdvancedCapabilityStatus] {
-        [
+        var statuses = [
             AdvancedCapabilityStatus(
                 capability: .mosh,
                 title: "Mosh",
                 availability: availability.moshClientCoreAvailable ? .ready : .partial,
                 detail: availability.moshClientCoreAvailable
-                    ? "SSH bootstrap and UDP client core are available."
-                    : "GPL Mosh path is selected. SSH bootstrap is ready; bundled libmoshios/protobuf bridge is still required before enabling."
+                    ? "Keeps a terminal responsive on slow or changing networks. Needs mosh-server on the server."
+                    : "This version of Termex does not include Mosh."
             ),
             AdvancedCapabilityStatus(
                 capability: .remoteFiles,
@@ -891,7 +899,7 @@ enum AdvancedCapabilityCatalog {
                 capability: .keyDeployment,
                 title: "Key Deployment",
                 availability: .ready,
-                detail: "Public keys can be installed idempotently."
+                detail: "Installs a public key on a server, and never the same key twice."
             ),
             AdvancedCapabilityStatus(
                 capability: .secureEnclaveKeys,
@@ -900,14 +908,6 @@ enum AdvancedCapabilityCatalog {
                 detail: availability.secureEnclaveAvailable
                     ? "Device-backed P-256 SSH keys can be generated."
                     : "Secure Enclave is not available on this device."
-            ),
-            AdvancedCapabilityStatus(
-                capability: .securityKeySSH,
-                title: "FIDO SSH Keys",
-                availability: availability.fidoCTAPAvailable ? .ready : .partial,
-                detail: availability.fidoCTAPAvailable
-                    ? "Hardware-backed FIDO SSH signing is bundled for OpenSSH sk-* agent signatures."
-                    : "Hardware-backed FIDO SSH signing is not bundled in this App Store build."
             ),
             AdvancedCapabilityStatus(
                 capability: .liveActivity,
@@ -921,15 +921,17 @@ enum AdvancedCapabilityCatalog {
                 availability: .ready,
                 detail: "Shortcuts can open servers and run saved snippets."
             ),
-            AdvancedCapabilityStatus(
-                capability: .eternalTerminal,
-                title: "Eternal Terminal",
-                availability: availability.eternalTerminalClientCoreAvailable ? .ready : .blocked,
-                detail: availability.eternalTerminalClientCoreAvailable
-                    ? "Client core is available."
-                    : "Client core is not bundled."
-            ),
         ]
+        // Not a limit of the device, so there is nothing to show until signing works.
+        if availability.fidoCTAPAvailable {
+            statuses.append(AdvancedCapabilityStatus(
+                capability: .securityKeySSH,
+                title: "FIDO SSH Keys",
+                availability: .ready,
+                detail: "SSH keys on a FIDO security key can be used to sign in."
+            ))
+        }
+        return statuses
     }
 
     static func summary(
@@ -946,47 +948,6 @@ enum AdvancedCapabilityCatalog {
     }
 }
 
-struct TailnetHostCandidate: Equatable, Sendable {
-    var username: String?
-    var hostname: String
-    var port: Int
-
-    var isLikelyTailnet: Bool {
-        let value = hostname.lowercased()
-        return value.hasSuffix(".ts.net")
-            || value.contains(".tailnet.")
-            || value.hasSuffix(".beta.tailscale.net")
-    }
-
-    static func parse(_ rawValue: String) -> TailnetHostCandidate? {
-        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if let url = URL(string: trimmed),
-           let scheme = url.scheme,
-           scheme == "ssh",
-           let host = url.host(),
-           !host.isEmpty
-        {
-            return TailnetHostCandidate(
-                username: url.user,
-                hostname: host,
-                port: url.port ?? 22
-            )
-        }
-
-        let quickConnect = QuickConnectParser.parse(trimmed)
-        guard let hostname = quickConnect?.hostname, !hostname.isEmpty else {
-            return nil
-        }
-        return TailnetHostCandidate(
-            username: quickConnect?.username,
-            hostname: hostname,
-            port: quickConnect?.port ?? 22
-        )
-    }
-}
-
 struct RemoteEditDraft: Equatable, Sendable {
     struct LoadedFile: Equatable, Sendable {
         var contents: Data
@@ -1000,12 +961,6 @@ struct RemoteEditDraft: Equatable, Sendable {
 
     var displayName: String {
         URL(fileURLWithPath: remotePath).lastPathComponent
-    }
-
-    func hasConflict(currentHash: String?) -> Bool {
-        // An unknown version on either side is never treated as "unchanged".
-        guard let originalHash, let currentHash else { return true }
-        return originalHash != currentHash
     }
 }
 
@@ -1082,7 +1037,6 @@ final class RemoteFileEditorViewModel: Identifiable {
 
     private var generation = 0
     private var copiedText: String?
-    private var stateBeforeSave: State = .loaded
 
     init(draft: RemoteEditDraft, backend: any RemoteFileEditorBackend) {
         self.draft = draft
@@ -1161,7 +1115,6 @@ final class RemoteFileEditorViewModel: Identifiable {
         }
         generation += 1
         let token = generation
-        stateBeforeSave = .loaded
         state = .saving
         errorMessage = nil
 
@@ -1340,14 +1293,16 @@ struct OfflineRemoteFileCache {
 }
 
 enum AuthorizedKeysInstallPlan {
-    /// Runs under `sh` whatever the login shell is. The key is the script's first argument, so it
-    /// is quoted once and never read as shell code.
+    /// Runs under `sh` whatever the login shell is. The key line and the pattern that finds the key
+    /// are the script's arguments, so they are quoted once and never read as shell code.
     static func command(publicKey: String) -> String {
-        let key = shellSingleQuote(publicKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        let line = publicKey.trimmingCharacters(in: .whitespacesAndNewlines)
         // The substitution is empty when the file is empty or its last byte is a line end.
         let endLastLine = "{ [ -z \"$(tail -c 1 ~/.ssh/authorized_keys)\" ] || echo >> ~/.ssh/authorized_keys; }"
         let append = "printf \"%s\\n\" \"$1\" >> ~/.ssh/authorized_keys"
-        let isInstalled = "grep -qxF \"$1\" ~/.ssh/authorized_keys"
+        // A space at both ends lets one pattern match at the start and the end of a line too. A line
+        // that is commented out installs nothing.
+        let isInstalled = "LC_ALL=C sed -e \"/^[[:space:]]*#/d\" -e \"s/.*/ & /\" ~/.ssh/authorized_keys | LC_ALL=C grep -q -e \"$2\""
         let script = [
             "mkdir -p ~/.ssh",
             "chmod 700 ~/.ssh",
@@ -1356,11 +1311,17 @@ enum AuthorizedKeysInstallPlan {
             "chmod 600 ~/.ssh/authorized_keys",
             isInstalled,
         ].joined(separator: " && ")
-        return "sh -c \(shellSingleQuote(script)) sh \(key)"
+        return "sh -c \(ShellQuoting.quote(script)) sh \(ShellQuoting.quote(line)) \(ShellQuoting.quote(keyPattern(line)))"
     }
 
-    private static func shellSingleQuote(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
+    /// Matches the key type and the key data, but not the comment: a key that was renamed, or that
+    /// another tool installed, is still the same key.
+    private static func keyPattern(_ line: String) -> String {
+        let special = Set(#"\.*[^$"#)
+        let fields = line.split(whereSeparator: \.isWhitespace).prefix(2).map { field in
+            field.map { special.contains($0) ? "\\\($0)" : String($0) }.joined()
+        }
+        return "[[:space:]]" + fields.joined(separator: "[[:space:]][[:space:]]*") + "[[:space:]]"
     }
 }
 

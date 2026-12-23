@@ -51,7 +51,7 @@ struct PreTransferWarningSheet: View {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(prompt.items.prefix(maxListedItems).enumerated()), id: \.offset) { _, item in
                             HStack {
-                                Text(item.url.lastPathComponent)
+                                Text(RemoteNameDisplay.name(item.url.lastPathComponent))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Spacer()
@@ -97,7 +97,7 @@ struct PreTransferWarningSheet: View {
         let size = byteCountFormatted(prompt.totalBytes)
         let place: String
         switch prompt.destination {
-        case .folder(let path): place = path
+        case .folder(let path): place = RemoteNameDisplay.name(path)
         case .homeFallback: place = "the home folder (~)"
         case .needsConfirmation: place = "the folder below"
         }
@@ -105,8 +105,12 @@ struct PreTransferWarningSheet: View {
     }
 
     static func folderNotice(for prompt: UploadPrompt) -> String {
-        if case .needsConfirmation(let lastKnown?) = prompt.destination {
-            return "Termex can't confirm the current folder. The last one it saw was \(lastKnown), but you may have changed directory or reconnected since. Check the folder before uploading."
+        if case .needsConfirmation(let lastKnown?, let otherHost?) = prompt.destination {
+            let machine = otherHost.isEmpty ? "another machine" : RemoteNameDisplay.name(otherHost)
+            return "The terminal is in \(RemoteNameDisplay.name(lastKnown)) on \(machine). Files go to \(prompt.serverName), the server this connection was opened to. Enter the folder there."
+        }
+        if case .needsConfirmation(let lastKnown?, _) = prompt.destination {
+            return "Termex can't confirm the current folder. The last one it saw was \(RemoteNameDisplay.name(lastKnown)), but you may have changed directory or reconnected since. Check the folder before uploading."
         }
         return "Termex can't confirm the current folder. Enter the folder to upload to."
     }

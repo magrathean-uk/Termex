@@ -12,6 +12,8 @@ if [[ ! -f "$build_env_path" ]]; then
   exit 1
 fi
 source "$build_env_path"
+# shellcheck source=scripts/ui_test_common.sh
+source "$ROOT/scripts/ui_test_common.sh"
 : "${XCODE_DERIVED_DATA_PATH:?build-env.sh must define XCODE_DERIVED_DATA_PATH}"
 : "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
 umask 077
@@ -28,6 +30,10 @@ PREPARE_PLAIN_KEYS="${TERMEX_VM_PREPARE_PLAIN_KEYS:-1}"
 PREPARE_TMUX="${TERMEX_VM_PREPARE_TMUX:-1}"
 XCODE_DERIVED_DATA_PATH="${TERMEX_XCODE_DERIVED_DATA_PATH:-$XCODE_DERIVED_DATA_PATH}"
 TERMEX_UI_TEST_TIMEOUT_SECONDS="${TERMEX_UI_TEST_TIMEOUT_SECONDS:-300}"
+# TERMEX_UI_TEST_STRICT=1 is for releases: a failed test is not tried again.
+if [[ "${TERMEX_UI_TEST_STRICT:-0}" == "1" ]]; then
+  TERMEX_UI_TEST_RETRY_ON_FAILURE=0
+fi
 TERMEX_UI_TEST_RETRY_ON_FAILURE="${TERMEX_UI_TEST_RETRY_ON_FAILURE:-1}"
 ARTIFACTS_DIR="${TERMEX_VM_UI_ARTIFACTS_DIR:-$ROOT/artifacts/vm-ui-matrix/$(date +%Y%m%d-%H%M%S)}"
 XCODEBUILD_FLAGS=()
@@ -50,18 +56,7 @@ else
       )
       ;;
     full)
-      ONLY_TESTING=(
-      "TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured"
-      "TermexUITests/TermexUITests/testOnboardingConnectsWithPasswordAgainstLiveSSHWhenConfigured"
-      "TermexUITests/TermexUITests/testOnboardingConnectsWithOpenSSHCertificateWhenConfigured"
-      "TermexUITests/TermexUITests/testOnboardingConnectsThroughJumpHostWhenConfigured"
-      "TermexUITests/TermexUITests/testManualLocalPortForwardStartsAgainstLiveSSHWhenConfigured"
-      "TermexUITests/TermexUITests/testOnboardingBadPasswordDoesNotCrashAgainstLiveSSH"
-      "TermexUITests/TermexUITests/testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured"
-      "TermexUITests/TermexUITests/testOnboardingCreatesPersistentTmuxSessionAgainstLiveSSHWhenConfigured"
-      "TermexUITests/TermexUITests/testPersistentTmuxSessionRestoresAfterRelaunchWhenConfigured"
-      "TermexUITests/TermexUITests/testWorkspacePaneCloseDisconnectsAgainstLiveSSHWhenConfigured"
-      )
+      ONLY_TESTING=("${UI_LIVE_TESTS[@]}")
       ;;
     *)
       echo "unknown TERMEX_UI_TEST_SET=$TEST_SET" >&2
@@ -72,6 +67,8 @@ fi
 
 cd "$ROOT"
 mkdir -p "$XCODE_DERIVED_DATA_PATH" "$ARTIFACTS_DIR"
+UI_RETRY_LOG="${TERMEX_UI_RETRY_LOG:-$ARTIFACTS_DIR/retried-tests.txt}"
+touch "$UI_RETRY_LOG"
 
 TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
 TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
@@ -140,10 +137,6 @@ run_ui_xcodebuild_once() {
   return "$status"
 }
 
-runner_failure_log() {
-  grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil|NSMachErrorDomain|Mach error -308|server died|Simulator device failed to launch|test runner hung before establishing connection' "$1"
-}
-
 run_ui_xcodebuild() {
   local vm="$1"
   local test_name="$2"
@@ -155,21 +148,26 @@ run_ui_xcodebuild() {
   local attempt=1
   local status=0
   local log_file=""
+  local reason=""
 
   while true; do
     log_file="$(mktemp "$ARTIFACTS_DIR/${vm_slug}-${test_slug}.attempt-${attempt}.log.XXXXXX")"
     set +e
-    run_ui_xcodebuild_once "$log_file" "$@"
+    LAST_RESULT_BUNDLE="$log_file.xcresult"
+    run_ui_xcodebuild_once "$log_file" -resultBundlePath "$LAST_RESULT_BUNDLE" "$@"
     status=$?
     set -e
 
     if [[ "$status" -eq 0 ]]; then
+      if (( attempt > 1 )); then
+        ui_record_retry "$vm: $test_name" "$attempt" "$reason"
+      fi
       return 0
     fi
 
     local max_attempts=1
-    local reason="UI test failed"
-    if runner_failure_log "$log_file"; then
+    reason="UI test failed: $(ui_failed_tests "$log_file")"
+    if ui_runner_launch_failed "$log_file"; then
       max_attempts="${TERMEX_VM_UI_RUNNER_ATTEMPTS:-3}"
       reason="UI test runner launch failed in simulator"
     elif [[ "$TERMEX_UI_TEST_RETRY_ON_FAILURE" == "1" ]]; then
@@ -218,19 +216,29 @@ run_vm_ui_group() {
     -parallel-testing-enabled NO \
     "${selectors[@]}" \
     test
+  ui_require_passed "$LAST_RESULT_BUNDLE" "$@"
 }
+
+# The file holds the login of one machine. Without it no later run can use old settings.
+CONFIG_PLIST="/tmp/termex-ui-test-config.plist"
+trap 'rm -f "$CONFIG_PLIST"' EXIT
 
 for vm in $VM_LIST; do
   echo "=== Termex VM UI matrix: $vm ==="
-  eval "$(
-    python3 - "$LOGIN_JSON" "$vm" <<'PY'
+  # Nothing of the previous machine may reach this one. The settings are assigned
+  # before eval, because a failure inside eval's argument does not stop the script.
+  rm -f "$CONFIG_PLIST"
+  unset ${!TERMEX_UI_TEST_LIVE_@} ${!TERMEX_UI_TEST_KEY_@} ${!TERMEX_UI_TEST_PASSWORD@} \
+    ${!TERMEX_UI_TEST_CERT_@} ${!TERMEX_UI_TEST_JUMP_@} ${!TERMEX_VM_KEY_@} TERMEX_VM_ROOT_PASSWORD
+  vm_exports="$(
+    python3 - "$LOGIN_JSON" "$vm" "$CONFIG_PLIST" <<'PY'
 import json
 import os
 import plistlib
 import shlex
 import sys
 
-login_json, vm = sys.argv[1], sys.argv[2]
+login_json, vm, config_plist = sys.argv[1:4]
 with open(login_json, encoding="utf-8") as f:
     matrix = json.load(f)
 
@@ -278,11 +286,12 @@ values = {
 for k, v in values.items():
     print(f"export {k}={shlex.quote(v)}")
 
-fd = os.open("/tmp/termex-ui-test-config.plist", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+fd = os.open(config_plist, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "wb") as f:
     plistlib.dump(values, f)
 PY
   )"
+  eval "$vm_exports"
 
   root_ssh() {
     sshpass -p "$TERMEX_VM_ROOT_PASSWORD" ssh \
@@ -352,3 +361,5 @@ TERMEX_SFTP
     done
   fi
 done
+
+ui_print_retry_summary

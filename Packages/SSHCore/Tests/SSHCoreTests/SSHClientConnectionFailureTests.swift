@@ -1,4 +1,6 @@
 import Foundation
+import NIOCore
+import NIOPosix
 import SSHCore
 import XCTest
 
@@ -25,7 +27,7 @@ final class SSHClientConnectionFailureTests: XCTestCase {
             )
             XCTFail("Connection should fail when no server is listening.")
         } catch {
-            XCTAssertFalse(String(describing: error).isEmpty)
+            assertRefused(error, port: port)
         }
     }
 
@@ -51,8 +53,18 @@ final class SSHClientConnectionFailureTests: XCTestCase {
             )
             XCTFail("Connection should fail when no server is listening.")
         } catch {
-            XCTAssertFalse(String(describing: error).isEmpty)
+            assertRefused(error, port: port)
         }
+    }
+
+    private func assertRefused(_ error: Error, port: Int, line: UInt = #line) {
+        guard let failure = error as? NIOConnectionError else {
+            return XCTFail("Unexpected error: \(error)", line: line)
+        }
+        XCTAssertEqual(failure.port, port, line: line)
+        // A name can stand for an IPv6 address too, which fails in its own way where there is no IPv6.
+        let isRefused = failure.connectionErrors.contains { ($0.error as? IOError)?.errnoCode == ECONNREFUSED }
+        XCTAssertTrue(isRefused, "\(failure)", line: line)
     }
 }
 

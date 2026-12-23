@@ -16,11 +16,8 @@ struct ForwardLeaseRegistry<Owner: Hashable & Sendable> {
         entries.removeValue(forKey: handle)
     }
 
-    func activeEntry(for handle: SSHForwardHandle, currentConnectionID: UUID?) -> Entry? {
-        guard let entry = entries[handle], entry.connectionID == currentConnectionID else {
-            return nil
-        }
-        return entry
+    func entry(for handle: SSHForwardHandle) -> Entry? {
+        entries[handle]
     }
 
     mutating func removeAll(where shouldRemove: (Entry) -> Bool) {

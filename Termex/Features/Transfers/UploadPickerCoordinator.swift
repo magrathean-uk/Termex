@@ -9,17 +9,35 @@ enum UploadDestination: Equatable {
     case homeFallback
     /// A folder was reported once but has been overtaken by a reconnect or a command.
     /// The user must pick or confirm the folder; it is never replaced by home silently.
-    case needsConfirmation(lastKnown: String?)
+    /// `otherHost` is set when the report named another machine than the login shell did (empty: no name).
+    case needsConfirmation(lastKnown: String?, otherHost: String? = nil)
 
     /// Classifies an OSC 7 report. `reportCount` is the number of reports seen so far and
     /// `staleThroughCount` the count at the last reconnect or Return; a report only counts
     /// as current when it arrived after that point.
-    static func resolve(reportedPath: String?, reportCount: Int, staleThroughCount: Int) -> UploadDestination {
+    static func resolve(
+        reportedPath: String?,
+        reportCount: Int,
+        staleThroughCount: Int,
+        otherHost: String? = nil
+    ) -> UploadDestination {
         guard reportCount > 0 else { return .homeFallback }
         let path = reportedPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !path.isEmpty else { return .needsConfirmation(lastKnown: nil) }
+        if let otherHost { return .needsConfirmation(lastKnown: path, otherHost: otherHost) }
         guard reportCount > staleThroughCount else { return .needsConfirmation(lastKnown: path) }
         return .folder(path)
+    }
+
+    /// The destination for a persistent tmux session. Only tmux knows the folder there: what was reported came
+    /// from the login shell. Without an answer from tmux the user is asked.
+    func insideTmux(paneFolder: String?) -> UploadDestination {
+        if let paneFolder { return .folder(paneFolder) }
+        switch self {
+        case .folder(let path): return .needsConfirmation(lastKnown: path)
+        case .homeFallback: return .needsConfirmation(lastKnown: nil)
+        case .needsConfirmation: return self
+        }
     }
 }
 
@@ -60,7 +78,8 @@ struct UploadPrompt: Identifiable, Equatable {
 
     /// Text a folder field starts with when the folder needs confirming.
     var suggestedFolder: String {
-        if case .needsConfirmation(let lastKnown) = destination, let lastKnown { return lastKnown }
+        // A folder on another machine is no suggestion for this one.
+        if case .needsConfirmation(let lastKnown?, nil) = destination { return lastKnown }
         return "~"
     }
 }
@@ -109,12 +128,14 @@ final class UploadPickerCoordinator {
 
     /// Captures server, destination and the full selection now. Enqueues at once when nothing needs
     /// confirming; otherwise holds the batch in `prompt`. A second batch is refused while one is waiting.
+    /// `alwaysConfirm` is for a destination that came from terminal output, which any printed text can forge.
     @discardableResult
     func submit(
         urls: [URL],
         engine: any UploadEnqueuing,
         serverName: String? = nil,
-        destination: UploadDestination
+        destination: UploadDestination,
+        alwaysConfirm: Bool = false
     ) -> Submission {
         guard !urls.isEmpty, prompt == nil else { return .rejected }
         let items = urls.map { UploadPlan.Item(url: $0, bytes: sizeOf($0)) }
@@ -126,7 +147,7 @@ final class UploadPickerCoordinator {
         let needsFolder: Bool
         if case .needsConfirmation = destination { needsFolder = true } else { needsFolder = false }
 
-        if !warn && !needsFolder {
+        if !warn && !needsFolder && !alwaysConfirm {
             let plan = Self.plan(engine: engine, name: name, items: items, destination: destination, chosen: nil)!
             engine.enqueueConfirmedUpload(localFiles: plan.urls, to: plan.folder)
             return .enqueued(plan)

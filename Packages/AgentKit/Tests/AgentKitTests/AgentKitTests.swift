@@ -71,6 +71,46 @@ final class AgentKitTests: XCTestCase {
         _ = try await channel.finish()
     }
 
+    func testRequestsBeyondTheLimitWaitUntilEarlierOnesAreAnswered() async throws {
+        let provider = GatedSigningProvider()
+        let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
+        let limit = AgentServerHandler.maximumPendingRequests
+        let total = limit * 2 + 1
+
+        var burst = channel.allocator.buffer(capacity: 0)
+        for _ in 0..<total {
+            burst.writeImmutableBuffer(frame(signRequest(), allocator: channel.allocator))
+        }
+        try await channel.writeInbound(burst)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(provider.startedCount, limit)
+
+        provider.open()
+        for _ in 0..<total {
+            let response = try await outboundPayload(from: channel)
+            XCTAssertEqual(response.first, AgentMessageType.signResponse.rawValue)
+        }
+        XCTAssertEqual(provider.startedCount, total)
+        _ = try await channel.finish()
+    }
+
+    func testClosingTheChannelCancelsWaitingSignatures() async throws {
+        let provider = GatedSigningProvider()
+        let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
+        try await channel.writeInbound(frame(signRequest(), allocator: channel.allocator))
+        for _ in 0..<200 where provider.startedCount == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(provider.startedCount, 1)
+
+        try await channel.close()
+        for _ in 0..<200 where provider.cancelledCount == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(provider.cancelledCount, 1)
+        provider.open()
+    }
+
     func testInvalidMessageReturnsFailureFrame() async throws {
         let provider = RecordingAgentProvider(identities: [], signature: Data())
         let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
@@ -169,6 +209,43 @@ private final class RecordingAgentProvider: AgentIdentityProvider, @unchecked Se
             signedFlags = flags
         }
         return signature
+    }
+}
+
+private func signRequest() -> Data {
+    var request = AgentWireWriter()
+    request.writeByte(AgentMessageType.signRequest.rawValue)
+    request.writeString(Data([4, 5, 6]))
+    request.writeString(Data("payload".utf8))
+    request.writeUInt32(0)
+    return request.data
+}
+
+/// Holds every signature back until it is opened or the request is cancelled.
+private final class GatedSigningProvider: AgentIdentityProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var started = 0
+    private var cancelled = 0
+
+    var startedCount: Int { lock.withLock { started } }
+    var cancelledCount: Int { lock.withLock { cancelled } }
+
+    func open() { lock.withLock { isOpen = true } }
+
+    func listIdentities() async throws -> [AgentIdentity] { [] }
+
+    func sign(publicKey: Data, data: Data, flags: UInt32) async throws -> Data {
+        lock.withLock { started += 1 }
+        while !lock.withLock({ isOpen }) {
+            do {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            } catch {
+                lock.withLock { cancelled += 1 }
+                throw error
+            }
+        }
+        return Data([1])
     }
 }
 

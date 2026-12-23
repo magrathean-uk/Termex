@@ -761,7 +761,7 @@ extension SSHChildChannel {
 
         // If we got through the state machine, this is a channel opening maneuver. We can
         // now kick off the initializer. Inbound channels never have user promises.
-        self.configure(userPromise: nil, channelType: SSHChannelType(message))
+        self.configure(userPromise: nil, channelType: try SSHChannelType(message))
     }
 
     private func handleInboundChannelOpenConfirmation(_ message: SSHMessage.ChannelOpenConfirmationMessage) throws {

@@ -3410,9 +3410,8 @@ open class Terminal {
         if buffer.y < buffer.scrollTop || buffer.y > buffer.scrollBottom {
             return
         }
-        // to prevent a Denial of Service
-        let maxLines = buffer.lines.maxLength * 2
-        var p = min (maxLines, max (pars.count == 0 ? 1 : pars [0], 1))
+        // Termex patch: to prevent a Denial of Service, no more than the rows that can change.
+        var p = min (buffer.scrollBottom - buffer.y + 1, max (pars.count == 0 ? 1 : pars [0], 1))
         let row = buffer.y + buffer.yBase
         
         let scrollBottomRowsOffset = rows - 1 - buffer.scrollBottom
@@ -4072,12 +4071,12 @@ open class Terminal {
             // https://marc.info/?l=bugtraq&m=104612710031920&w=2
             sendResponse (cc.OSC, "l", cc.ST)
         case [22, 0], [22, 0, 0]:
-            terminalTitleStack = terminalTitleStack + [terminalTitle]
-            terminalIconStack = terminalIconStack + [iconTitle]
+            Terminal.saveTitle (terminalTitle, in: &terminalTitleStack)
+            Terminal.saveTitle (iconTitle, in: &terminalIconStack)
         case [22, 1]:
-            terminalIconStack = terminalIconStack + [iconTitle]
+            Terminal.saveTitle (iconTitle, in: &terminalIconStack)
         case [22, 2]:
-            terminalTitleStack = terminalTitleStack + [terminalTitle]
+            Terminal.saveTitle (terminalTitle, in: &terminalTitleStack)
         case [23, 0], [23, 0, 0]:
             if let nt = terminalTitleStack.last {
                 terminalTitleStack = terminalTitleStack.dropLast()
@@ -7059,6 +7058,17 @@ open class Terminal {
     var iconTitle: String = ""                  // The Xterm minimized window title
     var terminalTitleStack: [String] = []
     var terminalIconStack: [String] = []
+
+    // Termex patch: a program can save titles without end, so the oldest one goes, as in xterm.
+    static let maximumSavedTitles = 10
+
+    private static func saveTitle (_ title: String, in stack: inout [String])
+    {
+        if stack.count >= maximumSavedTitles {
+            stack.removeFirst (stack.count - maximumSavedTitles + 1)
+        }
+        stack.append (title)
+    }
     
     public func setTitle (text: String)
     {
@@ -7880,12 +7890,16 @@ open class Terminal {
         return lineLimit
     }
 
-    private func suppressGhosttyLikeMatch(_ range: Range<String.Index>, in text: String) -> Bool
+    // Internal for tests.
+    func suppressGhosttyLikeMatch(_ range: Range<String.Index>, in text: String) -> Bool
     {
         guard range.lowerBound > text.startIndex else {
             return false
         }
-        return text[text.index(before: range.lowerBound)] == "$"
+        // Termex patch: step back by scalar. A character like U+0D4E joins with the first letter of
+        // the match, so no whole Character may end here, and String.index(before:) would trap.
+        let scalars = text.unicodeScalars
+        return scalars[scalars.index(before: range.lowerBound)] == "$"
     }
 
     func getText (start: Position, end: Position, buffer: Buffer) -> String

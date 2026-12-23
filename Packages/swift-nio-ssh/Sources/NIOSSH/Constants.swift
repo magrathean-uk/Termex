@@ -32,6 +32,7 @@ enum Constants {
         AES256CTRSHA256TransportProtection.self,
         AES256CTRSHA512TransportProtection.self,
         AES128CTRSHA256TransportProtection.self,
+        AES128CTRSHA512TransportProtection.self,
     ]
 
     /// Maximum SSH_MSG_USERAUTH_REQUEST messages handled on one server connection.

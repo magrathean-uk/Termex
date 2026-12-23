@@ -170,36 +170,11 @@ final class AppSettings {
     var syncMode: SyncMode {
         didSet { store.saveSyncMode(syncMode) }
     }
-    var defaultTerminalType: String {
-        didSet { store.saveDefaultTerminalType(defaultTerminalType) }
-    }
-    var defaultTerminalTextEncoding: TerminalTextEncoding {
-        didSet { store.saveDefaultTerminalTextEncoding(defaultTerminalTextEncoding) }
-    }
-    var defaultMouseReporting: Bool {
-        didSet { store.saveDefaultMouseReporting(defaultMouseReporting) }
-    }
-    var defaultOptionAsMeta: Bool {
-        didSet { store.saveDefaultOptionAsMeta(defaultOptionAsMeta) }
-    }
-    var defaultDeleteSendsBackspace: Bool {
-        didSet { store.saveDefaultDeleteSendsBackspace(defaultDeleteSendsBackspace) }
-    }
-    var defaultForceLineMode: Bool {
-        didSet { store.saveDefaultForceLineMode(defaultForceLineMode) }
-    }
     var defaultAllowClipboardWriting: Bool {
         didSet { store.saveDefaultAllowClipboardWriting(defaultAllowClipboardWriting) }
     }
-    var defaultCloseOnDisconnect: Bool {
-        didSet { store.saveDefaultCloseOnDisconnect(defaultCloseOnDisconnect) }
-    }
-    var defaultSSHFPCheck: Bool {
-        didSet { store.saveDefaultSSHFPCheck(defaultSSHFPCheck) }
-    }
-    var defaultAgentForwarding: Bool {
-        didSet { store.saveDefaultAgentForwarding(defaultAgentForwarding) }
-    }
+    /// Neither stored nor offered: a server asks for the SSHFP check in its own form. Tests switch it on here.
+    var defaultSSHFPCheck = AppSettingsValues.defaults.defaultSSHFPCheck
 
     static let minFontSize: Double = TerminalFontCatalog.minFontSize
     static let maxFontSize: Double = TerminalFontCatalog.maxFontSize
@@ -246,16 +221,7 @@ final class AppSettings {
         self.bellMode = values.bellMode
         self.linkHandlingMode = values.linkHandlingMode
         self.syncMode = values.syncMode
-        self.defaultTerminalType = values.defaultTerminalType
-        self.defaultTerminalTextEncoding = values.defaultTerminalTextEncoding
-        self.defaultMouseReporting = values.defaultMouseReporting
-        self.defaultOptionAsMeta = values.defaultOptionAsMeta
-        self.defaultDeleteSendsBackspace = values.defaultDeleteSendsBackspace
-        self.defaultForceLineMode = values.defaultForceLineMode
         self.defaultAllowClipboardWriting = values.defaultAllowClipboardWriting
-        self.defaultCloseOnDisconnect = values.defaultCloseOnDisconnect
-        self.defaultSSHFPCheck = values.defaultSSHFPCheck
-        self.defaultAgentForwarding = values.defaultAgentForwarding
     }
 
     func resetToDefaults() {
@@ -275,30 +241,13 @@ final class AppSettings {
         bellMode = values.bellMode
         linkHandlingMode = values.linkHandlingMode
         syncMode = values.syncMode
-        defaultTerminalType = values.defaultTerminalType
-        defaultTerminalTextEncoding = values.defaultTerminalTextEncoding
-        defaultMouseReporting = values.defaultMouseReporting
-        defaultOptionAsMeta = values.defaultOptionAsMeta
-        defaultDeleteSendsBackspace = values.defaultDeleteSendsBackspace
-        defaultForceLineMode = values.defaultForceLineMode
         defaultAllowClipboardWriting = values.defaultAllowClipboardWriting
-        defaultCloseOnDisconnect = values.defaultCloseOnDisconnect
-        defaultSSHFPCheck = values.defaultSSHFPCheck
-        defaultAgentForwarding = values.defaultAgentForwarding
     }
 
     var runtimeDefaults: AppSettingsValues {
         var values = AppSettingsValues.defaults
-        values.defaultTerminalType = defaultTerminalType
-        values.defaultTerminalTextEncoding = defaultTerminalTextEncoding
-        values.defaultMouseReporting = defaultMouseReporting
-        values.defaultOptionAsMeta = defaultOptionAsMeta
-        values.defaultDeleteSendsBackspace = defaultDeleteSendsBackspace
-        values.defaultForceLineMode = defaultForceLineMode
         values.defaultAllowClipboardWriting = defaultAllowClipboardWriting
-        values.defaultCloseOnDisconnect = defaultCloseOnDisconnect
         values.defaultSSHFPCheck = defaultSSHFPCheck
-        values.defaultAgentForwarding = defaultAgentForwarding
         return values
     }
 }
@@ -546,13 +495,14 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
 
 /// Wording for when a setting takes effect and what each reset touches.
 enum SettingsEffectNotes {
-    static let connections = "Keep-alive, timeout and default key apply to new connections; open sessions keep their current values. The passphrase cache applies the next time a passphrase is cached."
-    static let session = "Keep Screen Awake applies immediately. Idle Session Timeout applies to sessions started or reconnected after the change."
-    static let sync = "Changing iCloud sync takes effect the next time Termex launches."
-    static let resetKeeps = "Your servers, keys, known hosts and snippets are not affected."
+    static let input = "A server with a clipboard setting of its own keeps it. Servers saved in an earlier version of Termex usually have one."
+    static let connections = "Keep-alive, timeout and default key apply to new connections; open sessions keep their current values. The default key is selected for you when you add a server with Key or Auto sign-in, and it is used for servers that have no key of their own. The passphrase cache applies the next time a passphrase is cached. When a passphrase leaves the cache, a forwarded agent also stops signing with that key, unless the passphrase is saved with the key."
+    static let session = "Keep Screen Awake applies immediately. Idle Session Timeout applies to sessions started or reconnected after the change. In a tmux session only your own input counts as activity, and the session goes on running on the server. In any other shell, output counts as well."
+    static let sync = "Changing iCloud sync takes effect the next time Termex launches. Turning it off keeps the copy that is already in iCloud. You can delete that copy in the Settings app of your device, under your name, iCloud and Storage. Other devices that still sync can then lose these records too."
+    static let resetKeeps = "Your servers, keys, known hosts and snippets are not affected, and App Lock stays as it is."
     static let wipeScope = "all servers, keys, certificates, known hosts, snippets, workspaces, saved credentials, transfer history, session logs and temporary files"
     static let wipeKeeps = "Finished downloads stay in Termex until you delete the app."
-    private static let wipeReachesEveryDevice = "iCloud sync is on, so the servers, keys, certificates, snippets and workspaces also disappear from iCloud and from every other device that syncs with it."
+    private static let wipeReachesEveryDevice = "iCloud sync is on, so the servers, keys, certificates, snippets and workspaces also disappear from iCloud and from every other device that syncs with it. To wipe only this device, first turn off Sync with iCloud and restart Termex, and leave sync off here afterwards."
 
     // Pass the mode the store was opened with: a change to the switch only counts from the next launch.
     static func wipeTitle(syncMode: SyncMode) -> String {
@@ -581,12 +531,15 @@ struct SettingsView: View {
     @Environment(AppModeManager.self) private var appModeManager
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
+    @AppStorage(TerminalInputSession.asksBeforePasteDefaultsKey) private var asksBeforeMultiLinePaste = true
     @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
     @State private var showingResetConfirmation = false
     @State private var wipeErrorMessage: String?
-    @State private var wipeResultMessage: String?
+    @State private var accountProblem: CloudKitSyncFailure?
     private let launchSyncMode = TermexModelContainerFactory.launchSyncMode
+    private let syncStatus = CloudKitSyncStatus.shared
+    private let unlockCache = KeyUnlockCache.shared
 
     init() {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
@@ -642,7 +595,7 @@ struct SettingsView: View {
                 ColorSchemePickerView()
             } label: {
                 SettingsFeatureRow(
-                    title: "Color Scheme",
+                    title: "Colour Scheme",
                     subtitle: settings.terminalColorScheme.displayName
                 )
             }
@@ -684,8 +637,16 @@ struct SettingsView: View {
                     Text(mode.displayName).tag(mode)
                 }
             }
+
+            Toggle("Ask Before Pasting Several Lines", isOn: $asksBeforeMultiLinePaste)
+                .accessibilityIdentifier("settings.asksBeforeMultiLinePaste")
+
+            Toggle("Allow Servers to Copy to the Clipboard", isOn: $settings.defaultAllowClipboardWriting)
+                .accessibilityIdentifier("settings.allowClipboardWriting")
         } header: {
             Text("Input")
+        } footer: {
+            Text(SettingsEffectNotes.input)
         }
 
         Section {
@@ -712,6 +673,12 @@ struct SettingsView: View {
                     Text(lifetime.displayName).tag(lifetime)
                 }
             }
+
+            Button("Clear Cached Passphrases") {
+                unlockCache.clearAll()
+            }
+            .disabled(unlockCache.passphrasesByID.isEmpty && unlockCache.unlockedIDs.isEmpty)
+            .accessibilityIdentifier("settings.clearCachedPassphrases")
 
             Picker("Default Key", selection: $settings.defaultKeyID) {
                 Text("None").tag(nil as String?)
@@ -741,7 +708,7 @@ struct SettingsView: View {
         }
 
         Section {
-            Toggle("Sync with iCloud", isOn: syncToICloudBinding)
+            syncRows
 
             NavigationLink {
                 AppLockSettingsView()
@@ -764,21 +731,11 @@ struct SettingsView: View {
         } header: {
             Text("Data")
         } footer: {
-            Text(SettingsEffectNotes.sync)
+            // What syncs is named whatever the switch says, so that it can be read before switching on.
+            Text("\(SyncMode.appleCloud.detail) \(SettingsEffectNotes.sync)")
         }
 
-        if appModeManager.isDemoMode {
-            Section {
-                Button("Exit Demo Mode") {
-                    exitDemoMode()
-                }
-                .accessibilityIdentifier("settings.exitDemoMode")
-            } header: {
-                Text("Demo Mode")
-            } footer: {
-                Text("Exiting removes the sample servers, workspace and snippets you have not changed. Your own items stay. A sample you edited stays but will not connect until you change its host.")
-            }
-        }
+        demoModeSection
 
         Section {
             NavigationLink {
@@ -853,18 +810,19 @@ struct SettingsView: View {
         }
         }
         .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.inline)
+        .screenTitleStyle()
         .alert(
             "Reset Settings to Defaults?",
             isPresented: $showingResetConfirmation
         ) {
             Button("Reset Settings", role: .destructive) {
                 settings.resetToDefaults()
+                asksBeforeMultiLinePaste = true
                 fontSize = settings.terminalFontSize
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This resets every preference on this screen, the defaults for new servers, and iCloud sync (which applies at the next launch). \(SettingsEffectNotes.resetKeeps)")
+            Text("This resets every preference on this screen, including iCloud sync (which applies at the next launch). \(SettingsEffectNotes.resetKeeps)")
         }
         .alert(
             SettingsEffectNotes.wipeTitle(syncMode: launchSyncMode),
@@ -894,22 +852,55 @@ struct SettingsView: View {
         } message: {
             Text(wipeErrorMessage ?? "Unknown error")
         }
-        .alert(
-            "Reset Complete",
-            isPresented: Binding(
-                get: { wipeResultMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        wipeResultMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("OK") {
-                wipeResultMessage = nil
+    }
+
+    @ViewBuilder private var syncRows: some View {
+        Toggle("Sync with iCloud", isOn: syncToICloudBinding)
+            .disabled(appModeManager.isDemoMode)
+            .accessibilityIdentifier("settings.iCloudSync")
+            .task(id: settings.syncMode) {
+                let problem = settings.syncMode == .appleCloud ? await CloudKitSyncStatus.accountProblem() : nil
+                guard !Task.isCancelled else { return }
+                accountProblem = problem
             }
-        } message: {
-            Text(wipeResultMessage ?? "App data was reset.")
+
+        if let line = SyncStatusLine(
+            selected: settings.syncMode,
+            launched: launchSyncMode,
+            isDemoMode: appModeManager.isDemoMode,
+            accountProblem: accountProblem,
+            failure: syncStatus.failure,
+            lastSuccess: syncStatus.lastSuccess
+        ) {
+            Text(line.text)
+                .font(TermexDesign.Typography.metadata)
+                .foregroundStyle(line.isProblem ? Color.orange : Color.secondary)
+                .accessibilityIdentifier("settings.iCloudSync.status")
+        }
+    }
+
+    private var demoModeSection: some View {
+        Section {
+            if appModeManager.isDemoMode {
+                Button("Exit Demo Mode") {
+                    exitDemoMode()
+                }
+                .accessibilityIdentifier("settings.exitDemoMode")
+            } else {
+                Button("Enter Demo Mode") {
+                    enterDemoMode()
+                }
+                .disabled(demoModeBlocker != nil)
+                .accessibilityIdentifier("settings.enterDemoMode")
+            }
+        } header: {
+            Text("Demo Mode")
+        } footer: {
+            if appModeManager.isDemoMode {
+                Text("Exiting removes the sample servers, workspace and snippets you have not changed. Your own items stay. A sample you edited stays but will not connect until you change its host.")
+            } else {
+                Text(demoModeBlocker ?? "Demo Mode adds sample servers, a workspace and snippets that work without a server. Live connections and iCloud sync are off until you exit it.")
+            }
         }
     }
 
@@ -956,7 +947,7 @@ struct SettingsView: View {
                     .live(appModeManager: appModeManager)
                     .wipeAllAppData(in: modelContext)
                 fontSize = settings.terminalFontSize
-                wipeResultMessage = result.message
+                AppDataWipeNotice.shared.message = result.message
             } catch {
                 wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"
             }
@@ -995,8 +986,6 @@ private struct AdvancedCapabilitiesView: View {
                     .accessibilityIdentifier("settings.capability.\(status.capability.rawValue)")
                     .accessibilityElement(children: .combine)
                 }
-            } footer: {
-                Text("Mosh uses the bundled GPL core. FIDO hardware signing is disabled in this App Store build.")
             }
         }
         .navigationTitle("Capabilities")
@@ -1088,6 +1077,23 @@ private struct SettingsFeatureRow: View {
 
 
 extension SettingsView {
+    @MainActor
+    fileprivate var demoModeBlocker: String? {
+        AppModeManager.demoModeBlocker(
+            // A tmux session that waits to be resumed would be forgotten when Demo Mode ends.
+            hasSessions: !SessionStore.shared.sessionServerIDs.isEmpty || SessionResumeStore.load() != nil,
+            hasTransfers: TransferEngineRegistry.shared.hasUnfinishedTransfers,
+            isSyncing: launchSyncMode == .appleCloud
+        )
+    }
+
+    /// `ContentGate` adds the samples when the mode changes.
+    @MainActor
+    fileprivate func enterDemoMode() {
+        guard demoModeBlocker == nil else { return }
+        appModeManager.isDemoMode = true
+    }
+
     /// Sessions are simulated, so they go first. Samples follow; if removal
     /// fails the samples stay, and the connect-time guard keeps them inert.
     @MainActor

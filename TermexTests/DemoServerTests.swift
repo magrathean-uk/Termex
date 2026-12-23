@@ -167,7 +167,7 @@ final class DemoServerTests: XCTestCase {
             modelContext: container.mainContext
         )
         defer { engine.testTearDown() }
-        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
+        let downloads = TransferEngine.downloadsFolder
         // A download lands directly in Downloads under its remote name.
         let destination = downloads.appendingPathComponent("todo.md")
         try? FileManager.default.removeItem(at: destination)

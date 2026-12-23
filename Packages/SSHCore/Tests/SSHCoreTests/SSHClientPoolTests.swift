@@ -11,7 +11,7 @@ final class SSHClientPoolTests: XCTestCase {
     private let host = SSHHost(hostname: "pool.example", port: 22, username: "u")
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     func testConcurrentConnectsForOneRouteShareOneConnection() async throws {
@@ -237,23 +237,31 @@ final class SSHClientPoolTests: XCTestCase {
         try await client.shutdown()
     }
 
-    func testFailedSFTPOpenReleasesItsLeaseOnlyOnce() async throws {
+    /// A connect that is under way can have passed the host key check before the trust was withdrawn.
+    func testRetiringAServerStartsAConnectInProgressAgain() async throws {
         let client = SSHClient()
-        let factory = ConnectionFactory(host: host, gate: false)
+        let factory = ConnectionFactory(host: host, gate: true)
         let key = key()
+        let pending = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+        }
+        try await factory.waitForAttempts(1)
 
-        // A shell and an SFTP open share one connection.
-        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let holder = await client.beginHolder(on: connection, key: key)
+        await client.retireConnections(hostname: "POOL.example", port: 22)
+        try await factory.waitForAttempts(2)
+        await factory.openGate()
+        try await factory.waitForMade(2)
 
-        // The SFTP open fails: the session close hook and the caller's catch both release.
-        await client.releaseHolder(holder)
-        await client.releaseHolder(holder)
-
-        let leases = await client.leaseCount(for: connection)
-        XCTAssertEqual(leases, 1, "the shell's lease must survive the SFTP double release")
+        let connection = try await pending.value
         XCTAssertTrue(connection.isActive)
+        let tracked = await client.isTracked(connection, for: key)
+        XCTAssertTrue(tracked)
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1)
+        let made = await factory.made
+        let abandoned = try XCTUnwrap(made.first { $0 !== connection })
+        let closed = try await eventually { !abandoned.isActive }
+        XCTAssertTrue(closed, "the result of the first connect must not be used")
         try await client.shutdown()
     }
 
@@ -429,8 +437,7 @@ final class SSHClientPoolTests: XCTestCase {
 private func makeShellWithChannel() async throws -> (SSHShellSession, NIOAsyncTestingChannel) {
     let channel = NIOAsyncTestingChannel()
     try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
-    let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-    return (SSHShellSession(channel: channel, output: output, continuation: continuation), channel)
+    return (SSHShellSession(channel: channel, output: ShellOutputQueue()), channel)
 }
 
 private func makeShell() async throws -> SSHShellSession {

@@ -11,7 +11,7 @@ final class MarketingScreenshotTests: XCTestCase {
     private static let demoKeyName = "demo-ed25519"
     private static let demoKeyText = TermexUITests.fixtureKeyText
     private static let demoCertificateName = "demo-ed25519-cert"
-    private static let demoCertificateText = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAICGKBG/Zwrx96oouNUye0qm9Jmey90OyztqpnVfgV6rfAAAAIPgWQZ6D63GR322RjXl7JurULJnRje02fW2N64clt8iQAAAAAAAAAAAAAAABAAAACGRlbW8ta2V5AAAACAAAAARkZW1vAAAAAAAAAAD//////////wAAAAAAAACCAAAAFXBlcm1pdC1YMTEtZm9yd2FyZGluZwAAAAAAAAAXcGVybWl0LWFnZW50LWZvcndhcmRpbmcAAAAAAAAAFnBlcm1pdC1wb3J0LWZvcndhcmRpbmcAAAAAAAAACnBlcm1pdC1wdHkAAAAAAAAADnBlcm1pdC11c2VyLXJjAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIL6buyT9C45IsqCOda8eaKYbXlLUeai4AlsQHbZF91nJAAAAUwAAAAtzc2gtZWQyNTUxOQAAAEA8puzWpXGPN7SNEEkKAyzfp5ejml8nKu3y+zqVJrhTK2SJasj6HDw0HRP0yW1fPLmEQXzR0FTPiqvQA5A66vED bolyki@bolyki-mac.local"
+    private static let demoCertificateText = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAID7/7kaFxEJjm85OLYinL1ajxoSqDS89nKv3So7Rwx+RAAAAIKxqFQmZhNykkCey39GrdGzlc5Lc5VZX+q6HY3CsczW0AAAAAAAAAAAAAAABAAAACGRlbW8ta2V5AAAACAAAAARkZW1vAAAAAAAAAAD//////////wAAAAAAAACCAAAAFXBlcm1pdC1YMTEtZm9yd2FyZGluZwAAAAAAAAAXcGVybWl0LWFnZW50LWZvcndhcmRpbmcAAAAAAAAAFnBlcm1pdC1wb3J0LWZvcndhcmRpbmcAAAAAAAAACnBlcm1pdC1wdHkAAAAAAAAADnBlcm1pdC11c2VyLXJjAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIMxvH8wU6Ts2dfh1Q+9KfyWOdB5o9b08uY8lQ+N5bNwLAAAAUwAAAAtzc2gtZWQyNTUxOQAAAEDE4xa5/3BdOI2P0Hapmrr8kmH9AuXB4v4akUaTqzhE1Dt0bjny73+BnGzMQh1vwbF32AKe2nMdWL4R4IhL8qwJ termex-ui-test"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -76,7 +76,7 @@ final class MarketingScreenshotTests: XCTestCase {
         try saveScreenshot(named: "04-demo-terminal", to: outputDirectory)
         dismissTopScreen(in: rootApp)
 
-        openRootButton(label: "Multi-Terminal", in: rootApp)
+        openRootButton(label: "Workspace", in: rootApp)
         waitFor(rootApp.buttons["workspace.addSessionToolbar"], timeout: 10)
         try saveScreenshot(named: "05-workspace", to: outputDirectory)
         dismissTopScreen(in: rootApp)
@@ -273,6 +273,10 @@ final class MarketingScreenshotTests: XCTestCase {
         XCTAssertEqual(rootApp.switches["editServer.tmux.enabled"].value as? String, "1")
         try saveScreenshot(named: "03-tmux-session-resume", to: outputDirectory)
         tap(editBar.buttons["Cancel"])
+        let discardChanges = rootApp.buttons["Discard Changes"].firstMatch
+        if discardChanges.waitForExistence(timeout: 2) {
+            tap(discardChanges)
+        }
 
         let workspaceRow = rootApp.buttons
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Demo Workspace"))
@@ -400,6 +404,7 @@ final class MarketingScreenshotTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += [
             "-TERMEX_UI_TESTING",
+            "-TERMEX_UI_TEST_CAPTURE",
             "-TERMEX_UI_TEST_RESET",
             "-TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT",
             "-ApplePersistenceIgnoreState",
@@ -414,6 +419,7 @@ final class MarketingScreenshotTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += [
             "-TERMEX_UI_TESTING",
+            "-TERMEX_UI_TEST_CAPTURE",
             "-TERMEX_UI_TEST_RESET",
             "-TERMEX_UI_TEST_DEMO_ROOT",
             "-TERMEX_UI_TEST_SKIP_LOCAL_NETWORK_PROMPT",

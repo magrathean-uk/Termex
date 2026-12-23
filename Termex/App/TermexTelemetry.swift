@@ -9,11 +9,15 @@ enum TermexTelemetry {
     /// The Umami website for `termex` on data.magrathean.uk.
     static let websiteID = "af26ab77-f6fe-433d-99db-a2873dcf4c0e"
 
+    /// Development builds and test runs send nothing: they would distort the small numbers. Without a
+    /// start, every other call here does nothing.
     @MainActor
     static func start() {
+        #if !DEBUG
         UsageTelemetry.start(.init(
             app: "termex",
             usage: .init(app: "termex", appName: "Termex", websiteID: websiteID)))
+        #endif
     }
 
     /// Call when the app comes to the foreground: counts the day's `active` and sends a due batch.

@@ -10,19 +10,30 @@ import Observation
 final class IncomingURLRouter {
     static let shared = IncomingURLRouter()
 
-    var pendingSSHInput: String?
+    private(set) var pendingSSHInput: String?
+    /// The window that received the link, or nil while no server list has claimed it.
+    @ObservationIgnored private var receivingSceneID: String?
 
     private init() {}
 
-    func handle(_ url: URL) {
+    /// The app and the server list of the same window both report a link, in either order. Only the
+    /// server list knows its window, so a report without one keeps what the other said.
+    func handle(_ url: URL, sceneID: String? = nil) {
         guard url.scheme?.lowercased() == "ssh" else { return }
+        let input = url.absoluteString
+        if sceneID != nil || pendingSSHInput != input { receivingSceneID = sceneID }
         // Validation happens in the confirmation flow, so an invalid port is
         // explained to the user instead of being dropped silently.
-        pendingSSHInput = url.absoluteString
+        pendingSSHInput = input
     }
 
-    func consumePendingSSHInput() -> String? {
-        defer { pendingSSHInput = nil }
-        return pendingSSHInput
+    /// Hands the link over once, and only to the window that received it. A link without a known
+    /// window goes to the first one that asks.
+    func consumePendingSSHInput(sceneID: String? = nil) -> String? {
+        guard let input = pendingSSHInput else { return nil }
+        if let sceneID, let receivingSceneID, receivingSceneID != sceneID { return nil }
+        pendingSSHInput = nil
+        receivingSceneID = nil
+        return input
     }
 }

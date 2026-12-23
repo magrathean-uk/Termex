@@ -59,16 +59,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertTrue(TermexModelSchemas.localModelTypes.containsType(KnownHostRecord.self))
     }
 
-    func testDesignBaselineKeepsCompactControlsAccessible() {
-        XCTAssertGreaterThanOrEqual(TermexDesign.Control.compactPillMinHeight, TermexDesign.Control.minTapSize)
-        XCTAssertEqual(TermexDesign.Control.fullButtonMinHeight, TermexDesign.Control.minTapSize)
-        XCTAssertLessThanOrEqual(TermexDesign.Radius.card, 12)
-        XCTAssertLessThanOrEqual(TermexDesign.Radius.control, 10)
-        XCTAssertLessThanOrEqual(TermexDesign.Radius.field, 10)
-        XCTAssertEqual(TermexDesign.Typography.chromeMeta, TermexDesign.Typography.caption)
-    }
-
-
     func testSecretInventoryMapsRecordsAndCleanupOwnership() {
         let passwordID = "password-id"
         let keyID = "key-id"
@@ -128,7 +118,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 }
             },
             save: { _, _ in },
-            saveSensitive: { _, _ in },
             delete: { _ in }
         )
 
@@ -349,7 +338,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         sourceStore.seed(id: passwordID, value: "adapter-secret")
         let archiveURL = try TermexArchiveTransfer.exportArchive(
             from: sourceContext,
-            password: "secret",
+            password: "archive-secret",
             secureStore: sourceStore.adapter
         )
 
@@ -358,7 +347,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         let targetStore = RecordingSecureStore()
         _ = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
-            password: "secret",
+            password: "archive-secret",
             into: targetContext,
             secureStore: targetStore.adapter
         )
@@ -504,7 +493,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         ) { error in
             XCTAssertEqual(
                 error as? ServerProfileWriterError,
-                .unavailableTransport("Eternal Terminal needs a bundled client core before it can be used.")
+                .unavailableTransport("Termex does not support Eternal Terminal. Choose SSH or Mosh for this server.")
             )
         }
         XCTAssertTrue(store.savedIDs.isEmpty)
@@ -559,6 +548,102 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(jump.name, "jump.example.com")
         XCTAssertEqual(jump.port, 2200)
         XCTAssertEqual(store.savedPayloads.count, 2)
+    }
+
+    func testTypedLoginOfASavedJumpHostIsNeverDropped() throws {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        store.seed(id: "jump-password", value: "old-secret")
+        let jump = ServerProfile(
+            name: "Bastion",
+            hostname: "Jump.example.com",
+            username: "ops",
+            passwordKeychainID: "jump-password"
+        )
+        context.insert(jump)
+        try context.save()
+
+        func draft(jumpPassword: String) -> OnboardingServerDraft {
+            OnboardingServerDraft(
+                name: "Prod",
+                hostname: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                password: "main-secret",
+                authMode: .password,
+                preferredKeyIDs: [],
+                preferredCertificateIDs: [],
+                identitiesOnly: false,
+                portForwards: [],
+                jumpHostID: nil,
+                customJumpHost: OnboardingJumpHostDraft(
+                    name: "",
+                    hostname: "jump.example.com",
+                    port: 22,
+                    username: "ops",
+                    password: jumpPassword,
+                    authMode: .password,
+                    preferredKeyIDs: [],
+                    preferredCertificateIDs: [],
+                    identitiesOnly: false
+                )
+            )
+        }
+
+        XCTAssertThrowsError(
+            try ServerProfileWriter.save(
+                draft(jumpPassword: "new-secret"), mode: .insert, context: context, secureStore: store.adapter
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? ServerProfileWriterError,
+                .jumpHostSavedWithOtherLogin(name: "Bastion", address: "ops@jump.example.com:22")
+            )
+        }
+        XCTAssertEqual(store.savedPayloads, ["jump-password": Data("old-secret".utf8)])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<ServerProfile>()).count, 1)
+
+        let serverID = try ServerProfileWriter.save(
+            draft(jumpPassword: "old-secret"), mode: .insert, context: context, secureStore: store.adapter
+        )
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers.first { $0.id == serverID }?.jumpHostID, jump.id)
+    }
+
+    func testChangedOrDeletedSnippetReachesTheServersThatRunIt() throws {
+        let context = ModelContext(try makeContainer())
+        let first = Snippet(name: "First", command: "cd /srv", sortOrder: 0)
+        let second = Snippet(name: "Second", command: "uptime", sortOrder: 1)
+        let unsyncedID = UUID()
+        let server = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        server.startupSnippetIDs = [second.id, unsyncedID, first.id]
+        server.startupSnippetCommands = ["make status", "cd /srv", "uptime"]
+        // A copy that an earlier edit left behind.
+        let stale = ServerProfile(name: "Stale", hostname: "stale.example.com", username: "deploy")
+        stale.startupSnippetIDs = [first.id]
+        stale.startupSnippetCommands = ["cd /old"]
+        let unrelated = ServerProfile(name: "Other", hostname: "other.example.com", username: "deploy")
+        unrelated.startupSnippetIDs = [second.id]
+        unrelated.startupSnippetCommands = ["uptime"]
+        for server in [server, stale, unrelated] { context.insert(server) }
+        context.insert(first)
+        context.insert(second)
+        try context.save()
+
+        try StartupSnippetCopies.update(for: first, to: "cd /new", in: context)
+        first.command = "cd /new"
+        XCTAssertEqual(server.startupSnippetCommands, ["make status", "cd /new", "uptime"])
+        XCTAssertEqual(stale.startupSnippetCommands, ["cd /new"])
+        XCTAssertEqual(unrelated.startupSnippetCommands, ["uptime"])
+
+        try StartupSnippetCopies.update(for: first, to: nil, in: context)
+        context.delete(first)
+        try context.save()
+        XCTAssertEqual(server.startupSnippetIDs, [second.id, unsyncedID])
+        XCTAssertEqual(server.startupSnippetCommands, ["make status", "uptime"])
+        XCTAssertEqual(stale.startupSnippetIDs, [])
+        XCTAssertEqual(stale.startupSnippetCommands, [])
     }
 
     func testServerProfileWriterReplacesEditedPasswordUnderTheSameIdentifier() throws {
@@ -755,6 +840,27 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertTrue(store.savedIDs.isEmpty)
     }
 
+    /// The form of a Local server shows no jump host, so a missing one must not block other edits.
+    func testLocalServerWithADeletedJumpHostCanBeSaved() throws {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        let server = ServerProfile(name: "Shell", hostname: "", username: "")
+        server.connectionTransport = .local
+        server.jumpHostID = UUID()
+        context.insert(server)
+        try context.save()
+
+        var draft = OnboardingServerDraft(
+            name: "Renamed", hostname: "", port: 22, username: "", password: "", authMode: server.authMode,
+            preferredKeyIDs: [], preferredCertificateIDs: [], identitiesOnly: false, portForwards: [],
+            jumpHostID: server.jumpHostID
+        )
+        draft.connectionTransport = .local
+        try ServerProfileWriter.save(draft, mode: .update(server), context: context, secureStore: store.adapter)
+        XCTAssertEqual(server.name, "Renamed")
+        XCTAssertNotNil(server.jumpHostID, "the choice is kept for a switch back")
+    }
+
     func testServerProfileWriterDeletesEditedPasswordWhenSwitchingToKeyAuth() throws {
         let container = try makeContainer()
         let context = ModelContext(container)
@@ -796,6 +902,46 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.preferredKeyIDs, ["key-id"])
         XCTAssertEqual(store.deletedIDs, ["old-password"])
         XCTAssertNil(store.savedPayloads["old-password"])
+    }
+
+    func testSwitchingToKeyAuthKeepsAPasswordThatAnotherRecordUses() throws {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        store.seed(id: "shared-password", value: "secret")
+        // A sync can bring a second record of the same server, with the same identifiers.
+        let servers = (0..<2).map { _ in
+            ServerProfile(
+                name: "Prod",
+                hostname: "prod.example.com",
+                username: "deploy",
+                passwordKeychainID: "shared-password"
+            )
+        }
+        servers.forEach { context.insert($0) }
+        try context.save()
+
+        try ServerProfileWriter.save(
+            OnboardingServerDraft(
+                name: "Prod",
+                hostname: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                password: "",
+                authMode: .key,
+                preferredKeyIDs: ["key-id"],
+                preferredCertificateIDs: [],
+                identitiesOnly: false,
+                portForwards: [],
+                jumpHostID: nil
+            ),
+            mode: .update(servers[0]),
+            context: context,
+            secureStore: store.adapter
+        )
+
+        XCTAssertNil(servers[0].passwordKeychainID)
+        XCTAssertTrue(store.deletedIDs.isEmpty)
+        XCTAssertEqual(store.savedPayloads["shared-password"], Data("secret".utf8))
     }
 
     func testServerProfileWriterRollsBackEditedPasswordWhenCommitFails() throws {
@@ -846,25 +992,13 @@ final class ArchitectureDeepeningTests: XCTestCase {
     }
 
     func testTmuxResumeCoordinatorConsumesSplitMarkersAndPreservesCleanOutput() {
-        var coordinator = TmuxResumeCoordinator(mode: .initial)
+        var coordinator = TmuxResumeCoordinator()
 
         XCTAssertNil(coordinator.consume(Array("hello __TERMEX_TMUX_ATT".utf8)).attachResult)
         let result = coordinator.consume(Array("ACHED__ world".utf8))
 
         XCTAssertEqual(result.attachResult, .attached)
         XCTAssertEqual(String(decoding: result.cleanedOutput, as: UTF8.self), "hello  world")
-    }
-
-    func testConnectionReportRecorderOwnsStatusAndErrorMutations() {
-        var report = ConnectionReport(serverName: "Prod")
-        var recorder = ConnectionReportRecorder(report: report)
-
-        recorder.markConnected()
-        recorder.markFailed(summary: "Auth failed")
-        report = recorder.report
-
-        XCTAssertEqual(report.lastStatus, "Failed")
-        XCTAssertEqual(report.lastError, "Auth failed")
     }
 
     func testCredentialRepairSavesUpdatesAndClearsPasswordInSecureStoreOnly() throws {
@@ -1065,7 +1199,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
     func testCredentialRepairReimportsPrivateKeyIntoSameKeyRecord() throws {
         let store = RecordingSecureStore()
         let oldID = "key-id"
-        let key = KeyRecord(name: "Deploy", keyType: "old", keychainID: oldID, publicKeyData: Data("old".utf8))
+        let key = KeyRecord(name: "Deploy", keyType: "old", keychainID: oldID)
         let generated = KeyGenerator.generateEd25519(name: "deploy")
         let expectedPublic = try OpenSSHPrivateKeyParser.publicKeyInfo(generated.privateKey)
 
@@ -1149,9 +1283,6 @@ private final class RecordingSecureStore: @unchecked Sendable {
                 self?.savedPayloads[id] == nil ? .missing : .present
             },
             save: { [weak self] id, data in
-                self?.savedPayloads[id] = data
-            },
-            saveSensitive: { [weak self] id, data in
                 self?.savedPayloads[id] = data
             },
             delete: { [weak self] id in

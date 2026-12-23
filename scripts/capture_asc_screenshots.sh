@@ -14,7 +14,7 @@ afterwards. Set XCODEBUILD_WRAPPER to run xcodebuild through a local build queue
 example XCODEBUILD_WRAPPER="build-slot termex --".
 
 Frame the raw set with asc-screens (not part of this repository):
-  asc-screens DIR --kind iphone --copy-file marketing/app-store/2027.1.0/screenshots/copy.json \
+  asc-screens DIR --kind iphone --copy-file marketing/app-store/screenshots/copy.json \
     --template title-top --background '#F7F9FC,#EEF2F8,#E4EBF5' --output-root OUT
 EOF
 }

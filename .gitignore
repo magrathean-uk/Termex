@@ -38,7 +38,12 @@ build_err.log
 /artifacts/
 scr/
 
+# App previews are large, and every new version stays in the history for good.
+/marketing/**/*.mp4
+/marketing/**/*.mov
+
 # Editor
+/.vscode/mcp.json
 *.swp
 *~
 *.bak

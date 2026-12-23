@@ -1,3 +1,4 @@
+@preconcurrency import NIOSSH
 import SSHCore
 import XCTest
 @testable import Termex
@@ -11,7 +12,7 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertFalse(guidance[1].lowercased().contains("reinstall"))
         let last = guidance.last ?? ""
         XCTAssertTrue(last.lowercased().contains("reinstall"))
-        XCTAssertTrue(last.contains("removes all local data"))
+        XCTAssertTrue(last.contains("removes all servers and settings that are not synced"))
         XCTAssertEqual(StartupRecoveryContent.retryTitle, "Try Again")
     }
 
@@ -54,6 +55,94 @@ final class RecoveryPresentationTests: XCTestCase {
         let diagnostic = SSHDiagnostic.from(SSHCoreError.connectionsDisabled)
         XCTAssertEqual(diagnostic.suggestion, "Leave Demo Mode in Settings to connect.")
         XCTAssertFalse(diagnostic.summary.contains("Subscribe"))
+    }
+
+    /// Removing the stored key turns the warning about a changed key into an ordinary first contact.
+    func testOnlyAChangedKeyEverOffersToReplaceTheTrustedOne() {
+        let sshErrors: [NIOSSHError.ErrorType] = [
+            .invalidExchangeHashSignature, .invalidHostKeyForKeyExchange, .keyExchangeNegotiationFailure,
+            .unknownPublicKey, .invalidCertificate, .protocolViolation, .weakSharedSecret, .tcpShutdown,
+        ]
+        let diagnostics = sshErrors.map { SSHDiagnostic.fromNIOSSH($0, raw: "raw") } + [
+            SSHDiagnostic.from(SSHFPError.mismatch(hostname: "h.example")),
+            SSHDiagnostic.from(KnownHostsError.trustDenied(hostname: "h.example", port: 22)),
+            SSHDiagnostic.from(SSHCoreError.timeout),
+            SSHDiagnostic.from(SSHCoreError.connectionLost),
+        ]
+        for diagnostic in diagnostics {
+            let advice = "\(diagnostic.detail) \(diagnostic.suggestion)".lowercased()
+            for word in ["remove", "removing", "delete", "replace"] {
+                XCTAssertFalse(advice.contains(word), "\(diagnostic.title): \(advice)")
+            }
+            XCTAssertNil(diagnostic.autoFix, diagnostic.title)
+        }
+        for type in [NIOSSHError.ErrorType.invalidExchangeHashSignature, .invalidHostKeyForKeyExchange] {
+            let diagnostic = SSHDiagnostic.fromNIOSSH(type, raw: "raw")
+            XCTAssertTrue(diagnostic.detail.contains("intercepting"), diagnostic.title)
+            XCTAssertTrue(diagnostic.suggestion.contains("Keep any stored key"), diagnostic.title)
+        }
+
+        let changed = SSHDiagnostic.from(
+            KnownHostsError.keyMismatch(hostname: "h.example", port: 22, expected: "SHA256:old", received: "SHA256:new")
+        )
+        XCTAssertEqual(changed.autoFix, .updateHostKey(hostname: "h.example", port: 22))
+        XCTAssertEqual(changed.kind, .hostKeyChanged)
+    }
+
+    /// A password typed after a failure at a jump host must not look like one for the server.
+    func testFailureAtAJumpHostNamesItAndShowsItsBanner() {
+        let jumpHost = SSHJumpHost(hostname: "jump.example.com", port: 2222, username: "ada", index: 0)
+        let refused = SSHDiagnostic.from(
+            SSHConnectionFailure(reason: .authenticationFailed, jumpHost: jumpHost, banner: "Authorised users only")
+        )
+        XCTAssertTrue(refused.summary.contains("jump.example.com"))
+        XCTAssertTrue(refused.suggestion.contains("ada@jump.example.com:2222"))
+        XCTAssertTrue(refused.detail.contains("Authorised users only"))
+        XCTAssertEqual(refused.autoFix, .retryWithPassword(password: ""))
+        XCTAssertEqual(refused.kind, .authentication)
+
+        let lost = SSHDiagnostic.from(SSHConnectionFailure(reason: .timeout, jumpHost: jumpHost, banner: nil))
+        XCTAssertNil(lost.autoFix)
+        XCTAssertEqual(lost.kind, .timeout)
+
+        let missing = SSHDiagnostic.from(
+            JumpHostCredentialsError(
+                name: "Bastion",
+                host: SSHHost(hostname: "jump.example.com", port: 22, username: "ada"),
+                reason: .missingPassword
+            )
+        )
+        XCTAssertTrue(missing.summary.contains("Bastion"))
+        XCTAssertEqual(missing.autoFix, .retryWithPassword(password: ""))
+    }
+
+    func testChangedKeyBehindAJumpHostCanStillBeAccepted() {
+        let error = KnownHostsJumpRouteError(
+            mismatch: .keyMismatch(hostname: "10.0.0.5", port: 22, expected: "SHA256:old", received: "SHA256:new"),
+            jumpHosts: ["jump.example.com"]
+        )
+        let diagnostic = SSHDiagnostic.from(error)
+        XCTAssertEqual(diagnostic.autoFix, .updateHostKey(hostname: "10.0.0.5", port: 22))
+        XCTAssertTrue(diagnostic.detail.contains("jump.example.com"))
+    }
+
+    func testRefusedRequestDoesNotLookLikeAFailedLogin() {
+        for refusal in [SSHRequestRefusedError.command, .shell] {
+            let diagnostic = SSHDiagnostic.from(refusal)
+            XCTAssertEqual(diagnostic.title, "Request Refused")
+            XCTAssertNil(diagnostic.autoFix)
+        }
+    }
+
+    @MainActor
+    func testKeysThatWereLeftOutAreNamedOnlyForARefusedLogin() {
+        let skipped = ["Key Deploy could not be read: its data is missing from the keychain."]
+        let refused = SSHErrorView(
+            diagnostic: .from(SSHCoreError.authenticationFailed), skippedKeys: skipped, onDismiss: {}
+        )
+        XCTAssertTrue(refused.copyPayload.contains("Key Deploy could not be read"))
+        let lost = SSHErrorView(diagnostic: .from(SSHCoreError.connectionLost), skippedKeys: skipped, onDismiss: {})
+        XCTAssertFalse(lost.copyPayload.contains("Key Deploy"))
     }
 
     func testSettingsNotesStateWhenChangesApplyAndWhatResetNames() {

@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: supports strict key exchange.
 
 import NIOCore
 
@@ -18,6 +19,8 @@ protocol SendsKeyExchangeMessages {
     var keyExchangeStateMachine: SSHKeyExchangeStateMachine { get set }
 
     var serializer: SSHPacketSerializer { get set }
+
+    var connectionAttributes: SSHConnectionStateMachine.Attributes { get }
 }
 
 extension SendsKeyExchangeMessages {
@@ -40,5 +43,8 @@ extension SendsKeyExchangeMessages {
         let result = self.keyExchangeStateMachine.sendNewKeys()
         try self.serializer.serialize(message: .newKeys, to: &buffer)
         self.serializer.addEncryption(result)
+        if self.connectionAttributes.usesStrictKeyExchange {
+            self.serializer.resetSequenceNumber()
+        }
     }
 }

@@ -23,6 +23,10 @@ final class LastConnectedStoreTests: XCTestCase {
         store.record(serverID: b, at: Date(timeIntervalSince1970: 200))
         XCTAssertEqual(store.date(for: a)?.timeIntervalSince1970, 100)
         XCTAssertEqual(store.date(for: b)?.timeIntervalSince1970, 200)
+        XCTAssertEqual(store.allDates(), [
+            a: Date(timeIntervalSince1970: 100),
+            b: Date(timeIntervalSince1970: 200),
+        ])
     }
 
     func testRecentSortOrdersByRecencyWithFavoritesFirst() {

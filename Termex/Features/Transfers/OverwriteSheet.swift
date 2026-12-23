@@ -3,6 +3,8 @@ import SwiftUI
 struct OverwriteSheet: View {
     let path: String
     let batchSize: Int
+    /// False when the server cannot check the download, so that Replace keeps the existing file.
+    var canReplace = true
     let onResolve: (OverwritePolicy.UIDecision) -> Void
 
     @State private var applyAll = false
@@ -13,27 +15,33 @@ struct OverwriteSheet: View {
                 .font(TermexDesign.Typography.display)
                 .accessibilityIdentifier("transfers.overwrite.title")
             VStack(alignment: .leading, spacing: 4) {
-                Text(Self.location(of: path).name)
+                Text(RemoteNameDisplay.name(Self.location(of: path).name))
                     .font(TermexDesign.Typography.body.monospaced().weight(.semibold))
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .accessibilityIdentifier("transfers.overwrite.filename")
-                Text("in \(Self.location(of: path).folder)")
+                Text("in \(RemoteNameDisplay.name(Self.location(of: path).folder))")
                     .font(TermexDesign.Typography.body.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
                     .truncationMode(.middle)
                     .accessibilityIdentifier("transfers.overwrite.folder")
             }
-            Text("Overwrite replaces the existing file's contents. Rename keeps both. Cancel leaves the existing file as it is.")
+            Text("Replace overwrites the existing file's contents. Rename keeps both. Skip leaves the existing file as it is.")
                 .font(TermexDesign.Typography.helper)
                 .foregroundStyle(.secondary)
+            if !canReplace {
+                Text("This server has no tool to check a download with. If you choose Replace, your existing file stays and the new one is saved beside it.")
+                    .font(TermexDesign.Typography.helper)
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("transfers.overwrite.cannotReplace")
+            }
             if batchSize > 1 {
                 Toggle("Apply my choice to all \(batchSize) files in this batch", isOn: $applyAll)
             }
             HStack(spacing: 12) {
-                Button("Cancel") {
-                    onResolve(.cancel)
+                Button(applyAll ? "Skip All \(batchSize)" : "Skip") {
+                    onResolve(applyAll ? .skipAll : .cancel)
                 }
                 .accessibilityIdentifier("transfers.overwrite.cancel")
                 Spacer()

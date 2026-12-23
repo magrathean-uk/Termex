@@ -10,19 +10,34 @@ final class TerminalSessionViewModel {
 
     private let engine: TerminalSessionEngine
 
-    /// Toolbar Ctrl and Alt, and the text Force Line Mode holds. It lives with the session, so leaving the
-    /// terminal keeps an unsent line, and in memory only, because the line can hold a password.
-    var inputModifierState = TerminalInputModifierState()
+    /// What the user types, pastes and taps for this session. Every view of the session uses this one.
+    let input: TerminalInputSession
 
-    init(server: ServerProfile) {
-        self.engine = TerminalSessionEngine(server: server)
+    convenience init(server: ServerProfile) {
+        self.init(engine: TerminalSessionEngine(server: server))
     }
 
     init(engine: TerminalSessionEngine) {
         self.engine = engine
+        self.input = TerminalInputSession(
+            controller: engine.terminalController,
+            settings: { TerminalSessionViewModel.runtimeSettings(for: engine.server) },
+            isConnected: { engine.isConnected },
+            send: { engine.send($0) }
+        )
+    }
+
+    private static func runtimeSettings(for server: ServerProfile) -> TerminalRuntimeSettings {
+        TerminalRuntimeSettingsResolver.resolve(
+            server: ServerSnapshot(server: server),
+            settings: AppSettings.shared.runtimeDefaults,
+            keepAliveInterval: nil
+        )
     }
 
     var server: ServerProfile { engine.server }
+    /// The server's own terminal options, and the defaults from Settings for the others.
+    var runtimeSettings: TerminalRuntimeSettings { Self.runtimeSettings(for: engine.server) }
     var terminalController: TerminalController { engine.terminalController }
     var title: String { engine.title }
     var uploadDestination: UploadDestination { engine.uploadDestination }
@@ -57,8 +72,16 @@ final class TerminalSessionViewModel {
         TerminalSessionViewState(
             statusText: engine.statusText,
             isConnected: engine.isConnected,
-            sessionBadge: engine.sessionBadge
+            sessionBadge: engine.sessionBadge,
+            offersReconnect: engine.showReconnectPrompt
         )
+    }
+
+    /// Whether the error sheet may offer to keep the password that the user types there.
+    var canSaveTypedPassword: Bool { engine.canSaveTypedPassword }
+    var savesTypedPassword: Bool {
+        get { engine.savesTypedPassword }
+        set { engine.savesTypedPassword = newValue }
     }
 
     var errorMessage: String? {
@@ -104,12 +127,8 @@ final class TerminalSessionViewModel {
     }
 
     func disconnect() {
-        inputModifierState = TerminalInputModifierState()
+        input.reset()
         engine.disconnect()
-    }
-
-    func sceneChanged(_ event: TerminalSessionSceneEvent, using modelContext: ModelContext) {
-        engine.sceneChanged(event, using: modelContext)
     }
 
     func applicationDidEnterBackground() {
@@ -145,8 +164,7 @@ final class TerminalSessionViewModel {
     }
 
     func sendSnippetPayload(_ payload: String) {
-        let bytes = snippetBytes(for: payload, bracketedPaste: terminalController.isBracketedPasteModeActive)
-        engine.send(bytes[bytes.startIndex...])
+        input.handleSnippet(payload)
     }
 
     @discardableResult
@@ -195,9 +213,6 @@ final class TerminalSessionViewModel {
         engine.cancelPassphrase()
     }
 
-    func clearPassphraseCache() {
-        engine.clearPassphraseCache()
-    }
 }
 
 extension TerminalSessionViewModel: SnippetDispatchTarget {}
@@ -206,8 +221,10 @@ struct TerminalSessionViewState: Equatable {
     var statusText: String?
     var isConnected: Bool
     var sessionBadge: SessionBadge?
+    /// A session that ended by itself has no error badge, but nothing is under way either.
+    var offersReconnect = false
 
     var showsProgress: Bool {
-        !isConnected && sessionBadge != .error
+        !isConnected && sessionBadge != .error && !offersReconnect
     }
 }

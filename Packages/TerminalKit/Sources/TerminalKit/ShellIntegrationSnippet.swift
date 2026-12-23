@@ -77,24 +77,4 @@ public enum ShellIntegrationSnippet {
         URL(fileURLWithPath: shell).lastPathComponent
     }
 
-    public static func removingManagedBlock(from contents: String) -> String {
-        var kept: [String] = []
-        var skipping = false
-
-        for line in contents.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            if line == marker {
-                skipping = true
-                continue
-            }
-            if skipping {
-                if line == endMarker {
-                    skipping = false
-                }
-                continue
-            }
-            kept.append(line)
-        }
-
-        return kept.joined(separator: "\n")
-    }
 }

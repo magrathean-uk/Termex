@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: limits the number of server authentication attempts.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: limits the number of server authentication attempts and leaves the client's offers to ClientUserAuthenticationOffers.
 
 import NIOCore
 
@@ -25,6 +25,9 @@ struct UserAuthenticationStateMachine {
     /// disconnecting. Taken from `SSHServerConfiguration`; `.max` for clients, which never enforce it.
     private let maxAuthAttempts: Int
 
+    /// The requests of a client. Servers have none.
+    private let clientOffers: ClientUserAuthenticationOffers?
+
     init(role: SSHConnectionRole, loop: EventLoop, sessionID: ByteBuffer) {
         self.state = .idle
         self.delegate = UserAuthDelegate(role: role)
@@ -33,8 +36,10 @@ struct UserAuthenticationStateMachine {
         switch role {
         case .server(let configuration):
             self.maxAuthAttempts = configuration.maxAuthAttempts ?? Constants.defaultMaxAuthAttempts
-        case .client:
+            self.clientOffers = nil
+        case .client(let configuration):
             self.maxAuthAttempts = .max
+            self.clientOffers = ClientUserAuthenticationOffers(delegate: configuration.userAuthDelegate, loop: loop, sessionID: sessionID)
         }
     }
 
@@ -101,14 +106,14 @@ extension UserAuthenticationStateMachine {
     /// A ServiceAccept message was received from the remote peer.
     mutating func receiveServiceAccept(_ message: SSHMessage.ServiceAcceptMessage) throws -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?>? {
         switch (self.delegate, self.state) {
-        case (.client(let delegate), .awaitingServiceAcceptance):
+        case (.client, .awaitingServiceAcceptance):
             guard message.service == Self.serviceName else {
                 throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "unexpected service accept: \(message)")
             }
 
             // Cool, we can begin the auth dance.
             self.state = .awaitingNextRequest(attempts: 0)
-            return self.requestNextAuthRequest(methods: .all, delegate: delegate)
+            return self.clientOffers?.firstRequest()
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
@@ -191,11 +196,11 @@ extension UserAuthenticationStateMachine {
 
     mutating func receiveUserAuthFailure(_ message: SSHMessage.UserAuthFailureMessage) throws -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?>? {
         switch (self.delegate, self.state) {
-        case (.client(let delegate), .awaitingResponses(let attempts, let responseCount)):
+        case (.client, .awaitingResponses(let attempts, let responseCount)):
             // Ok, the server didn't like that much. Let's try another one.
             self.state = .awaitingNextRequest(attempts: attempts)
             precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
-            return self.requestNextAuthRequest(methods: .init(message), delegate: delegate)
+            return self.clientOffers?.nextRequest(after: message)
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
@@ -208,6 +213,25 @@ extension UserAuthenticationStateMachine {
         case (.server, _):
             // Servers may never receive user auth failure messages.
             throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "client sent user auth failure")
+        }
+    }
+
+    /// The server would accept the key that we asked about.
+    mutating func receiveUserAuthPKOK(_ message: SSHMessage.UserAuthPKOKMessage) throws -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?>? {
+        switch (self.delegate, self.state) {
+        case (.client, .awaitingResponses(let attempts, let responseCount)):
+            precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
+            let request = try self.clientOffers?.signedRequest(for: message.key)
+            self.state = .awaitingNextRequest(attempts: attempts)
+            return request
+        case (.client, .authenticationSucceeded):
+            // We should ignore all further auth messages in this state.
+            return nil
+        case (.client, .idle), (.client, .awaitingServiceAcceptance), (.client, .awaitingNextRequest), (.client, .authenticationFailed):
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "unsolicited answer about a key")
+        case (.server, _):
+            // Servers may never receive answers about keys.
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "client sent an answer about a key")
         }
     }
 
@@ -395,20 +419,6 @@ extension UserAuthenticationStateMachine {
             preconditionFailure("Request for further auth failed when no such request should be outstanding")
         case (.server, _):
             preconditionFailure("Servers may not authenticate")
-        }
-    }
-}
-
-// MARK: Interacting with client delegate
-
-private extension UserAuthenticationStateMachine {
-    func requestNextAuthRequest(methods: NIOSSHAvailableUserAuthenticationMethods, delegate: NIOSSHClientUserAuthenticationDelegate) -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?> {
-        let promise = self.loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
-        delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
-
-        // The explicit capture list is here to force a copy of the buffer, rather than capturing self.
-        return promise.futureResult.flatMapThrowing { [sessionID = self.sessionID] request in
-            try request.map { try SSHMessage.UserAuthRequestMessage(request: $0, sessionID: sessionID) }
         }
     }
 }

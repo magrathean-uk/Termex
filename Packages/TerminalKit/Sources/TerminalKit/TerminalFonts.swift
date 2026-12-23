@@ -39,7 +39,6 @@ extension TerminalBuiltinFont {
 /// The typeface the terminal actually draws with for a requested font name.
 public struct TerminalFontResolution {
     public let font: UIFont
-    public let requestedName: String
     /// Name to show the user: the built-in's display name, the requested font, or the fallback used.
     public let resolvedName: String
     /// True when the requested font is unavailable and another face stands in for it.
@@ -49,21 +48,21 @@ public struct TerminalFontResolution {
     public static func resolve(name: String, size: CGFloat) -> TerminalFontResolution {
         if let builtin = TerminalBuiltinFont(rawValue: name) {
             return TerminalFontResolution(
-                font: builtin.resolve(size: size), requestedName: name,
+                font: builtin.resolve(size: size),
                 resolvedName: builtin.displayName, isFallback: false
             )
         }
         if let font = UIFont(name: name, size: size) {
-            return TerminalFontResolution(font: font, requestedName: name, resolvedName: name, isFallback: false)
+            return TerminalFontResolution(font: font, resolvedName: name, isFallback: false)
         }
         for fallback in ["Menlo", "SF Mono", "Courier New", "Courier"] {
             if let font = UIFont(name: fallback, size: size) {
-                return TerminalFontResolution(font: font, requestedName: name, resolvedName: fallback, isFallback: true)
+                return TerminalFontResolution(font: font, resolvedName: fallback, isFallback: true)
             }
         }
         return TerminalFontResolution(
             font: .monospacedSystemFont(ofSize: size, weight: .regular),
-            requestedName: name, resolvedName: "System Mono", isFallback: true
+            resolvedName: "System Mono", isFallback: true
         )
     }
 

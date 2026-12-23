@@ -8,6 +8,8 @@ final class HostVerificationPresentationTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        KnownHostsPromptCoordinator.shared.unregisterScene("window-1")
+        KnownHostsPromptCoordinator.shared.unregisterScene("window-2")
         KnownHostsPromptCoordinator.shared.resetForTesting()
     }
 
@@ -39,6 +41,86 @@ final class HostVerificationPresentationTests: XCTestCase {
         coordinator.respond(to: coordinator.pendingRequest!, approved: false)
         let result = await task.value
         XCTAssertFalse(result)
+    }
+
+    func testPromptOfOneWindowDoesNotHoldUpAnotherWindow() async throws {
+        let coordinator = KnownHostsPromptCoordinator.shared
+        coordinator.registerScene("window-1")
+        coordinator.registerScene("window-2")
+        let first = Task { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
+        await waitForRequests(1)
+        let second = Task { await coordinator.requestDecision(for: self.request("b.example.com"), sceneID: "window-2") }
+        await waitForRequests(2)
+
+        XCTAssertEqual(coordinator.requestToShow(in: "window-1")?.hostname, "a.example.com")
+        let shown = try XCTUnwrap(coordinator.requestToShow(in: "window-2"))
+        XCTAssertEqual(shown.hostname, "b.example.com")
+        XCTAssertEqual(coordinator.queuedRequestCount, 0)
+
+        coordinator.respond(to: shown, approved: true)
+        let secondAnswer = await second.value
+        XCTAssertTrue(secondAnswer)
+        let waiting = try XCTUnwrap(coordinator.requestToShow(in: "window-1"), "the first window still asks")
+        coordinator.respond(to: waiting, approved: false)
+        let firstAnswer = await first.value
+        XCTAssertFalse(firstAnswer)
+    }
+
+    func testTrustAnswersTheSameQuestionInAnotherWindowAndCancelDoesNot() async throws {
+        let coordinator = KnownHostsPromptCoordinator.shared
+        coordinator.registerScene("window-1")
+        coordinator.registerScene("window-2")
+        for approved in [true, false] {
+            let first = Task { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
+            await waitForRequests(1)
+            let second = Task { await coordinator.requestDecision(for: self.request("A.Example.com"), sceneID: "window-2") }
+            await waitForRequests(2)
+
+            coordinator.respond(to: try XCTUnwrap(coordinator.requestToShow(in: "window-1")), approved: approved)
+            let firstAnswer = await first.value
+            XCTAssertEqual(firstAnswer, approved)
+            XCTAssertEqual(coordinator.requests.count, approved ? 0 : 1)
+            if let other = coordinator.requestToShow(in: "window-2") {
+                coordinator.respond(to: other, approved: true)
+            }
+            let secondAnswer = await second.value
+            XCTAssertTrue(secondAnswer)
+        }
+    }
+
+    func testTwoSpellingsOfAHostShareOnePrompt() async throws {
+        let coordinator = KnownHostsPromptCoordinator.shared
+        let first = Task { await coordinator.requestDecision(for: self.request("Example.com"), sceneID: "window-1") }
+        await waitForRequests(1)
+        let second = Task { await coordinator.requestDecision(for: self.request("example.com"), sceneID: "window-1") }
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertEqual(coordinator.requests.count, 1)
+        coordinator.respond(to: try XCTUnwrap(coordinator.pendingRequest), approved: true)
+        let answers = await [first.value, second.value]
+        XCTAssertEqual(answers, [true, true])
+    }
+
+    func testOnlyConnectionsToThePromptedHostWaitForTrust() {
+        let snapshot = KnownHostTrustSnapshot(
+            activePrompt: request("jump.example.com"),
+            queuedRequestCount: 0,
+            latestEvent: nil
+        )
+        let other = KnownHostEndpointKey(hostname: "other.example.com", port: 22)
+        XCTAssertFalse(snapshot.isWaiting(for: [other]))
+        XCTAssertTrue(snapshot.isWaiting(for: [other, KnownHostEndpointKey(hostname: "Jump.example.com", port: 22)]))
+    }
+
+    private func request(_ hostname: String) -> KnownHostTrustRequest {
+        KnownHostTrustRequest(hostname: hostname, port: 22, fingerprint: "SHA256:x", keyType: "ssh-ed25519")
+    }
+
+    private func waitForRequests(_ count: Int) async {
+        for _ in 0..<500 where KnownHostsPromptCoordinator.shared.requests.count < count {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(KnownHostsPromptCoordinator.shared.requests.count, count)
     }
 
     func testPassphraseStatusIsSpelledOutAndNeverGuessed() {

@@ -25,7 +25,6 @@ struct WorkspaceLayoutPlan: Equatable {
     let arrangement: Arrangement
     /// One frame per pane, in pane order, inside the padded area.
     let frames: [CGRect]
-    let contentInsets: CGFloat
 
     var isFocusedPresentation: Bool { arrangement == .focused }
 
@@ -50,8 +49,7 @@ struct WorkspaceLayoutPlan: Equatable {
         )
         return WorkspaceLayoutPlan(
             arrangement: arrangement,
-            frames: frames(for: arrangement, in: area, count: count),
-            contentInsets: padding
+            frames: frames(for: arrangement, in: area, count: count)
         )
     }
 
@@ -112,6 +110,15 @@ enum WorkspaceFocusTarget {
         if let keyboardFocused, members.contains(keyboardFocused) { return keyboardFocused }
         if let lastFocused, members.contains(lastFocused) { return lastFocused }
         return members.first
+    }
+
+    /// The pane in front when only one fits. An unavailable member can be chosen, so that the user can remove
+    /// it, but it never comes to the front by itself while another member is available.
+    static func front(keyboardFocused: UUID?, lastFocused: UUID?, members: [UUID], available: [UUID]) -> UUID? {
+        for id in [keyboardFocused, lastFocused] {
+            if let id, members.contains(id) { return id }
+        }
+        return available.first ?? members.first
     }
 
     /// The members this window may send keys to. A terminal that another window owns shows only a notice

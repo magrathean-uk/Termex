@@ -33,35 +33,6 @@ final class ShellIntegrationSnippetTests: XCTestCase {
         XCTAssertEqual(ShellIntegrationSnippet.defaultRCPath(forShellName: "/usr/bin/fish"), "~/.config/fish/config.fish")
     }
 
-    func testRemovingManagedBlockDropsOnlyTermexSection() {
-        let original = """
-        export PATH="$HOME/bin:$PATH"
-        \(ShellIntegrationSnippet.marker)
-        precmd() { printf '\\e]7;file://%s%s\\a' "$HOST" "$PWD" }
-        \(ShellIntegrationSnippet.endMarker)
-        alias gs='git status'
-        """
-
-        let stripped = ShellIntegrationSnippet.removingManagedBlock(from: original)
-
-        XCTAssertEqual(
-            stripped,
-            """
-            export PATH="$HOME/bin:$PATH"
-            alias gs='git status'
-            """
-        )
-    }
-
-    func testRemovingManagedBlockLeavesUnmarkedContentAlone() {
-        let original = """
-        export PATH="$HOME/bin:$PATH"
-        alias gs='git status'
-        """
-
-        XCTAssertEqual(ShellIntegrationSnippet.removingManagedBlock(from: original), original)
-    }
-
     #if os(macOS)
     func testZshSnippetKeepsTheUsersPrecmdAndReportsTheExactFolder() throws {
         try assertReportsExactFolder(shell: "/bin/zsh", options: ["-f"], script: """

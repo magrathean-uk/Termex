@@ -106,19 +106,15 @@ struct KeyGenerationView: View {
         do {
             let generated = try generateKeyMaterial(comment: comment)
 
-            let keychainID = UUID().uuidString
-            try LocalSecureStore.saveSensitive(id: keychainID, data: generated.privateKeyData)
-
             let record = KeyRecord(
                 name: comment,
                 keyType: generated.keyType,
-                keychainID: keychainID,
+                keychainID: UUID().uuidString,
                 publicKeyData: generated.publicKeyData,
                 fingerprint: generated.fingerprint,
                 comment: comment.isEmpty ? nil : comment
             )
-            modelContext.insert(record)
-            try modelContext.save()
+            try KeyImportService.insert(record, privateKey: generated.privateKeyData, modelContext: modelContext)
 
             generatedPublicKey = generated.publicKeyLine
             isSaved = true

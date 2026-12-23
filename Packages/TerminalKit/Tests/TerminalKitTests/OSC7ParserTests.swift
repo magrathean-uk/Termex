@@ -12,6 +12,27 @@ final class OSC7ParserTests: XCTestCase {
         XCTAssertEqual(parser.reportCount, 2)
     }
 
+    func testRemembersTheFirstHostUntilToldToForget() {
+        var parser = OSC7Parser()
+        XCTAssertNil(parser.latestHost)
+        parser.feed(Data("\u{1B}]7;file://Web1/srv\u{07}".utf8))
+        parser.feed(Data("\u{1B}]7;file://db1/home/me\u{07}".utf8))
+        XCTAssertEqual(parser.firstHost, "web1")
+        XCTAssertEqual(parser.latestHost, "db1")
+
+        parser.forgetFirstHost()
+        parser.feed(Data("\u{1B}]7;file:///srv\u{07}".utf8))
+        XCTAssertEqual(parser.firstHost, "")
+        XCTAssertEqual(parser.latestCWD, "/srv")
+    }
+
+    func testReportIsFoundBetweenPlainOutputOfASlice() {
+        var parser = OSC7Parser()
+        let bytes = Array("skipped total 0\u{1B}[0m\u{1B}]7;file://h/srv\u{07}$ ".utf8)
+        parser.feed(bytes[7...])
+        XCTAssertEqual(parser.latestCWD, "/srv")
+    }
+
     func testExtractsBELTerminatedPath() {
         var parser = OSC7Parser()
         parser.feed(Data("\u{1B}]7;file://host/usr/local/bin\u{07}".utf8))

@@ -63,8 +63,10 @@ private func termex_sha512(
         return
     }
 
-    let data = Data(bytes: input, count: Int(inputLength))
-    let digest = SHA512.hash(data: data)
+    // The input can be the passphrase, so it is hashed in place and not copied.
+    var hasher = SHA512()
+    hasher.update(bufferPointer: UnsafeRawBufferPointer(start: input, count: Int(inputLength)))
+    let digest = hasher.finalize()
     digest.withUnsafeBytes { digestBuffer in
         output.update(from: digestBuffer.bindMemory(to: UInt8.self).baseAddress!, count: digestBuffer.count)
     }

@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: adapted packet and flow-control expectations to the fork’s configured packet size and window multiplier.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: adapted packet and flow-control expectations to the fork’s configured packet size and window multiplier,
+// and covers data that arrives after a local close.
 
 import NIOCore
 import NIOEmbedded
@@ -1273,6 +1274,40 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         self.assertChannelClose(harness.flushedMessages.last, recipientChannel: 1)
     }
 
+    /// A server that has not seen our close yet goes on sending. Asking it for more would be an error by then.
+    func testDataAfterALocalCloseDoesNotResizeTheWindow() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+
+        var childChannel: Channel?
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.eventLoop.makeSucceededFuture(())
+        }
+
+        let channel = try XCTUnwrap(childChannel)
+        let channelID = self.assertChannelOpen(harness.flushedMessages.first)
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID!, peerChannelID: 1)))
+
+        channel.close(promise: nil)
+        XCTAssertEqual(harness.flushedMessages.count, 2)
+        self.assertChannelClose(harness.flushedMessages.last, recipientChannel: 1)
+
+        // One packet more than the half of the window at which an open channel asks for more.
+        let buffer = ByteBuffer.bigBuffer
+        let packet = buffer.getSlice(at: buffer.readerIndex, length: Constants.defaultMaximumChannelPacketSize)!
+        for _ in 0...(Constants.channelWindowSizePacketMultiple / 2) {
+            XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID!, data: packet)))
+            harness.multiplexer.parentChannelReadComplete()
+        }
+        XCTAssertEqual(harness.flushedMessages.count, 2, "a closed channel must not ask for more data")
+
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.close(peerChannelID: channelID!)))
+        XCTAssertEqual(harness.flushedMessages.count, 2)
+    }
+
     func testRespectingMaxMessageSize() throws {
         let harness = self.harnessForbiddingInboundChannels()
         defer {
@@ -1566,6 +1601,20 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         }
 
         XCTAssertEqual(initializedChannels, channelTypes)
+    }
+
+    func testUnusableChannelOpenRequestIsRefused() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+
+        let request = SSHMessage.channelOpen(.init(type: .unusable(reasonCode: 3, description: "Unknown channel type"), senderChannel: 7, initialWindowSize: 1, maximumPacketSize: 1))
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(request))
+        XCTAssertEqual(
+            harness.delegate.writes.map { $0.0 },
+            [.channelOpenFailure(.init(recipientChannel: 7, reasonCode: 3, description: "Unknown channel type", language: ""))]
+        )
     }
 
     func testAutoReadOnChildChannel() throws {

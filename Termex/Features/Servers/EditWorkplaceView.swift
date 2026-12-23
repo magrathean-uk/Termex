@@ -13,6 +13,7 @@ struct EditWorkplaceView: View {
     @State private var selectedServerIDs: Set<UUID> = []
     /// Saved member order, followed by servers ticked in this session in tap order.
     @State private var orderedServerIDs: [UUID] = []
+    @State private var saveError: String?
 
     init(workplace: Workplace? = nil) {
         self._workplace = State(initialValue: workplace)
@@ -21,8 +22,8 @@ struct EditWorkplaceView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Workplace Details") {
-                    TextField("Workplace Name", text: $name)
+                Section("Workspace Details") {
+                    TextField("Workspace Name", text: $name)
                         .textContentType(.none)
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.never)
@@ -58,8 +59,26 @@ struct EditWorkplaceView: View {
                         }
                     }
                 }
+
+                if !unavailableServerIDs.isEmpty {
+                    Section {
+                        ForEach(unavailableServerIDs, id: \.self) { id in
+                            HStack {
+                                Label("Unavailable Server", systemImage: "exclamationmark.triangle")
+                                Spacer()
+                                Button("Remove", role: .destructive) { selectedServerIDs.remove(id) }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("workplace.removeUnavailable")
+                            }
+                        }
+                    } header: {
+                        Text("Not in Your Library")
+                    } footer: {
+                        Text("These servers were deleted, or have not arrived from iCloud yet.")
+                    }
+                }
             }
-            .navigationTitle(workplace == nil ? "New Workplace" : "Edit Workplace")
+            .navigationTitle(workplace == nil ? "New Workspace" : "Edit Workspace")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -74,6 +93,14 @@ struct EditWorkplaceView: View {
                     .disabled(name.isEmpty || selectedServerIDs.isEmpty)
                 }
             }
+            .alert("Could Not Save Workspace", isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )) {
+                Button("OK", role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "Please try again.")
+            }
             .onAppear {
                 if let workplace {
                     name = workplace.name
@@ -81,6 +108,13 @@ struct EditWorkplaceView: View {
                     orderedServerIDs = workplace.serverIDs
                 }
             }
+        }
+    }
+
+    /// Members without a server in the library: deleted, or not here yet from iCloud.
+    private var unavailableServerIDs: [UUID] {
+        orderedServerIDs.filter { id in
+            selectedServerIDs.contains(id) && !allServers.contains { $0.id == id }
         }
     }
 
@@ -97,7 +131,10 @@ struct EditWorkplaceView: View {
         do {
             try modelContext.save()
         } catch {
+            // Without this a second try would save the first record as well.
+            modelContext.rollback()
             Log.general.error("Failed to save workplace: \(error.localizedDescription, privacy: .private)")
+            saveError = error.localizedDescription
             return
         }
         dismiss()

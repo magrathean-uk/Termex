@@ -61,6 +61,8 @@ enum Log {
         capture(diagnostics, category: "Diagnostics", level: "error", message: message, serverID: serverID)
     }
 
+    /// Returns when every line that was logged before the call is in the file: the queue writes
+    /// them one after the other.
     static func flushMirroredLogs() throws {
         var flushError: Error?
         mirrorQueue.sync {
@@ -143,8 +145,16 @@ enum Log {
         guard let fileSize = values.fileSize, fileSize > mirrorSizeLimit else { return }
 
         let data = try Data(contentsOf: url)
-        let trimmed = Data(data.suffix(mirrorTrimTarget))
-        try trimmed.write(to: url, options: .atomic)
+        try newestLines(of: data, limit: mirrorTrimTarget).write(to: url, options: .atomic)
+    }
+
+    /// The end of the log, from the start of a line. A cut inside a line would leave text without
+    /// its server, and one inside a character leaves bytes that are no text.
+    static func newestLines(of data: Data, limit: Int) -> Data {
+        guard data.count > limit else { return data }
+        let tail = data.suffix(limit)
+        guard let lineEnd = tail.firstIndex(of: UInt8(ascii: "\n")) else { return Data() }
+        return Data(tail[tail.index(after: lineEnd)...])
     }
 
     private static func loggerFallback(category: String, message: String) {

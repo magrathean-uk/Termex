@@ -260,3 +260,15 @@ final class AES128CTRSHA256TransportProtection: AESCTRTransportProtection {
         Array(HMAC<SHA256>.authenticationCode(for: message, using: key))
     }
 }
+
+final class AES128CTRSHA512TransportProtection: AESCTRTransportProtection {
+    override static var cipherName: String { "aes128-ctr" }
+    override static var macNames: [String] { ["hmac-sha2-512-etm@openssh.com"] }
+    override static var macOutputBytes: Int { 64 }
+    override static func keySizes(forMac mac: String?) throws -> ExpectedKeySizes {
+        .init(ivSize: 16, encryptionKeySize: 16, macKeySize: 64)
+    }
+    override static func computeMAC(key: SymmetricKey, message: [UInt8]) -> [UInt8] {
+        Array(HMAC<SHA512>.authenticationCode(for: message, using: key))
+    }
+}

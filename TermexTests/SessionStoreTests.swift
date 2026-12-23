@@ -23,7 +23,7 @@ final class SessionStoreTests: XCTestCase {
         let viewModel = try XCTUnwrap(store.viewModel(for: server))
 
         viewModel.connect(using: context)
-        let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
         XCTAssertTrue(attaching)
         driver.sessions.first?.emit(TmuxAttachResult.created.marker + "\r\n")
         let connected = await eventually { viewModel.isConnected }
@@ -54,7 +54,7 @@ final class SessionStoreTests: XCTestCase {
 
             viewModel.connect(using: context)
             if persistentTmux {
-                let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+                let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
                 XCTAssertTrue(attaching)
                 driver.sessions.first?.emit(TmuxAttachResult.created.marker + "\r\n")
             }
@@ -88,6 +88,54 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(target.lastUpdatedAt, savedAt, "a newer date would displace the routes of other windows")
     }
 
+    func testFirstWindowOpensOnlyTheSessionsThatNoOtherWindowComesBackWith() throws {
+        let context = ModelContext(try makeContainer())
+        let servers = try (0..<3).map { _ in try makeServer(in: context, persistentTmux: true) }
+        let ids = servers.map(\.id)
+        let defaults = MemoryDefaults()
+        SessionResumeStore.save(
+            ResumeTarget(serverIDs: ids, primaryServerID: ids[0], expectsPersistentTmux: true, lastUpdatedAt: Date()),
+            defaults: defaults.adapter
+        )
+        // The previous launch had three windows; one of them has been closed since.
+        let previous = makeStore(defaults: defaults)
+        for name in ["library", "terminal", "closed"] {
+            previous.registerScene(id: name, sessionIdentifier: "session-\(name)")
+        }
+        RootRoutePersistence.save(.server(ids[0]), scene: "terminal", defaults: defaults.adapter)
+        RootRoutePersistence.save(.server(ids[1]), scene: "closed", defaults: defaults.adapter)
+
+        let store = makeStore(defaults: defaults)
+        let open: Set = ["session-library", "session-terminal"]
+        let target = store.launchResumeTarget(for: "library", validServers: servers, openWindows: open)
+        XCTAssertEqual(target?.serverIDs, [ids[1], ids[2]])
+        XCTAssertNil(store.launchResumeTarget(for: "terminal", validServers: servers, openWindows: open))
+        XCTAssertEqual(RootRoutePersistence.load(scene: "terminal", defaults: defaults.adapter).id, ids[0])
+        XCTAssertEqual(RootRoutePersistence.load(scene: "closed", defaults: defaults.adapter).kind, .none)
+        XCTAssertEqual(defaults.resumeTarget?.serverIDs, ids, "the sessions of other windows stay on record")
+    }
+
+    func testNewSceneAfterTheAppWasSwipedAwayGetsTheRouteOfTheOnlyWindow() {
+        let defaults = MemoryDefaults()
+        let store = makeStore(defaults: defaults)
+        let serverID = UUID()
+        RootRoutePersistence.save(.server(serverID), scene: "old", defaults: defaults.adapter)
+
+        store.rememberWindow("old", openWindowCount: 2)
+        RootRoutePersistence.adoptLastWindow(scene: "extra", defaults: defaults.adapter)
+        XCTAssertEqual(RootRoutePersistence.load(scene: "extra", defaults: defaults.adapter).kind, .none)
+
+        store.rememberWindow("old", openWindowCount: 1)
+        RootRoutePersistence.adoptLastWindow(scene: "new", defaults: defaults.adapter)
+        XCTAssertEqual(RootRoutePersistence.load(scene: "new", defaults: defaults.adapter).id, serverID)
+
+        // The user went back to the library before leaving the app.
+        RootRoutePersistence.clear(scene: "new", defaults: defaults.adapter)
+        store.rememberWindow("new", openWindowCount: 1)
+        RootRoutePersistence.adoptLastWindow(scene: "newer", defaults: defaults.adapter)
+        XCTAssertEqual(RootRoutePersistence.load(scene: "newer", defaults: defaults.adapter).kind, .none)
+    }
+
     // MARK: - Memory pressure
 
     func testMemoryWarningDuringTmuxAttachKeepsTheSessionSoDisconnectClosesIt() async throws {
@@ -97,7 +145,7 @@ final class SessionStoreTests: XCTestCase {
         let server = try makeServer(in: context, persistentTmux: true)
         let viewModel = try XCTUnwrap(store.viewModel(for: server))
         viewModel.connect(using: context)
-        let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
         XCTAssertTrue(attaching)
         XCTAssertFalse(viewModel.isConnected)
 
@@ -265,6 +313,19 @@ final class SessionStoreTests: XCTestCase {
 
     // MARK: - Ended sessions
 
+    func testLookingUpAnEndedSessionCreatesNoNewOne() throws {
+        let store = makeStore()
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, persistentTmux: true)
+        XCTAssertNil(store.existingViewModel(for: server.id))
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        XCTAssertTrue(store.existingViewModel(for: server.id) === viewModel)
+
+        store.remove(serverID: server.id)
+        XCTAssertNil(store.existingViewModel(for: server.id))
+        XCTAssertTrue(store.sessionServerIDs.isEmpty)
+    }
+
     func testLateConnectionOfAnEndedSessionIsNotRecorded() throws {
         let store = makeStore()
         let context = ModelContext(try makeContainer())
@@ -283,12 +344,11 @@ final class SessionStoreTests: XCTestCase {
         let store = makeStore()
         let context = ModelContext(try makeContainer())
         let server = try makeServer(in: context, local: true)
-        _ = store.viewModel(for: server)
         _ = store.claimSurface(for: server.id, scene: "A", using: context)
         let appearances = Counter()
 
         func gate(scene sceneID: String) -> some View {
-            TerminalSurfaceGate(server: server, store: store, onBackToLibrary: {}) {
+            TerminalSurfaceGate(server: server, store: store, onBackToLibrary: {}) { _ in
                 Color.clear.onAppear { appearances.value += 1 }
             }
             .environment(\.termexSceneID, sceneID)
@@ -306,10 +366,11 @@ final class SessionStoreTests: XCTestCase {
         }
         let shown = await eventually { appearances.value == 1 }
         XCTAssertTrue(shown)
+        XCTAssertEqual(store.sessionServerIDs, [server.id], "the window that shows the terminal creates its session")
 
         store.remove(serverID: server.id)
         let shownAgain = await eventually(timeout: 1) {
-            store.ownerScene(of: server.id) != nil || appearances.value > 1
+            store.ownerScene(of: server.id) != nil || appearances.value > 1 || !store.sessionServerIDs.isEmpty
         }
         XCTAssertFalse(shownAgain)
     }
@@ -330,9 +391,9 @@ final class SessionStoreTests: XCTestCase {
                         server: server,
                         isDemoModeEnabled: { false },
                         transport: SSHTransportAdapter(
-                            openShell: { _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
+                            openShell: { _, _, _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
                             disconnect: { _ in },
-                            startForward: { _, _, _, _, _, _, _ in throw StubFailure() },
+                            startForward: { _, _, _, _, _, _, _, _ in throw StubFailure() },
                             stopForward: { _, _ in },
                             checkForward: { _, _ in false },
                             setNetworkPolicy: { _ in }
@@ -342,7 +403,6 @@ final class SessionStoreTests: XCTestCase {
                             read: { _ in Data("synthetic".utf8) },
                             presenceStatus: { _ in .present },
                             save: { _, _ in },
-                            saveSensitive: { _, _ in },
                             delete: { _ in }
                         ),
                         localSessionFactory: { _ in StubSession() }
@@ -447,6 +507,8 @@ private final class MemoryDefaults: @unchecked Sendable {
         var adapter = DefaultsAdapter.live
         adapter.data = { [self] key in lock.withLock { values[key] } }
         adapter.setData = { [self] data, key in lock.withLock { values[key] = data } }
+        adapter.string = { [self] key in lock.withLock { values[key].map { String(decoding: $0, as: UTF8.self) } } }
+        adapter.setString = { [self] text, key in lock.withLock { values[key] = Data(text.utf8) } }
         adapter.remove = { [self] key in lock.withLock { _ = values.removeValue(forKey: key) } }
         return adapter
     }

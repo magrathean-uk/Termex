@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import UIKit
 import os
 
 /// Root-level shell for onboarding, demo mode and the main app.
@@ -8,15 +7,18 @@ struct ContentGate: View {
     @Environment(AppModeManager.self) private var appModeManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
-    @Bindable private var appLock = AppLockCoordinator.shared
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage("missingLocalSecretsSummary") private var missingLocalSecretsSummary = ""
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
     @State private var onboardingSaveError: String?
-    @State private var lastStartupMaintenanceSignature = ""
+    @State private var demoModeBlocker: String?
+    /// The gaps that an alert has already named, kept across launches: on a device that syncs, a
+    /// missing password or key is normal, and only a new gap is worth another alert.
+    @AppStorage("reportedMissingLocalSecrets") private var reportedMissingLocalSecrets = ""
     @State private var startupMaintenanceAlert: StartupMaintenanceAlert?
+    private var wipeNotice = AppDataWipeNotice.shared
 
     var body: some View {
         Group {
@@ -47,12 +49,7 @@ struct ContentGate: View {
                 )
             }
         }
-        .background {
-            AppLockWindowShield(
-                isPresented: appLock.isEnabled && (appLock.isLocked || scenePhase != .active),
-                blocksInput: appLock.isLocked && scenePhase == .active
-            )
-        }
+        .modifier(AppLockProtection())
         .background {
             OverwritePromptPresenter(registry: .shared)
         }
@@ -78,32 +75,43 @@ struct ContentGate: View {
         } message: {
             Text(onboardingSaveError ?? "Try saving the server again.")
         }
+        .alert(
+            "Reset Complete",
+            isPresented: Binding(
+                get: { wipeNotice.message != nil },
+                set: { if !$0 { wipeNotice.message = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(wipeNotice.message ?? "App data was reset.")
+        }
+        .alert(
+            "Demo Mode Cannot Start",
+            isPresented: Binding(
+                get: { demoModeBlocker != nil },
+                set: { if !$0 { demoModeBlocker = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(demoModeBlocker ?? "")
+        }
         .onChange(of: appModeManager.isDemoMode) { _, isDemoMode in
             if isDemoMode {
                 seedDemoData()
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .active:
-                appLock.applicationDidBecomeActive()
+            if phase == .active {
                 runStartupMaintenance()
-            case .inactive, .background:
-                break
-            @unknown default:
-                break
             }
-        }
-        // Posted once the last window has left the foreground. The scene phase is this window's own,
-        // and the lock covers every window, so closing one must not lock the others.
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            appLock.applicationDidEnterBackground()
         }
         .onAppear {
+            // It asks the Keychain for every secret. A launch that is not active yet runs it on activation.
             if scenePhase == .active {
-                appLock.applicationDidBecomeActive()
+                runStartupMaintenance()
             }
-            runStartupMaintenance()
             if appModeManager.isDemoMode {
                 seedDemoData()
             }
@@ -111,25 +119,30 @@ struct ContentGate: View {
     }
 
     private func runStartupMaintenance() {
+        // Here as well as in RootView, which is not on screen after a wipe.
+        try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
         do {
             let result = try StartupMaintenance.run(in: modelContext)
             missingLocalSecretsCount = result.missingLocalSecrets.count
             missingLocalSecretsSummary = result.missingLocalSecretsSummary
 
-            let signature = result.missingLocalSecrets.map(\.id).sorted().joined(separator: "|")
-            if result.hasMissingLocalSecrets {
-                if signature != lastStartupMaintenanceSignature {
-                    startupMaintenanceAlert = StartupMaintenanceAlert(
-                        title: "Credentials Need Attention",
-                        message: result.missingLocalSecretsMessage()
-                    )
-                    Log.diagnosticsError(
-                        "Found device-local secret gaps at startup: \(result.missingLocalSecretsSummary)"
-                    )
-                }
-                lastStartupMaintenanceSignature = signature
-            } else {
-                lastStartupMaintenanceSignature = ""
+            let report = MissingLocalSecretsReport(
+                current: result.missingLocalSecrets,
+                reported: reportedMissingLocalSecrets
+            )
+            if !report.newGaps.isEmpty {
+                var newResult = result
+                newResult.missingLocalSecrets = report.newGaps
+                startupMaintenanceAlert = StartupMaintenanceAlert(
+                    title: "Credentials Need Attention",
+                    message: newResult.missingLocalSecretsMessage()
+                )
+                Log.diagnosticsError(
+                    "Found device-local secret gaps at startup: \(result.missingLocalSecretsSummary)"
+                )
+            }
+            if reportedMissingLocalSecrets != report.reported {
+                reportedMissingLocalSecrets = report.reported
             }
         } catch {
             Log.general.error("Failed to repair app data at launch: \(error.localizedDescription, privacy: .private)")
@@ -146,13 +159,19 @@ struct ContentGate: View {
     }
 
     private func finishOnboarding() {
-        let serverID = createPendingOnboardingServerIfNeeded()
+        var serverID: UUID?
+        do {
+            serverID = try createPendingOnboardingServerIfNeeded()
+        } catch {
+            onboardingSaveError = OnboardingCompletionPolicy.saveErrorMessage(for: error)
+        }
         switch OnboardingCompletionPolicy.outcome(
             savedServerID: serverID,
             hasPendingDraft: pendingOnboardingServer != nil
         ) {
         case .stayOnboarding:
-            onboardingSaveError = "Your server details are still here. Try saving again."
+            // The alert above says why; the form keeps what was typed.
+            break
         case .enterRoot(let serverID):
             onboardingTerminalServerID = serverID
             hasCompletedOnboarding = true
@@ -160,6 +179,15 @@ struct ContentGate: View {
     }
 
     private func enterDemoMode() {
+        // No session or transfer exists before the first screen has been passed.
+        if let reason = AppModeManager.demoModeBlocker(
+            hasSessions: false,
+            hasTransfers: false,
+            isSyncing: TermexModelContainerFactory.launchSyncMode == .appleCloud
+        ) {
+            demoModeBlocker = reason
+            return
+        }
         hasCompletedOnboarding = true
         pendingOnboardingServer = nil
         onboardingTerminalServerID = nil
@@ -167,7 +195,7 @@ struct ContentGate: View {
         seedDemoData()
     }
 
-    private func createPendingOnboardingServerIfNeeded() -> UUID? {
+    private func createPendingOnboardingServerIfNeeded() throws -> UUID? {
         guard let draft = pendingOnboardingServer else { return nil }
 
         do {
@@ -181,41 +209,39 @@ struct ContentGate: View {
             return serverID
         } catch {
             Log.general.error("Failed to save onboarding server: \(error.localizedDescription, privacy: .private)")
-            return nil
+            throw error
         }
     }
 }
 
 @MainActor
 enum StartupMaintenance {
-    /// The repair, or only its check for missing secrets while the repair has to wait. The check
-    /// changes no record, and the end of a transfer does not start the repair.
+    /// Repairs the stored records and reports missing secrets. A record that an engine runs right
+    /// now is left alone; everything else is repaired also while a transfer runs.
     static func run(
         in context: ModelContext,
         transfers: TransferEngineRegistry = .shared,
         secureStore: SecureStoreAdapter = .live
     ) throws -> AppDataMaintenanceResult {
-        if let result = try repair(in: context, transfers: transfers, secureStore: secureStore) {
-            return result
-        }
-        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
-        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
-        var result = AppDataMaintenanceResult()
-        result.missingLocalSecrets = SecretInventory.catalog(servers: servers, keys: keys)
-            .missingLocalSecretReferences(secureStore: secureStore)
-        return result
+        try AppDataMaintenance.repairDanglingReferences(
+            in: context,
+            secureStore: secureStore,
+            protectedUploadPaths: { transfers.protectedUploadPaths },
+            liveTransferIDs: { Set(transfers.runningTransfers.map(\.id)) }
+        )
     }
+}
 
-    /// The repair also marks every running transfer record as failed. That is right for one left
-    /// over from an earlier launch, but not while an engine runs it, so the repair then waits for
-    /// the next activation and returns nil.
-    static func repair(
-        in context: ModelContext,
-        transfers: TransferEngineRegistry = .shared,
-        secureStore: SecureStoreAdapter = .live
-    ) throws -> AppDataMaintenanceResult? {
-        guard transfers.runningTransfers.isEmpty else { return nil }
-        return try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: secureStore)
+/// Which missing passwords, keys and passphrases still have to be reported.
+struct MissingLocalSecretsReport {
+    let newGaps: [MissingLocalSecretReference]
+    /// What to remember. A gap that was closed drops out, so losing the secret again is reported.
+    let reported: String
+
+    init(current: [MissingLocalSecretReference], reported: String) {
+        let known = Set(reported.components(separatedBy: "|"))
+        newGaps = current.filter { !known.contains($0.id) }
+        self.reported = current.map(\.id).sorted().joined(separator: "|")
     }
 }
 
@@ -236,6 +262,10 @@ enum OnboardingCompletionPolicy {
             return .enterRoot(serverID: savedServerID)
         }
         return hasPendingDraft ? .stayOnboarding : .enterRoot(serverID: nil)
+    }
+
+    static func saveErrorMessage(for error: any Error) -> String {
+        "\(error.localizedDescription)\n\nYour server details are still here. Change what is needed and try saving again."
     }
 }
 

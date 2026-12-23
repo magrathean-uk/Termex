@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added publicKeyBlobPrefix.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added publicKeyBlobPrefix and signingMayBlock.
 
 import Foundation
 import NIO
@@ -95,6 +95,18 @@ public protocol NIOSSHPrivateKeyProtocol {
 
     /// Creates a signature, proving that `data` has been sent by the holder of this private key, and can be verified by `publicKey`.
     func signature<D: DataProtocol>(for data: D) throws -> NIOSSHSignatureProtocol
+
+    /// Whether `signature(for:)` can wait for a person or a device, as a hardware key does. Defaults to `false`.
+    ///
+    /// During user authentication, such a key signs on another thread than the event loop, and only after the server said that it
+    /// would accept the key.
+    var signingMayBlock: Bool { get }
+}
+
+public extension NIOSSHPrivateKeyProtocol {
+    var signingMayBlock: Bool {
+        false
+    }
 }
 
 internal extension NIOSSHPrivateKeyProtocol {

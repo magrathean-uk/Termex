@@ -89,12 +89,14 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
     private func assertAllDanglingReferencesRemoved(
         _ fixture: Fixture, _ result: AppDataMaintenanceResult, file: StaticString = #filePath, line: UInt = #line
     ) {
-        XCTAssertNil(fixture.server.jumpHostID, file: file, line: line)
+        XCTAssertEqual(
+            fixture.server.jumpHostID, fixture.missingServerID,
+            "a missing jump host must not become a direct connection", file: file, line: line
+        )
         XCTAssertEqual(fixture.server.preferredKeyIDs, [], file: file, line: line)
         XCTAssertEqual(fixture.server.preferredCertificateIDs, [], file: file, line: line)
         XCTAssertEqual(fixture.key.certificateIDs, [], file: file, line: line)
         XCTAssertEqual(fixture.workplace.serverIDs, [fixture.server.id], file: file, line: line)
-        XCTAssertEqual(result.removedJumpHostReferences, 1, file: file, line: line)
         XCTAssertEqual(result.removedKeyReferences, 1, file: file, line: line)
         XCTAssertEqual(result.removedCertificateReferences, 1, file: file, line: line)
         XCTAssertEqual(result.removedKeyCertificateReferences, 1, file: file, line: line)
@@ -108,8 +110,8 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
 
         assertAllReferencesKept(fixture)
         XCTAssertFalse(result.didMutate)
-        XCTAssertEqual(result.deferredDanglingReferences, 5)
-        XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 5)
+        XCTAssertEqual(result.deferredDanglingReferences, 4)
+        XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 4)
     }
 
     func testSyncOnKeepsReferencesAcrossReactivationsOfOneLaunch() throws {
@@ -153,8 +155,8 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
 
         assertAllReferencesKept(fixture)
         XCTAssertFalse(result.didMutate)
-        XCTAssertEqual(result.deferredDanglingReferences, 5)
-        XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 5, "first sightings survive")
+        XCTAssertEqual(result.deferredDanglingReferences, 4)
+        XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 4, "first sightings survive")
     }
 
     func testSyncOnKeepsEverythingWithoutASuccessfulImportThisLaunch() throws {
@@ -191,46 +193,65 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         let fixture = try makeDanglingFixture()
         _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
 
-        let jumpHost = ServerProfile(id: fixture.missingServerID, name: "Jump", hostname: "jump.example", username: "deploy")
-        fixture.context.insert(jumpHost)
+        let missingKey = KeyRecord(name: "Late", keyType: "ed25519", keychainID: fixture.missingKeyID)
+        fixture.context.insert(missingKey)
         try fixture.context.save()
         _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start + day + 1))
-        XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID)
-        XCTAssertNil(DanglingReferenceLedger(defaults: defaults).load().keys.first { $0.hasPrefix("jump:") })
+        XCTAssertEqual(fixture.server.preferredKeyIDs, [fixture.missingKeyID])
+        XCTAssertNil(DanglingReferenceLedger(defaults: defaults).load().keys.first { $0.hasPrefix("server-key:") })
 
         // The target goes away again: that is a new sighting, not the old one.
-        fixture.context.delete(jumpHost)
+        fixture.context.delete(missingKey)
         try fixture.context.save()
         let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + 2 * day + 2))
-        XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID)
-        XCTAssertEqual(result.removedJumpHostReferences, 0)
+        XCTAssertEqual(fixture.server.preferredKeyIDs, [fixture.missingKeyID])
+        XCTAssertEqual(result.removedKeyReferences, 0)
     }
 
-    func testSyncOnKeepsAJumpHostCycleOnFirstSighting() throws {
+    func testRepairNeverTurnsAJumpHostLoopIntoADirectConnection() throws {
         let context = try ArchiveImportFixture.makeContext()
         let firstID = UUID()
         let secondID = UUID()
         let first = ServerProfile(id: firstID, name: "A", hostname: "a.example", username: "u", jumpHostID: secondID)
         let second = ServerProfile(id: secondID, name: "B", hostname: "b.example", username: "u", jumpHostID: firstID)
-        context.insert(first)
-        context.insert(second)
+        // Leads into the loop without being part of it.
+        let outside = ServerProfile(name: "C", hostname: "c.example", username: "u", jumpHostID: firstID)
+        [outside, first, second].forEach { context.insert($0) }
         try context.save()
-        let fixturePolicy = policy(sync: true, launch: UUID(), at: start)
 
-        let result = try AppDataMaintenance.repairDanglingReferences(
-            in: context, secureStore: ArchiveImportMemoryStore().adapter, policy: fixturePolicy
-        )
+        let policies = [
+            policy(sync: true, launch: UUID(), at: start),
+            policy(sync: true, launch: UUID(), at: start + day + 1),
+            policy(sync: false, launch: UUID(), at: start + day + 2)
+        ]
+        for policy in policies {
+            let result = try AppDataMaintenance.repairDanglingReferences(
+                in: context, secureStore: ArchiveImportMemoryStore().adapter, policy: policy
+            )
+            XCTAssertFalse(result.didMutate)
+        }
 
-        XCTAssertEqual(result.removedJumpHostCycles, 0)
         XCTAssertEqual(first.jumpHostID, secondID)
         XCTAssertEqual(second.jumpHostID, firstID)
+        XCTAssertEqual(outside.jumpHostID, firstID)
+    }
 
-        let later = try AppDataMaintenance.repairDanglingReferences(
-            in: context, secureStore: ArchiveImportMemoryStore().adapter,
-            policy: policy(sync: true, launch: UUID(), at: start + day + 1)
-        )
-        XCTAssertEqual(later.removedJumpHostCycles, 1, "one break clears the cycle")
-        XCTAssertEqual([first.jumpHostID, second.jumpHostID].compactMap { $0 }.count, 1)
+    func testSyncSwitchedOffBeforeAnImportSettledKeepsReferences() throws {
+        let fixture = try makeDanglingFixture()
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start, imports: .init(importInProgress: true)))
+
+        for days in [2.0, 30.0] {
+            let result = try repair(
+                fixture, policy(sync: false, launch: UUID(), at: start + days * day, imports: .unknown)
+            )
+            assertAllReferencesKept(fixture)
+            XCTAssertFalse(result.didMutate)
+        }
+
+        // Once an import has settled the store is complete, also after sync is switched off again.
+        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start, imports: .settled))
+        let result = try repair(fixture, policy(sync: false, launch: UUID(), at: start, imports: .unknown))
+        assertAllDanglingReferencesRemoved(fixture, result)
     }
 
     func testSyncOffRemovesDanglingReferencesAtOnceAndClearsTheLedger() throws {
@@ -346,8 +367,8 @@ final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
         )
         XCTAssertFalse(deferred.didMutate)
         // Both copies share each reference: one ledger entry per distinct reference
-        // (jump, server-key, workplace, and each key copy's own missing certificate).
-        XCTAssertEqual(deferred.deferredDanglingReferences, 5)
+        // (server-key, workplace, and each key copy's own missing certificate).
+        XCTAssertEqual(deferred.deferredDanglingReferences, 4)
 
         let result = try AppDataMaintenance.repairDanglingReferences(
             in: context, secureStore: store.adapter,
@@ -356,7 +377,6 @@ final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
                 ledger: DanglingReferenceLedger(defaults: try XCTUnwrap(UserDefaults(suiteName: suites[1])))
             )
         )
-        XCTAssertEqual(result.removedJumpHostReferences, 2)
         XCTAssertEqual(result.removedKeyReferences, 2)
         XCTAssertEqual(result.removedCertificateReferences, 0)
         XCTAssertEqual(result.removedKeyCertificateReferences, 2)
@@ -414,6 +434,99 @@ final class StartupMaintenanceDuringTransferTests: XCTestCase {
         XCTAssertFalse(
             try StartupMaintenance.run(in: context, transfers: registry, secureStore: store.adapter).hasMissingLocalSecrets
         )
+    }
+}
+
+@MainActor
+final class LiveTransferRepairTests: XCTestCase {
+    func testRepairLeavesOnlyTheRunningTransferAlone() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let records = ["live", "stale"].map { name in
+            TransferRecord(
+                serverID: UUID().uuidString, kind: .download,
+                localPath: "/local/\(name)", remotePath: "/remote/\(name)", bytesTotal: 1
+            )
+        }
+        for record in records {
+            record.state = .running
+            context.insert(record)
+        }
+        let server = ServerProfile(name: "App", hostname: "app.example", username: "deploy")
+        server.preferredKeyIDs = ["missing-key"]
+        context.insert(server)
+        try context.save()
+        let suite = "LiveTransferRepairTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let liveID = records[0].id
+
+        let result = try AppDataMaintenance.repairDanglingReferences(
+            in: context,
+            secureStore: ArchiveImportMemoryStore().adapter,
+            policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
+            liveTransferIDs: { [liveID] }
+        )
+
+        XCTAssertEqual(records[0].state, .running)
+        XCTAssertEqual(records[1].state, .failed)
+        XCTAssertEqual(result.failedStaleRunningTransfers, 1)
+        XCTAssertEqual(result.removedKeyReferences, 1, "the rest of the repair still runs")
+    }
+
+    /// Sync was switched on in this launch, so the store is still open without it and no import can
+    /// end. Without a relaunch nothing would take the note back once sync is off again.
+    func testSyncThatNeverRanLeavesNoUnfinishedImport() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let suite = "NeverSynced.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ledger = DanglingReferenceLedger(defaults: defaults)
+
+        for (storeSyncs, unfinished) in [(false, false), (true, true)] {
+            _ = try AppDataMaintenance.repairDanglingReferences(
+                in: context,
+                secureStore: ArchiveImportMemoryStore().adapter,
+                policy: DanglingReferencePolicy(syncEnabled: true, ledger: ledger, storeSyncs: storeSyncs)
+            )
+            XCTAssertEqual(ledger.hasUnfinishedImport, unfinished)
+        }
+    }
+}
+
+@MainActor
+final class UploadStagingRepairTests: XCTestCase {
+    func testStagedFileSavedUnderAnEarlierAppContainerIsKept() throws {
+        let fileManager = FileManager.default
+        let serverID = UUID()
+        let place = "Library/Application Support/UploadStaging/\(serverID.uuidString)/\(UUID().uuidString)/report.txt"
+        let file = URL(fileURLWithPath: AppContainerPath.current(
+            "/var/mobile/Containers/Data/Application/\(UUID().uuidString)/\(place)"
+        ))
+        try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: file.deletingLastPathComponent().deletingLastPathComponent()) }
+        try Data("synthetic".utf8).write(to: file)
+        let context = try ArchiveImportFixture.makeContext()
+        let record = TransferRecord(
+            serverID: serverID.uuidString, kind: .upload,
+            localPath: "/var/mobile/Containers/Data/Application/\(UUID().uuidString)/\(place)",
+            remotePath: "/report.txt", bytesTotal: 9
+        )
+        record.state = .paused
+        context.insert(record)
+        try context.save()
+        let suite = "UploadStagingRepairTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        _ = try AppDataMaintenance.repairDanglingReferences(
+            in: context,
+            secureStore: ArchiveImportMemoryStore().adapter,
+            policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
+            protectedUploadPaths: { [] },
+            liveTransferIDs: { [] }
+        )
+
+        XCTAssertTrue(fileManager.fileExists(atPath: file.path))
     }
 }
 
@@ -528,11 +641,37 @@ final class ServerDeletionTests: XCTestCase {
         let persisted = ModelContext(context.container)
         let servers = try persisted.fetch(FetchDescriptor<ServerProfile>())
         XCTAssertEqual(servers.count, 1)
-        XCTAssertNil(servers.first?.jumpHostID)
+        XCTAssertEqual(servers.first?.jumpHostID, deletedID, "the dependent server must not become a direct connection")
         XCTAssertEqual(try persisted.fetch(FetchDescriptor<Workplace>()).first?.serverIDs, [])
         XCTAssertTrue(try persisted.fetch(FetchDescriptor<TransferRecord>()).isEmpty)
         XCTAssertFalse(servers.contains { $0.id == deletedID })
         XCTAssertNil(store.value("server-secret"))
+    }
+
+    func testServersBehindADeletedJumpHostAreNamedAndCannotBeSavedWithoutAChoice() throws {
+        let (context, server, _, defaults, suite) = try makeFixture()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(ServerGraphValidator.dependentNames(of: server, in: servers), ["Dependent"])
+        XCTAssertNotNil(ServerGraphValidator.deletionWarning(for: server, in: servers))
+        let dependent = try XCTUnwrap(servers.first { $0.name == "Dependent" })
+        XCTAssertNil(ServerGraphValidator.deletionWarning(for: dependent, in: servers))
+
+        let copy = ServerProfile(id: server.id, name: "Copy", hostname: "copy.test", username: "user")
+        XCTAssertNil(ServerGraphValidator.deletionWarning(for: server, in: servers + [copy]))
+
+        XCTAssertNil(ServerGraphValidator.validationMessage(
+            serverID: dependent.id, selectedJumpHostID: server.id, in: servers
+        ))
+        XCTAssertEqual(
+            ServerGraphValidator.validationMessage(
+                serverID: dependent.id, selectedJumpHostID: server.id, in: [dependent]
+            ),
+            ServerGraphValidator.missingJumpHostMessage
+        )
+        XCTAssertNil(ServerGraphValidator.validationMessage(
+            serverID: dependent.id, selectedJumpHostID: nil, in: [dependent]
+        ))
     }
 
     func testDuplicateIDKeepsSharedRelationshipsTransfersAndPassword() throws {
@@ -579,5 +718,93 @@ final class ServerDeletionTests: XCTestCase {
         XCTAssertEqual(store.value("server-secret"), "password")
         try AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults)
         XCTAssertNil(store.value("server-secret"))
+    }
+}
+
+/// A key's secrets must leave the Keychain, also after a crash or a Keychain failure, but
+/// never while another record names them.
+@MainActor
+final class SecretRemovalTests: XCTestCase {
+    private struct SaveFailure: Error {}
+
+    private var defaults: UserDefaults!
+    private var suiteName = ""
+
+    override func setUp() async throws {
+        try await super.setUp()
+        suiteName = "SecretRemovalTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        try await super.tearDown()
+    }
+
+    private var pending: Set<String> {
+        Set(defaults.stringArray(forKey: AppDataMaintenance.pendingDeletedSecretsKey) ?? [])
+    }
+
+    private func makeKey(in context: ModelContext, store: ArchiveImportMemoryStore) throws -> KeyRecord {
+        let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id", passphraseKeychainID: "phrase-id")
+        context.insert(key)
+        try context.save()
+        store.seed("key-id", "private")
+        store.seed("phrase-id", "phrase")
+        return key
+    }
+
+    func testKeySecretsThatCannotBeDeletedAreRetried() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let store = ArchiveImportMemoryStore()
+        let key = try makeKey(in: context, store: store)
+        var locked = store.adapter
+        locked.delete = { _ in }
+
+        try CredentialRepair.deleteKeys(
+            [key], servers: [], in: context, secureStore: locked, defaults: defaults, unlockCache: KeyUnlockCache()
+        )
+        XCTAssertEqual(store.value("key-id"), "private")
+        XCTAssertEqual(pending, ["key-id", "phrase-id"])
+
+        try AppDataMaintenance.retryDeletedServerSecretCleanup(in: context, secureStore: store.adapter, defaults: defaults)
+        XCTAssertNil(store.value("key-id"))
+        XCTAssertNil(store.value("phrase-id"))
+        XCTAssertTrue(pending.isEmpty)
+    }
+
+    func testSecretsAreNotedBeforeTheSaveAndDroppedWhenItFails() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let store = ArchiveImportMemoryStore()
+        let key = try makeKey(in: context, store: store)
+        var notedDuringSave: Set<String> = []
+
+        XCTAssertThrowsError(try CredentialRepair.deleteKeys(
+            [key], servers: [], in: context, secureStore: store.adapter, defaults: defaults, unlockCache: KeyUnlockCache(),
+            save: { _ in
+                notedDuringSave = pending
+                throw SaveFailure()
+            }
+        ))
+
+        XCTAssertEqual(notedDuringSave, ["key-id", "phrase-id"])
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertEqual(store.value("key-id"), "private")
+    }
+
+    func testRemovedPassphraseStaysWhileAServerUsesTheSameItem() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let store = ArchiveImportMemoryStore()
+        let key = try makeKey(in: context, store: store)
+        context.insert(ServerProfile(
+            name: "Shared", hostname: "shared.example", username: "deploy", passwordKeychainID: "phrase-id"
+        ))
+        try context.save()
+
+        try CredentialRepair.clearPassphrase(for: key, in: context, secureStore: store.adapter, defaults: defaults)
+
+        XCTAssertNil(key.passphraseKeychainID)
+        XCTAssertEqual(store.value("phrase-id"), "phrase")
     }
 }

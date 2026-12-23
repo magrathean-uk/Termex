@@ -19,6 +19,15 @@ struct OpenSSHCertificateInfo {
     let subjectFingerprint: String?
 }
 
+/// A certificate that names a type the SSH library cannot use. The file itself may be fine.
+struct UnsupportedCertificateTypeError: LocalizedError, Equatable {
+    let type: String
+
+    var errorDescription: String? {
+        "Termex can't use certificates of the type `\(type)`. Certificates for Ed25519 and ECDSA keys work, RSA certificates are not supported."
+    }
+}
+
 enum OpenSSHPublicKeyParser {
     private static let maxAuthorizedKeyLineCharacters = 256 * 1024
     private static let maxBase64PayloadCharacters = 256 * 1024
@@ -61,6 +70,22 @@ enum OpenSSHPublicKeyParser {
             signerFingerprint: signerFingerprint,
             subjectFingerprint: subjectFingerprint
         )
+    }
+
+    /// The type of a certificate that `parseCertificate` cannot read because the library does not support that type.
+    static func unsupportedCertificateType(_ text: String) -> String? {
+        let supportedTypes = [
+            "ssh-ed25519-cert-v01@openssh.com",
+            "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+            "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+            "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+        ]
+        guard let type = parse(text)?.type,
+              type.hasSuffix("-cert-v01@openssh.com"),
+              !supportedTypes.contains(type) else {
+            return nil
+        }
+        return type
     }
 
     static func fingerprint(for data: Data) -> String {

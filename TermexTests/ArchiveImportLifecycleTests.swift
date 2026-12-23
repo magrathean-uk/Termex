@@ -5,30 +5,34 @@ import XCTest
 
 @MainActor
 final class ArchiveImportLifecycleTests: XCTestCase {
-    func testImportRestoresCallersAutosaveSetting() throws {
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
-        sourceContext.insert(
-            ServerProfile(name: "Imported", hostname: "archive.example", username: "deploy")
-        )
-        try sourceContext.save()
+    func testImportPausesAutosaveAndRestoresTheCallersSetting() throws {
+        for saveFails in [false, true] {
+            let context = try ArchiveImportFixture.makeContext()
+            context.autosaveEnabled = true
+            let url = try ArchiveImportFixture.writeArchive(
+                servers: [ArchiveImportFixture.server(id: UUID(), name: "Imported")]
+            )
+            defer { try? FileManager.default.removeItem(at: url) }
+            var autosaveDuringImport: Bool?
+            var options = TermexArchiveImportOptions()
+            options.saveModel = {
+                autosaveDuringImport = $0.autosaveEnabled
+                if saveFails { throw CocoaError(.coderInvalidValue) }
+                try $0.save()
+            }
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(
-            from: sourceContext,
-            password: "archive-password"
-        )
-        defer { try? FileManager.default.removeItem(at: archiveURL) }
+            let result = Result {
+                try TermexArchiveTransfer.importArchive(
+                    from: url, password: ArchiveImportFixture.password, into: context,
+                    secureStore: ArchiveImportMemoryStore().adapter, options: options
+                )
+            }
 
-        let targetContext = ModelContext(try makeContainer())
-        targetContext.autosaveEnabled = true
-
-        _ = try TermexArchiveTransfer.importArchive(
-            from: archiveURL,
-            password: "archive-password",
-            into: targetContext
-        )
-
-        XCTAssertTrue(targetContext.autosaveEnabled)
+            XCTAssertEqual((try? result.get()) == nil, saveFails)
+            XCTAssertEqual(autosaveDuringImport, false, "a half-done import must not be saved")
+            XCTAssertTrue(context.autosaveEnabled)
+            XCTAssertEqual(try context.fetch(FetchDescriptor<ServerProfile>()).count, saveFails ? 0 : 1)
+        }
     }
 
     // MARK: #23 absent secrets never delete existing Keychain items
@@ -229,15 +233,11 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             )
         ])
         defer { try? FileManager.default.removeItem(at: url) }
-        let plan = try TermexArchiveTransfer.planImport(from: url, password: ArchiveImportFixture.password, into: context)
-        XCTAssertEqual(plan.entries.map(\.action), [.unchanged, .add])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 1, "planning writes nothing")
-
         let summary = try TermexArchiveTransfer.importArchive(
             from: url, password: ArchiveImportFixture.password, into: context,
             secureStore: ArchiveImportMemoryStore().adapter
         )
-        XCTAssertEqual(summary.plan, plan)
+        XCTAssertEqual(summary.plan.entries.map(\.action), [.unchanged, .add])
         XCTAssertEqual(summary.insertedKnownHosts, 1)
         XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 2)
     }
@@ -358,15 +358,5 @@ final class ArchiveImportLifecycleTests: XCTestCase {
 
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(server.preferredKeyIDs, ["key-b"])
-    }
-
-    private func makeContainer() throws -> ModelContainer {
-        let schema = Schema(TermexModelSchemas.syncedModelTypes + TermexModelSchemas.localModelTypes)
-        let configuration = ModelConfiguration(
-            schema: schema,
-            isStoredInMemoryOnly: true,
-            cloudKitDatabase: .none
-        )
-        return try ModelContainer(for: schema, configurations: [configuration])
     }
 }

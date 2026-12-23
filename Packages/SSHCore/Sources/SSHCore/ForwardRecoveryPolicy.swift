@@ -5,6 +5,7 @@ public enum ForwardRecoverySkipReason: String, Sendable, Equatable {
     case ephemeralBindPort
     case missingTargetHost
     case invalidTargetPort
+    case needsOtherDevicesConfirmation
 
     public var message: String {
         switch self {
@@ -16,6 +17,8 @@ public enum ForwardRecoverySkipReason: String, Sendable, Equatable {
             return "Forward target host is required for local and remote forwards."
         case .invalidTargetPort:
             return "Target port must be between 1 and 65535."
+        case .needsOtherDevicesConfirmation:
+            return "Not started, because other devices on the network could use it. Tap Retry in Port Forwards to allow it."
         }
     }
 }
@@ -36,7 +39,12 @@ public struct ForwardRecoveryDecision: Sendable, Equatable {
 }
 
 public enum ForwardRecoveryPlanner {
-    public static func decision(for forward: SSHForward) -> ForwardRecoveryDecision {
+    /// `otherDevicesConfirmed` says that the user agreed to let other devices use this forward. Without it,
+    /// a forward that listens beyond this device is skipped: a restore has no screen on which to ask.
+    public static func decision(
+        for forward: SSHForward,
+        otherDevicesConfirmed: Bool = false
+    ) -> ForwardRecoveryDecision {
         if forward.bindPort == 0 {
             return skip(.ephemeralBindPort)
         }
@@ -47,6 +55,9 @@ public enum ForwardRecoveryPlanner {
 
         switch forward.kind {
         case .dynamic:
+            guard otherDevicesConfirmed || !forward.acceptsOtherDevices else {
+                return skip(.needsOtherDevicesConfirmation)
+            }
             return ForwardRecoveryDecision(
                 action: .restore,
                 message: "Dynamic forward can be restored."
@@ -58,6 +69,9 @@ public enum ForwardRecoveryPlanner {
             }
             guard let targetPort = forward.targetPort, (1...65535).contains(targetPort) else {
                 return skip(.invalidTargetPort)
+            }
+            guard otherDevicesConfirmed || !forward.acceptsOtherDevices else {
+                return skip(.needsOtherDevicesConfirmation)
             }
             return ForwardRecoveryDecision(
                 action: .restore,

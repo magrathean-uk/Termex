@@ -168,7 +168,6 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         for _ in 0..<10 { await Task.yield() }
 
         let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
-        XCTAssertEqual(coordinator.pendingRequest?.id, visibleRequest.id)
         XCTAssertEqual(
             coordinator.queuedRequestCount,
             0,
@@ -394,25 +393,33 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<KnownHostRecord>()).isEmpty)
     }
 
-    func testSSHFPMatchPersistsTrustWithoutPrompt() async throws {
+    func testSSHFPMatchStillAsksAndSaysThatTheKeyMatches() async throws {
         let container = try makeContainer()
         let fingerprint = "SHA256:\(Data([0xAA, 0xBB]).base64EncodedString())"
         let resolver = StaticSSHFPResolver(records: [
             SSHFPRecord(algorithm: 4, fingerprintType: 2, fingerprintHex: "aabb")
         ])
 
-        try await KnownHostsStore.shared.validate(
-            KnownHostTrustRequest(
-                hostname: "dns.example.com",
-                port: 22,
-                fingerprint: fingerprint,
-                keyType: "ssh-ed25519"
-            ),
-            container: container,
-            sshfpPolicy: SSHFPPolicy(resolver: resolver)
-        )
+        let decision = Task {
+            try await KnownHostsStore.shared.validate(
+                KnownHostTrustRequest(
+                    hostname: "dns.example.com",
+                    port: 22,
+                    fingerprint: fingerprint,
+                    keyType: "ssh-ed25519"
+                ),
+                container: container,
+                sshfpPolicy: SSHFPPolicy(resolver: resolver)
+            )
+        }
 
-        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+        let didShowPrompt = await waitForPrompt()
+        XCTAssertTrue(didShowPrompt)
+        let request = try XCTUnwrap(KnownHostsPromptCoordinator.shared.pendingRequest)
+        XCTAssertEqual(request.trustRequest.sshfpResult, .matches)
+        KnownHostsPromptCoordinator.shared.respond(to: request, approved: true)
+        try await decision.value
+
         let records = try ModelContext(container).fetch(FetchDescriptor<KnownHostRecord>())
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(records.first?.keyFingerprint, fingerprint)
@@ -467,13 +474,6 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         try await decision.value
     }
 
-    func testKnownHostsValidatorDefaultsToLiveSSHFPResolver() throws {
-        let container = try makeContainer()
-        let validator = KnownHostsValidator(container: container)
-
-        XCTAssertTrue(validator.usesLiveSSHFPResolver)
-    }
-
     func testOrderedKeyRecordsKeepsExplicitSelectionExclusive() {
         let records = makeKeyRecords(names: ["a", "b", "c", "d", "e"])
 
@@ -522,6 +522,31 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             matchingImportedKeyIDs(for: config, records: records),
             ["work", "personal"]
         )
+    }
+
+    func testMatchedKeysKeepTheOrderOfTheConfigLines() {
+        let config = ResolvedHostConfig(
+            hostAlias: "prod",
+            hostName: "prod.example.com",
+            identityFiles: ["~/.ssh/work", "~/.ssh/personal"]
+        )
+
+        XCTAssertEqual(
+            matchingImportedKeyIDs(for: config, records: makeKeyRecords(names: ["personal", "work"])),
+            ["work", "personal"]
+        )
+    }
+
+    func testProxyJumpTokenWithAnIPv6Address() {
+        let full = parseProxyJumpToken("ops@[2001:db8::1]:2222")
+        XCTAssertEqual(full.user, "ops")
+        XCTAssertEqual(full.host, "2001:db8::1")
+        XCTAssertEqual(full.port, 2222)
+
+        let addressOnly = parseProxyJumpToken("[2001:db8::1]")
+        XCTAssertNil(addressOnly.user)
+        XCTAssertEqual(addressOnly.host, "2001:db8::1")
+        XCTAssertNil(addressOnly.port)
     }
 
     func testImportedKeyNameWithoutExtensionMatchesItsIdentityFile() {
@@ -692,7 +717,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         ) { error in
             XCTAssertEqual(
                 UserFacingMessage.certificateImport(error),
-                "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in `-cert-v01@openssh.com`."
+                "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in -cert-v01@openssh.com."
             )
         }
 
@@ -936,6 +961,9 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
         XCTAssertTrue(config.contains("Host Prod-Host"))
         XCTAssertTrue(config.contains("  HostName prod.example.com"))
+        // Both options belong to the first server alone.
+        XCTAssertEqual(config.components(separatedBy: "\n  ForwardAgent yes\n").count, 2, config)
+        XCTAssertEqual(config.components(separatedBy: "\n  IdentitiesOnly yes\n").count, 2, config)
         XCTAssertTrue(config.contains("  ProxyJump jump@jump.example.com:2200"))
         XCTAssertTrue(config.contains("  LocalForward 127.0.0.1:8080 127.0.0.1:80"))
         XCTAssertFalse(config.contains("secret-id"))
@@ -990,7 +1018,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         return SecureStoreAdapter(
             read: { _ in key },
             presenceStatus: { _ in .present },
-            save: { _, _ in }, saveSensitive: { _, _ in }, delete: { _ in }
+            save: { _, _ in }, delete: { _ in }
         )
     }
 
@@ -1052,5 +1080,13 @@ private struct StaticSSHFPResolver: SSHFPResolving {
     func records(hostname: String) async throws -> [SSHFPRecord] {
         _ = hostname
         return allRecords
+    }
+}
+
+private extension KnownHostsPromptCoordinator {
+    func requestDecision(hostname: String, port: Int, fingerprint: String, keyType: String) async -> Bool {
+        await requestDecision(for: KnownHostTrustRequest(
+            hostname: hostname, port: port, fingerprint: fingerprint, keyType: keyType
+        ))
     }
 }

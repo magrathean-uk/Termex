@@ -191,17 +191,23 @@ actor SSHForwardManager {
     }
 
     func isForwardActive(_ handle: SSHForwardHandle) -> Bool {
-        if let server = localServers[handle.id] {
+        // The listener on this device stays open when the connection behind it is
+        // lost, and then closes everything that connects to it.
+        guard connection?.isActive == true else { return false }
+        if let server = localServers[handle.id] ?? dynamicServers[handle.id] {
             return server.isRunning
         }
-        if let server = dynamicServers[handle.id] {
-            return server.isRunning
+        return remoteForwards[handle.id] != nil
+    }
+
+    /// Whether a client has a connection open through this forward. The remote forwards of one
+    /// SSH connection count together.
+    func isForwardInUse(_ handle: SSHForwardHandle) -> Bool {
+        if let server = localServers[handle.id] ?? dynamicServers[handle.id] {
+            return server.openConnections.isInUse
         }
-        if remoteForwards[handle.id] != nil {
-            // For remote forwards, we check if the connection is still active.
-            return connection?.isActive ?? false
-        }
-        return false
+        guard remoteForwards[handle.id] != nil else { return false }
+        return connection?.remoteConnections.isInUse ?? false
     }
 }
 
@@ -210,8 +216,6 @@ actor SSHForwardManager {
 enum SSHForwardError: LocalizedError {
     case invalidTarget
     case socksInvalidRequest
-    case socksUnsupportedCommand
-    case socksUnsupportedAddress
 
     var errorDescription: String? {
         switch self {
@@ -219,16 +223,28 @@ enum SSHForwardError: LocalizedError {
             return "Forward target host/port is required."
         case .socksInvalidRequest:
             return "Invalid SOCKS5 request."
-        case .socksUnsupportedCommand:
-            return "Unsupported SOCKS5 command."
-        case .socksUnsupportedAddress:
-            return "Unsupported SOCKS5 address type."
         }
     }
 }
 
 // Server lifecycle is managed by SSHClient actor; single-owner access pattern
+/// Counts the connections that clients hold open through a forward.
+final class OpenConnectionCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var isInUse: Bool { lock.withLock { count > 0 } }
+
+    func track(_ channel: Channel) {
+        lock.withLock { count += 1 }
+        channel.closeFuture.whenComplete { _ in
+            self.lock.withLock { self.count -= 1 }
+        }
+    }
+}
+
 final class PortForwardingServer: @unchecked Sendable {
+    let openConnections = OpenConnectionCount()
     private var serverChannel: Channel?
     private let serverLoop: EventLoop
     private let group: EventLoopGroup
@@ -252,7 +268,10 @@ final class PortForwardingServer: @unchecked Sendable {
     func run() async throws -> Int {
         try await ServerBootstrap(group: serverLoop, childGroup: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer(childInitializer)
+            .childChannelInitializer { [openConnections, childInitializer] channel in
+                openConnections.track(channel)
+                return childInitializer(channel)
+            }
             .bind(host: bindHost, port: bindPort)
             .flatMap { channel in
                 self.serverChannel = channel

@@ -9,14 +9,13 @@ release metadata, not here.
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
   stopped answering no longer delays closing the route.
 - A server's own login method, keys and jump hosts win over the imported `ssh_config`. A `ProxyCommand` or a jump
-  host in a `Match` block that Termex cannot follow is refused instead of ignored. A new host is not offered for
-  trust while its SSHFP check fails, and revoked host keys are not imported.
+  host in a `Match` block that Termex cannot follow is refused instead of ignored. Revoked host
+  keys are not imported.
 - SSH and Mosh attach the same tmux session. The session is still found after the host or user name of its server
   changes. A lost session keeps retrying while the app is in front, and a memory warning ends only sessions that had
   already stopped.
 - Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra
-  keys act at once and repeat while held. The shell integration has to be removed and installed again to get its
-  changes.
+  keys act at once and repeat while held.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
@@ -33,6 +32,123 @@ release metadata, not here.
   startup snippet that still needs a value is not sent, and the app says which value is missing.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
   when it is used, and 0 means no keepalive.
+
+### Connections and login
+
+- The host, user and port saved for a server win over an imported SSH config. The config still supplies the port while
+  yours is 22, the address behind an alias, and a jump host when you have not chosen one.
+- An imported SSH config is read as OpenSSH reads it: excluded hosts (`Host * !name`), settings before the first `Host`
+  line, included files inside a `Host` block, and the `IdentityFile` and forward lines of all matching blocks. Import
+  your config again to get this for included files. Termex names what it does not use.
+- An error at a jump host names that jump host, and a password you type goes to that host only. If a new config sends a
+  saved server to another place, its saved password is not used there.
+- Private keys in PEM files work: RSA (PKCS #1), elliptic curve (SEC 1) and unencrypted PKCS #8. A damaged key no longer
+  stops the other keys and the password from being tried.
+- Servers that ask for a password first and a key second work, and so do servers that announce SSH-1.99. When a server
+  accepts only keyboard-interactive login, Termex says so.
+- Servers that allow only `aes128-ctr` with a SHA-512 MAC are no longer refused with "Algorithm Mismatch".
+- SSH connections use strict key exchange, the protection against the Terrapin attack, with servers that support it, and
+  SHA-2 before SHA-1 for RSA host keys.
+- Cancelling Face ID for a Secure Enclave key moves on to the next key or the password, and other sessions keep running
+  while Termex waits for Face ID or a security key.
+- SSHFP Check no longer trusts a new host key on its own. Termex always asks, and says what DNS knows about the key. It no
+  longer blocks servers whose key you already trust, and it applies to jump hosts too.
+- If a server cannot prove its identity, Termex warns that the connection may be intercepted and tells you to keep the
+  stored host key. A server with several host keys is asked for the type that you already trust.
+- With several windows, each one shows its own host-key question, and the question names the jump hosts of the connection.
+- A long session no longer asks for the host key again, a connection that is gone takes its question with it, and one
+  through a jump host ends at once when the network path is dead.
+- A command that passes its time limit is no longer started a second time. A server that prints faster than the terminal
+  can show no longer fills the memory. An impossible port gives a message instead of closing the app.
+- A forwarded agent stops using a key when its passphrase leaves the passphrase cache, unless you saved the passphrase.
+  The connection report lists the keys that are offered and why others are not.
+- A password typed after a failed login also serves the automatic reconnects until you disconnect, and can be saved.
+  When the device is locked, Termex says that a saved password cannot be read now instead of calling it missing.
+- Deleting a trusted host also stops new sessions from using a connection that is already open. A server that signs with
+  another host key algorithm than the agreed one is refused.
+
+### Sessions
+
+- New servers keep one tmux session alive by default, so work survives a dropped connection. Existing servers keep their
+  setting.
+- Persistent tmux sessions work with every common login shell, including fish, csh and tcsh. Termex no longer types its
+  start script into your shell. The server needs tmux 2.2 or later.
+- Leaving tmux with its detach key, or typing `exit` in a plain shell, ends the session quietly instead of being reported
+  as a lost connection. A session that you renamed on the server is found again.
+- Startup Environment values reach every window of a new tmux session and no longer leak into others. With Mosh they no
+  longer appear in the server's process list. Mosh behind a jump host is refused with an explanation.
+- Idle Session Timeout works in tmux sessions: only your own input counts there.
+- After a restart every window returns to its own screen, also on iPhone after the app was swiped away. tmux sessions that
+  no window opened again are listed under Sessions to Resume.
+- A workplace no longer uses up sessions for servers that it does not show, and a session that you add to it comes back
+  with its window.
+- Tap the title of a terminal to switch to another running session. With a hardware keyboard, use Command-Shift-[ and
+  Command-Shift-].
+- After a drop without tmux, Termex says that you are in a new shell. Returning without a network waits for the network
+  instead of ending the connection, and a declined host key or a refused login is not repeated after switching apps.
+
+### Terminal
+
+- A paste whose line breaks would run commands at once shows a preview and asks first.
+- When a server copies text to the clipboard, Termex shows what was copied and lets you clear it.
+- Force Line Mode: Tab no longer clears the line, Backspace removes a whole emoji, and the key tray shows the held lines.
+- Transcript search stays quick while output arrives and keeps your query when you close it.
+- The ISO Latin 1 encoding option works, for what the terminal shows and for what you type.
+- A link whose text names a different address than the one it opens asks first.
+- Large photos shown inline appear as a smaller copy, and programs can no longer ask which characters are on the screen.
+- Snippets can contain templates such as `{{.Names}}` for Docker, Helm or Ansible. A backslash before `{{name}}` sends the
+  braces as written. A snippet with several lines that is only meant to be typed is shown first.
+- Keyboard shortcuts no longer act on a terminal behind a prompt or while Termex is locked.
+
+### Files
+
+- Downloads are saved in a Downloads folder that you can open in the Files app. Finished downloads can be opened with
+  Quick Look, shared, saved elsewhere or deleted from Transfers.
+- Folder transfers copy several files at a time. One unreadable file no longer ends the transfer, and Transfers names what
+  is missing. A paused folder download keeps the files that have arrived.
+- Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
+- After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
+- If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
+  keeps growing can be downloaded.
+- Unsaved text in the remote editor survives when iOS ends Termex in the background.
+- File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
+- Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
+  the current pane.
+- Replacing a downloaded folder no longer mixes old and new files when it is interrupted. Transfers lists unfinished and
+  failed transfers of servers that are not connected.
+
+### Servers, forwards and first run
+
+- Add Server and Edit Server have Test Connection and Generate Key, start with the name and address, name an invalid
+  environment line, and ask before they discard changes.
+- Changing a snippet also changes what your servers run at startup.
+- Port forwards that other devices on your network could use show a warning and ask once before they start. A running
+  forward can be saved to its server, and Dynamic says that it means SOCKS5.
+- The web preview says which address was blocked when a site leads outside the tunnel, instead of loading for ever.
+- The first screen has "I already use Termex", to import an archive or turn on iCloud sync.
+- Importing known_hosts pins every name on a line, refuses damaged keys and says why entries were skipped.
+- Installing the shell integration again replaces an older version in place.
+- Port forwards added by hand survive a second drop, a stopped one stays in the list, and one that you changed or removed
+  in the server settings is no longer replaced by the one from the SSH config.
+- Duplicate Server copies a server with its settings and password. Quick Connect accepts user names with an @ sign.
+- While App Lock is on, Siri and Shortcuts show only names. Turning App Lock off needs Face ID, Touch ID or your
+  passcode, and VoiceOver can no longer read a sheet behind the lock.
+
+### Keys, archives and your data
+
+- Updating from Termex 2.x brings your servers, keys, certificates, workplaces, snippets and trusted hosts across. If you
+  updated earlier and they are still missing, Termex asks whether to bring them back.
+- A Termex archive carries every setting of a server, the snippets and the public keys of known hosts. Exporting needs a
+  password of at least 12 characters. Older archives still import, and the summary says what they do not contain.
+- Tap a key to change or forget its passphrase or to import its private key again. Passwords and keys that nothing uses any
+  more are listed under Unused Secrets.
+- Deleting a server that others use as a jump host no longer switches those servers to a direct connection.
+- Links between servers, keys and workplaces are no longer lost when iCloud sync is switched off too early.
+- Wipe All App Data shows its result, and says so when a password or key could not be removed.
+- Settings shows when iCloud last synced or why it does not, and names everything that is copied. Demo Mode can be started
+  from Settings, no longer uses your network and never sends its samples to your other devices.
+- Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
+- Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
 
 ## 2027.1.1 (build 34), in App Review
 
@@ -96,7 +212,7 @@ release metadata, not here.
 - Onboarding steps are grouped forms that run under the status bar and footer with the system scroll edge effect.
 - Icons use Dynamic Type text styles; status dots use the system pulse symbol effect.
 - New App Store screenshots for iPhone 6.9-inch and iPad 13-inch, on demo data only, are in
-  `marketing/app-store/2027.1.0/screenshots/`, with `scripts/capture_asc_screenshots.sh` to regenerate them.
+  `marketing/app-store/screenshots/`, with `scripts/capture_asc_screenshots.sh` to regenerate them.
 - No other feature or behaviour changes. Details, and the custom looks kept with their reasons, are in
   `docs/design-ios27.md`.
 

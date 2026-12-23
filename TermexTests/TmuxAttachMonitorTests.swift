@@ -26,15 +26,16 @@ final class TmuxAttachMonitorTests: XCTestCase {
         )
     }
 
-    func testResumeCoordinatorSurfacesSessionGoneAndCreatedOnReconnect() {
-        var coordinator = TmuxResumeCoordinator(mode: .reconnect)
-        XCTAssertEqual(coordinator.consume(Array(TmuxAttachResult.sessionGone.marker.utf8)).attachResult, .sessionGone)
-        XCTAssertNotEqual(
-            TmuxResumeCoordinator.presentation(for: .created).message,
-            TmuxResumeCoordinator.presentation(for: .attached).message
+    /// A server that goes on printing without a marker must not fill the memory.
+    func testCoordinatorGivesUpOnEndlessOutputWithoutAMarker() {
+        var coordinator = TmuxResumeCoordinator()
+        let block = [UInt8](repeating: UInt8(ascii: "x"), count: TmuxResumeCoordinator.maximumBufferedBytes)
+        XCTAssertNil(coordinator.consume(block).attachResult)
+        XCTAssertEqual(coordinator.consume(Array("y".utf8)).attachResult, .attachFailed)
+        XCTAssertEqual(
+            coordinator.consume(Array(TmuxAttachResult.sessionGone.marker.utf8)).attachResult, .sessionGone,
+            "the earlier output is still kept"
         )
-        XCTAssertFalse(TmuxResumeCoordinator.presentation(for: .created).message.contains("Resumed"))
-        XCTAssertTrue(TmuxResumeCoordinator.presentation(for: .sessionGone).message.contains("Start a new one"))
     }
 
     func testResolveReportsSpecificAttachFailures() {
@@ -42,6 +43,9 @@ final class TmuxAttachMonitorTests: XCTestCase {
             buffer: Array(TmuxAttachResult.tmuxMissing.marker.utf8)
         )
         XCTAssertEqual(tmuxMissing.attachResult, .tmuxMissing)
+
+        let tmuxTooOld = TmuxAttachMonitor.resolve(buffer: Array(TmuxAttachResult.tmuxTooOld.marker.utf8))
+        XCTAssertEqual(tmuxTooOld.attachResult, .tmuxTooOld)
 
         let workingDirectoryMissing = TmuxAttachMonitor.resolve(
             buffer: Array(TmuxAttachResult.workingDirectoryMissing.marker.utf8)
@@ -52,6 +56,20 @@ final class TmuxAttachMonitorTests: XCTestCase {
             buffer: Array(TmuxAttachResult.attachFailed.marker.utf8)
         )
         XCTAssertEqual(attachFailed.attachResult, .attachFailed)
+    }
+
+    func testResolveReportsLoaderAndClientEndWithoutDecidingTheAttach() {
+        let ready = TmuxAttachMonitor.resolve(buffer: Array("a\(TmuxSessionPlan.scriptReadyMarker)b".utf8))
+        XCTAssertTrue(ready.scriptReady)
+        XCTAssertNil(ready.attachResult)
+        XCTAssertEqual(String(decoding: ready.cleanedBuffer, as: UTF8.self), "ab")
+
+        for end in TmuxClientEnd.allCases {
+            let ended = TmuxAttachMonitor.resolve(buffer: Array("[exited]\(end.marker)".utf8))
+            XCTAssertEqual(ended.clientEnd, end)
+            XCTAssertNil(ended.attachResult)
+            XCTAssertEqual(String(decoding: ended.cleanedBuffer, as: UTF8.self), "[exited]")
+        }
     }
 
     func testResolveTracksStartupCommandFailureWithoutFailingAttach() {
@@ -79,7 +97,7 @@ final class TmuxAttachMonitorTests: XCTestCase {
         let screen = Array("\(TmuxAttachResult.attached.marker)├── é".utf8)
         let first = Array("é".utf8.prefix(1))
         let second = Array("é".utf8.dropFirst()) + screen.dropLast()
-        var coordinator = TmuxResumeCoordinator(mode: .initial)
+        var coordinator = TmuxResumeCoordinator()
 
         XCTAssertNil(coordinator.consume(first).attachResult)
         let result = coordinator.consume(second)

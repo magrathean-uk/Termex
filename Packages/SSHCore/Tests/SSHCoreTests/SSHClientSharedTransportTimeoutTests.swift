@@ -16,7 +16,7 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
     private let timeouts = SSHConnectionTimeouts(transportConnect: 1, interactiveHandshake: 1, shellChannelOpen: 0.3)
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     /// `probe` stands in for the keepalive probe: the hanging test transport
@@ -66,6 +66,24 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         try await client.shutdown()
     }
 
+    /// The file session never opens and its channel never closes, so only the
+    /// failed open itself can give back the lease of each of its two attempts.
+    func testFailedSFTPOpenReleasesItsLeaseOnlyOnce() async throws {
+        let client = makeClient(probe: ProbeStub(answers: true))
+        let (connection, _) = try await holderA(client)
+
+        do {
+            _ = try await client.openSFTP(on: host, auth: .none, timeouts: timeouts)
+            XCTFail("the file session must time out")
+        } catch SSHCoreError.timeout {
+        }
+
+        let leases = await client.leaseCount(for: connection)
+        XCTAssertEqual(leases, 1, "A's lease must stay and no other")
+        XCTAssertTrue(connection.isActive)
+        try await client.shutdown()
+    }
+
     /// Finding 1: a transport that still reports active but whose probe goes
     /// unanswered (black-holed path) must be dropped and reconnected on retry.
     func testUnansweredProbeInvalidatesLiveLookingTransportAndReconnects() async throws {
@@ -99,8 +117,7 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
             let connection = try await hangingTransport(host)
             let shellChannel = NIOAsyncTestingChannel()
             try await shellChannel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
-            let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-            let shell = SSHShellSession(channel: shellChannel, output: output, continuation: continuation)
+            let shell = SSHShellSession(channel: shellChannel, output: ShellOutputQueue())
 
             let unregistered = await shell.checkConnectionLiveness()
             XCTAssertFalse(unregistered, "no transport probe wired")

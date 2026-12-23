@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import os
+import SSHCore
 import UniformTypeIdentifiers
 
 struct KnownHostsView: View {
@@ -92,12 +93,20 @@ struct KnownHostsView: View {
     }
 
     private func delete(at offsets: IndexSet) {
+        let removed = offsets.map { (hostname: knownHosts[$0].hostname, port: knownHosts[$0].port) }
         for index in offsets {
             let host = knownHosts[index]
             modelContext.delete(host)
         }
         do {
             try modelContext.save()
+            // An open connection would let new sessions in without a check of the host key.
+            Task {
+                for host in removed {
+                    await SSHClient.shared.retireConnections(hostname: host.hostname, port: host.port)
+                }
+            }
+            message = "New sessions check the host key again. Sessions that are already open stay connected until you close them."
         } catch {
             // Roll back so the rows that failed to delete reappear.
             modelContext.rollback()
@@ -114,12 +123,19 @@ struct KnownHostsView: View {
                     url.stopAccessingSecurityScopedResource()
                 }
             }
-            let text = try String(contentsOf: url, encoding: .utf8)
+            let text = try Self.knownHostsText(at: url)
             let summary = try KnownHostsImportExport.importKnownHosts(text: text, context: modelContext)
             message = summary.message
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    /// Without a leading byte order mark. It is no whitespace, so the first line would lose its
+    /// meaning, which matters most when that line revokes a key.
+    nonisolated static func knownHostsText(at url: URL) throws -> String {
+        let text = try String(contentsOf: url, encoding: .utf8)
+        return text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
     }
 
     private func exportKnownHosts() {
@@ -131,6 +147,7 @@ struct KnownHostsView: View {
             let url = directory.appendingPathComponent("known_hosts")
             try text.write(to: url, atomically: true, encoding: .utf8)
             exportURL = url
+            message = KnownHostsImportExport.exportNotice(for: knownHosts)
         } catch {
             message = error.localizedDescription
         }

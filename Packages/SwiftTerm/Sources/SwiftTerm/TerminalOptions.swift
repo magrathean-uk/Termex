@@ -93,7 +93,8 @@ public struct TerminalOptions {
     public var tabStopWidth: Int
     /// Whether to report that sixel support is present
     public var enableSixelReported:Bool
-    /// Maximum total bytes to keep for kitty image data; defaults to 320MB and is clamped to 4GB.
+    /// Maximum total bytes to keep for kitty image data; defaults to 320MB, or 128MB on iOS and
+    /// visionOS, and is clamped to 4GB.
     public var kittyImageCacheLimitBytes: Int
     /// Strategy used to derive the 256-color palette from the base 16 colors.
     public var ansi256PaletteStrategy: Ansi256PaletteStrategy
@@ -108,6 +109,14 @@ public struct TerminalOptions {
     /// is false, so the host or terminal application must opt in.
     public var initialBidiArrowKeySwap: Bool
 
+    // Termex patch: several terminals can be open in one app on a phone, which has no swap. This
+    // still holds two images of the largest size.
+    #if os(iOS) || os(visionOS)
+    static let defaultKittyImageCacheLimitBytes = 128 * 1024 * 1024
+    #else
+    static let defaultKittyImageCacheLimitBytes = 320 * 1024 * 1024
+    #endif
+
     /// Default options
     public static let `default` = TerminalOptions.init(cols: 80,
                                                        rows: 25,
@@ -118,7 +127,7 @@ public struct TerminalOptions {
                                                        scrollback: 500,
                                                        tabStopWidth: 8,
                                                        enableSixelReported: true,
-                                                       kittyImageCacheLimitBytes: 320 * 1024 * 1024,
+                                                       kittyImageCacheLimitBytes: defaultKittyImageCacheLimitBytes,
                                                        ansi256PaletteStrategy: .base16Lab,
                                                        regionalIndicatorWidth: .wide,
                                                        initialBidiState: .default,

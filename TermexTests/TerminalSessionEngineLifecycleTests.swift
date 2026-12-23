@@ -282,7 +282,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
     private func connectTmuxEngine() async throws -> (TerminalSessionEngine, LifecycleDriverState, ModelContext) {
         let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
         engine.start(using: context)
-        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching)
         return (engine, driver, context)
     }
@@ -327,7 +327,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
         // The connection drops; the engine reconnects to restore the saved session.
         driver.session(attempt: 0)?.endOutput()
-        let restoring = await eventually(timeout: 8) { driver.session(attempt: 1)?.sentText.contains("tmux attach-session") == true }
+        let restoring = await eventually(timeout: 8) { driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(restoring)
         let restoreScript = try XCTUnwrap(driver.session(attempt: 1)).sentText
         XCTAssertTrue(restoreScript.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a reconnect must use the restore script")
@@ -346,7 +346,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(driver.openCount(), 2, "restore must not retry on its own")
 
         engine.requestStartNewTmuxSession(using: context)
-        let starting = await eventually(timeout: 5) { driver.session(attempt: 2)?.sentText.contains("tmux attach-session") == true }
+        let starting = await eventually(timeout: 5) { driver.session(attempt: 2)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(starting)
         let startNewScript = try XCTUnwrap(driver.session(attempt: 2)).sentText
         XCTAssertFalse(startNewScript.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#))
@@ -362,9 +362,17 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
     func testStartNewIsIgnoredUnlessSessionWasReportedGone() async throws {
         let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
         engine.requestStartNewTmuxSession(using: context)
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual(driver.openCount(), 1)
+
+        // An accepted request would show in the next script: it would create a session without asking.
+        driver.session(attempt: 0)?.endOutput()
+        let reopened = await eventually(timeout: 8) { driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(reopened)
+        let script = try XCTUnwrap(driver.session(attempt: 1)).sentText
+        XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a new tmux session was ordered")
         engine.disconnect()
     }
 
@@ -648,7 +656,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.establishedSessionKind, .plainShell)
         XCTAssertEqual(engine.establishedSessionKind?.label, "Shell · No tmux")
         XCTAssertFalse(engine.canResumePersistentTmux, "a bypassed shell must not create a resume record")
-        XCTAssertFalse(driver.session(attempt: 1)?.sentText.contains("tmux attach-session") ?? false)
+        XCTAssertFalse(driver.session(attempt: 1)?.sentText.contains("attach-session -t") ?? false)
 
         engine.disconnect()
         XCTAssertNil(engine.establishedSessionKind)
@@ -685,7 +693,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let closeGate = Gate()
         driver.holdClose(attempt: 0, until: closeGate)
         engine.start(using: context)
-        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching)
         driver.session(attempt: 0)?.emit(TmuxAttachResult.tmuxMissing.marker + "\r\n")
         let failed = await eventually { engine.pendingTmuxFailure == .tmuxMissing }
@@ -703,6 +711,198 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.establishedSessionKind, .plainShell)
         XCTAssertFalse(engine.showReconnectPrompt)
         engine.disconnect()
+    }
+
+    // MARK: How a session ended
+
+    func testExitOfAPlainShellIsNotReportedAsALostConnection() async throws {
+        let (engine, _, driver, _) = try await connectedSSHEngine()
+        driver.session(attempt: 0)?.endOutput(.exited(status: 130))
+        let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(engine.statusText, "Session ended.")
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertNotEqual(engine.sessionBadge, .error)
+        XCTAssertNil(engine.connectionReport.lastError)
+        engine.disconnect()
+    }
+
+    func testDetachingFromTmuxDoesNotAttachAgain() async throws {
+        for (end, status) in [
+            (TmuxClientEnd.detached, "Detached from tmux. The session keeps running on the server."),
+            (.sessionEnded, "The tmux session has ended."),
+        ] as [(TmuxClientEnd, String)] {
+            let (engine, driver, _) = try await connectTmuxEngine()
+            driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+            let connected = await eventually { engine.isConnected }
+            XCTAssertTrue(connected)
+            driver.session(attempt: 0)?.emit("[detached]\r\n" + end.marker + "\r\n")
+            driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+
+            let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+            XCTAssertTrue(ended)
+            XCTAssertEqual(engine.statusText, status)
+            let reopened = await eventually(timeout: 2) { driver.openCount() > 1 }
+            XCTAssertFalse(reopened, "the app attached again after the user had left tmux")
+            engine.disconnect()
+        }
+    }
+
+    func testDetachInTheBackgroundIsNotUndoneOnReturn() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        engine.applicationDidEnterBackground()
+        driver.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
+        driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+        let ended = await eventually { !engine.isConnected }
+        XCTAssertTrue(ended)
+
+        engine.applicationDidBecomeActive(using: context)
+        let reopened = await eventually(timeout: 2) { driver.openCount() > 1 }
+        XCTAssertFalse(reopened)
+        XCTAssertTrue(engine.showReconnectPrompt)
+        engine.disconnect()
+    }
+
+    /// Anything in the pane can print the marker. Only the end of the connection counts.
+    func testLostConnectionReconnectsEvenAfterADetachMarker() async throws {
+        let (engine, driver, _) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        driver.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
+        driver.session(attempt: 0)?.endOutput(.connectionLost)
+        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
+        XCTAssertTrue(reopened)
+        engine.disconnect()
+    }
+
+    // MARK: Starting tmux without the login shell
+
+    func testAttachScriptGoesOnlyToTheLoader() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        driver.holdLoader(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { engine.connectionPhase == .attachingTmux }
+        XCTAssertTrue(attaching)
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        XCTAssertEqual(session.command, TmuxSessionPlan.loaderCommand)
+
+        engine.send(ArraySlice(Array("x".utf8)))
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(session.sentText, "", "something was typed into a program that never asked for the script")
+
+        session.emit(TmuxSessionPlan.scriptReadyMarker + "\r\n")
+        let sent = await eventually { session.sentText.contains("attach-session -t") }
+        XCTAssertTrue(sent)
+        engine.disconnect()
+    }
+
+    func testServerThatRefusesCommandsGetsTheLoaderTyped() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        driver.refuseCommand(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(attaching)
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        XCTAssertTrue(session.sentText.hasPrefix(TmuxSessionPlan.loaderInput))
+        session.emit(TmuxAttachResult.created.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+
+        // The login shell is still there after a detach. Nobody may work on in it.
+        session.emit(TmuxClientEnd.detached.marker)
+        let closed = await eventually { session.isClosed && engine.showReconnectPrompt }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
+        XCTAssertEqual(driver.openCount(), 1)
+        engine.disconnect()
+    }
+
+    func testAccountThatEndsInsteadOfRunningTheCommandGetsTheLoaderTypedNextTime() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        driver.holdLoader(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { engine.connectionPhase == .attachingTmux }
+        XCTAssertTrue(attaching)
+        driver.session(attempt: 0)?.endOutput(.exited(status: 1))
+
+        let typed = await eventually(timeout: 5) {
+            driver.session(attempt: 1)?.sentText.hasPrefix(TmuxSessionPlan.loaderInput) == true
+        }
+        XCTAssertTrue(typed)
+        XCTAssertNil(driver.session(attempt: 1)?.command)
+        engine.disconnect()
+    }
+
+    func testEveryAttachFailureOffersAConnectionWithoutTmux() async throws {
+        for result in [TmuxAttachResult.tmuxTooOld, .attachFailed, .workingDirectoryMissing] {
+            let (engine, driver, _) = try await connectTmuxEngine()
+            driver.session(attempt: 0)?.emit(result.marker + "\r\n")
+            let failed = await eventually { engine.pendingTmuxFailure == result }
+            XCTAssertTrue(failed)
+            XCTAssertTrue(engine.canRetryWithoutTmux, "\(result)")
+            engine.disconnect()
+        }
+    }
+
+    func testAttachTimeoutShowsWhatTheServerPrinted() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        engine.persistentTmuxAttachTimeout = .milliseconds(500)
+        driver.holdLoader(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0) != nil }
+        XCTAssertTrue(attaching)
+        driver.session(attempt: 0)?.emit("You must change your password now.\r\n")
+
+        let failed = await eventually(timeout: 5) { engine.pendingTmuxFailure == .attachFailed }
+        XCTAssertTrue(failed)
+        XCTAssertTrue(engine.terminalController.transcriptText().contains("You must change your password now."))
+        XCTAssertTrue(engine.canRetryWithoutTmux)
+        engine.disconnect()
+    }
+
+    // MARK: Idle timeout
+
+    func testTmuxOutputDoesNotCountAsActivityButPlainShellOutputDoes() async throws {
+        for persistentTmux in [true, false] {
+            let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: persistentTmux)
+            engine.start(using: context)
+            let opened = await eventually { driver.session(attempt: 0) != nil }
+            XCTAssertTrue(opened)
+            if persistentTmux { driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker) }
+            let connected = await eventually { engine.isConnected }
+            XCTAssertTrue(connected)
+
+            engine.recordActivity(at: Date(timeIntervalSinceNow: -600))
+            driver.session(attempt: 0)?.emit("12:01\r\n")
+            let drawn = await eventually { engine.terminalController.transcriptText().contains("12:01") }
+            XCTAssertTrue(drawn)
+            XCTAssertEqual(engine.hasExceededIdleTimeout(300), persistentTmux)
+
+            engine.send(ArraySlice(Array("\u{1B}[0n".utf8)))
+            XCTAssertEqual(engine.hasExceededIdleTimeout(300), persistentTmux)
+            engine.send(ArraySlice(Array("a".utf8)))
+            XCTAssertFalse(engine.hasExceededIdleTimeout(300))
+            engine.disconnect()
+        }
+    }
+
+    func testStartupLinesKeepOutOfTheShellHistory() {
+        let input = startupInput(
+            environment: [
+                ServerEnvironmentVariable(key: "EXAMPLE_B", value: "it's"),
+                ServerEnvironmentVariable(key: "EXAMPLE_A", value: "synthetic"),
+            ],
+            commands: ["  uptime ", "", "cat <<END\nkept\nEND"]
+        )
+        XCTAssertEqual(
+            input,
+            " export EXAMPLE_A='synthetic'\n export EXAMPLE_B='it'\"'\"'s'\n uptime\n cat <<END\nkept\nEND\n"
+        )
+        XCTAssertNil(startupInput(environment: [], commands: [" "]))
     }
 
     func testInterruptedConnectionKeepsReasonAndOffersReconnect() async throws {
@@ -742,6 +942,16 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.connectionPhase, .checkingConnection, "becoming active must not turn the session green")
         XCTAssertEqual(engine.statusText, "Checking connection")
         XCTAssertNotEqual(engine.sessionBadge, .connected)
+        XCTAssertEqual(
+            TerminalConnectionIndicator.resolve(
+                isConnected: engine.isConnected,
+                lifecycle: engine.lifecycleState,
+                sessionBadge: engine.sessionBadge,
+                hasError: false,
+                kind: engine.establishedSessionKind
+            ),
+            .paused
+        )
         XCTAssertTrue(engine.terminalController.transcriptText().contains("keep-me"), "the buffer must survive the check")
 
         await gate.open()
@@ -766,6 +976,281 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let recovered = await eventually(timeout: 5) { engine.connectionPhase == .connected && engine.isConnected }
         XCTAssertTrue(recovered)
         XCTAssertEqual(driver.openCount(), 2)
+        // The shell is another one, also after its first output.
+        let drawn = await eventually {
+            engine.terminalController.transcriptText().components(separatedBy: "~$").count == 3
+        }
+        XCTAssertTrue(drawn)
+        XCTAssertEqual(engine.statusText, "Connected again in a new shell. The earlier shell ended.")
+        XCTAssertEqual(engine.sessionBadge, .connected)
+        engine.disconnect()
+    }
+
+    func testFailedCheckOfATmuxSessionReturnsToThatSession() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        driver.session(attempt: 0)?.livenessAnswer = false
+
+        suspendAndReturn(engine, context)
+
+        let restoring = await eventually(timeout: 5) { driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(restoring, "an unanswered check must take the reconnect path")
+        let script = try XCTUnwrap(driver.session(attempt: 1)).sentText
+        XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a reconnect must use the restore script")
+        driver.session(attempt: 1)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let recovered = await eventually { engine.isConnected }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(engine.establishedSessionKind, .persistentTmux)
+        XCTAssertEqual(driver.openCount(), 2)
+        engine.disconnect()
+    }
+
+    /// The output can have waited on this device since before the interruption.
+    func testOldOutputDoesNotCancelTheReconnectOfADeadConnection() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        let gate = Gate()
+        session.livenessGate = gate
+        session.livenessAnswer = false
+
+        suspendAndReturn(engine, context)
+        session.emit("stale\r\n")
+        let shown = await eventually { engine.connectionPhase == .connected }
+        XCTAssertTrue(shown)
+
+        await gate.open()
+        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
+        XCTAssertTrue(reopened, "old output took the dead connection for a live one")
+        engine.disconnect()
+    }
+
+    func testCheckWaitsForTheNetwork() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.livenessAnswer = true
+        engine.isNetworkAvailable = { false }
+
+        suspendAndReturn(engine, context)
+        let waiting = await eventually { engine.statusText == "Waiting for the network" }
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(session.livenessCheckCount, 0, "a probe without a network closes the connection")
+        XCTAssertTrue(engine.isConnected)
+
+        engine.isNetworkAvailable = { true }
+        let confirmed = await eventually { engine.connectionPhase == .connected }
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(session.livenessCheckCount, 1)
+        XCTAssertNil(engine.statusText)
+        XCTAssertEqual(driver.openCount(), 1)
+        engine.disconnect()
+    }
+
+    /// A return to the app queues a reconnect, which must not undo the planned close.
+    func testIdleCloseAfterAQuietReturnStaysClosed() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        suspendAndReturn(engine, context)
+        let confirmed = await eventually { engine.connectionPhase == .connected }
+        XCTAssertTrue(confirmed)
+
+        engine.recordActivity(at: Date(timeIntervalSinceNow: -600))
+        await engine.closeIfIdle(after: 300)
+        let closed = await eventually { !engine.isConnected }
+        XCTAssertTrue(closed)
+        let reopened = await eventually(timeout: 1) { driver.openCount() > 1 }
+        XCTAssertFalse(reopened)
+        XCTAssertEqual(engine.statusText, idleDisconnectStatusMessage(after: 300))
+        XCTAssertTrue(engine.showReconnectPrompt)
+        engine.disconnect()
+    }
+
+    func testForwardInUseKeepsAQuietSessionOpen() async throws {
+        let (engine, transport, _, _) = try await connectedSSHEngine()
+        _ = await engine.startForward(firstForward, source: .manual)
+        await transport.setUsedPorts([8080])
+        engine.recordActivity(at: Date(timeIntervalSinceNow: -600))
+        await engine.closeIfIdle(after: 300)
+        XCTAssertTrue(engine.isConnected)
+
+        await transport.setUsedPorts([])
+        await engine.closeIfIdle(after: 300)
+        XCTAssertTrue(engine.isConnected, "the time counts from the last use")
+        engine.recordActivity(at: Date(timeIntervalSinceNow: -600))
+        await engine.closeIfIdle(after: 300)
+        let closed = await eventually { !engine.isConnected }
+        XCTAssertTrue(closed)
+        engine.disconnect()
+    }
+
+    func testRefusedLoginIsNotSentAgainAfterAnAppSwitch() async throws {
+        let openGate = Gate()
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.holdOpen(attempt: 0, until: openGate)
+        driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
+        engine.start(using: context)
+        let opening = await eventually { driver.openCount() == 1 }
+        XCTAssertTrue(opening)
+        suspendAndReturn(engine, context)
+
+        await openGate.open()
+        let failed = await eventually { engine.connectionError != nil }
+        XCTAssertTrue(failed)
+        let reopened = await eventually(timeout: 1) { driver.openCount() > 1 }
+        XCTAssertFalse(reopened)
+        XCTAssertNotNil(engine.connectionError)
+        XCTAssertTrue(engine.showReconnectPrompt)
+        engine.disconnect()
+    }
+
+    // MARK: Passwords typed after a refused login
+
+    private func password(_ authentication: SSHAuthentication?) -> String? {
+        guard case .password(let password)? = authentication else { return nil }
+        return password
+    }
+
+    func testPasswordTypedForAJumpHostGoesOnlyThere() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        let jumpHost = ServerProfile(
+            name: "Bastion", hostname: "jump.example.com", username: "ada", passwordKeychainID: savedPasswordID
+        )
+        context.insert(jumpHost)
+        engine.server.jumpHostID = jumpHost.id
+        try context.save()
+        driver.failOpen(
+            attempt: 0,
+            with: SSHConnectionFailure(
+                reason: .authenticationFailed,
+                jumpHost: SSHJumpHost(hostname: "jump.example.com", port: 22, username: "ada", index: 0),
+                banner: nil
+            )
+        )
+        engine.start(using: context)
+        let refused = await eventually { engine.connectionError != nil }
+        XCTAssertTrue(refused)
+        XCTAssertFalse(engine.canSaveTypedPassword, "the password is not that of this server")
+
+        try await answerPassword("typed", engine, context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        let plan = try XCTUnwrap(driver.plan(attempt: 1))
+        XCTAssertEqual(password(plan.proxyHops.first?.authentication), "typed")
+        XCTAssertEqual(password(plan.auth), "secret", "the jump host's password was sent to the server")
+        engine.disconnect()
+    }
+
+    func testTypedPasswordServesTheSessionUntilTheUserDisconnects() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
+        engine.start(using: context)
+        try await answerPassword("typed", engine, context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(password(driver.plan(attempt: 1)?.auth), "typed")
+
+        driver.session(attempt: 1)?.endOutput()
+        let lost = await eventually { !engine.isConnected }
+        XCTAssertTrue(lost)
+        engine.requestReconnect(using: context)
+        let reconnected = await eventually(timeout: 5) { engine.isConnected }
+        XCTAssertTrue(reconnected)
+        XCTAssertEqual(password(driver.plan(attempt: 2)?.auth), "typed", "the reconnect forgot the typed password")
+
+        engine.disconnect()
+        XCTAssertEqual(savedPassword, "secret", "nobody asked to save it")
+        engine.start(using: context)
+        let startedAgain = await eventually { engine.isConnected }
+        XCTAssertTrue(startedAgain)
+        XCTAssertEqual(password(driver.plan(attempt: 3)?.auth), "secret")
+        engine.disconnect()
+    }
+
+    /// A pane that is on screen gets no onAppear, which would connect it.
+    func testShortcutConnectsATerminalThatIsAlreadyOnScreen() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        driver.session(attempt: 0)?.endOutput()
+        let lost = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(lost)
+        let store = TermexShortcutRequestStore()
+        store.request(.runSnippet(serverID: engine.server.id, snippetID: UUID()))
+        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
+        store.activate(envelope)
+        defer { _ = store.discardActive(requestID: envelope.id) }
+
+        let delivery = ShortcutSnippetDelivery(viewModel: TerminalSessionViewModel(engine: engine), modelContext: context) { _ in
+            XCTFail("the snippet does not exist")
+        }
+        let delivering = Task { await delivery.deliver() }
+        let connected = await eventually(timeout: 5) { engine.isConnected && driver.openCount() == 2 }
+        XCTAssertTrue(connected)
+        await delivering.value
+        engine.disconnect()
+    }
+
+    func testTypedPasswordStaysWithItsHostWhenTheServerIsEdited() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
+        engine.start(using: context)
+        try await answerPassword("typed", engine, context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+
+        engine.server.hostname = "elsewhere.example.com"
+        driver.session(attempt: 1)?.endOutput()
+        let lost = await eventually { !engine.isConnected }
+        XCTAssertTrue(lost)
+        engine.requestReconnect(using: context)
+        let reconnected = await eventually(timeout: 5) { engine.isConnected }
+        XCTAssertTrue(reconnected)
+        XCTAssertEqual(driver.plan(attempt: 2)?.host.hostname, "elsewhere.example.com")
+        XCTAssertEqual(password(driver.plan(attempt: 2)?.auth), "secret", "the typed password went to another host")
+        engine.disconnect()
+    }
+
+    func testTypedPasswordIsSavedOnlyOnceTheServerHasAcceptedIt() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
+        driver.failOpen(attempt: 1, with: SSHCoreError.authenticationFailed)
+        engine.start(using: context)
+        try await answerPassword("wrong", saving: true, engine, context)
+        try await answerPassword("right", saving: true, engine, context)
+        XCTAssertEqual(savedPassword, "secret", "a refused password replaced the saved one")
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(savedPassword, "right")
+        engine.disconnect()
+    }
+
+    /// Waits for the error sheet and answers its password field.
+    private func answerPassword(
+        _ password: String,
+        saving: Bool = false,
+        _ engine: TerminalSessionEngine,
+        _ context: ModelContext
+    ) async throws {
+        // The cleanup of the failed attempt runs after its error appears.
+        let asked = await eventually { engine.connectionError != nil && engine.showReconnectPrompt }
+        XCTAssertTrue(asked)
+        try await Task.sleep(for: .milliseconds(100))
+        engine.connectionError = nil
+        engine.savesTypedPassword = saving
+        engine.connectWithPassword(password, using: context)
+    }
+
+    func testPassphraseEnteredInAnotherPaneAnswersThisPrompt() async throws {
+        let (engine, _, _, _) = try await connectedSSHEngine()
+        let key = KeyPrompt(keychainID: "lifecycle-shared-\(UUID().uuidString)", displayName: "Shared")
+        defer { KeyUnlockCache.shared.clear(id: key.keychainID) }
+        let generation = engine.connectionGeneration
+        let request = Task { await engine.requestPassphrase(for: key, generation: generation) }
+        let prompted = await eventually { engine.passphrasePrompt != nil }
+        XCTAssertTrue(prompted)
+
+        KeyUnlockCache.shared.storePassphrase("synthetic", for: key.keychainID)
+        let answer = await request.value
+        XCTAssertEqual(answer, "synthetic")
+        XCTAssertNil(engine.passphrasePrompt)
         engine.disconnect()
     }
 
@@ -801,6 +1286,19 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    /// Unlike a return to the app, a restored network has queued no reconnect before the check.
+    func testFailedCheckAfterNetworkRestoreReconnects() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        driver.session(attempt: 0)?.livenessAnswer = false
+
+        engine.networkDidRestore(using: context)
+
+        let recovered = await eventually(timeout: 5) { driver.openCount() == 2 && engine.connectionPhase == .connected }
+        XCTAssertTrue(recovered)
+        XCTAssertTrue(engine.isConnected)
+        engine.disconnect()
+    }
+
     func testLocalReconnectNoticesStayOutOfTranscriptAndAreReported() async throws {
         let (engine, _, driver, context) = try await connectedSSHEngine()
         let session = try XCTUnwrap(driver.session(attempt: 0))
@@ -817,7 +1315,11 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             XCTAssertFalse(text.contains("Network restored"))
             XCTAssertFalse(text.contains("Connection closed"))
             XCTAssertFalse(text.contains("Connection paused"))
+            XCTAssertFalse(text.contains("did not respond"))
         }
+        let reported = SessionEventStore.shared.recentEvents(for: engine.server.id).map(\.kind)
+        XCTAssertTrue(reported.contains("connection.check.started"), "\(reported)")
+        XCTAssertTrue(reported.contains("connection.check.failed"), "\(reported)")
         engine.disconnect()
     }
 
@@ -851,7 +1353,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.networkDidRestore(using: context)
         XCTAssertEqual(engine.statusText, "Network restored. Attempting to reconnect")
         let attaching = await eventually(timeout: 5) {
-            driver.session(attempt: 3)?.sentText.contains("tmux attach-session") == true
+            driver.session(attempt: 3)?.sentText.contains("attach-session -t") == true
         }
         XCTAssertTrue(attaching)
         driver.session(attempt: 3)?.emit(TmuxAttachResult.attached.marker + "\r\n")
@@ -948,7 +1450,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let (engine, driver, _) = try await connectTmuxEngine()
         for attempt in 0..<3 {
             let attaching = await eventually(timeout: 5) {
-                driver.session(attempt: attempt)?.sentText.contains("tmux attach-session") == true
+                driver.session(attempt: attempt)?.sentText.contains("attach-session -t") == true
             }
             XCTAssertTrue(attaching)
             driver.session(attempt: attempt)?.emit("This account is not available.\r\n")
@@ -995,14 +1497,14 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let resumed = await eventually(timeout: 5) { engine.isConnected }
         XCTAssertTrue(resumed)
         XCTAssertEqual(engine.establishedSessionKind, .plainShell)
-        XCTAssertEqual(driver.session(attempt: 2)?.sentText.contains("tmux attach-session"), false)
+        XCTAssertEqual(driver.session(attempt: 2)?.sentText.contains("attach-session -t"), false)
         engine.disconnect()
     }
 
     func testSavedSessionOfAnEarlierLaunchIsRestoredNotReplaced() async throws {
         let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true, savedTmuxSession: true)
         engine.start(using: context)
-        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching)
         let script = try XCTUnwrap(driver.session(attempt: 0)).sentText
         XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_session_gone""#), "a saved session that ended would be replaced silently")
@@ -1024,7 +1526,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
         engine.applicationDidBecomeActive(using: context)
         let attaching = await eventually(timeout: 5) {
-            driver.session(attempt: 1)?.sentText.contains("tmux attach-session") == true
+            driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true
         }
         XCTAssertTrue(attaching)
         let script = try XCTUnwrap(driver.session(attempt: 1)).sentText
@@ -1091,7 +1593,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
     func testAuthenticationIsRecordedOnlyWhenTheServerAccepted() async throws {
         let (engine, _, driver, context) = try makeSSHEngine()
         let serverID = engine.server.id
-        defer { SessionEventStore.shared.clear(serverID: serverID) }
         driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
         engine.start(using: context)
         let failed = await eventually { engine.lifecycleState == .failed }
@@ -1116,7 +1617,8 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertTrue(restored)
         let row = try XCTUnwrap(engine.activeForwards.first)
         await engine.stopForward(row)
-        XCTAssertTrue(engine.activeForwards.isEmpty)
+        XCTAssertEqual(engine.activeForwards.map(\.status), [.inactive], "the row is where the forward can be started again")
+        XCTAssertNil(engine.forwardError, "a stopped forward is no fault")
 
         driver.session(attempt: 0)?.endOutput()
         let lost = await eventually { !engine.isConnected }
@@ -1124,14 +1626,122 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.requestReconnect(using: context)
         let reconnected = await eventually(timeout: 5) { engine.isConnected && driver.openCount() == 2 }
         XCTAssertTrue(reconnected)
-        let restarted = await eventually(timeout: 0.5) { !engine.activeForwards.isEmpty }
+        let restarted = await eventually(timeout: 0.5) { engine.activeForwards.contains { $0.status == .active } }
         XCTAssertFalse(restarted, "the reconnect started a forward the user had stopped")
+        let stopped = try XCTUnwrap(engine.activeForwards.first)
+        XCTAssertTrue(stopped.isStoppedByUser)
+        let retried = await engine.retryForward(stopped)
+        XCTAssertNotNil(retried)
+        XCTAssertEqual(engine.activeForwards.map(\.status), [.active])
 
         // A connection the user makes anew starts from the settings again.
         engine.disconnect()
         engine.start(using: context)
         let startedAgain = await eventually { engine.activeForwards.first?.status == .active }
         XCTAssertTrue(startedAgain)
+        engine.disconnect()
+    }
+
+    /// A forward that the user added exists only in the list, so every failure must leave it there.
+    func testForwardAddedByHandSurvivesAFailedTmuxAttach() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(attaching)
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        _ = await engine.startForward(firstForward, source: .manual)
+
+        driver.session(attempt: 0)?.endOutput(.connectionLost)
+        let attachingAgain = await eventually(timeout: 5) {
+            driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true
+        }
+        XCTAssertTrue(attachingAgain)
+        driver.session(attempt: 1)?.emit(TmuxAttachResult.tmuxMissing.marker)
+        let failed = await eventually { engine.pendingTmuxFailure == .tmuxMissing }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(engine.activeForwards.map(\.status), [.inactive])
+
+        engine.requestReconnectWithoutTmux(using: context)
+        let restored = await eventually(timeout: 5) { engine.activeForwards.map(\.status) == [.active] }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [8080])
+        engine.disconnect()
+    }
+
+    func testForwardAddedByHandSurvivesADropWhileItWaitsForItsRestore() async throws {
+        let stopGate = Gate()
+        let (engine, transport, driver, context) = try await connectedSSHEngine()
+        _ = await engine.startForward(firstForward, source: .manual)
+        await transport.holdStops(until: stopGate)
+        driver.session(attempt: 0)?.endOutput()
+        let lost = await eventually { !engine.isConnected }
+        XCTAssertTrue(lost)
+
+        // The restore of this connection waits for the old listener when the connection drops again.
+        engine.requestReconnect(using: context)
+        let reconnected = await eventually(timeout: 5) { engine.isConnected }
+        XCTAssertTrue(reconnected)
+        driver.session(attempt: 1)?.endOutput()
+        let lostAgain = await eventually { !engine.isConnected }
+        XCTAssertTrue(lostAgain)
+        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [8080], "the forward is gone without a message")
+
+        await stopGate.open()
+        engine.requestReconnect(using: context)
+        let restored = await eventually(timeout: 5) { engine.activeForwards.map(\.status) == [.active] }
+        XCTAssertTrue(restored)
+        engine.disconnect()
+    }
+
+    func testTwoForwardsOnOnePortNameTheConflict() async throws {
+        let configs = [3000, 3000, 4000].map {
+            PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: $0)
+        }
+        let (engine, transport, _, context) = try makeSSHEngine(portForwards: configs)
+        engine.start(using: context)
+        let settled = await eventually { engine.activeForwards.count == 2 && engine.forwardError != nil }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(engine.activeForwards.map(\.status), [.active, .error])
+        XCTAssertEqual(engine.activeForwards.last?.forward.targetPort, 4000)
+        XCTAssertTrue(engine.activeForwards.last?.lastError?.contains("same address and port") == true)
+        let started = await transport.startedHandles()
+        XCTAssertEqual(started.count, 1, "the same forward twice is started once")
+        engine.disconnect()
+    }
+
+    // MARK: - Text encoding and banner
+
+    func testLatin1SessionIsConvertedInBothDirections() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        engine.server.textEncoding = .isoLatin1
+        engine.start(using: context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.emit(bytes: [0x63, 0x61, 0x66, 0xE9])
+        let drawn = await eventually { engine.terminalController.transcriptText().contains("café") }
+        XCTAssertTrue(drawn)
+        engine.send(ArraySlice(Array("é".utf8)))
+        let sent = await eventually { session.sentBytes == Data([0xE9]) }
+        XCTAssertTrue(sent)
+        engine.disconnect()
+    }
+
+    func testBannerIsShownWhileTheLoginStillWaits() async throws {
+        let openGate = Gate()
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.setBanner("Approve at https://example.com/login", attempt: 0)
+        driver.holdOpen(attempt: 0, until: openGate)
+        engine.start(using: context)
+        let shown = await eventually {
+            engine.statusText == "Message from example.com: Approve at https://example.com/login"
+        }
+        XCTAssertTrue(shown)
+        await openGate.open()
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
         engine.disconnect()
     }
 
@@ -1143,7 +1753,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let mosh = MoshTerminalTransportDriver(
             clientCoreFactory: { connectInfo, _ in
                 await bootstrap.noteClient(address: connectInfo.serverAddress)
-                return shells.makeNextSession()
+                return shells.makeNextSession(command: TmuxSessionPlan.loaderCommand)
             },
             commandExecutorFactory: { _ in bootstrap },
             addressResolver: { _ in "192.0.2.10" }
@@ -1151,10 +1761,11 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let (engine, _, _, context) = try makeSSHEngine(persistentTmux: true, moshDriver: AnyTerminalTransportDriver(mosh))
 
         engine.start(using: context)
-        let attaching = await eventually { shells.session(attempt: 0)?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { shells.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
         XCTAssertTrue(attaching, "the Mosh shell never got the attach script")
         let command = await bootstrap.command ?? ""
         XCTAssertTrue(command.contains("mosh-server new"))
+        XCTAssertTrue(command.hasSuffix(" -- " + TmuxSessionPlan.loaderCommand))
         XCTAssertFalse(command.contains("tmux"), "a second tmux session would hide the one SSH uses")
         let address = await bootstrap.clientAddress
         XCTAssertEqual(address, "192.0.2.10", "the Mosh client only takes a numeric address")
@@ -1163,6 +1774,13 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let connected = await eventually { engine.isConnected }
         XCTAssertTrue(connected)
         XCTAssertEqual(engine.establishedSessionKind, .persistentTmux)
+
+        // Mosh reports no exit status, but its client stops only when the command has.
+        shells.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
+        shells.session(attempt: 0)?.endOutput()
+        let detached = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(detached)
+        XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
         engine.disconnect()
     }
 
@@ -1176,10 +1794,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(idleDisconnectStatusMessage(after: 60), "Disconnected after 1 minute of inactivity (Settings)")
     }
 
-    func testConnectionCheckPhaseIsNotConnected() {
-        XCTAssertEqual(ConnectionPhase.checkingConnection.statusText, "Checking connection")
-    }
-
     func testDemoSessionIsDistinctKind() async throws {
         let context = ModelContext(try makeContainer())
         let server = ServerProfile(name: "Demo", hostname: "example.com", username: "deploy")
@@ -1189,6 +1803,25 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.establishedSessionKind, .demo)
         engine.disconnect()
         XCTAssertNil(engine.establishedSessionKind)
+    }
+
+    func testExitInTheDemoTerminalOffersAWayOn() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Demo", hostname: "example.com", username: "deploy")
+        context.insert(server)
+        let engine = TerminalSessionEngine(server: server, isDemoModeEnabled: { true })
+        engine.start(using: context)
+        engine.send(ArraySlice(Array("exit\r".utf8)))
+        let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(engine.statusText, "Session ended.")
+        XCTAssertEqual(engine.lifecycleState, .idle)
+
+        engine.requestReconnect(using: context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertFalse(engine.showReconnectPrompt)
+        engine.disconnect()
     }
 
     func testConnectionIndicatorOnlyShowsGreenWhenConfirmed() {
@@ -1217,6 +1850,12 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
     // MARK: - Helpers
 
+    private var savedPasswordID = ""
+    private var secureStore = LifecycleSecureStore()
+    private var savedPassword: String? {
+        secureStore.adapter.read(savedPasswordID).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     private func makeSSHEngine(
         portForwards: [PortForwardConfig] = [],
         persistentTmux: Bool = false,
@@ -1232,7 +1871,8 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         context.insert(server)
         try context.save()
 
-        let secureStore = LifecycleSecureStore()
+        savedPasswordID = passwordID
+        secureStore = LifecycleSecureStore()
         secureStore.seed(id: passwordID, data: Data("secret".utf8))
         let transport = ForwardCheckTransport()
         let driver = LifecycleDriverState()
@@ -1248,6 +1888,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             secureStore: secureStore.adapter,
             hasSavedTmuxSession: { _ in savedTmuxSession }
         )
+        engine.isNetworkAvailable = { true }
         return (engine, transport, driver, context)
     }
 
@@ -1321,14 +1962,19 @@ private actor ForwardCheckTransport {
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { _, _, _, _, _, _, _, _, _, _ in throw ChannelError.ioOnClosedChannel },
+            openShell: { _, _, _, _, _, _, _, _, _, _, _, _ in throw ChannelError.ioOnClosedChannel },
             disconnect: { _ in },
-            startForward: { [self] _, _, forward, _, _, _, _ in try await start(forward) },
+            startForward: { [self] _, _, forward, _, _, _, _, _ in try await start(forward) },
             stopForward: { [self] _, handle in await stop(handle) },
             checkForward: { [self] _, handle in await check(handle) },
-            setNetworkPolicy: { _ in }
+            setNetworkPolicy: { _ in },
+            forwardIsInUse: { [self] handle in await isInUse(handle) }
         )
     }
+
+    private var usedPorts: Set<Int> = []
+    func setUsedPorts(_ ports: Set<Int>) { usedPorts = ports }
+    private func isInUse(_ handle: SSHForwardHandle) -> Bool { usedPorts.contains(handle.boundPort ?? -1) }
 
     func setActiveBindPorts(_ ports: Set<Int>) { activeBindPorts = ports }
     func setBindConflicts(_ enabled: Bool) { bindConflicts = enabled }
@@ -1398,7 +2044,18 @@ private final class LifecycleDriverState: @unchecked Sendable {
     private var closeGates: [Int: Gate] = [:]
     private var openErrors: [Int: any Error] = [:]
     private var banners: [Int: String] = [:]
+    private var heldLoaders: Set<Int> = []
+    private var refusedCommands: Set<Int> = []
+    private var plans: [Int: ConnectionPlan] = [:]
 
+    func notePlan(_ plan: ConnectionPlan?, attempt: Int) { lock.withLock { plans[attempt] = plan } }
+    func plan(attempt: Int) -> ConnectionPlan? { lock.withLock { plans[attempt] } }
+    func banner(attempt: Int) -> String? { lock.withLock { banners[attempt] } }
+
+    /// The session does not answer like the loader, as when something else runs on the terminal.
+    func holdLoader(attempt: Int) { lock.withLock { _ = heldLoaders.insert(attempt) } }
+    /// The server opens a login shell instead of running the command.
+    func refuseCommand(attempt: Int) { lock.withLock { _ = refusedCommands.insert(attempt) } }
     func failOpen(attempt: Int, with error: any Error) { lock.withLock { openErrors[attempt] = error } }
     func openError(attempt: Int) -> (any Error)? { lock.withLock { openErrors[attempt] } }
     func setBanner(_ banner: String, attempt: Int) { lock.withLock { banners[attempt] = banner } }
@@ -1414,16 +2071,28 @@ private final class LifecycleDriverState: @unchecked Sendable {
         }
     }
 
-    func makeSession(attempt: Int) -> LifecycleSession {
+    func makeSession(
+        attempt: Int,
+        command: String? = nil,
+        textEncoding: TerminalTextEncoding = .utf8
+    ) -> LifecycleSession {
         lock.withLock {
-            let session = LifecycleSession(closeGate: closeGates[attempt], bannerMessage: banners[attempt])
+            let refused = refusedCommands.contains(attempt)
+            let session = LifecycleSession(
+                closeGate: closeGates[attempt],
+                bannerMessage: banners[attempt],
+                command: refused ? nil : command,
+                textEncoding: textEncoding,
+                needsTypedCommand: refused,
+                answersLoader: !heldLoaders.contains(attempt)
+            )
             sessions[attempt] = session
             return session
         }
     }
 
-    func makeNextSession() -> LifecycleSession {
-        makeSession(attempt: beginOpen().attempt)
+    func makeNextSession(command: String? = nil) -> LifecycleSession {
+        makeSession(attempt: beginOpen().attempt, command: command)
     }
 }
 
@@ -1436,45 +2105,105 @@ private struct LifecycleSSHDriver: TerminalTransportDriver {
         progress: (@Sendable (SSHConnectionProgress) -> Void)?
     ) async throws -> TerminalTransportSession {
         let (attempt, gate) = state.beginOpen()
+        state.notePlan(context.connectionPlan, attempt: attempt)
         progress?(.connectingTransport)
         progress?(.authenticating)
+        if let banner = state.banner(attempt: attempt) {
+            context.loginBanner?(SSHLoginBanner(hostname: "example.com", port: 22, text: banner))
+        }
         // Ignores cancellation on purpose, like a handshake that cannot be interrupted.
         await gate?.wait()
         if let error = state.openError(attempt: attempt) { throw error }
         progress?(.openingShell)
-        return state.makeSession(attempt: attempt)
+        return state.makeSession(
+            attempt: attempt,
+            command: context.command,
+            textEncoding: context.runtimeSettings.textEncoding
+        )
     }
 }
 
 private final class LifecycleSession: TerminalTransportSession, @unchecked Sendable {
     let output: AsyncStream<[UInt8]>
     let bannerMessage: String?
+    /// What the server runs on the terminal; nil for a login shell.
+    let command: String?
+    let textEncoding: TerminalTextEncoding
+    let needsTypedCommand: Bool
+    private let answersLoader: Bool
     private let continuation: AsyncStream<[UInt8]>.Continuation
     private let closeGate: Gate?
     private let lock = NSLock()
     private var closed = false
     private var sent = Data()
 
-    init(closeGate: Gate?, bannerMessage: String?) {
+    init(
+        closeGate: Gate?,
+        bannerMessage: String?,
+        command: String?,
+        textEncoding: TerminalTextEncoding,
+        needsTypedCommand: Bool,
+        answersLoader: Bool
+    ) {
         let (stream, continuation) = AsyncStream.makeStream(of: [UInt8].self)
         output = stream
         self.continuation = continuation
         self.closeGate = closeGate
         self.bannerMessage = bannerMessage
+        self.command = command
+        self.textEncoding = textEncoding
+        self.needsTypedCommand = needsTypedCommand
+        self.answersLoader = answersLoader
         continuation.yield(Array("~$ ".utf8))
+        if command != nil { answerLoader() }
     }
 
     var isClosed: Bool { lock.withLock { closed } }
 
     /// Server output, and a server-side shell exit (EOF) without a client close.
-    func emit(_ text: String) { continuation.yield(Array(text.utf8)) }
-    func endOutput() { continuation.finish() }
-    var sentText: String { lock.withLock { String(decoding: sent, as: UTF8.self) } }
+    func emit(_ text: String) { emit(bytes: Array(text.utf8)) }
+    func emit(bytes: [UInt8]) { continuation.yield(bytes) }
+    var sentBytes: Data { lock.withLock { sent } }
+    func endOutput(_ end: SSHShellEnd? = nil) {
+        lock.withLock { _end = end }
+        continuation.finish()
+    }
+    private var _end: SSHShellEnd?
+    var end: SSHShellEnd? { lock.withLock { _end } }
 
-    func send(_ data: Data) async throws { lock.withLock { sent.append(data) } }
+    private func answerLoader() {
+        guard answersLoader else { return }
+        emit("\r\n" + TmuxSessionPlan.scriptReadyMarker + "\r\n")
+    }
+
+    /// What was sent, followed by the attach script in it, if any, as the loader reads it.
+    var sentText: String {
+        let raw = lock.withLock { String(decoding: sent, as: UTF8.self) }
+        guard let script = raw.components(separatedBy: TmuxSessionPlan.loaderInput).last,
+              script.contains(#"\0"#) else { return raw }
+        var bytes: [UInt8] = []
+        var rest = Array(script.utf8).filter { $0 != UInt8(ascii: "\n") }[...]
+        while let byte = rest.first {
+            if rest.starts(with: Array(#"\0"#.utf8)),
+               let value = UInt8(String(decoding: rest.dropFirst(2).prefix(3), as: UTF8.self), radix: 8) {
+                bytes.append(value)
+                rest = rest.dropFirst(5)
+            } else {
+                bytes.append(byte)
+                rest = rest.dropFirst()
+            }
+        }
+        return raw + String(decoding: bytes, as: UTF8.self)
+    }
+
+    func send(_ data: Data) async throws {
+        lock.withLock { sent.append(data) }
+        if data.starts(with: Data(TmuxSessionPlan.loaderInput.utf8)) { answerLoader() }
+    }
     func resize(columns: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) {}
 
-    /// nil: no probe. Otherwise the answer; false also closes the stream, as a real probe closes its channel.
+    /// nil: no probe. Otherwise the answer. The stream stays open after false, so that only the
+    /// engine's own reaction to the answer can end it.
     var livenessAnswer: Bool? {
         get { lock.withLock { _livenessAnswer } }
         set { lock.withLock { _livenessAnswer = newValue } }
@@ -1487,9 +2216,7 @@ private final class LifecycleSession: TerminalTransportSession, @unchecked Senda
     func checkConnectionLiveness() async -> Bool? {
         lock.withLock { livenessChecks += 1 }
         await livenessGate?.wait()
-        let answer = livenessAnswer
-        if answer == false { continuation.finish() }
-        return answer
+        return livenessAnswer
     }
 
     func close() async {
@@ -1522,7 +2249,6 @@ private final class LifecycleSecureStore: @unchecked Sendable {
             read: { [self] id in lock.withLock { storage[id] } },
             presenceStatus: { [self] id in lock.withLock { storage[id] == nil ? .missing : .present } },
             save: { [self] id, data in lock.withLock { storage[id] = data } },
-            saveSensitive: { [self] id, data in lock.withLock { storage[id] = data } },
             delete: { [self] id in lock.withLock { _ = storage.removeValue(forKey: id) } }
         )
     }

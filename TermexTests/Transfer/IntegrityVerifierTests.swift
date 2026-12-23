@@ -1,4 +1,5 @@
 import Foundation
+import SSHCore
 import XCTest
 @testable import Termex
 
@@ -64,6 +65,45 @@ final class IntegrityVerifierTests: XCTestCase {
         XCTAssertEqual(executor.timeouts, [IntegrityVerifier.timeout(forSizeBytes: size)])
     }
 
+    func testCanVerifyNeedsAHashToolAndAVisiblePath() async throws {
+        for (exitStatus, expected) in [(Int32(0), true), (Int32(127), false)] {
+            let executor = MockRemoteCommandExecutor(stdout: Data(), exitStatus: exitStatus)
+
+            let canVerify = try await IntegrityVerifier(commandExecutor: executor).canVerify(remotePath: "/srv/a'b")
+
+            XCTAssertEqual(canVerify, expected)
+            XCTAssertEqual(executor.commands.first, "test -r '/srv/a'\"'\"'b' && sha256sum /dev/null")
+            XCTAssertEqual(executor.commands.count, expected ? 1 : 2, "macOS has shasum only")
+        }
+    }
+
+    func testStartOfAGrownFileIsHashedAndMissingHeadIsNotAMismatch() async throws {
+        let executor = MockRemoteCommandExecutor(stdout: Data("\(expectedDigest)  -\n".utf8))
+        let outcome = try await IntegrityVerifier(commandExecutor: executor)
+            .verify(remotePath: "/var/log/app.log", expectedLocalHex: expectedDigest, firstBytes: 42)
+        XCTAssertEqual(outcome, .verified)
+        XCTAssertTrue(executor.commands.first?.hasPrefix("head -c 42 -- '/var/log/app.log'") == true)
+
+        let emptyDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let withoutHead = MockRemoteCommandExecutor(stdout: Data("\(emptyDigest)  -\n".utf8))
+        let unknown = try await IntegrityVerifier(commandExecutor: withoutHead)
+            .verify(remotePath: "/var/log/app.log", expectedLocalHex: expectedDigest, firstBytes: 42)
+        XCTAssertEqual(unknown, .toolUnavailable)
+    }
+
+    func testAccountThatMayNotRunCommandsHasNoHashTool() async throws {
+        let refusing = IntegrityVerifier(commandExecutor: ThrowingExecutor(error: SSHRequestRefusedError.command))
+        let outcome = try await refusing.verify(remotePath: "/srv/a", expectedLocalHex: expectedDigest)
+        XCTAssertEqual(outcome, .toolUnavailable)
+        let whenRefused = try await refusing.canVerify(remotePath: "/srv/a")
+        XCTAssertFalse(whenRefused)
+
+        // Such an account can also accept the command and never answer.
+        let silent = IntegrityVerifier(commandExecutor: ThrowingExecutor(error: SSHCoreError.timeout))
+        let whenSilent = try await silent.canVerify(remotePath: "/srv/a")
+        XCTAssertFalse(whenSilent)
+    }
+
     func testTimeLimitIsBoundedForAnySizeTheServerNames() {
         XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: UInt64.max), 3_600)
     }
@@ -80,6 +120,14 @@ private final class TimeoutRecordingExecutor: RemoteCommandExecuting, @unchecked
     func execute(_ command: String, timeout: TimeInterval) async throws -> RemoteCommandResult {
         timeouts.append(timeout)
         return RemoteCommandResult(stdout: Data(), stderr: Data(), exitStatus: 127)
+    }
+}
+
+private struct ThrowingExecutor: RemoteCommandExecuting {
+    let error: any Error
+
+    func execute(_ command: String) async throws -> RemoteCommandResult {
+        throw error
     }
 }
 

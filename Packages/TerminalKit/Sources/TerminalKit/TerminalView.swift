@@ -127,9 +127,15 @@ private struct TranscriptBuffer {
     /// Absolute offset just past the newest byte.
     var endOffset: Int { droppedBytes + byteCount }
 
-    /// A cheap copy-on-write copy of the retained chunks for background work.
-    func snapshot() -> TranscriptSnapshot {
-        TranscriptSnapshot(chunks: Array(storedChunks), startOffset: droppedBytes)
+    /// A cheap copy-on-write copy for background work, of the chunks that hold anything past `offset`.
+    func snapshot(from offset: Int) -> TranscriptSnapshot {
+        var first = chunks.endIndex
+        var firstOffset = endOffset
+        while first > startIndex, firstOffset > offset {
+            first -= 1
+            firstOffset -= chunks[first].count
+        }
+        return TranscriptSnapshot(chunks: Array(chunks[first...]), startOffset: firstOffset, historyStart: droppedBytes)
     }
 
     mutating func removeAll(keepingCapacity: Bool) {
@@ -202,12 +208,15 @@ public final class TerminalController {
     private var searchTask: Task<Void, Never>?
     @ObservationIgnored
     private var searchRefreshTask: Task<Void, Never>?
+    /// The index of the current query; nil while no search is open.
+    @ObservationIgnored
+    private var searcher: TranscriptSearcher?
     /// Incremented for every new query or reset; results from an older token are never published.
     @ObservationIgnored
     private var searchToken = 0
     @ObservationIgnored
     private var isIndexing = false
-    /// Transcript end offset covered by the published results.
+    /// Transcript end offset covered by the published results, 0 before the first ones.
     @ObservationIgnored
     private var indexedThroughOffset = 0
     /// Longest a live-output refresh waits, regardless of how much output keeps arriving.
@@ -239,9 +248,6 @@ public final class TerminalController {
     @ObservationIgnored
     private let surfaceLifecycle = TerminalSurfaceLifecycle()
     public var surfaceState: TerminalSurfaceState { surfaceLifecycle.state }
-    public var surfaceCounters: TerminalSurfaceCounters { surfaceLifecycle.counters }
-    /// Display-link ticks seen while the surface was suspended. Expected to stay zero.
-    public var displayLinkTicksWhileSuspended: Int { terminalView?.termexTicksWhileSuspended ?? 0 }
 
     /// The surface is on screen (or not). Leaving only pauses recurring work; the emulator is kept.
     public func setSurfacePresented(_ presented: Bool) {
@@ -265,36 +271,62 @@ public final class TerminalController {
     public var remoteCWDReportCount: Int { osc7ReportBase + osc7Parser.reportCount }
     @ObservationIgnored
     private var osc7ReportBase = 0
-    @ObservationIgnored
-    public private(set) var renderMetrics = TerminalRenderMetricsSnapshot()
+    /// Host name in the last folder report; nil before the first one, empty when the report named none.
+    public var remoteCWDHost: String? { osc7Parser.latestHost }
+    /// True when the last folder report names another host than the first one of this connection, as an ssh to a
+    /// second machine inside the terminal does. Any printed text can forge a report, so false proves nothing.
+    public var remoteCWDIsFromAnotherHost: Bool {
+        guard let first = osc7Parser.firstHost, let latest = osc7Parser.latestHost else { return false }
+        return first != latest
+    }
 
-    public private(set) var lastScrollPosition: Double = 1
-    public private(set) var lastVisibleRange: ClosedRange<Int> = 0...0
+    /// Call when a new connection starts: its first folder report comes from a new login shell.
+    public func forgetReportedHost() {
+        osc7Parser.forgetFirstHost()
+    }
+
+    /// Feed counters and renderer state; `renderMetrics` adds the surface.
+    @ObservationIgnored
+    private var recordedMetrics = TerminalRenderMetricsSnapshot()
+    @ObservationIgnored
+    private var visibleRange: ClosedRange<Int> = 0...0
+
     public private(set) var currentSearchQuery: String = ""
+    /// The newest matches, oldest first. `olderSearchMatchCount` says how many are left out.
     public private(set) var currentSearchResults: [TranscriptSearchMatch] = []
+    public private(set) var olderSearchMatchCount = 0
     public private(set) var searchState: TranscriptSearchState = .idle
     /// Identity (`TranscriptSearchMatch.id`) of the selected match; nil until one is chosen.
     public private(set) var selectedSearchMatchID: Int?
-    /// Set when a refresh found that the selected match has been trimmed out of the retained history.
+    /// Set when a refresh found that the selected match is no longer in the results: its line was trimmed out
+    /// of the retained history, or newer matches took its place.
     public private(set) var selectedSearchMatchWasTrimmed = false
     public private(set) var searchReveal: TranscriptRevealState = .none
 
-    /// Position of the selected match in `currentSearchResults` (0 when nothing is selected).
-    public var currentSearchIndex: Int {
-        guard let id = selectedSearchMatchID,
-              let index = currentSearchResults.firstIndex(where: { $0.id == id }) else { return 0 }
-        return index
-    }
+    /// Position of the selected match in `currentSearchResults`, kept so that no view has to look for it.
+    private var selectedSearchResultIndex: Int?
 
-    public var hasSelectedSearchMatch: Bool {
-        guard let id = selectedSearchMatchID else { return false }
-        return currentSearchResults.contains { $0.id == id }
-    }
+    /// Position of the selected match in `currentSearchResults` (0 when nothing is selected).
+    public var currentSearchIndex: Int { selectedSearchResultIndex ?? 0 }
+
+    public var hasSelectedSearchMatch: Bool { selectedSearchResultIndex != nil }
+
+    /// All matches in the retained transcript, those left out of `currentSearchResults` included.
+    public var searchMatchCount: Int { olderSearchMatchCount + currentSearchResults.count }
+
+    /// The selected match counted from 1 among all matches.
+    public var currentSearchMatchNumber: Int { olderSearchMatchCount + currentSearchIndex + 1 }
+
+    /// The pasteboard remote programs write to; nil means the general pasteboard. Tests set a private one.
+    @ObservationIgnored
+    var clipboard: UIPasteboard?
+    @ObservationIgnored
+    private var isReplayingTranscript = false
 
     public init() {}
 
     public func ingest(bytes: ArraySlice<UInt8>) {
-        osc7Parser.feed(Data(bytes))
+        osc7Parser.feed(bytes)
         if let cwd = osc7Parser.latestCWD, cwd != remoteCWD {
             remoteCWD = cwd
         }
@@ -317,12 +349,20 @@ public final class TerminalController {
     private func forwardToEmulator(bytes: ArraySlice<UInt8>) {
         let start = ProcessInfo.processInfo.systemUptime
         let validated = utf8Decoder.decode(bytes)
-        let slice = validated[validated.startIndex...]
-        appendToTranscript(slice)
-        terminalView?.feed(byteArray: slice)
+        show(validated)
         let elapsed = ProcessInfo.processInfo.systemUptime - start
-        renderMetrics = renderMetrics.recordingFeed(byteCount: slice.count, duration: elapsed)
-        refreshSurfaceMetrics()
+        recordedMetrics = recordedMetrics.recordingFeed(byteCount: validated.count, duration: elapsed)
+    }
+
+    private func show(_ validated: [UInt8]) {
+        appendToTranscript(validated)
+        terminalView?.feed(byteArray: validated[...])
+    }
+
+    /// Call when the output of a session has ended: shows the start of a character whose rest never came.
+    public func finishOutput() {
+        let rest = utf8Decoder.flush()
+        if !rest.isEmpty { show(rest) }
     }
 
     /// The size to draw with: this terminal's zoom, else the saved default.
@@ -334,12 +374,6 @@ public final class TerminalController {
     public func setZooming(_ zooming: Bool) {
         isZooming = zooming
         if !zooming { flushPendingResize() }
-    }
-
-    /// Forget the grid the remote last received (after a reconnect).
-    public func resetReportedGrid() {
-        resizeFlushWorkItem?.cancel()
-        resizeGate.reset()
     }
 
     fileprivate func reportGridChange(columns: Int, rows: Int, deliver: @escaping (Int, Int) -> Void) {
@@ -367,14 +401,6 @@ public final class TerminalController {
         if let grid = resizeGate.flush(now: now) {
             resizeDelivery?(grid.columns, grid.rows)
         }
-    }
-
-    public func updateFont(name: String, size: CGFloat) {
-        terminalView?.font = resolveMonospaceFont(name: name, size: size)
-    }
-
-    @MainActor public var isFirstResponder: Bool {
-        terminalView?.isFirstResponder ?? false
     }
 
     @MainActor public func becomeFirstResponder() {
@@ -434,37 +460,66 @@ public final class TerminalController {
         terminalView?.getTerminal().bracketedPasteMode ?? false
     }
 
-    public func transcriptData() -> Data {
-        flattenedTranscriptData()
+    /// The text on screen that opens `link`, for links that the remote program marked itself (OSC 8): every
+    /// run of its cells, with a space between two runs. Nil when no cell carries the link, as for an address
+    /// that was found in plain text.
+    public func visibleText(ofLink link: String) -> String? {
+        guard let terminal = terminalView?.getTerminal() else { return nil }
+        var text = ""
+        var inRun = false
+        for row in 0..<terminal.rows {
+            guard let line = terminal.getLine(row: row) else { continue }
+            if !line.isWrapped { inRun = false }
+            for column in 0..<min(terminal.cols, line.count) {
+                let cell = line[column]
+                let character = terminal.getCharacter(for: cell)
+                let isBlank = character == "\u{0}"
+                // The second cell of a wide character holds nothing of its own.
+                if isBlank, column > 0, line[column - 1].width == 2 { continue }
+                // The payload is "parameters;address". SwiftTerm can cut an address at its own semicolon.
+                let address = (cell.getPayload() as? String)?.split(
+                    separator: ";", maxSplits: 1, omittingEmptySubsequences: false
+                ).dropFirst().first
+                guard let address, address == link || address.prefix(while: { $0 != ";" }) == link else {
+                    inRun = false
+                    continue
+                }
+                if !inRun, !text.isEmpty { text.append(" ") }
+                inRun = true
+                text.append(isBlank ? " " : character)
+            }
+        }
+        return text.isEmpty ? nil : text
     }
 
     public func transcriptText() -> String {
-        let transcript = flattenedTranscriptData()
-        return String(data: transcript, encoding: .utf8) ?? String(decoding: transcript, as: UTF8.self)
+        String(decoding: exportTranscript(), as: UTF8.self)
     }
 
     public func exportTranscript() -> Data {
-        flattenedTranscriptData()
+        transcript.flattenedData()
     }
 
     /// Starts a search of the retained transcript. Results arrive asynchronously: until they do
     /// `searchState` is `.searching` and no results of an earlier query are shown. A newer call
     /// cancels this one, and an older query's results are never published for a newer one.
+    /// Asking again for the query of a suspended search resumes it with its selected match.
     public func search(for query: String, debounce: TimeInterval = 0.2) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             resetSearch()
             return
         }
-        cancelSearchWork()
-        searchToken += 1
-        currentSearchQuery = trimmed
-        currentSearchResults = []
-        selectedSearchMatchID = nil
-        selectedSearchMatchWasTrimmed = false
-        searchReveal = .none
+        if trimmed == currentSearchQuery {
+            // Already searching for it: starting over would only drop the results and the selection.
+            guard searchState == .idle else { return }
+        } else {
+            resetSearch()
+            currentSearchQuery = trimmed
+        }
+        searcher = TranscriptSearcher(query: trimmed)
         searchState = .searching
-        startIndexing(query: trimmed, token: searchToken, delay: debounce)
+        startIndexing(delay: debounce)
     }
 
     private func cancelSearchWork() {
@@ -475,42 +530,42 @@ public final class TerminalController {
         isIndexing = false
     }
 
-    private func startIndexing(query: String, token: Int, delay: TimeInterval) {
+    private func startIndexing(delay: TimeInterval) {
         searchTask?.cancel()
         isIndexing = true
+        let token = searchToken
         searchTask = Task { [weak self] in
             if delay > 0 {
                 try? await Task.sleep(for: .seconds(delay))
             }
-            guard !Task.isCancelled, let self, token == self.searchToken else { return }
+            guard !Task.isCancelled, let self, token == self.searchToken, let searcher = self.searcher else { return }
             // Bounded (at most the history limit) and copy-on-write; splitting, folding and matching
-            // happen on a background task.
-            let snapshot = self.transcript.snapshot()
-            let worker = Task.detached(priority: .userInitiated) {
-                try TranscriptSearchIndexer.search(snapshot: snapshot, query: query)
-            }
-            let outcome = await withTaskCancellationHandler {
-                await worker.result
-            } onCancel: {
-                worker.cancel()
-            }
-            guard !Task.isCancelled, token == self.searchToken, case .success(let results) = outcome else { return }
+            // happen off the main actor. After the first pass it holds only what is new.
+            let snapshot = self.transcript.snapshot(from: self.indexedThroughOffset)
+            guard let results = try? await searcher.update(with: snapshot),
+                  !Task.isCancelled, token == self.searchToken else { return }
             self.publishSearchResults(results, indexedThrough: snapshot.endOffset)
         }
     }
 
-    private func publishSearchResults(_ results: [TranscriptSearchMatch], indexedThrough offset: Int) {
+    private func publishSearchResults(_ results: TranscriptSearchResults, indexedThrough offset: Int) {
         isIndexing = false
         indexedThroughOffset = offset
-        if results != currentSearchResults {
-            currentSearchResults = results
+        if results.matches != currentSearchResults {
+            currentSearchResults = results.matches
+        }
+        if results.olderMatchCount != olderSearchMatchCount {
+            olderSearchMatchCount = results.olderMatchCount
         }
         // Selection follows the match, not its position: new output must not move it.
-        if let id = selectedSearchMatchID, !results.contains(where: { $0.id == id }) {
-            selectedSearchMatchID = nil
-            selectedSearchMatchWasTrimmed = true
+        if let id = selectedSearchMatchID {
+            selectedSearchResultIndex = results.matches.firstIndex { $0.id == id }
+            if selectedSearchResultIndex == nil {
+                selectedSearchMatchID = nil
+                selectedSearchMatchWasTrimmed = true
+            }
         }
-        searchState = results.isEmpty ? .noMatches : .results
+        searchState = results.matches.isEmpty ? .noMatches : .results
         scheduleSearchRefreshIfNeeded()
     }
 
@@ -529,10 +584,11 @@ public final class TerminalController {
         return selectSearchResult(at: previous)
     }
 
+    /// Selects the result with this identity (`TranscriptSearchMatch.id`), wherever it is in the list by now.
     @discardableResult
-    public func selectCurrentSearchResult() -> TranscriptSearchMatch? {
-        guard hasSelectedSearchMatch else { return nil }
-        return selectSearchResult(at: currentSearchIndex)
+    public func selectSearchResult(id: Int) -> TranscriptSearchMatch? {
+        guard let index = currentSearchResults.firstIndex(where: { $0.id == id }) else { return nil }
+        return selectSearchResult(at: index)
     }
 
     /// Selects a result and reveals it: scrolls the terminal to the matching row when the text is still
@@ -542,6 +598,7 @@ public final class TerminalController {
         guard currentSearchResults.indices.contains(index) else { return nil }
         let match = currentSearchResults[index]
         selectedSearchMatchID = match.id
+        selectedSearchResultIndex = index
         selectedSearchMatchWasTrimmed = false
         revealSearchMatch(match, at: index)
         return match
@@ -584,30 +641,55 @@ public final class TerminalController {
         searchReveal = .none
     }
 
-    public func resetSearch() {
+    /// Stops the background work and drops the results. The query and the selected match stay, so that
+    /// `search(for:)` with the same query goes on where the user left off.
+    public func suspendLiveSearch() {
         cancelSearchWork()
         searchToken += 1
+        searcher = nil
+        indexedThroughOffset = 0
         searchState = .idle
-        currentSearchQuery = ""
         currentSearchResults = []
-        selectedSearchMatchID = nil
+        olderSearchMatchCount = 0
+        selectedSearchResultIndex = nil
         selectedSearchMatchWasTrimmed = false
+    }
+
+    /// Ends the search and forgets its query.
+    public func resetSearch() {
+        suspendLiveSearch()
+        currentSearchQuery = ""
+        selectedSearchMatchID = nil
         searchReveal = .none
     }
 
-    public func suspendLiveSearch() {
-        resetSearch()
-    }
-
-    fileprivate func updateScrollPosition(_ position: Double) {
-        lastScrollPosition = position
-    }
-
     fileprivate func updateVisibleRange(startY: Int, endY: Int) {
-        let lower = min(startY, endY)
-        let upper = max(startY, endY)
-        lastVisibleRange = lower...upper
-        refreshSurfaceMetrics()
+        visibleRange = min(startY, endY)...max(startY, endY)
+    }
+
+    /// Carries out a remote program's request to set the clipboard. Nil when there is nothing to tell the
+    /// user, because nothing was done.
+    fileprivate func setClipboard(_ content: Data) -> TerminalClipboardEvent? {
+        // A rebuilt view gets the old output again; that is not a new request.
+        let isVisible = surfaceState == .visible && !isReplayingTranscript
+        switch TerminalClipboardPolicy.decide(content: content, isVisible: isVisible) {
+        case .ignore:
+            return nil
+        case .refuseTooLarge(let byteCount):
+            return .refusedTooLarge(byteCount: byteCount)
+        case .write(let text):
+            let board = clipboard ?? UIPasteboard.general
+            board.string = text
+            return .wrote(TerminalClipboardWrite(text: text, changeCount: board.changeCount))
+        }
+    }
+
+    /// Clears the clipboard if it still holds `write`. What was there before is gone: keeping it would mean
+    /// reading the clipboard at every write, and iOS asks the user before an app may do that.
+    public func removeFromClipboard(_ write: TerminalClipboardWrite) {
+        let board = clipboard ?? UIPasteboard.general
+        guard board.changeCount == write.changeCount else { return }
+        board.items = []
     }
 
     func makeOrReuseView(
@@ -656,6 +738,8 @@ public final class TerminalController {
         )
 
         if !isReusingExistingView, !transcript.isEmpty {
+            isReplayingTranscript = true
+            defer { isReplayingTranscript = false }
             for chunk in transcript.storedChunks where !chunk.isEmpty {
                 let bytes = Array(chunk)
                 view.feed(byteArray: bytes[bytes.startIndex...])
@@ -697,7 +781,6 @@ public final class TerminalController {
 
     private func feedToEmulatorOnly(_ bytes: [UInt8]) {
         terminalView?.feed(byteArray: bytes[bytes.startIndex...])
-        refreshSurfaceMetrics()
     }
 
     public func reset() {
@@ -706,7 +789,9 @@ public final class TerminalController {
         resizeFlushWorkItem?.cancel()
         resizeFlushWorkItem = nil
         resizeDelivery = nil
+        resizeGate.reset()
         pendingRendererActivationWorkItem?.cancel()
+        pendingRendererActivationWorkItem = nil
         pendingRendererActivationAttempts = 0
         stopObservingRendererStatus()
         // A new surface is a new opportunity for Metal.
@@ -719,10 +804,11 @@ public final class TerminalController {
         terminalView = nil
         osc7ReportBase += osc7Parser.reportCount
         osc7Parser = OSC7Parser()
+        _ = utf8Decoder.flush()
         remoteCWD = nil
         lastAppliedConfiguration = nil
         isKeyboardFocused = false
-        renderMetrics = TerminalRenderMetricsSnapshot()
+        recordedMetrics = TerminalRenderMetricsSnapshot()
     }
 
     fileprivate func configure(
@@ -754,7 +840,6 @@ public final class TerminalController {
         if let lastAppliedConfiguration, lastAppliedConfiguration.matches(configuration) {
             isKeyboardFocused = view.isFirstResponder
             configureRenderingBackend(view: view, requestedBackend: rendererBackend)
-            refreshSurfaceMetrics(for: view)
             return
         }
 
@@ -787,7 +872,6 @@ public final class TerminalController {
         lastAppliedConfiguration = configuration
         isKeyboardFocused = view.isFirstResponder
         configureRenderingBackend(view: view, requestedBackend: rendererBackend)
-        refreshSurfaceMetrics(for: view)
     }
 
     private func apply(palette: TerminalColorPalette?, to view: TerminalView) {
@@ -838,7 +922,7 @@ public final class TerminalController {
         if rendererStatus != status {
             rendererStatus = status
         }
-        renderMetrics = renderMetrics.updatingBackend(
+        recordedMetrics = recordedMetrics.updatingBackend(
             requested: status.requested,
             active: status.active ?? .swiftTerm,
             errorDescription: status.phase == .fallback ? status.reason : nil
@@ -858,7 +942,6 @@ public final class TerminalController {
             MainActor.assumeIsolated {
                 guard let self, let current = self.terminalView else { return }
                 self.applyRuntimeState(of: current)
-                self.refreshSurfaceMetrics(for: current)
             }
         }
         #endif
@@ -945,107 +1028,73 @@ public final class TerminalController {
                 self.enableMetalIfPossible(on: view)
             }
             self.publishRendererStatus()
-            self.refreshSurfaceMetrics(for: view)
         }
         pendingRendererActivationWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: workItem)
     }
 
-    private func refreshSurfaceMetrics(for view: TerminalView? = nil) {
-        guard let view = view ?? terminalView else {
-            renderMetrics = renderMetrics.markingSurfaceGone()
-            return
-        }
+    /// Diagnostics for the connection report. The surface is measured when this is read, not at every
+    /// chunk of output.
+    public var renderMetrics: TerminalRenderMetricsSnapshot {
+        guard let view = terminalView else { return recordedMetrics.markingSurfaceGone() }
 
         let terminal = view.getTerminal()
         let pixels = Self.physicalPixelSize(of: view)
         #if canImport(MetalKit)
         let metalStats = view.lastMetalRenderStats
         let presentedFrames = view.metalRendererStatus.presentedFrameCount
-        #endif
-        renderMetrics = renderMetrics.updatingSurface(
+        let metrics = recordedMetrics.updatingSurface(
             columns: terminal.cols > 0 ? terminal.cols : nil,
             rows: terminal.rows > 0 ? terminal.rows : nil,
             pixelWidth: pixels?.width,
             pixelHeight: pixels?.height,
-            visibleRange: lastVisibleRange,
+            visibleRange: visibleRange,
             transcriptBytes: transcript.byteCount,
-            rowsRebuilt: {
-                #if canImport(MetalKit)
-                return metalStats.rowsRebuilt
-                #else
-                return nil
-                #endif
-            }(),
-            rowsCached: {
-                #if canImport(MetalKit)
-                return metalStats.rowsCached
-                #else
-                return nil
-                #endif
-            }(),
-            backgroundQuadCount: {
-                #if canImport(MetalKit)
-                return metalStats.backgroundQuadCount
-                #else
-                return nil
-                #endif
-            }(),
-            glyphQuadCount: {
-                #if canImport(MetalKit)
-                return metalStats.glyphQuadCount
-                #else
-                return nil
-                #endif
-            }(),
-            activeBufferingMode: {
-                #if canImport(MetalKit)
-                return String(describing: metalStats.bufferingMode)
-                #else
-                return nil
-                #endif
-            }()
+            rowsRebuilt: metalStats.rowsRebuilt,
+            rowsCached: metalStats.rowsCached,
+            backgroundQuadCount: metalStats.backgroundQuadCount,
+            glyphQuadCount: metalStats.glyphQuadCount,
+            activeBufferingMode: String(describing: metalStats.bufferingMode)
         )
-        #if canImport(MetalKit)
-        if presentedFrames > 0 {
-            #if targetEnvironment(simulator)
-            // The simulator only reports scheduling, never confirmed presentation.
-            renderMetrics = renderMetrics.recordingFrameDelivery(.simulatorScheduled(count: presentedFrames))
-            #else
-            renderMetrics = renderMetrics.recordingFrameDelivery(.presented(count: presentedFrames))
-            #endif
-        } else {
-            renderMetrics = renderMetrics.recordingFrameDelivery(.unavailable)
-        }
+        guard presentedFrames > 0 else { return metrics.recordingFrameDelivery(.unavailable) }
+        #if targetEnvironment(simulator)
+        // The simulator only reports scheduling, never confirmed presentation.
+        return metrics.recordingFrameDelivery(.simulatorScheduled(count: presentedFrames))
+        #else
+        return metrics.recordingFrameDelivery(.presented(count: presentedFrames))
+        #endif
+        #else
+        return recordedMetrics.updatingSurface(
+            columns: terminal.cols > 0 ? terminal.cols : nil,
+            rows: terminal.rows > 0 ? terminal.rows : nil,
+            pixelWidth: pixels?.width,
+            pixelHeight: pixels?.height,
+            visibleRange: visibleRange,
+            transcriptBytes: transcript.byteCount
+        )
         #endif
     }
 
-    private func appendToTranscript(_ bytes: ArraySlice<UInt8>) {
+    private func appendToTranscript(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
-        let chunk = Data(bytes)
-        transcript.append(chunk)
+        transcript.append(Data(bytes))
         scheduleSearchRefreshIfNeeded()
     }
 
     /// Refreshes results for live output on a fixed cadence. The timer is not restarted by further
     /// output, so continuous output cannot postpone a refresh beyond one interval.
     private func scheduleSearchRefreshIfNeeded() {
-        guard searchState != .idle, !currentSearchQuery.isEmpty,
+        guard searchState != .idle,
               searchRefreshTask == nil, !isIndexing,
               indexedThroughOffset != transcript.endOffset else { return }
         let token = searchToken
-        let query = currentSearchQuery
         let interval = searchRefreshInterval
         searchRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(interval))
             guard !Task.isCancelled, let self, token == self.searchToken else { return }
             self.searchRefreshTask = nil
-            self.startIndexing(query: query, token: token, delay: 0)
+            self.startIndexing(delay: 0)
         }
-    }
-
-    private func flattenedTranscriptData() -> Data {
-        transcript.flattenedData()
     }
 
     @MainActor
@@ -1078,10 +1127,12 @@ public struct TerminalEmulatorView: UIViewRepresentable {
     private let allowClipboardWriting: Bool
     private let onBell: (() -> Void)?
     private let onOpenLink: ((String) -> Void)?
-    private let onScroll: ((Double) -> Void)?
+    private let onClipboardEvent: ((TerminalClipboardEvent) -> Void)?
     private let shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)?
     private let onPaste: ((TerminalPaste) -> Bool)?
 
+    /// `onClipboardEvent` hears of every clipboard request by a remote program, and has to show it to the user.
+    /// Without it such requests are refused, whatever `allowClipboardWriting` says: none is carried out silently.
     public init(
         controller: TerminalController,
         fontName: String = "Menlo",
@@ -1095,7 +1146,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         allowClipboardWriting: Bool = true,
         onBell: (() -> Void)? = nil,
         onOpenLink: ((String) -> Void)? = nil,
-        onScroll: ((Double) -> Void)? = nil,
+        onClipboardEvent: ((TerminalClipboardEvent) -> Void)? = nil,
         shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)? = nil,
         onPaste: ((TerminalPaste) -> Bool)? = nil,
         onInput: @escaping (ArraySlice<UInt8>) -> Void,
@@ -1113,7 +1164,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         self.allowClipboardWriting = allowClipboardWriting
         self.onBell = onBell
         self.onOpenLink = onOpenLink
-        self.onScroll = onScroll
+        self.onClipboardEvent = onClipboardEvent
         self.shouldForwardInput = shouldForwardInput
         self.onPaste = onPaste
         self.onInput = onInput
@@ -1144,7 +1195,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         context.coordinator.updateCallbacks(
             onBell: onBell,
             onOpenLink: onOpenLink,
-            onScroll: onScroll,
+            onClipboardEvent: onClipboardEvent,
             allowClipboardWriting: allowClipboardWriting
         )
         controller.configure(
@@ -1169,7 +1220,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             onResize: onResize,
             onBell: onBell,
             onOpenLink: onOpenLink,
-            onScroll: onScroll,
+            onClipboardEvent: onClipboardEvent,
             shouldForwardInput: shouldForwardInput,
             onPaste: onPaste,
             allowClipboardWriting: allowClipboardWriting
@@ -1183,7 +1234,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         private let onResize: (Int, Int) -> Void
         private var onBell: (() -> Void)?
         private var onOpenLink: ((String) -> Void)?
-        private var onScroll: ((Double) -> Void)?
+        private var onClipboardEvent: ((TerminalClipboardEvent) -> Void)?
         private var allowClipboardWriting: Bool
 
         init(
@@ -1192,7 +1243,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             onResize: @escaping (Int, Int) -> Void,
             onBell: (() -> Void)?,
             onOpenLink: ((String) -> Void)?,
-            onScroll: ((Double) -> Void)?,
+            onClipboardEvent: ((TerminalClipboardEvent) -> Void)?,
             shouldForwardInput: ((ArraySlice<UInt8>) -> Bool)?,
             onPaste: ((TerminalPaste) -> Bool)? = nil,
             allowClipboardWriting: Bool
@@ -1206,19 +1257,19 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             self.onResize = onResize
             self.onBell = onBell
             self.onOpenLink = onOpenLink
-            self.onScroll = onScroll
+            self.onClipboardEvent = onClipboardEvent
             self.allowClipboardWriting = allowClipboardWriting
         }
 
         func updateCallbacks(
             onBell: (() -> Void)?,
             onOpenLink: ((String) -> Void)?,
-            onScroll: ((Double) -> Void)?,
+            onClipboardEvent: ((TerminalClipboardEvent) -> Void)?,
             allowClipboardWriting: Bool
         ) {
             self.onBell = onBell
             self.onOpenLink = onOpenLink
-            self.onScroll = onScroll
+            self.onClipboardEvent = onClipboardEvent
             self.allowClipboardWriting = allowClipboardWriting
         }
 
@@ -1237,10 +1288,7 @@ public struct TerminalEmulatorView: UIViewRepresentable {
             inputForwarder.paste(paste)
         }
 
-        public func scrolled(source: TerminalView, position: Double) {
-            controller.updateScrollPosition(position)
-            onScroll?(position)
-        }
+        public func scrolled(source: TerminalView, position: Double) {}
 
         public func requestOpenLink(source: TerminalView, link: String, params: [String : String]) {
             onOpenLink?(link)
@@ -1251,8 +1299,9 @@ public struct TerminalEmulatorView: UIViewRepresentable {
         }
 
         public func clipboardCopy(source: TerminalView, content: Data) {
-            guard allowClipboardWriting else { return }
-            UIPasteboard.general.setData(content, forPasteboardType: "public.utf8-plain-text")
+            guard allowClipboardWriting, let onClipboardEvent,
+                  let event = controller.setClipboard(content) else { return }
+            onClipboardEvent(event)
         }
 
         public func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}

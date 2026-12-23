@@ -118,6 +118,20 @@ struct TailnetDevice: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
+extension TailnetDevice {
+    /// What demo mode lists in place of the devices of a real tailnet.
+    static let demoDevices = [
+        TailnetDevice(
+            id: "demo-build", name: "build.demo.example.com", hostname: "build",
+            addresses: ["192.0.2.21"], user: "demo@example.com", os: "linux"
+        ),
+        TailnetDevice(
+            id: "demo-storage", name: "storage.demo.example.com", hostname: "storage",
+            addresses: ["192.0.2.22"], user: "demo@example.com", os: "linux"
+        ),
+    ]
+}
+
 struct TailnetAPIClient {
     private struct WrappedDevicesResponse: Decodable {
         var devices: [TailnetDevice]
@@ -131,18 +145,23 @@ struct TailnetAPIClient {
     var baseURL: URL
     var timeout: TimeInterval
     var session: URLSession?
+    /// Demo mode never sends a request, whichever screen asks.
+    var isDemoMode: Bool
 
     init(
         baseURL: URL = URL(string: "https://api.tailscale.com/api/v2")!,
         timeout: TimeInterval = 10,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        isDemoMode: Bool = AppModeManager.isDemoModeEnabled()
     ) {
         self.baseURL = baseURL
         self.timeout = timeout
         self.session = session
+        self.isDemoMode = isDemoMode
     }
 
     func devices(for request: TailnetImportRequest) async throws -> [TailnetDevice] {
+        if isDemoMode { return TailnetDevice.demoDevices }
         let token = request.normalizedToken
         guard !token.isEmpty else {
             throw TailnetImportError.missingToken
@@ -192,15 +211,16 @@ struct TailnetAPIClient {
         throw TailnetImportError.malformedResponse
     }
 
-    private func devicesURL(tailnet: String) -> URL? {
+    func devicesURL(tailnet: String) -> URL? {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        let pathBase = components?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        let pathBase = components?.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         guard let encodedTailnet = tailnet.addingPercentEncoding(withAllowedCharacters: .termexURLPathComponent),
               !encodedTailnet.isEmpty
         else {
             return nil
         }
-        components?.path = "/\(pathBase)/tailnet/\(encodedTailnet)/devices"
+        // Already encoded: `path` would encode the percent signs once more.
+        components?.percentEncodedPath = "/\(pathBase)/tailnet/\(encodedTailnet)/devices"
         components?.queryItems = [URLQueryItem(name: "fields", value: "default")]
         return components?.url
     }
@@ -250,15 +270,12 @@ struct TailnetCredentialStore {
     func save(tailnet: String, apiToken: String, rememberToken: Bool) throws {
         defaults.set(TailnetImportRequest(tailnet: tailnet, apiToken: apiToken).normalizedTailnet, forKey: Self.tailnetDefaultsKey)
         if rememberToken {
-            try secureStore.saveSensitive(Self.tokenKeychainID, Data(apiToken.utf8))
+            try secureStore.save(Self.tokenKeychainID, Data(apiToken.utf8))
         } else {
             secureStore.delete(Self.tokenKeychainID)
         }
     }
 
-    func clearToken() {
-        secureStore.delete(Self.tokenKeychainID)
-    }
 }
 
 struct TailnetServerImportCandidate: Equatable, Identifiable, Sendable {
@@ -300,11 +317,9 @@ enum TailnetServerImportPlanner {
         }
 
         // Tailnet keeps its existing rule: host and user without case, port 22.
-        let saved = existingServers.first {
-            $0.hostname.caseInsensitiveCompare(host) == .orderedSame
-                && $0.port == 22
-                && $0.username.caseInsensitiveCompare(normalizedUser) == .orderedSame
-        }
+        let saved = SavedServerMatcher.savedServer(
+            host: host, port: 22, user: normalizedUser, caseSensitiveUser: false, in: existingServers
+        )
         let detailParts = [
             device.os?.nilIfBlank,
             device.user?.nilIfBlank,

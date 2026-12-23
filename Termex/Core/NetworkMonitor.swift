@@ -63,18 +63,6 @@ final class NetworkMonitor {
         }
     }
 
-    /// Recommended keepalive interval based on network type.
-    var recommendedKeepaliveInterval: TimeInterval {
-        switch connectionType {
-        case .cellular:
-            return 15  // Aggressive keepalive on cellular
-        case .wifi, .wired:
-            return 60  // Standard for stable connections
-        case .unavailable:
-            return 30  // Moderate for transitional state
-        }
-    }
-
     /// Whether the current connection is expensive (metered).
     var isExpensive: Bool {
         connectionType == .cellular

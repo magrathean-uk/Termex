@@ -40,6 +40,31 @@ final class SSHFPResolverTests: XCTestCase {
         XCTAssertTrue(records.isEmpty)
     }
 
+    /// The answer for an alias lists the CNAME even when the target has no SSHFP record.
+    func testUnsignedAliasWithoutSSHFPRecordReturnsEmpty() async throws {
+        stubResponse(#"{"Status":0,"AD":false,"Answer":[{"type":5,"data":"host.example.net."}]}"#)
+
+        let records = try await makeResolver().records(hostname: "example.com")
+        XCTAssertTrue(records.isEmpty)
+    }
+
+    func testUnsignedSSHFPRecordBehindAnAliasIsNotUsed() async throws {
+        stubResponse(#"{"Status":0,"AD":false,"Answer":[{"type":5,"data":"host.example.net."},{"type":44,"data":"4 2 aabb"}]}"#)
+
+        do {
+            _ = try await makeResolver().records(hostname: "example.com")
+            XCTFail("Expected dnssecNotAuthenticated")
+        } catch let error as SSHFPResolverError {
+            XCTAssertEqual(error, .dnssecNotAuthenticated(hostname: "example.com"))
+        }
+    }
+
+    func testEveryECDSACurveHasTheSameSSHFPAlgorithm() {
+        for curve in ["nistp256", "nistp384", "nistp521"] {
+            XCTAssertEqual(KnownHostsStore.sshfpAlgorithm(for: "ecdsa-sha2-\(curve)"), 3, curve)
+        }
+    }
+
     /// SERVFAIL is what a validating resolver answers when the records fail DNSSEC.
     func testFailedDNSStatusIsNotReportedAsNoRecord() async throws {
         stubResponse(#"{"Status":2,"AD":false}"#)

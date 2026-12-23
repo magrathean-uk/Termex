@@ -3,7 +3,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/termex-release-path-test.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
-mkdir -p "$test_root/scripts" "$test_root/bin" "$test_root/Payload/Termex.app" "$test_root/derived" "$test_root/cache"
+mkdir -p "$test_root/repo/scripts" "$test_root/bin" "$test_root/Payload/Termex.app/PlugIns/TermexWidgets.appex" "$test_root/derived" "$test_root/cache"
 cat > "$test_root/build-env.sh" <<ENV
 XCODE_DERIVED_DATA_PATH='$test_root/derived'
 SWIFTPM_SHARED_CACHE='$test_root/cache'
@@ -12,7 +12,14 @@ ENV
 cat > "$test_root/Payload/Termex.app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.termex</string><key>CFBundleShortVersionString</key><string>1.0</string><key>CFBundleVersion</key><string>1</string><key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array></dict></plist>
 PLIST
+cat > "$test_root/Payload/Termex.app/PlugIns/TermexWidgets.appex/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.termex.Widgets</string><key>CFBundleShortVersionString</key><string>1.0</string><key>CFBundleVersion</key><string>1</string></dict></plist>
+PLIST
 (cd "$test_root" && /usr/bin/zip -qr fixture.ipa Payload)
+sed 's@<key>CFBundleVersion</key><string>1</string>@<key>CFBundleVersion</key><string>2</string>@' \
+  "$test_root/Payload/Termex.app/PlugIns/TermexWidgets.appex/Info.plist" > "$test_root/widget.plist"
+mv "$test_root/widget.plist" "$test_root/Payload/Termex.app/PlugIns/TermexWidgets.appex/Info.plist"
+(cd "$test_root" && /usr/bin/zip -qr old-widget.ipa Payload)
 cat > "$test_root/bin/xcodebuild" <<'MOCK'
 #!/bin/zsh
 set -eu
@@ -20,13 +27,11 @@ if [[ " $* " == *' -showBuildSettings '* ]]; then
   printf '    MARKETING_VERSION = 1.0\n    CURRENT_PROJECT_VERSION = 1\n    PRODUCT_BUNDLE_IDENTIFIER = test.termex\n    DEVELOPMENT_TEAM = TESTTEAM\n'
 elif [[ " $* " == *' -exportArchive '* ]]; then
   while [[ $# -gt 0 ]]; do
-    if [[ "$1" == -exportPath ]]; then mkdir -p "$2"; cp "$TEST_ROOT/fixture.ipa" "$2/Termex.ipa"; break; fi
+    if [[ "$1" == -exportPath ]]; then mkdir -p "$2"; cp "$TEST_ROOT/${TEST_FIXTURE_IPA:-fixture.ipa}" "$2/Termex.ipa"; break; fi
     shift
   done
 else
-  if [[ "${TEST_ASSERT_CLEAN_DEFAULTS:-0}" == 1 ]]; then
-    [[ ! -e "$TEST_ROOT/Termex-1.0-1.xcarchive" && ! -e "$TEST_ROOT/Termex-1.0-1-export" && ! -e "$TEST_ROOT/Termex-1.0-1.ipa" ]] || { echo "stale owned defaults reached archive" >&2; exit 1; }
-  fi
+  [[ ! -e "$TEST_ROOT/sync-called" ]] || { echo "store text was sent before the archive" >&2; exit 1; }
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == -archivePath ]]; then mkdir -p "$2"; [[ "${TEST_FAIL_ARCHIVE:-0}" != 1 ]] || exit 42; break; fi
     shift
@@ -46,25 +51,38 @@ MOCK
 cat > "$test_root/bin/xcrun" <<'MOCK'
 #!/bin/zsh
 print upload > "$TEST_ROOT/upload-called"
-exit 0
+exit "${TEST_FAIL_UPLOAD:-0}"
 MOCK
 cat > "$test_root/bin/op" <<'MOCK'
 #!/bin/zsh
 print op > "$TEST_ROOT/op-called"
 exit 99
 MOCK
-cat > "$test_root/scripts/sync_app_store_metadata.sh" <<'MOCK'
+cat > "$test_root/repo/scripts/sync_app_store_metadata.sh" <<'MOCK'
 #!/bin/zsh
+[[ " $* " != *' --validate-only '* ]] || exit 0
 print sync > "$TEST_ROOT/sync-called"
 MOCK
-chmod +x "$test_root/bin/"* "$test_root/scripts/sync_app_store_metadata.sh"
+chmod +x "$test_root/bin/"* "$test_root/repo/scripts/sync_app_store_metadata.sh"
 # Keep the production export PATH isolation, but route xcodebuild to the fixture.
-awk -v mock="$test_root/bin/xcodebuild" '{gsub(/xcodebuild/, mock); print}' "${TEST_RELEASE_SOURCE:-$repo_root/scripts/release_to_asc.sh}" > "$test_root/scripts/release_to_asc.sh"
-chmod +x "$test_root/scripts/release_to_asc.sh"
+awk -v mock="$test_root/bin/xcodebuild" '{gsub(/xcodebuild/, mock); print}' "${TEST_RELEASE_SOURCE:-$repo_root/scripts/release_to_asc.sh}" > "$test_root/repo/scripts/release_to_asc.sh"
+chmod +x "$test_root/repo/scripts/release_to_asc.sh"
+# An upload needs a commit that is on the main branch of a remote.
+git init -q --bare "$test_root/origin.git"
+repo_git() { git -C "$test_root/repo" -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false "$@"; }
+repo_git init -q
+repo_git add scripts
+repo_git commit -q -m fixture
+repo_git branch -M main
+repo_git remote add origin "$test_root/origin.git"
+repo_git push -q origin main
+export TERMEX_RELEASE_DIR="$test_root/releases"
+reset_calls() { rm -f "$test_root/upload-called" "$test_root/sync-called"; }
+kept_ipas() { print -l "$test_root"/releases/*/*.ipa(N); }
 export TEST_ROOT="$test_root" TERMEX_BUILD_ENV="$test_root/build-env.sh"
 export TERMEX_ASC_KEY_PATH="$test_root/dummy-key" TERMEX_ASC_KEY_ID=dummy TERMEX_ASC_ISSUER_ID=dummy
 export PATH="$test_root/bin:$PATH"
-release="$test_root/scripts/release_to_asc.sh"
+release="$test_root/repo/scripts/release_to_asc.sh"
 case_name="${TEST_RELEASE_CASE:-all}"
 if [[ "$case_name" == all || "$case_name" == protection ]]; then
 mkdir -p "$test_root/archive" "$test_root/export"
@@ -91,26 +109,63 @@ fi
 "${TERMEX_RG_BIN:-$(command -v rg)}" -q 'release output already exists' "$test_root/output" || { echo "release failed for a reason other than the output precondition" >&2; exit 1; }
 fi
 if [[ "$case_name" == all || "$case_name" == upload ]]; then
-"$release" --skip-metadata-sync --archive-path "$test_root/upload-archive" --export-path "$test_root/upload-export" --ipa-path "$test_root/upload.ipa" || { echo "mock upload failed" >&2; exit 1; }
+reset_calls
+"$release" --archive-path "$test_root/upload-archive" --export-path "$test_root/upload-export" --ipa-path "$test_root/upload.ipa" || { echo "mock upload failed" >&2; exit 1; }
 [[ -f "$test_root/upload-called" ]] || { echo "mock upload was not invoked" >&2; exit 1; }
+[[ -f "$test_root/sync-called" ]] || { echo "store text was not sent after the upload" >&2; exit 1; }
+grep -qx "commit $(repo_git rev-parse HEAD)" "$test_root/upload.ipa.source" || { echo "source commit was not recorded" >&2; exit 1; }
 fi
 if [[ "$case_name" == all || "$case_name" == defaults ]]; then
-# Use isolated default names, keeping actual /tmp output outside the fixture untouched.
-sed -i '' "s@/tmp/\${base_name}@$test_root/\${base_name}@g" "$release"
-mkdir -p "$test_root/Termex-1.0-1.xcarchive" "$test_root/Termex-1.0-1-export"
-"$release" --skip-upload --skip-metadata-sync --ipa-path "$test_root/preflight.ipa"
-[[ ! -e "$test_root/Termex-1.0-1.xcarchive" && ! -e "$test_root/Termex-1.0-1-export" ]] || { echo "script-owned preflight outputs remain" >&2; exit 1; }
-mkdir -p "$test_root/Termex-1.0-1.xcarchive" "$test_root/Termex-1.0-1-export"
-mkdir -p "$test_root/Termex-1.0-1.ipa"
-print stale > "$test_root/Termex-1.0-1.ipa/sentinel"
-export TEST_ASSERT_CLEAN_DEFAULTS=1
+rm -rf "$test_root/releases"
+reset_calls
 "$release" --skip-upload
-"$release"
-[[ ! -e "$test_root/Termex-1.0-1.xcarchive" && ! -e "$test_root/Termex-1.0-1-export" && ! -e "$test_root/Termex-1.0-1.ipa" ]] || { echo "script-owned outputs remain" >&2; exit 1; }
-if TEST_FAIL_ARCHIVE=1 "$release" --skip-upload --skip-metadata-sync; then
+[[ ! -e "$test_root/upload-called" && ! -e "$test_root/sync-called" ]] || { echo "--skip-upload changed App Store Connect" >&2; exit 1; }
+[[ $(kept_ipas | wc -l) -eq 1 && -n "$(print "$test_root"/releases/*/*.xcarchive(N))" ]] || { echo "validated build was not kept" >&2; exit 1; }
+
+# A failed upload keeps the build, sends no store text, and can be repeated.
+rm -rf "$test_root/releases"
+if TEST_FAIL_UPLOAD=1 "$release"; then
+  echo "mock upload failure was ignored" >&2; exit 1
+fi
+[[ $(kept_ipas | wc -l) -eq 1 && ! -e "$test_root/sync-called" ]] || { echo "failed upload lost the build or changed the store text" >&2; exit 1; }
+reset_calls
+"$release" --upload-ipa "$(kept_ipas)" --skip-metadata-sync
+[[ -f "$test_root/upload-called" && $(kept_ipas | wc -l) -eq 1 ]] || { echo "existing ipa was not uploaded" >&2; exit 1; }
+print changed >> "$(kept_ipas)"
+reset_calls
+if "$release" --upload-ipa "$(kept_ipas)" --skip-metadata-sync; then
+  echo "a changed ipa was accepted" >&2; exit 1
+fi
+[[ ! -e "$test_root/upload-called" ]] || { echo "a changed ipa was uploaded" >&2; exit 1; }
+
+# A build that fails or does not pass the checks leaves nothing behind.
+rm -rf "$test_root/releases"
+if TEST_FAIL_ARCHIVE=1 "$release" --skip-upload; then
   echo "mock archive failure was ignored" >&2; exit 1
 fi
-[[ ! -e "$test_root/Termex-1.0-1.xcarchive" ]] || { echo "failed archive was not cleaned" >&2; exit 1; }
+if TEST_FIXTURE_IPA=old-widget.ipa "$release" --skip-upload > "$test_root/output" 2>&1; then
+  echo "a widget with another build number was accepted" >&2; exit 1
+fi
+grep -q 'build number mismatch in TermexWidgets.appex' "$test_root/output" || { echo "release failed for a reason other than the widget" >&2; exit 1; }
+[[ -z "$(print "$test_root"/releases/*(N))" ]] || { echo "failed build was not cleaned" >&2; exit 1; }
+fi
+if [[ "$case_name" == all || "$case_name" == source ]]; then
+reset_calls
+print change > "$test_root/repo/uncommitted"
+if "$release" --skip-metadata-sync; then
+  echo "uncommitted changes were accepted for an upload" >&2; exit 1
+fi
+"$release" --skip-upload --archive-path "$test_root/dirty-archive" --export-path "$test_root/dirty-export" --ipa-path "$test_root/dirty.ipa"
+if "$release" --upload-ipa "$test_root/dirty.ipa" --skip-metadata-sync; then
+  echo "an ipa with uncommitted changes was accepted for an upload" >&2; exit 1
+fi
+repo_git add uncommitted
+repo_git commit -q -m unpublished
+if "$release" --skip-metadata-sync; then
+  echo "an unpublished commit was accepted for an upload" >&2; exit 1
+fi
+[[ ! -e "$test_root/upload-called" ]] || { echo "an untraceable build was uploaded" >&2; exit 1; }
+repo_git reset -q --hard HEAD~1
 fi
 if [[ "$case_name" == all || "$case_name" == preserve ]]; then
 "$release" --skip-upload --skip-metadata-sync --archive-path "$test_root/new-archive" --export-path "$test_root/new-export" --ipa-path "$test_root/new.ipa"

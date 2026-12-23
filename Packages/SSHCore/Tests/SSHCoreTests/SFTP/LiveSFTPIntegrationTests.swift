@@ -49,8 +49,27 @@ final class LiveSFTPIntegrationTests: XCTestCase {
             try? await session.remove(path: remoteUpload)
         }
 
-        let uploadHash = try await sftp.upload(localURL: uploadURL, remotePath: remoteUpload)
-        let downloadHash = try await sftp.download(remotePath: remoteUpload, localURL: downloadURL)
+        // The calls of the app: stage, rename into place, and the same the other way round.
+        let remotePartial = "/tmp/\(SFTPClient.temporaryFileName(for: "live.txt"))"
+        let localPartial = downloadURL.appendingPathExtension("part")
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: localPartial)
+            try? await session.remove(path: remotePartial)
+        }
+        let uploadHash = try await sftp.uploadResumable(
+            localURL: uploadURL,
+            remotePath: remoteUpload,
+            temporaryRemotePath: remotePartial,
+            resumeOffset: 0,
+            renameToFinal: false
+        )
+        try await session.moveIntoPlace(oldPath: remotePartial, newPath: remoteUpload, replacing: false)
+        let downloadHash = try await sftp.stageResumableDownload(
+            remotePath: remoteUpload,
+            temporaryLocalURL: localPartial,
+            resumeOffset: 0
+        ).sha256
+        try SFTPClient.publishStagedDownload(temporaryLocalURL: localPartial, localURL: downloadURL, overwrite: false)
 
         XCTAssertEqual(try Data(contentsOf: downloadURL), payload)
         XCTAssertEqual(uploadHash, SHA256Digest(data: payload).hexString)

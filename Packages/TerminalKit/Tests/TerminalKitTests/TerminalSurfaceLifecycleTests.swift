@@ -7,9 +7,6 @@ private final class FakeRenderLoop: TerminalRenderLoop {
     private(set) var suspendEvents = 0
     private(set) var resumeEvents = 0
     private(set) var finalizeEvents = 0
-    /// Simulated display-link ticks; a suspended loop must not produce any.
-    private(set) var ticksWhileSuspended = 0
-    private(set) var ticks = 0
 
     func setRenderingSuspended(_ suspended: Bool) {
         guard self.suspended != suspended else { return }
@@ -20,11 +17,6 @@ private final class FakeRenderLoop: TerminalRenderLoop {
     func finalizeRendering() {
         finalizeEvents += 1
         suspended = true
-    }
-
-    func tick() {
-        guard !suspended else { return } // a paused link never fires
-        ticks += 1
     }
 }
 
@@ -46,10 +38,6 @@ final class TerminalSurfaceLifecycleTests: XCTestCase {
         lifecycle.setPresented(false)
         XCTAssertEqual(lifecycle.state, .temporarilyHidden)
         XCTAssertEqual(loop.suspendEvents, 1)
-
-        for _ in 0..<100 { loop.tick() }
-        XCTAssertEqual(loop.ticks, 0, "no display-link ticks while hidden")
-        XCTAssertEqual(loop.ticksWhileSuspended, 0)
 
         lifecycle.setPresented(true)
         lifecycle.setPresented(true)

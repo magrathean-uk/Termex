@@ -48,12 +48,11 @@ final class SSHConnectionCloseTests: XCTestCase {
         let made = SSHConnection(host: host, group: transport.eventLoop)
         made.channel = transport
         let client = SSHClient()
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { made }
         let peer = SilentPeer()
         let channel = try await connectedChannel(behind: peer)
-        let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-        let shell = SSHShellSession(channel: channel, output: output, continuation: continuation)
+        let shell = SSHShellSession(channel: channel, output: ShellOutputQueue())
         await client.registerShell(shell, on: connection, key: key)
 
         let done = Flag()
@@ -69,6 +68,39 @@ final class SSHConnectionCloseTests: XCTestCase {
         let tracked = await client.isTracked(connection, for: key)
         XCTAssertFalse(tracked, "a new connect must not get the old connection")
         try await answer(peer, on: channel)
+        try await client.shutdown()
+    }
+
+    func testOneConnectionThatDoesNotCloseDoesNotKeepTheOthersOpen() async throws {
+        let client = SSHClient()
+        let peer = SilentPeer()
+        let stuck = try await connectedChannel(behind: peer)
+        var others: [NIOAsyncTestingChannel] = []
+        for _ in 0..<8 {
+            others.append(try await connectedChannel())
+        }
+        for (index, channel) in ([stuck] + others).enumerated() {
+            let host = SSHHost(hostname: "close.example", port: 1000 + index, username: "u")
+            let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
+            _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) {
+                let connection = SSHConnection(host: host, group: channel.eventLoop)
+                connection.channel = channel
+                return connection
+            }
+        }
+
+        let done = Flag()
+        Task {
+            await client.setNetworkConnectionsAllowed(false)
+            done.set()
+        }
+
+        let closed = try await eventually { others.allSatisfy { !$0.isActive } }
+        XCTAssertTrue(closed, "Demo Mode promises that no connection stays open")
+        XCTAssertFalse(done.isSet)
+        try await answer(peer, on: stuck)
+        let returned = try await eventually { done.isSet }
+        XCTAssertTrue(returned)
         try await client.shutdown()
     }
 

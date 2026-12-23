@@ -29,6 +29,30 @@ final class RSAPublicKeyFormatTests: XCTestCase {
         XCTAssertEqual(lines, Array(repeating: "ssh-rsa " + blob.base64EncodedString(), count: 3))
     }
 
+    /// The first algorithm in this list that a server knows is used, so SHA-1 must not come before SHA-2.
+    func testHostKeyAlgorithmsAreOfferedWithSHA1Last() {
+        let offered = SSHKeyExchangeStateMachine.supportedServerHostKeyAlgorithms.map(String.init)
+        XCTAssertEqual(
+            offered.filter { ["ssh-rsa", "rsa-sha2-256", "rsa-sha2-512"].contains($0) },
+            ["rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"]
+        )
+    }
+
+    /// A server sends its host key before it is trusted.
+    func testOversizedHostKeyIsRefused() throws {
+        func line(modulusLength: Int) -> String {
+            var buffer = ByteBuffer()
+            for field in [Data("ssh-rsa".utf8), Data([1, 0, 1]), Data([0]) + Data(repeating: 0xC1, count: modulusLength)] {
+                buffer.writeInteger(UInt32(field.count))
+                buffer.writeBytes(field)
+            }
+            return "ssh-rsa " + Data(buffer.readableBytesView).base64EncodedString()
+        }
+
+        XCTAssertNoThrow(try NIOSSHPublicKey(openSSHPublicKey: line(modulusLength: 2048)))
+        XCTAssertThrowsError(try NIOSSHPublicKey(openSSHPublicKey: line(modulusLength: 2049)))
+    }
+
     func testServerAcceptsALoginWithEveryAlgorithm() throws {
         let keys = RSAKeySupport.privateKeys(from: try makeKeyMaterial())
         for (key, algorithm) in zip(keys, ["rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"]) {

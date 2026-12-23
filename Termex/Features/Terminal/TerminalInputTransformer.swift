@@ -24,7 +24,7 @@ struct TerminalInputModifierState: Equatable {
     private var droppedKeyWhileHolding = false
     private var keptUnsentLine = false
 
-    /// True when the latest line-mode input dropped an arrow, editing or function key because text is
+    /// True when the latest line-mode input dropped a Tab, arrow, editing or function key because text is
     /// pending. Cleared by the next input, and never set while the line is empty (keys then pass through).
     var droppedKeyWhileHoldingLine: Bool { droppedKeyWhileHolding && isHoldingLine }
 
@@ -33,6 +33,16 @@ struct TerminalInputModifierState: Equatable {
 
     /// True while Force Line Mode is holding typed or pasted text locally until Return.
     var isHoldingLine: Bool { !pendingLine.isEmpty }
+
+    /// The held text as bytes, for a preview only: it does not say what was pasted.
+    var heldBytes: [UInt8] { pendingLine.bytes }
+
+    /// Takes the held text without a Return, for text that is left after Force Line Mode was switched off.
+    mutating func takeHeldLine(bracketedPaste: Bool) -> [UInt8] {
+        droppedKeyWhileHolding = false
+        keptUnsentLine = false
+        return pendingLine.take(bracketed: bracketedPaste)
+    }
 
     mutating func activate(_ modifier: Modifier, lock: Bool = false) {
         switch modifier {
@@ -79,7 +89,9 @@ struct TerminalInputModifierState: Equatable {
     ///   key while text is pending and is sent at once on an empty line. None sends anything before
     ///   Enter or clears the line while text is pending.
     /// - DEL or BS deletes the last pending character; on an empty line it is sent at once, like the
-    ///   arrow keys, so a command recalled from history can be corrected. Any other control byte
+    ///   arrow keys, so a command recalled from history can be corrected. Tab is dropped with the same
+    ///   hint as the arrow keys while text is pending, because the remote cannot complete text that it has
+    ///   not seen, and is sent at once on an empty line. Any other control byte
     ///   (including a lone ESC with nothing after it in the chunk, the Esc key) clears the pending line
     ///   and is sent at once.
     /// - Escape sequences are parsed as one unit (`LineModeEscape`), including one with an extra
@@ -92,7 +104,14 @@ struct TerminalInputModifierState: Equatable {
     ///   and the pending line is kept. `ESC [ 200 ~` ... `ESC [ 201 ~` in the bytes (a paste delivered
     ///   as input by a view without a paste handler) is treated like `appendLineModePaste`.
     /// - Anything else joins the pending line.
-    mutating func appendLineMode(_ bytes: ArraySlice<UInt8>, canSubmit: Bool = true) -> ArraySlice<UInt8> {
+    ///
+    /// `bracketedPaste` is the terminal's bracketed-paste mode now. It decides how pasted text in the line
+    /// goes out, because the mode can change between the paste and Enter.
+    mutating func appendLineMode(
+        _ bytes: ArraySlice<UInt8>,
+        canSubmit: Bool = true,
+        bracketedPaste: Bool = false
+    ) -> ArraySlice<UInt8> {
         var output: [UInt8] = []
         var i = bytes.startIndex
         let end = bytes.endIndex
@@ -113,7 +132,7 @@ struct TerminalInputModifierState: Equatable {
                     i = unit.end
                 case .enter:
                     if canSubmit || pendingLine.isEmpty {
-                        output.append(contentsOf: pendingLine.take())
+                        output.append(contentsOf: pendingLine.take(bracketed: bracketedPaste))
                         output.append(contentsOf: bytes[i..<unit.end])
                         encodedEnterSubmitted = true
                     } else {
@@ -125,7 +144,7 @@ struct TerminalInputModifierState: Equatable {
                     i = unit.end
                 case .pasteStart:
                     let close = LineModeEscape.firstIndex(of: BracketedPaste.endSequence, in: bytes, from: unit.end) ?? end
-                    pendingLine.appendPasted(PasteSanitizer.sanitize(bytes[unit.end..<close]), bracketed: true)
+                    pendingLine.appendPasted(PasteSanitizer.sanitize(bytes[unit.end..<close]))
                     i = min(close + BracketedPaste.endSequence.count, end)
                 }
                 continue
@@ -145,7 +164,7 @@ struct TerminalInputModifierState: Equatable {
             }
             if byte == 0x1B, i + 1 < end, bytes[i + 1] == 0x0D || bytes[i + 1] == 0x0A {
                 if canSubmit || pendingLine.isEmpty {
-                    output.append(contentsOf: pendingLine.take())
+                    output.append(contentsOf: pendingLine.take(bracketed: bracketedPaste))
                     output.append(contentsOf: bytes[i...(i + 1)])
                 } else {
                     keepUnsentLine(at: bytes[i...(i + 1)], moreFollows: i + 2 < end)
@@ -189,7 +208,7 @@ struct TerminalInputModifierState: Equatable {
             switch byte {
             case 0x0D, 0x0A:
                 if canSubmit || pendingLine.isEmpty {
-                    output.append(contentsOf: pendingLine.take())
+                    output.append(contentsOf: pendingLine.take(bracketed: bracketedPaste))
                     output.append(byte)
                 } else {
                     keepUnsentLine(at: [byte], moreFollows: i < end)
@@ -200,6 +219,8 @@ struct TerminalInputModifierState: Equatable {
                 } else {
                     pendingLine.deleteLast()
                 }
+            case 0x09 where !pendingLine.isEmpty:
+                droppedKeyWhileHolding = true
             case 0x00 ... 0x1F:
                 pendingLine.clear()
                 output.append(byte)
@@ -250,63 +271,78 @@ struct TerminalInputModifierState: Equatable {
     mutating func appendLineModePaste(_ paste: TerminalPaste) {
         droppedKeyWhileHolding = false
         keptUnsentLine = false
-        pendingLine.appendPasted(paste.sanitizedBytes, bracketed: paste.bracketed)
+        pendingLine.appendPasted(paste.sanitizedBytes)
+    }
+
+    /// Force Line Mode: text that joins the pending line as if it had been typed, such as a snippet of one
+    /// line. The caller has already removed control characters.
+    mutating func appendLineModeText(_ text: String) {
+        droppedKeyWhileHolding = false
+        keptUnsentLine = false
+        pendingLine.appendTyped(Array(text.utf8)[...])
     }
 }
 
 /// Force Line Mode's locally held line, as runs of typed and pasted bytes in order.
 ///
 /// On Enter typed runs are sent as typed. A pasted run is sent inside one `ESC[200~` ... `ESC[201~`
-/// pair when the terminal had bracketed paste on at the time of the paste, so the remote still sees a
-/// paste; consecutive pastes share one pair, and text typed between pastes splits them into separate
-/// pairs (as separate pastes would be outside line mode). Pasted bytes carry no ESC, so the end marker
-/// cannot be forged.
+/// pair when the terminal has bracketed paste on at that moment, so the remote still sees a paste;
+/// consecutive pastes share one pair, and text typed between pastes splits them into separate pairs (as
+/// separate pastes would be outside line mode). Pasted bytes carry no ESC, so the end marker cannot be
+/// forged.
 struct PendingLine: Equatable {
     private struct Run: Equatable {
         var bytes: [UInt8]
-        /// nil for typed text; for pasted text, whether it is sent bracketed.
-        var pasteBracketed: Bool?
+        var isPasted: Bool
     }
 
     private var runs: [Run] = []
 
     var isEmpty: Bool { runs.isEmpty }
 
+    /// Typed and pasted text together, without any bracket.
+    var bytes: [UInt8] { runs.flatMap(\.bytes) }
+
     mutating func appendTyped(_ byte: UInt8) {
-        append([byte], pasteBracketed: nil)
+        append([byte], isPasted: false)
     }
 
     /// One whole typed key of several bytes, such as an Alt key (ESC plus a character).
     mutating func appendTyped(_ bytes: ArraySlice<UInt8>) {
-        append(Array(bytes), pasteBracketed: nil)
+        append(Array(bytes), isPasted: false)
     }
 
-    mutating func appendPasted(_ bytes: [UInt8], bracketed: Bool) {
-        append(bytes, pasteBracketed: bracketed)
+    mutating func appendPasted(_ bytes: [UInt8]) {
+        append(bytes, isPasted: true)
     }
 
-    private mutating func append(_ bytes: [UInt8], pasteBracketed: Bool?) {
+    private mutating func append(_ bytes: [UInt8], isPasted: Bool) {
         guard !bytes.isEmpty else { return }
-        if let last = runs.indices.last, runs[last].pasteBracketed == pasteBracketed {
+        if let last = runs.indices.last, runs[last].isPasted == isPasted {
             runs[last].bytes.append(contentsOf: bytes)
         } else {
-            runs.append(Run(bytes: bytes, pasteBracketed: pasteBracketed))
+            runs.append(Run(bytes: bytes, isPasted: isPasted))
         }
     }
 
-    /// Deletes the last character, typed or pasted: a whole UTF-8 sequence (continuation bytes and their
-    /// lead byte), so the remote never gets half a character, and the ESC of an Alt key with it (only Alt
-    /// keys put an ESC in the line; pasted runs carry none). A run left empty goes too, so it sends no
-    /// empty bracket.
+    /// Deletes the last character, typed or pasted, as the user sees it: a flag, or a letter with its
+    /// accents, goes as a whole, because the terminal sends one Backspace for it. The ESC of an Alt key goes
+    /// with its character (only Alt keys put an ESC in the line; pasted runs carry none). Bytes that are not
+    /// valid UTF-8 lose their last UTF-8 sequence instead. A run left empty goes too, so it sends no empty
+    /// bracket.
     mutating func deleteLast() {
         guard let last = runs.indices.last else { return }
-        var continuations = 0
-        while continuations < 3, let byte = runs[last].bytes.last, byte & 0xC0 == 0x80 {
-            runs[last].bytes.removeLast()
-            continuations += 1
-        }
-        if let byte = runs[last].bytes.last, continuations == 0 || byte >= 0xC0 {
-            runs[last].bytes.removeLast()
+        if let character = String(validating: runs[last].bytes, as: UTF8.self)?.last {
+            runs[last].bytes.removeLast(character.utf8.count)
+        } else {
+            var continuations = 0
+            while continuations < 3, let byte = runs[last].bytes.last, byte & 0xC0 == 0x80 {
+                runs[last].bytes.removeLast()
+                continuations += 1
+            }
+            if let byte = runs[last].bytes.last, continuations == 0 || byte >= 0xC0 {
+                runs[last].bytes.removeLast()
+            }
         }
         if runs[last].bytes.last == 0x1B {
             runs[last].bytes.removeLast()
@@ -320,11 +356,12 @@ struct PendingLine: Equatable {
         runs.removeAll()
     }
 
-    /// The bytes to send for the line, and an empty pending line.
-    mutating func take() -> [UInt8] {
+    /// The bytes to send for the line, and an empty pending line. `bracketed` is the terminal's
+    /// bracketed-paste mode now.
+    mutating func take(bracketed: Bool) -> [UInt8] {
         var output: [UInt8] = []
         for run in runs {
-            if run.pasteBracketed == true {
+            if run.isPasted && bracketed {
                 output.append(contentsOf: BracketedPaste.wrap(run.bytes[...]))
             } else {
                 output.append(contentsOf: run.bytes)
@@ -604,7 +641,11 @@ enum TerminalInputTransformer {
             return byte
         case 0x2F: // Ctrl+/ is Ctrl+_
             return 0x1F
-        case 0x3F: // Ctrl+?
+        case 0x32: // Ctrl+2 to Ctrl+8, as terminals have always sent them
+            return 0x00
+        case 0x33 ... 0x37:
+            return byte - 0x18
+        case 0x38, 0x3F: // Ctrl+8 and Ctrl+?
             return 0x7F
         case 0x40 ... 0x5A:
             return byte - 0x40
@@ -627,11 +668,13 @@ enum TerminalInputRouter {
     }
 
     /// `canSubmit` is false while there is no connection; Force Line Mode then keeps its line on Enter.
+    /// `bracketedPaste` is the terminal's bracketed-paste mode now, for pasted text that Enter sends.
     static func applyTypedInput(
         _ input: ArraySlice<UInt8>,
         state: inout TerminalInputModifierState,
         settings: TerminalRuntimeSettings,
-        canSubmit: Bool = true
+        canSubmit: Bool = true,
+        bracketedPaste: Bool = false
     ) -> ArraySlice<UInt8> {
         var bytes = Array(input)
         if settings.deleteSendsBackspace {
@@ -645,7 +688,7 @@ enum TerminalInputRouter {
         if LineModeEscape.isSingleKey(slice), LineModeEscape.isReplyOnly(transformed) {
             return state.appendLineMode(slice).isEmpty ? [] : transformed
         }
-        return state.appendLineMode(transformed, canSubmit: canSubmit)
+        return state.appendLineMode(transformed, canSubmit: canSubmit, bracketedPaste: bracketedPaste)
     }
 
     /// A clipboard paste from the terminal view (see `TerminalPaste`).
@@ -664,8 +707,8 @@ enum TerminalInputRouter {
     }
 
     /// A toolbar extra key. Its bytes take the same route as typed input (`applyTypedInput`), so in
-    /// Force Line Mode printable keys join the pending line, cursor and function keys are dropped with the
-    /// line kept, and Esc and Tab act as their hardware keys do. Ctrl and Alt only arm or lock.
+    /// Force Line Mode printable keys join the pending line, Tab, cursor and function keys are dropped with
+    /// the line kept, and Esc acts as its hardware key does. Ctrl and Alt only arm or lock.
     /// `applicationCursor` is the terminal's cursor key mode at the moment of the key press.
     static func applyExtraKey(
         _ key: ExtraKey,

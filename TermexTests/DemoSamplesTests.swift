@@ -57,6 +57,25 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).map(\.name), ["Mine"])
     }
 
+    func testSamplesAreNotAddedToAStoreThatSyncs() throws {
+        let context = try makeContext()
+        XCTAssertThrowsError(try DemoSamples.seed(in: context, isSyncing: true))
+        XCTAssertTrue(try servers(context).isEmpty)
+    }
+
+    func testPurgeKeepsWorkplaceEntriesWhoseServersAreNotHereYet() throws {
+        let context = try makeContext()
+        let notDelivered = UUID()
+        let workplace = Workplace(name: "Mine")
+        workplace.serverIDs = [notDelivered, DemoSamples.demoServerID]
+        context.insert(workplace)
+        try DemoSamples.seed(in: context)
+
+        try DemoSamples.purgeUnmodified(in: context, defaults: Store().adapter)
+
+        XCTAssertEqual(workplace.serverIDs, [notDelivered])
+    }
+
     func testEditedSampleSurvivesButStaysBlockedUntilHostChanges() throws {
         let context = try makeContext()
         try DemoSamples.seed(in: context)

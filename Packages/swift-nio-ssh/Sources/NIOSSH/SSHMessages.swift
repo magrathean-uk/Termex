@@ -13,7 +13,8 @@
 //===----------------------------------------------------------------------===//
 // Modified by MAGRATHEAN UK LTD for Termex, 2026: added encoding and decoding of the auth-agent@openssh.com channel type
 // and of the auth-agent-req@openssh.com channel request (OpenSSH PROTOCOL, agent forwarding). Public key authentication messages
-// accept a key blob whose format name differs from the algorithm name (RFC 8332).
+// accept a key blob whose format name differs from the algorithm name (RFC 8332), and an answer about a certified key.
+// A channel open request that can't be used no longer counts as a malformed packet.
 
 import NIOCore
 
@@ -225,6 +226,9 @@ extension SSHMessage {
             case forwardedTCPIP(ForwardedTCPIP)
             case directTCPIP(DirectTCPIP)
             case authAgent
+
+            /// A request that can only be refused, with the reason code of RFC 4254 section 5.1. We never send one.
+            case unusable(reasonCode: UInt32, description: String)
         }
 
         struct ForwardedTCPIP: Equatable {
@@ -258,6 +262,10 @@ extension SSHMessage {
     struct ChannelOpenFailureMessage: Equatable {
         // SSH_MSG_CHANNEL_OPEN_FAILURE
         static let id: UInt8 = 92
+
+        // The reason codes that we send, from RFC 4254 section 5.1.
+        static let connectFailed: UInt32 = 2
+        static let unknownChannelType: UInt32 = 3
 
         var recipientChannel: UInt32
         var reasonCode: UInt32
@@ -461,7 +469,7 @@ extension ByteBuffer {
             case SSHMessage.RequestFailureMessage.id:
                 return .requestFailure
             case SSHMessage.ChannelOpenMessage.id:
-                guard let message = try self.readChannelOpenMessage() else {
+                guard let message = self.readChannelOpenMessage() else {
                     return nil
                 }
                 return .channelOpen(message)
@@ -763,7 +771,8 @@ extension ByteBuffer {
                 return nil
             }
 
-            guard NIOSSHPublicKey.knownAlgorithms.contains(where: { $0.elementsEqual(publicKeyType.readableBytesView) }) else {
+            let answerableAlgorithms = NIOSSHPublicKey.knownAlgorithms + NIOSSHCertifiedPublicKey.keyPrefixes
+            guard answerableAlgorithms.contains(where: { $0.elementsEqual(publicKeyType.readableBytesView) }) else {
                 throw NIOSSHError.invalidSSHMessage(reason: "unsupported key type in PK_OK")
             }
 
@@ -834,8 +843,8 @@ extension ByteBuffer {
         return SSHMessage.RequestSuccessMessage(buffer: responseData)
     }
 
-    mutating func readChannelOpenMessage() throws -> SSHMessage.ChannelOpenMessage? {
-        try self.rewindOnNilOrError { `self` in
+    mutating func readChannelOpenMessage() -> SSHMessage.ChannelOpenMessage? {
+        self.rewindReaderOnNil { `self` in
             guard
                 let typeRawValue = self.readSSHStringAsString(),
                 let senderChannel: UInt32 = self.readInteger(),
@@ -861,13 +870,12 @@ extension ByteBuffer {
                     return nil
                 }
 
-                guard portListening <= UInt16.max, originatorPort <= UInt16.max else {
-                    throw NIOSSHError.unknownPacketType(diagnostic: "Invalid port values: \(portListening) \(originatorPort)")
+                if let portListening = UInt16(exactly: portListening) {
+                    let originator = Self.originatorAddress(originatorIP, port: originatorPort)
+                    type = .forwardedTCPIP(.init(hostListening: hostListening, portListening: portListening, originatorAddress: originator))
+                } else {
+                    type = .unusable(reasonCode: SSHMessage.ChannelOpenFailureMessage.connectFailed, description: "Invalid port")
                 }
-
-                let originator = try SocketAddress(ipAddress: originatorIP, port: Int(originatorPort))
-
-                type = .forwardedTCPIP(.init(hostListening: hostListening, portListening: UInt16(portListening), originatorAddress: originator))
 
             case "direct-tcpip":
                 guard
@@ -879,23 +887,33 @@ extension ByteBuffer {
                     return nil
                 }
 
-                guard portToConnectTo <= UInt16.max, originatorPort <= UInt16.max else {
-                    throw NIOSSHError.unknownPacketType(diagnostic: "Invalid port values: \(portToConnectTo) \(originatorPort)")
+                if let portToConnectTo = UInt16(exactly: portToConnectTo) {
+                    let originator = Self.originatorAddress(originatorIP, port: originatorPort)
+                    type = .directTCPIP(.init(hostToConnectTo: hostToConnectTo, portToConnectTo: portToConnectTo, originatorAddress: originator))
+                } else {
+                    type = .unusable(reasonCode: SSHMessage.ChannelOpenFailureMessage.connectFailed, description: "Invalid port")
                 }
-
-                let originator = try SocketAddress(ipAddress: originatorIP, port: Int(originatorPort))
-
-                type = .directTCPIP(.init(hostToConnectTo: hostToConnectTo, portToConnectTo: UInt16(portToConnectTo), originatorAddress: originator))
 
             case "auth-agent@openssh.com":
                 type = .authAgent
 
             default:
-                throw NIOSSHError.unknownPacketType(diagnostic: "Channel request with \(typeRawValue)")
+                // The rest of the packet depends on the type, so it can't be read.
+                self.moveReaderIndex(to: self.writerIndex)
+                type = .unusable(reasonCode: SSHMessage.ChannelOpenFailureMessage.unknownChannelType, description: "Unknown channel type")
             }
 
             return SSHMessage.ChannelOpenMessage(type: type, senderChannel: senderChannel, initialWindowSize: initialWindowSize, maximumPacketSize: maximumPacketSize)
         }
+    }
+
+    /// Where a forwarded connection comes from. This only informs, so a text that isn't a numeric address must not cost the
+    /// connection: the zone of a link-local address is left out, and anything else becomes 0.0.0.0.
+    private static func originatorAddress(_ text: String, port: UInt32) -> SocketAddress {
+        let port = Int(UInt16(exactly: port) ?? 0)
+        let address = String(text.prefix(while: { $0 != "%" }))
+        // This force try is safe: the text is a valid address.
+        return (try? SocketAddress(ipAddress: address, port: port)) ?? (try! SocketAddress(ipAddress: "0.0.0.0", port: port))
     }
 
     mutating func readChannelOpenConfirmationMessage() -> SSHMessage.ChannelOpenConfirmationMessage? {
@@ -1399,6 +1417,8 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHString("direct-tcpip".utf8)
         case .authAgent:
             writtenBytes += self.writeSSHString("auth-agent@openssh.com".utf8)
+        case .unusable:
+            preconditionFailure("We cannot write a channel open request that can only be refused")
         }
 
         writtenBytes += self.writeInteger(message.senderChannel)
@@ -1422,7 +1442,7 @@ extension ByteBuffer {
             writtenBytes += self.writeInteger(UInt32(data.portToConnectTo))
             writtenBytes += self.writeSSHString((data.originatorAddress.ipAddress ?? "<nio-error>").utf8)
             writtenBytes += self.writeInteger(UInt32(data.originatorAddress.port ?? -1))
-        case .authAgent:
+        case .authAgent, .unusable:
             break
         }
 

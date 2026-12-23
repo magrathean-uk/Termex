@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts ssh-rsa host keys for RSA SHA-2 signatures, prefers Curve25519 key exchange and negotiates no MAC for a cipher that brings its own.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts ssh-rsa host keys for RSA SHA-2 signatures, prefers Curve25519 key exchange, negotiates no MAC for a cipher that brings its own,
+// announces strict key exchange, offers the preferred host key algorithms first and accepts only a signature of the negotiated algorithm.
 
 import Crypto
 import NIOCore
@@ -104,9 +105,15 @@ struct SSHKeyExchangeStateMachine {
         let encryptionAlgorithms = self.supportedEncryptionAlgorithms
         let macAlgorithms = self.supportedMacAlgorithms
 
+        // The marker belongs in the first key exchange message only. It goes last, because the first entry is our guess.
+        var keyExchangeAlgorithms = self.role.keyExchangeAlgorithmNames
+        if self.isFirstKeyExchange {
+            keyExchangeAlgorithms.append(self.role.isClient ? Self.strictKeyExchangeClientMarker : Self.strictKeyExchangeServerMarker)
+        }
+
         return .init(
             cookie: rng.randomCookie(allocator: self.allocator),
-            keyExchangeAlgorithms: self.role.keyExchangeAlgorithmNames,
+            keyExchangeAlgorithms: keyExchangeAlgorithms,
             serverHostKeyAlgorithms: self.supportedHostKeyAlgorithms,
             encryptionAlgorithmsClientToServer: encryptionAlgorithms,
             encryptionAlgorithmsServerToClient: encryptionAlgorithms,
@@ -118,6 +125,16 @@ struct SSHKeyExchangeStateMachine {
             languagesServerToClient: [],
             firstKexPacketFollows: false
         )
+    }
+
+    private var isFirstKeyExchange: Bool {
+        self.previousSessionIdentifier == nil
+    }
+
+    /// Whether the peer supports strict key exchange. The marker has no meaning in a later key exchange message.
+    func peerAnnouncesStrictKeyExchange(in message: SSHMessage.KeyExchangeMessage) -> Bool {
+        let marker = self.role.isClient ? Self.strictKeyExchangeServerMarker : Self.strictKeyExchangeClientMarker
+        return self.isFirstKeyExchange && message.keyExchangeAlgorithms.contains(marker)
     }
 
     mutating func handle(keyExchange message: SSHMessage.KeyExchangeMessage) throws -> SSHMultiMessage? {
@@ -263,6 +280,12 @@ struct SSHKeyExchangeStateMachine {
                 guard isRSAFamily || message.hostKey.keyPrefix.elementsEqual(negotiatedAlg.utf8) else {
                     throw NIOSSHError.invalidHostKeyForKeyExchange(expected: negotiatedAlg,
                                                                    got: message.hostKey.keyPrefix)
+                }
+
+                // An RSA key can sign with SHA-1 as well. The server has to use the algorithm that was agreed on.
+                guard message.signature.algorithmName.elementsEqual(negotiatedAlg.utf8) else {
+                    throw NIOSSHError.invalidHostKeyForKeyExchange(expected: negotiatedAlg,
+                                                                   got: message.signature.algorithmName)
                 }
 
                 let result = try exchanger.receiveServerKeyExchangePayload(
@@ -498,8 +521,10 @@ struct SSHKeyExchangeStateMachine {
     // The host key algorithms supported by this peer, in order of preference.
     private var supportedHostKeyAlgorithms: [Substring] {
         switch self.role {
-        case .client:
-            return Self.supportedServerHostKeyAlgorithms
+        case .client(let configuration):
+            let supported = Self.supportedServerHostKeyAlgorithms
+            let preferred = configuration.preferredHostKeyAlgorithms.map { Substring($0) }.filter { supported.contains($0) }
+            return preferred + supported.filter { !preferred.contains($0) }
         case .server(let configuration):
             return configuration.hostKeys.flatMap { $0.hostKeyAlgorithms }
         }
@@ -528,6 +553,11 @@ struct SSHKeyExchangeStateMachine {
 }
 
 extension SSHKeyExchangeStateMachine {
+    /// These names announce strict key exchange (OpenSSH PROTOCOL, section 1.9), the protection against removed packets that
+    /// is known as the Terrapin attack. They look like algorithms but are never negotiated.
+    static let strictKeyExchangeClientMarker: Substring = "kex-strict-c-v00@openssh.com"
+    static let strictKeyExchangeServerMarker: Substring = "kex-strict-s-v00@openssh.com"
+
     // Keep the classical order for peers or platforms without the hybrid exchange.
     static let classicalKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
         EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,

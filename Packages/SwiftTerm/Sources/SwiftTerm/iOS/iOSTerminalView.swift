@@ -3540,8 +3540,10 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         }
     }
 
+    // Termex patch: the output comes from a remote host. A trusted program can read the characters
+    // on the screen (DECRQCRA), also those that another program or host left there.
     open func isProcessTrusted(source: Terminal) -> Bool {
-        true
+        false
     }
 
     open func cellSizeInPixels(source: Terminal) -> (width: Int, height: Int)? {

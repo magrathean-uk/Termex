@@ -378,6 +378,37 @@ final class DiagnosticsRedactorTests: XCTestCase {
         }
     }
 
+    func testNameBrokenAtTheEndOfARowStillHidesItsValue() {
+        let token = "gh" + "p_" + String(repeating: "a1B2", count: 9)
+        let lines: [(text: String, name: String, secret: String)] = [
+            ("password=Hn7tr2 next", "password", "Hn7tr2"),
+            ("GITHUB_TOKEN: Hn7tr2", "GITHUB_TOKEN", "Hn7tr2"),
+            (#"{"private_key": "Hn7tr2 x"}"#, #"{"private_key""#, "Hn7tr2"),
+            ("mysql --db-password Hn7tr2 -v", "mysql --db-password", "Hn7tr2"),
+            ("\(Self.auth): Basic Hn7tr2", Self.auth, "Hn7tr2"),
+            ("X-API-Key: Hn7tr2", "X-API-Key", "Hn7tr2"),
+            ("https://alice:Hn7tr2@example.com/x", "https://", "Hn7tr2"),
+            ("using \(token) now", "using ghp", String(token.suffix(20))),
+            ("\(Self.begin) RSA PRIVATE KEY-----\nHn7tr2\n", "\(Self.begin) RSA PRIVATE KEY-----", "Hn7tr2"),
+        ]
+        for wrap in [" \r", "\u{1B}[7;1H"] {
+            for line in lines {
+                for cut in 1...line.name.count {
+                    let input = line.text.prefix(cut) + wrap + line.text.dropFirst(cut)
+                    let output = DiagnosticsRedactor.redact(String(input))
+                    XCTAssertFalse(output.contains(line.secret), output)
+                }
+            }
+        }
+    }
+
+    func testManyOptionsOnOneScreenStayLinear() {
+        let output = String(repeating: "--a\u{1B}[1;1H", count: 20_000)
+        let started = Date()
+        XCTAssertFalse(DiagnosticsRedactor.redact(output + " --token Hn7tr2").contains("Hn7tr2"))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
     func testTerminalOutputWithoutSecretsKeepsItsTextAndLines() {
         XCTAssertEqual(DiagnosticsRedactor.redact("\u{1B}[32mok\u{1B}[0m done\r\nnext\t1\u{1B}[?2004h\r\n"),
                        "ok done\r\nnext\t1\r\n")
@@ -409,7 +440,55 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 
+    // MARK: - App log
+
+    /// The log is cut at a byte count, which can fall inside a character of a server name.
+    @MainActor
+    func testScopedArchiveLeavesOutOtherServersWhenTheLogStartsInsideACharacter() throws {
+        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
+        let wanted = UUID()
+        let other = UUID()
+        try Log.flushMirroredLogs()
+        var log = Data([0xA9])
+        log.append(Data("rest [server:\(other.uuidString)] other.example.com\n".utf8))
+        log.append(Data("[INFO] [SSH] [server:\(wanted.uuidString)] wanted.example.com\n".utf8))
+        log.append(Data("[INFO] [SSH] [server:\(other.uuidString)] other.example.com\n".utf8))
+        try log.write(to: Log.liveLogFileURL, options: .atomic)
+
+        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(scopeName: "one", serverID: wanted, connectionReport: nil, transcript: nil)
+        )
+        let written = try String(contentsOf: archiveURL.appendingPathComponent("app-log.txt"), encoding: .utf8)
+        XCTAssertTrue(written.contains("wanted.example.com"), written)
+        XCTAssertFalse(written.contains("other.example.com"), written)
+    }
+
+    func testLogIsCutAtTheStartOfALine() {
+        let log = Data("first é line\nsecond\nthird\n".utf8)
+        XCTAssertEqual(Log.newestLines(of: log, limit: 100), log)
+        for limit in 14..<log.count {
+            XCTAssertEqual(String(decoding: Log.newestLines(of: log, limit: limit), as: UTF8.self), "second\nthird\n")
+        }
+    }
+
     // MARK: - Archive
+
+    @MainActor
+    func testReadmeNamesEveryFileOfTheArchive() throws {
+        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
+        Log.sessionInfo("a line for the app log")
+        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(
+                scopeName: "readme", serverID: nil, connectionReport: nil, transcript: Data("$ ls\n".utf8)
+            )
+        )
+        let readme = try String(contentsOf: archiveURL.appendingPathComponent("README.txt"), encoding: .utf8)
+        let files = try FileManager.default.contentsOfDirectory(atPath: archiveURL.path)
+        XCTAssertTrue(files.contains("app-log.txt") && files.contains("transcript.txt"), "\(files)")
+        for file in files where file != "README.txt" {
+            XCTAssertTrue(readme.contains("- \(file): "), file)
+        }
+    }
 
     /// MetricKit blobs may be pretty-printed; a line like `"reason" : "Cookie: x",` is not
     /// JSON on its own, so text redaction alone would mask past the closing quote.

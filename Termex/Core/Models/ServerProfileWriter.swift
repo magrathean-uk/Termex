@@ -15,6 +15,7 @@ enum ServerProfileWriterError: LocalizedError, Equatable {
     case missingKey
     case invalidPortForward
     case invalidJumpHost(String)
+    case jumpHostSavedWithOtherLogin(name: String, address: String)
     case unavailableTransport(String)
 
     var errorDescription: String? {
@@ -33,6 +34,8 @@ enum ServerProfileWriterError: LocalizedError, Equatable {
             return "Port forwards need valid bind and target ports."
         case .invalidJumpHost(let message):
             return message
+        case .jumpHostSavedWithOtherLogin(let name, let address):
+            return "The jump host \(address) is already saved as “\(name)” with other login details. Choose that server as the jump host, or change its login details in the server list first."
         case .unavailableTransport(let message):
             return message
         }
@@ -135,7 +138,12 @@ enum ServerProfileWriter {
                 agentForwardingOverride: draft.agentForwardingOverride
             )
             context.insert(profile)
-            try validateJumpHostSelection(serverID: profile.id, selectedJumpHostID: resolvedJumpHostID, context: context)
+            try validateJumpHostSelection(
+                serverID: profile.id,
+                selectedJumpHostID: resolvedJumpHostID,
+                transport: draft.connectionTransport,
+                context: context
+            )
             try commit(context)
             return profile.id
         } catch {
@@ -181,10 +189,15 @@ enum ServerProfileWriter {
             )
 
             apply(draft, to: server, passwordKeychainID: passwordKeychainID, jumpHostID: resolvedJumpHostID)
-            try validateJumpHostSelection(serverID: server.id, selectedJumpHostID: resolvedJumpHostID, context: context)
-            try commit(context)
-
-            oldSecureIDsToDeleteAfterCommit.forEach { secureStore.delete($0) }
+            try validateJumpHostSelection(
+                serverID: server.id,
+                selectedJumpHostID: resolvedJumpHostID,
+                transport: draft.connectionTransport,
+                context: context
+            )
+            try AppDataMaintenance.commitRemovingSecrets(
+                Set(oldSecureIDsToDeleteAfterCommit), in: context, secureStore: secureStore
+            ) { try commit(context) }
             return server.id
         } catch {
             original.restore(to: server)
@@ -245,7 +258,12 @@ enum ServerProfileWriter {
         if let customJumpHost = draft.customJumpHost {
             try validate(customJumpHost)
         }
-        try validateJumpHostSelection(serverID: existing?.id, selectedJumpHostID: draft.jumpHostID, context: context)
+        try validateJumpHostSelection(
+            serverID: existing?.id,
+            selectedJumpHostID: draft.jumpHostID,
+            transport: draft.connectionTransport,
+            context: context
+        )
     }
 
     private static func missingCredential(
@@ -306,19 +324,15 @@ enum ServerProfileWriter {
     ) throws -> UUID? {
         guard let customJumpHost else { return selectedID }
 
+        if let saved = try savedJumpHost(
+            for: customJumpHost, context: context, secureStore: secureStore, excludingID: excludingID
+        ) {
+            return saved.id
+        }
+
         let host = normalizedRequired(customJumpHost.hostname)
         let username = normalizedRequired(customJumpHost.username)
         let port = customJumpHost.port
-        let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate {
-                $0.hostname == host && $0.port == port && $0.username == username
-            }
-        )
-        if let existing = try context.fetch(descriptor).first,
-           existing.id != excludingID {
-            return existing.id
-        }
-
         let passwordKeychainID = try storePasswordIfNeeded(
             password: customJumpHost.password,
             authMode: customJumpHost.authMode,
@@ -338,6 +352,57 @@ enum ServerProfileWriter {
         )
         context.insert(profile)
         return profile.id
+    }
+
+    /// The saved server that a typed jump host stands for, or nil when there is none. Throws when it
+    /// is saved with another login: the typed one would be lost, and the old one used instead.
+    /// Compares hosts as the SSH config import does.
+    @discardableResult
+    static func savedJumpHost(
+        for jumpHost: OnboardingJumpHostDraft,
+        context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        excludingID: UUID? = nil
+    ) throws -> ServerProfile? {
+        let host = normalizedRequired(jumpHost.hostname)
+        let username = normalizedRequired(jumpHost.username)
+        let port = jumpHost.port
+        let descriptor = FetchDescriptor<ServerProfile>(
+            predicate: #Predicate { $0.port == port && $0.username == username }
+        )
+        let saved = try context.fetch(descriptor).filter {
+            $0.id != excludingID && $0.hostname.caseInsensitiveCompare(host) == .orderedSame
+        }
+        guard let first = saved.first else { return nil }
+        if let match = saved.first(where: { coversLogin(of: jumpHost, $0, secureStore: secureStore) }) {
+            return match
+        }
+        throw ServerProfileWriterError.jumpHostSavedWithOtherLogin(
+            name: first.displayName,
+            address: "\(username)@\(host):\(port)"
+        )
+    }
+
+    /// Whether a login to the saved server offers everything that was typed for the jump host.
+    private static func coversLogin(
+        of jumpHost: OnboardingJumpHostDraft,
+        _ server: ServerProfile,
+        secureStore: SecureStoreAdapter
+    ) -> Bool {
+        if jumpHost.authMode != .key, !normalizedRequired(jumpHost.password).isEmpty {
+            guard server.authMode != .key,
+                  let id = server.passwordKeychainID,
+                  secureStore.read(id) == Data(jumpHost.password.utf8) else { return false }
+        }
+        if jumpHost.authMode != .password, !jumpHost.preferredKeyIDs.isEmpty {
+            let certificateIDs = server.preferredCertificateIDs
+            guard server.authMode != .password,
+                  Set(jumpHost.preferredKeyIDs).isSubset(of: server.preferredKeyIDs),
+                  // A server without a chosen certificate offers all that belong to its keys.
+                  certificateIDs.isEmpty || Set(jumpHost.preferredCertificateIDs).isSubset(of: certificateIDs)
+            else { return false }
+        }
+        return true
     }
 
     /// Whether the edited server still logs in at the same place, over the same jump host. A new
@@ -469,9 +534,11 @@ enum ServerProfileWriter {
     private static func validateJumpHostSelection(
         serverID: UUID?,
         selectedJumpHostID: UUID?,
+        transport: ConnectionTransport,
         context: ModelContext
     ) throws {
-        guard selectedJumpHostID != nil else { return }
+        // The form does not show the jump host of a Local server. The choice is kept for a switch back.
+        guard selectedJumpHostID != nil, transport != .local else { return }
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         if let message = ServerGraphValidator.validationMessage(
             serverID: serverID,

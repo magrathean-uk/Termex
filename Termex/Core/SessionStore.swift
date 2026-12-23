@@ -32,6 +32,8 @@ final class SessionStore {
     private var sessionEndCounts: [UUID: Int] = [:]
     /// The terminal last shown on its own. It leads a restored workspace.
     @ObservationIgnored private var lastShownServerID: UUID?
+    /// The first window of this launch. It alone opens sessions that no saved route covers.
+    @ObservationIgnored private var launchSceneID: String?
     private let defaults: DefaultsAdapter
     private let isProtectedDataAvailable: @MainActor () -> Bool
     private let makeViewModel: @MainActor (ServerProfile) -> TerminalSessionViewModel
@@ -73,11 +75,11 @@ final class SessionStore {
         NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification,
             object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.applicationWillTerminate()
-            }
+            queue: nil
+        ) { _ in
+            // Runs inside the notification: iOS ends the process right after it, so a new task on the main
+            // actor would never start. The sockets close with the process; only the Live Activity stays.
+            TermexLiveActivityController.endAllBeforeExit()
         }
 
         NotificationCenter.default.addObserver(
@@ -90,8 +92,6 @@ final class SessionStore {
             }
         }
     }
-
-    var sessionCount: Int { viewModels.count }
 
     /// Called by TerminalSessionViewModel when its connection state changes.
     func updateConnectionStatus(for serverID: UUID, connected: Bool) {
@@ -118,8 +118,14 @@ final class SessionStore {
         SessionAdmission.evaluate(existingServerIDs: Set(viewModels.keys), serverID: serverID, limit: limit)
     }
 
+    /// The session of this server, if there is one. Never creates one, so a view may call it while it draws.
+    func existingViewModel(for serverID: UUID) -> TerminalSessionViewModel? {
+        viewModels[serverID]
+    }
+
     /// Returns the existing ViewModel for the server, or creates a new one.
     /// Returns nil if the session limit has been reached.
+    /// Not for a view that draws: SwiftUI redraws at any time, also after the session was ended.
     func viewModel(for server: ServerProfile) -> TerminalSessionViewModel? {
         if let existing = viewModels[server.id] {
             return existing
@@ -139,6 +145,11 @@ final class SessionStore {
     /// Whether disconnecting would end or forget anything for this server.
     func hasSession(for serverID: UUID) -> Bool {
         viewModels[serverID] != nil || resumableServerIDs.contains(serverID)
+    }
+
+    /// A tmux session from earlier that runs on the server and has no session in the app now.
+    func isWaitingToResume(_ serverID: UUID) -> Bool {
+        viewModels[serverID] == nil && resumableServerIDs.contains(serverID)
     }
 
     func disconnectStopsCommands(for serverID: UUID) -> Bool {
@@ -202,6 +213,26 @@ final class SessionStore {
         // updateUIView, so writing the same value spins the layout loop forever.
         guard sceneSessionIDs[sceneID] != sessionIdentifier else { return }
         sceneSessionIDs[sceneID] = sessionIdentifier
+        RootRoutePersistence.noteWindow(sessionIdentifier, scene: sceneID, defaults: defaults)
+    }
+
+    /// Keeps what the next launch needs to know about this window. Called when it leaves the foreground, which
+    /// also happens before the user can swipe the app away.
+    func rememberWindow(_ sceneID: String, openWindowCount: Int? = nil) {
+        if let sessionIdentifier = sceneSessionIDs[sceneID] {
+            RootRoutePersistence.noteWindow(sessionIdentifier, scene: sceneID, defaults: defaults)
+        }
+        RootRoutePersistence.rememberLastWindow(
+            scene: sceneID,
+            isOnlyWindow: (openWindowCount ?? UIApplication.shared.openSessions.count) <= 1,
+            defaults: defaults
+        )
+    }
+
+    /// Whether this is the first window of the launch. The first caller becomes it.
+    func isLaunchWindow(_ sceneID: String) -> Bool {
+        if launchSceneID == nil { launchSceneID = sceneID }
+        return launchSceneID == sceneID
     }
 
     /// A freshly created window has nothing of its own to restore when another window exists.
@@ -327,17 +358,24 @@ final class SessionStore {
         }
     }
 
-    func applicationWillTerminate() {
-        for viewModel in viewModels.values {
-            viewModel.disconnect()
-        }
-
-        Task {
-            await TermexLiveActivityController.shared.end()
-        }
-        Task.detached(priority: .utility) {
-            try? await SSHClient.shared.shutdown()
-        }
+    /// The saved sessions that this window may open by itself: only in the first window of a launch, and only
+    /// those that are not open already and that no other window comes back with.
+    func launchResumeTarget(
+        for sceneID: String,
+        validServers: [ServerProfile],
+        openWindows: Set<String>? = nil
+    ) -> ResumeTarget? {
+        guard isLaunchWindow(sceneID) else { return nil }
+        RootRoutePersistence.forgetClosedWindows(
+            openWindows: openWindows ?? Set(UIApplication.shared.openSessions.map { $0.persistentIdentifier }),
+            keeping: sceneID,
+            defaults: defaults
+        )
+        return RootRouteRestoreCoordinator.uncovered(
+            persistedResumeTarget(validServers: validServers),
+            by: RootRoutePersistence.routes(ofWindowsOtherThan: sceneID, defaults: defaults),
+            openServerIDs: Set(viewModels.keys)
+        )
     }
 
     func persistedResumeTarget(validServers: [ServerProfile]) -> ResumeTarget? {

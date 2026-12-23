@@ -44,10 +44,40 @@ public struct RSAKeyMaterial: Sendable, Hashable {
 }
 
 public enum RSAKeySupport {
+    /// The order is the order in which host key algorithms are offered, and the first one that the server knows is used.
+    /// SHA-1 comes last, for servers that know nothing else.
     public static func registerAlgorithms() {
-        NIOSSHAlgorithms.register(publicKey: RSAPublicKey<RSASHA1Algorithm>.self, signature: RSASignature<RSASHA1Algorithm>.self)
-        NIOSSHAlgorithms.register(publicKey: RSAPublicKey<RSASHA256Algorithm>.self, signature: RSASignature<RSASHA256Algorithm>.self)
         NIOSSHAlgorithms.register(publicKey: RSAPublicKey<RSASHA512Algorithm>.self, signature: RSASignature<RSASHA512Algorithm>.self)
+        NIOSSHAlgorithms.register(publicKey: RSAPublicKey<RSASHA256Algorithm>.self, signature: RSASignature<RSASHA256Algorithm>.self)
+        NIOSSHAlgorithms.register(publicKey: RSAPublicKey<RSASHA1Algorithm>.self, signature: RSASignature<RSASHA1Algorithm>.self)
+    }
+
+    /// The sizes that Swift Crypto signs with.
+    private static let supportedKeyBits = 2048 ... 8192
+
+    /// Finds out while a key file is read whether the key can sign. Later, a key that cannot would end the login
+    /// before any other key or the password is tried.
+    static func checkPrivateKey(_ material: RSAKeyMaterial) throws {
+        func significant(_ number: Data?) -> Data {
+            (number ?? Data()).drop(while: { $0 == 0 })
+        }
+
+        let modulus = significant(material.modulus)
+        let bits = modulus.count * 8 - (modulus.first?.leadingZeroBitCount ?? 0)
+        guard supportedKeyBits.contains(bits) else {
+            throw OpenSSHKeyFileError.unsupportedRSAKeySize
+        }
+        // The other numbers are not longer than the modulus. Longer ones would take a very long time to check.
+        let others = [material.publicExponent, material.privateExponent, material.prime1, material.prime2]
+        guard others.allSatisfy({ significant($0).count <= modulus.count }) else {
+            throw OpenSSHKeyParserError.invalidKeyData
+        }
+        do {
+            // This also checks that the modulus is the product of the primes and that the exponents match.
+            _ = try rsaPrivateKey(from: material)
+        } catch {
+            throw OpenSSHKeyParserError.invalidKeyData
+        }
     }
 
     public static func privateKeys(from material: RSAKeyMaterial) -> [NIOSSHPrivateKey] {
@@ -136,6 +166,9 @@ private struct RSASignature<Algorithm: RSAAlgorithm>: NIOSSHSignatureProtocol, S
     }
 }
 
+/// 16384 bits and the zero byte in front of them. The key can come from a server that is not trusted yet.
+private let maximumRSAPublicNumberBytes = 2049
+
 private struct RSAPublicKey<Algorithm: RSAAlgorithm>: NIOSSHPublicKeyProtocol, Sendable, Hashable {
     static var publicKeyPrefix: String { Algorithm.publicKeyPrefix }
     // RFC 8332 section 3: the SHA-2 algorithms keep the ssh-rsa key format.
@@ -180,7 +213,9 @@ private struct RSAPublicKey<Algorithm: RSAAlgorithm>: NIOSSHPublicKeyProtocol, S
 
     static func read(from buffer: inout ByteBuffer) throws -> RSAPublicKey<Algorithm> {
         guard let publicExponent = buffer.readSSHString(),
-              let modulus = buffer.readSSHString() else {
+              let modulus = buffer.readSSHString(),
+              publicExponent.count <= maximumRSAPublicNumberBytes,
+              modulus.count <= maximumRSAPublicNumberBytes else {
             throw RSAKeySupportError.invalidKey
         }
         return RSAPublicKey(material: RSAKeyMaterial(modulus: modulus, publicExponent: publicExponent))
@@ -205,24 +240,28 @@ private struct RSAPrivateKey<Algorithm: RSAAlgorithm>: NIOSSHPrivateKeyProtocol,
     }
 }
 
-private func rsaSign<Algorithm: RSAAlgorithm>(
-    data: Data,
-    material: RSAKeyMaterial,
-    algorithm: Algorithm.Type
-) throws -> Data {
+private func rsaPrivateKey(from material: RSAKeyMaterial) throws -> _RSA.Signing.PrivateKey {
     guard let privateExponent = material.privateExponent,
           let prime1 = material.prime1,
           let prime2 = material.prime2 else {
         throw RSAKeySupportError.missingPrivateComponents
     }
 
-    let privateKey = try _RSA.Signing.PrivateKey(
+    return try _RSA.Signing.PrivateKey(
         n: material.modulus,
         e: material.publicExponent,
         d: privateExponent,
         p: prime1,
         q: prime2
     )
+}
+
+private func rsaSign<Algorithm: RSAAlgorithm>(
+    data: Data,
+    material: RSAKeyMaterial,
+    algorithm: Algorithm.Type
+) throws -> Data {
+    let privateKey = try rsaPrivateKey(from: material)
     let digest = Algorithm.digest(data: data)
     let signature = try privateKey.signature(for: digest, padding: .insecurePKCS1v1_5)
     return signature.rawRepresentation
@@ -244,15 +283,13 @@ private func rsaVerify<Algorithm: RSAAlgorithm>(
     }
 }
 
-private func encodeMPInt(_ data: Data) -> Data {
-    var bytes = [UInt8](data)
-    while bytes.first == 0 && bytes.count > 1 {
-        bytes.removeFirst()
+/// The number as the content of an SSH `mpint`. One pass is enough: a server chooses how many zeros its host key starts with.
+func encodeMPInt(_ data: Data) -> Data {
+    let significant = data.drop(while: { $0 == 0 })
+    guard let first = significant.first else {
+        return Data(data.prefix(1))
     }
-    if let first = bytes.first, first & 0x80 != 0 {
-        bytes.insert(0, at: 0)
-    }
-    return Data(bytes)
+    return first & 0x80 != 0 ? Data([0]) + significant : Data(significant)
 }
 
 private extension ByteBuffer {

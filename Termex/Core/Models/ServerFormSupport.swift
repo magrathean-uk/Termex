@@ -93,6 +93,20 @@ enum ServerKeySelection {
         var seen: Set<String> = []
         return (stored + listed + selected.sorted()).filter { selected.contains($0) && seen.insert($0).inserted }
     }
+
+    /// The keys to tick once a login mode is chosen: the Default Key of the settings when a new
+    /// server has none yet and that key is still listed.
+    static func preselecting(
+        _ defaultKeyID: String?,
+        in selected: Set<String>,
+        authMode: AuthMode,
+        isNewServer: Bool,
+        listed: [String]
+    ) -> Set<String> {
+        guard isNewServer, authMode != .password, selected.isEmpty,
+              let defaultKeyID, listed.contains(defaultKeyID) else { return selected }
+        return [defaultKeyID]
+    }
 }
 
 /// A server stores the ids and the texts of its startup snippets without a link between the two.
@@ -120,6 +134,14 @@ struct StartupSnippetSelection {
             return storedCommands
         }
         return missing + local.filter { selected.contains($0.id) }.map { $0.command }
+    }
+
+    /// The commands to store once the snippet `id` has a new command, or is gone when that is nil.
+    /// `local` still holds the snippet as it was, so its old text is not taken for a missing one.
+    func commands(changing id: UUID, to command: String?) -> [String] {
+        missingCommands(in: storedIDs) + local.filter { storedIDs.contains($0.id) }.compactMap {
+            $0.id == id ? command : $0.command
+        }
     }
 
     private func trimmed(_ command: String) -> String {
@@ -247,6 +269,7 @@ struct ServerTransportCapabilities: Equatable {
 /// Binds a connection-test result to the exact draft it was run for.
 struct OnboardingProbeFingerprint: Equatable {
     struct Jump: Equatable {
+        var name: String
         var hostname: String
         var port: Int
         var username: String
@@ -257,6 +280,8 @@ struct OnboardingProbeFingerprint: Equatable {
         var identitiesOnly: Bool
     }
 
+    /// The name selects an SSH config entry, which can replace the host, port and user.
+    var name: String
     var hostname: String
     var port: Int
     var username: String
@@ -265,10 +290,12 @@ struct OnboardingProbeFingerprint: Equatable {
     var keyIDs: [String]
     var certificateIDs: [UUID]
     var identitiesOnly: Bool
+    var sshfpCheck: Bool?
     var jumpHostID: UUID?
     var customJump: Jump?
 
     init(_ draft: OnboardingServerDraft) {
+        name = draft.name
         hostname = draft.hostname
         port = draft.port
         username = draft.username
@@ -277,9 +304,11 @@ struct OnboardingProbeFingerprint: Equatable {
         keyIDs = draft.preferredKeyIDs.sorted()
         certificateIDs = draft.preferredCertificateIDs.sorted { $0.uuidString < $1.uuidString }
         identitiesOnly = draft.identitiesOnly
+        sshfpCheck = draft.sshfpCheckOverride
         jumpHostID = draft.jumpHostID
         customJump = draft.customJumpHost.map {
             Jump(
+                name: $0.name,
                 hostname: $0.hostname,
                 port: $0.port,
                 username: $0.username,

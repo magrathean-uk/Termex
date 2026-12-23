@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a transport-protection initialiser and maximum packet size validation.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a transport-protection initialiser, maximum packet size validation and preferredHostKeyAlgorithms.
 
 /// Configuration for an SSH client.
 public struct SSHClientConfiguration {
@@ -26,6 +26,8 @@ public struct SSHClientConfiguration {
     public var transportProtectionSchemes: [NIOSSHTransportProtection.Type] = SSHConnectionStateMachine.bundledTransportProtectionSchemes
     /// Enabled key exchange algorithms, including Termex's configured algorithm set.
     public var keyExchangeAlgorithms: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations
+    /// Host key algorithms to offer before the others, in this order. Names that are not supported are ignored.
+    public var preferredHostKeyAlgorithms: [String] = []
 
     /// Maximum channel data payload size this peer will receive and advertise.
     /// Must be at least 32768 bytes and leave 1024 bytes for SSH framing and padding.

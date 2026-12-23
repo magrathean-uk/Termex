@@ -15,6 +15,7 @@ struct TermexApp: App {
     init() {
         UITestBootstrap.prepareProcess()
         TermexTelemetry.start()
+        TranscriptExport.removeLeftovers()
         let mode = SyncMode.current
         syncMode = mode
         _startup = State(initialValue: Self.openStore(syncMode: mode))
@@ -28,6 +29,8 @@ struct TermexApp: App {
             UITestBootstrap.resetPersistentStateIfNeeded(using: modelContainer)
             RSAKeySupport.registerAlgorithms()
             CrashDiagnosticsStore.shared.start()
+            // An archive left when the app ended while the share sheet was open.
+            TermexArchiveTransfer.removeLeftoverArchives()
             let demoModeEnabled = AppModeManager.isDemoModeEnabled()
             Task { [modelContainer, demoModeEnabled] in
                 await SSHClient.shared.setHostKeyValidator(
@@ -53,6 +56,7 @@ struct TermexApp: App {
                 ContentGate()
                     .environment(AppModeManager.shared)
                     .modelContainer(container)
+                    .modifier(EarlierDataOffer(container: container))
                     .onOpenURL { url in
                         IncomingURLRouter.shared.handle(url)
                     }
@@ -70,15 +74,20 @@ struct TermexApp: App {
 
 /// Displayed when the app fails to open its data. Leads with what is
 /// preserved, then offers a non-destructive retry and support guidance.
-private struct FatalErrorView: View {
-    let message: String
-    let onRetry: () -> Void
+struct FatalErrorView: View {
+    private let message: String
+    private let appLock: AppLockCoordinator
+    private let onRetry: () -> Void
 
-    @Bindable private var appLock = AppLockCoordinator.shared
-    @Environment(\.scenePhase) private var scenePhase
     @State private var exportURL: URL?
     @State private var exportError: String?
     @State private var isPreparingExport = false
+
+    init(message: String, appLock: AppLockCoordinator = .shared, onRetry: @escaping () -> Void) {
+        self.message = message
+        self.appLock = appLock
+        self.onRetry = onRetry
+    }
 
     var body: some View {
         List {
@@ -132,13 +141,8 @@ private struct FatalErrorView: View {
                 Text(StartupRecoveryContent.lastResortNote)
             }
         }
-        .background {
-            // Keep any App Lock shield in place while recovering.
-            AppLockWindowShield(
-                isPresented: appLock.isEnabled && (appLock.isLocked || scenePhase != .active),
-                blocksInput: appLock.isLocked && scenePhase == .active
-            )
-        }
+        // App Lock works here too, so that a later retry cannot open an unlocked server list.
+        .modifier(AppLockProtection(appLock: appLock))
         .sheet(
             isPresented: Binding(
                 get: { exportURL != nil },

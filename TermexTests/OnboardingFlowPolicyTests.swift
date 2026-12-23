@@ -1,104 +1,12 @@
-import SSHCore
-import SwiftData
 import XCTest
 @testable import Termex
 
-private actor ProbeTimeoutRecorder {
-    private(set) var timeouts: SSHConnectionTimeouts?
-
-    func record(_ value: SSHConnectionTimeouts) {
-        timeouts = value
-    }
-}
-
 final class OnboardingFlowPolicyTests: XCTestCase {
-    func testBaseStepsStayCompact() {
-        XCTAssertEqual(OnboardingFlowPolicy.baseSteps, [.welcome, .server, .finish])
-    }
-
-    func testAdvancedSettingsDoNotAddSteps() {
-        XCTAssertEqual(OnboardingFlowPolicy.baseSteps.count, 3)
-    }
-
-    func testBackAndNextFollowCompactFlow() {
-        XCTAssertEqual(OnboardingFlowPolicy.next(after: .welcome), .server)
-        XCTAssertEqual(OnboardingFlowPolicy.next(after: .server), .finish)
-        XCTAssertNil(OnboardingFlowPolicy.next(after: .finish))
-
-        XCTAssertEqual(OnboardingFlowPolicy.previous(before: .finish), .server)
-        XCTAssertEqual(OnboardingFlowPolicy.previous(before: .server), .welcome)
-        XCTAssertNil(OnboardingFlowPolicy.previous(before: .welcome))
-    }
-
-    func testProbeOutcomeDoesNotMutateDraftOrBlockCreate() {
-        let draft = OnboardingServerDraft(
-            name: "Probe Test",
-            hostname: "127.0.0.1",
-            port: 22,
-            username: "termex",
-            password: "secret",
-            authMode: .password,
-            preferredKeyIDs: [],
-            preferredCertificateIDs: [],
-            identitiesOnly: false,
-            portForwards: [],
-            jumpHostID: nil
-        )
-        let original = draft
-
-        for status in [
-            OnboardingSSHProbeStatus.success("Connection test succeeded."),
-            OnboardingSSHProbeStatus.failure("Connection test failed.")
-        ] {
-            XCTAssertFalse(status.isTesting)
-            XCTAssertEqual(draft, original)
+    func testProgressCountsEveryStepInOrder() {
+        for (step, position) in [(OnboardingStep.welcome, 1), (.server, 2), (.finish, 3)] {
+            XCTAssertEqual(OnboardingFlowPolicy.progress(for: step)?.current, position)
+            XCTAssertEqual(OnboardingFlowPolicy.progress(for: step)?.total, 3)
         }
-    }
-
-    @MainActor
-    func testProbeAllowsAsMuchTimeAsARealConnection() async throws {
-        let schema = Schema([
-            ServerProfile.self,
-            KeyRecord.self,
-            CertificateRecord.self,
-            KnownHostRecord.self,
-            Workplace.self,
-            Snippet.self,
-        ])
-        let container = try ModelContainer(
-            for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
-        )
-        let draft = OnboardingServerDraft(
-            name: "Probe Test",
-            hostname: "server.example",
-            port: 22,
-            username: "termex",
-            password: "secret",
-            authMode: .password,
-            preferredKeyIDs: [],
-            preferredCertificateIDs: [],
-            identitiesOnly: false,
-            portForwards: [],
-            jumpHostID: nil
-        )
-        let recorder = ProbeTimeoutRecorder()
-        let transport = SSHTransportAdapter(
-            openShell: { _, _, _, _, _, timeouts, _, _, _, _ in
-                await recorder.record(timeouts)
-                throw CancellationError()
-            },
-            disconnect: { _ in },
-            startForward: { _, _, _, _, _, _, _ in throw CancellationError() },
-            stopForward: { _, _ in },
-            checkForward: { _, _ in false },
-            setNetworkPolicy: { _ in }
-        )
-
-        try? await OnboardingSSHProbe.run(draft: draft, modelContext: ModelContext(container), transport: transport)
-
-        let timeouts = await recorder.timeouts
-        XCTAssertEqual(timeouts, SSHConnectionTimeouts.default)
     }
 
     func testAuthenticationValidationRequiresKeyForKeyMode() {
@@ -142,5 +50,28 @@ final class OnboardingFlowPolicyTests: XCTestCase {
                 selectedKeyIDs: ["key-1"]
             )
         )
+    }
+
+    func testLeavingAsksOnlyWhenSomethingWasEntered() {
+        var form = ServerProfileDraftBuilder(
+            name: "", hostname: " ", port: "22", username: "", password: "", authMode: .password,
+            selectedKeyIDs: [], selectedCertificateIDs: [], identitiesOnly: false, portForwards: [],
+            jumpHost: .direct, usePersistentTmux: true
+        )
+        XCTAssertFalse(form.hasEnteredDetails)
+
+        form.hostname = "server.example"
+        XCTAssertTrue(form.hasEnteredDetails)
+
+        form.hostname = ""
+        var jump = ServerProfileDraftBuilder.JumpHostFields(
+            name: "", hostname: "", port: "22", username: "", password: "", authMode: .password,
+            selectedKeyIDs: [], selectedCertificateIDs: [], identitiesOnly: false
+        )
+        form.jumpHost = .custom(jump)
+        XCTAssertFalse(form.hasEnteredDetails)
+        jump.hostname = "jump.example"
+        form.jumpHost = .custom(jump)
+        XCTAssertTrue(form.hasEnteredDetails)
     }
 }

@@ -1,6 +1,43 @@
 import SwiftUI
 import UIKit
 
+/// Locks the app when it leaves the foreground, and covers this window while the app is locked or not
+/// active. Every root screen needs it, the one for a failed start too.
+@MainActor
+struct AppLockProtection: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    private let appLock: AppLockCoordinator
+
+    init(appLock: AppLockCoordinator = .shared) {
+        self.appLock = appLock
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                AppLockWindowShield(
+                    isPresented: appLock.isEnabled && (appLock.isLocked || scenePhase != .active),
+                    blocksInput: appLock.isLocked && scenePhase == .active
+                )
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    appLock.applicationDidBecomeActive()
+                }
+            }
+            // Posted once the last window has left the foreground. The scene phase is this window's own,
+            // and the lock covers every window, so closing one must not lock the others.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                appLock.applicationDidEnterBackground()
+            }
+            .onAppear {
+                if scenePhase == .active {
+                    appLock.applicationDidBecomeActive()
+                }
+            }
+    }
+}
+
 /// Keeps lock and privacy UI above SwiftUI sheets without discarding their state.
 @MainActor
 struct AppLockWindowShield: UIViewRepresentable {
@@ -45,6 +82,7 @@ struct AppLockWindowShield: UIViewRepresentable {
     final class Coordinator {
         private weak var hostWindow: UIWindow?
         private weak var previousKeyWindow: UIWindow?
+        private weak var concealedWindow: UIWindow?
         private var shieldWindow: UIWindow?
         private var isPresented = false
         private var blocksInput = false
@@ -84,6 +122,7 @@ struct AppLockWindowShield: UIViewRepresentable {
             updateShieldContent(in: shieldWindow)
             shieldWindow.isHidden = false
             shieldWindow.isUserInteractionEnabled = blocksInput
+            conceal(hostWindow)
 
             if blocksInput {
                 makeShieldKey(shieldWindow, in: scene)
@@ -122,7 +161,17 @@ struct AppLockWindowShield: UIViewRepresentable {
             window.makeKeyAndVisible()
         }
 
+        /// Takes everything in the window, open sheets included, away from VoiceOver. The shield lies
+        /// in a window of its own, so it only covers them for the eye. `nil` gives the content back.
+        private func conceal(_ window: UIWindow?) {
+            guard concealedWindow !== window else { return }
+            concealedWindow?.accessibilityElementsHidden = false
+            window?.accessibilityElementsHidden = true
+            concealedWindow = window
+        }
+
         private func hideShield() {
+            conceal(nil)
             guard let shieldWindow else { return }
             let wasKey = shieldWindow.isKeyWindow
             shieldWindow.isHidden = true

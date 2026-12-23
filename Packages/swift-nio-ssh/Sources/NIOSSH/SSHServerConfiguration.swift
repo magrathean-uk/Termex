@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a transport-protection initialiser, maximum packet size validation and maxAuthAttempts.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a transport-protection initialiser, maximum packet size validation, maxAuthAttempts and sendsBannerWithFirstAnswer.
 
 /// Configuration for an SSH server.
 public struct SSHServerConfiguration {
@@ -27,6 +27,9 @@ public struct SSHServerConfiguration {
     public var hostKeys: [NIOSSHPrivateKey]
     /// Banner shown to clients during authentication.
     public var banner: UserAuthBanner?
+    /// Whether clients get the banner with the first answer to a login attempt, even if that answer is a refusal.
+    /// By default only a client that has logged in gets it, so that nobody else learns what it says.
+    public var sendsBannerWithFirstAnswer = false
 
     /// Maximum channel data payload size this peer will receive and advertise.
     /// Must be at least 32768 bytes and leave 1024 bytes for SSH framing and padding.

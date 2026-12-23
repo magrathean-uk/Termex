@@ -8,7 +8,7 @@ import SwiftData
 /// the exact payload, including duplicate ids and absent secrets.
 enum ArchiveImportFixture {
     static let password = "fixture-password"
-    private static let iterations = 50_000
+    static let iterations = 50_000
 
     static func server(
         id: UUID,
@@ -20,7 +20,8 @@ enum ArchiveImportFixture {
         startupCommand: String? = nil,
         passwordData: Data? = nil,
         preferredKeyRecordIDs: [UUID] = [],
-        portForwards: [[String: Any]] = []
+        portForwards: [[String: Any]] = [],
+        settings: [String: Any]? = nil
     ) -> [String: Any] {
         var server: [String: Any] = [
             "id": id.uuidString,
@@ -43,6 +44,9 @@ enum ArchiveImportFixture {
         }
         if let passwordData {
             server["passwordData"] = passwordData.base64EncodedString()
+        }
+        if let settings {
+            server["settings"] = settings
         }
         return server
     }
@@ -88,9 +92,10 @@ enum ArchiveImportFixture {
         hostname: String,
         port: Int = 22,
         fingerprint: String,
+        publicKeyLine: String? = nil,
         createdAt: Date = Date(timeIntervalSince1970: 1_000)
     ) -> [String: Any] {
-        [
+        var host: [String: Any] = [
             "id": id.uuidString,
             "hostname": hostname,
             "port": port,
@@ -98,12 +103,18 @@ enum ArchiveImportFixture {
             "keyType": "ssh-ed25519",
             "createdAt": ISO8601DateFormatter().string(from: createdAt)
         ]
+        if let publicKeyLine {
+            host["publicKeyLine"] = publicKeyLine
+        }
+        return host
     }
 
     static func writeArchive(
         servers: [[String: Any]] = [],
         keys: [[String: Any]] = [],
-        knownHosts: [[String: Any]] = []
+        knownHosts: [[String: Any]] = [],
+        password: String = ArchiveImportFixture.password,
+        iterations: Int = ArchiveImportFixture.iterations
     ) throws -> URL {
         let now = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 2_000))
         let payload: [String: Any] = [
@@ -118,7 +129,7 @@ enum ArchiveImportFixture {
         ]
         let plaintext = try JSONSerialization.data(withJSONObject: payload)
         let salt = Data((0..<16).map { _ in UInt8.random(in: 0...UInt8.max) })
-        let key = SymmetricKey(data: deriveKey(password: password, salt: salt))
+        let key = SymmetricKey(data: deriveKey(password: password, salt: salt, iterations: iterations))
         let sealed = try XCTUnwrapCombined(AES.GCM.seal(plaintext, using: key).combined)
         let envelope: [String: Any] = [
             "version": 2,
@@ -131,6 +142,23 @@ enum ArchiveImportFixture {
             .appendingPathComponent("fixture-\(UUID().uuidString).termexarchive")
         try JSONSerialization.data(withJSONObject: envelope).write(to: url, options: .atomic)
         return url
+    }
+
+    /// The outer document of an exported archive and its decrypted payload.
+    static func readExport(from url: URL, password: String) throws -> (document: [String: Any], payload: [String: Any]) {
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+        guard let document = object as? [String: Any],
+              let envelope = document["envelope"] as? [String: Any],
+              let salt = (envelope["salt"] as? String).flatMap({ Data(base64Encoded: $0) }),
+              let iterations = envelope["iterations"] as? Int,
+              let sealed = (envelope["sealedBox"] as? String).flatMap({ Data(base64Encoded: $0) })
+        else { throw CocoaError(.coderInvalidValue) }
+        let key = SymmetricKey(data: deriveKey(password: password, salt: salt, iterations: iterations))
+        let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key)
+        guard let payload = try JSONSerialization.jsonObject(with: plaintext) as? [String: Any] else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        return (document, payload)
     }
 
     @MainActor
@@ -149,7 +177,7 @@ enum ArchiveImportFixture {
         return data
     }
 
-    private static func deriveKey(password: String, salt: Data) -> Data {
+    private static func deriveKey(password: String, salt: Data, iterations: Int) -> Data {
         let passwordData = Data(password.utf8)
         var derived = Data(count: 32)
         _ = derived.withUnsafeMutableBytes { derivedBytes in
@@ -196,7 +224,6 @@ final class ArchiveImportMemoryStore: @unchecked Sendable {
             read: { [self] id in lock.withLock { storage[id] } },
             presenceStatus: { [self] id in lock.withLock { storage[id] == nil ? .missing : .present } },
             save: { [self] id, data in lock.withLock { storage[id] = data } },
-            saveSensitive: { [self] id, data in lock.withLock { storage[id] = data } },
             delete: { [self] id in
                 lock.withLock {
                     deleted.append(id)

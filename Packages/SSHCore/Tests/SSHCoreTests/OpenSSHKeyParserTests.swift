@@ -1,5 +1,7 @@
 import XCTest
 import Crypto
+import CryptoExtras
+import Foundation
 import NIOCore
 import NIOEmbedded
 @testable import SSHCore
@@ -91,7 +93,12 @@ z00jQkHg==
             XCTFail("Unexpected error: \(parserError)")
         }
 
-        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.parse(keyData, passphrase: "wrong"))
+        // Not reported as a damaged file: the file is fine.
+        for passphrase in ["wrong", ""] {
+            assertParserThrows(OpenSSHKeyFileError.wrongPassphrase) {
+                try OpenSSHPrivateKeyParser.parse(keyData, passphrase: passphrase)
+            }
+        }
 
         let privateKey = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: encryptedPassphrase)
         let derivedLine = String(openSSHPublicKey: privateKey.publicKey)
@@ -154,7 +161,7 @@ z00jQkHg==
         count: Int
     ) throws -> [NIOSSHPublicKey?] {
         let loop = EmbeddedEventLoop()
-        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: {})
+        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: { _ in })
         var offers: [NIOSSHPublicKey?] = []
         for _ in 0..<count {
             let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
@@ -170,6 +177,96 @@ z00jQkHg==
             }
         }
         return offers
+    }
+
+    func testKeyIsOfferedAgainAfterThePasswordWasTheFirstStep() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let key = SSHKeyMaterial(privateKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()))
+        let resolved = try await resolveAuthentication(for: host, auth: .keysThenPassword(keys: [key], password: "bar"))
+        try assertOffers(for: host, resolved: resolved)
+    }
+
+    private func assertOffers(for host: SSHHost, resolved: ResolvedAuthentication) throws {
+        let loop = EmbeddedEventLoop()
+        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: { _ in XCTFail("There is an offer left") })
+        let steps: [(NIOSSHUserAuthenticationProgress, isKey: Bool)] = [
+            (.init(lastStep: .started, availableMethods: .all, serverMethodNames: []), true),
+            (.init(lastStep: .rejected, availableMethods: .password, serverMethodNames: ["password"]), false),
+            (.init(lastStep: .partialSuccess, availableMethods: .publicKey, serverMethodNames: ["publickey"]), true),
+        ]
+        for (progress, isKey) in steps {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
+            delegate.nextAuthenticationType(after: progress, nextChallengePromise: promise)
+            loop.run()
+            let offer = try XCTUnwrap(try promise.futureResult.wait())
+            if case .privateKey = offer.offer {
+                XCTAssertTrue(isKey)
+            } else {
+                XCTAssertFalse(isKey)
+            }
+        }
+    }
+
+    func testMissingKeyboardInteractiveIsNamedAsTheReason() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let resolved = try await resolveAuthentication(for: host, auth: .password("bar"))
+        XCTAssertEqual(
+            try failure(for: host, resolved: resolved, serverMethods: ["publickey", "keyboard-interactive"]) as? SSHLoginMethodUnavailableError,
+            SSHLoginMethodUnavailableError(hostname: "example.com", serverMethods: ["publickey", "keyboard-interactive"], isSecondStep: false)
+        )
+    }
+
+    /// The server would take another key, and the user has no password that could be asked for.
+    func testARefusedKeyIsAFailedLoginEvenIfTheServerOffersKeyboardInteractive() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let key = SSHKeyMaterial(privateKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()))
+        let resolved = try await resolveAuthentication(for: host, auth: .keys([key]))
+        let error = try failure(for: host, resolved: resolved, serverMethods: ["publickey", "keyboard-interactive"], offersBefore: 1)
+        guard case .authenticationFailed? = error as? SSHCoreError else {
+            return XCTFail("Unexpected error: \(String(describing: error))")
+        }
+    }
+
+    func testAKeyThatCouldNotSignIsNotARefusedLogin() async throws {
+        let host = SSHHost(hostname: "example.com", username: "foo")
+        let key = SSHKeyMaterial(privateKey: NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()))
+        let resolved = try await resolveAuthentication(for: host, auth: .keys([key]))
+        let error = try failure(
+            for: host,
+            resolved: resolved,
+            serverMethods: [],
+            offersBefore: 1,
+            lastStep: .signingFailed(CancellationError())
+        )
+        XCTAssertTrue(error is SSHKeySigningError, "\(String(describing: error))")
+    }
+
+    /// Why the login failed when the delegate has nothing left after `offersBefore` offers.
+    private func failure(
+        for host: SSHHost,
+        resolved: ResolvedAuthentication,
+        serverMethods: [String],
+        offersBefore: Int = 0,
+        lastStep: NIOSSHUserAuthenticationProgress.LastStep = .rejected
+    ) throws -> Error? {
+        let loop = EmbeddedEventLoop()
+        let recorded = RecordedErrors()
+        let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: { recorded.add($0) })
+        for index in 0...offersBefore {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
+            delegate.nextAuthenticationType(
+                after: .init(
+                    lastStep: index == 0 && offersBefore > 0 ? .started : lastStep,
+                    availableMethods: .publicKey,
+                    serverMethodNames: serverMethods
+                ),
+                nextChallengePromise: promise
+            )
+            loop.run()
+            let offer = try promise.futureResult.wait()
+            XCTAssertEqual(offer == nil, index == offersBefore)
+        }
+        return recorded.first
     }
 
     func testSecurityKeyInfoParsesEd25519KeyHandleAndApplication() throws {
@@ -433,6 +530,236 @@ z00jQkHg==
         XCTAssertEqual(request.message, Data(digest))
     }
 
+    // MARK: - The public part belongs to the private part
+
+    func testKeyFileWithAForeignPublicPartIsRefused() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let foreignKey = Curve25519.Signing.PrivateKey()
+        let intact = Data(makeEd25519Fixture(key: key, publicPart: key.publicKey).utf8)
+        XCTAssertNoThrow(try OpenSSHPrivateKeyParser.parse(intact, passphrase: nil))
+        XCTAssertEqual(
+            try OpenSSHPrivateKeyParser.verifiedPublicKeyInfo(intact, passphrase: nil).data,
+            try SSHKeySigner.ed25519(key).publicKeyBlob()
+        )
+
+        let swapped = Data(makeEd25519Fixture(key: key, publicPart: foreignKey.publicKey).utf8)
+        assertParserThrows(OpenSSHKeyFileError.publicKeyMismatch) { try OpenSSHPrivateKeyParser.parse(swapped, passphrase: nil) }
+        assertParserThrows(OpenSSHKeyFileError.publicKeyMismatch) { try OpenSSHPrivateKeyParser.parseSigner(swapped, passphrase: nil) }
+        assertParserThrows(OpenSSHKeyFileError.publicKeyMismatch) {
+            try OpenSSHPrivateKeyParser.verifiedPublicKeyInfo(swapped, passphrase: nil)
+        }
+    }
+
+    func testEncryptedKeyFileWithAForeignPublicPartIsRefusedOnceItIsUnlocked() throws {
+        // Changes the modulus in the public key, which stands in the unencrypted part of the file.
+        let marker = "-----"
+        let lines = encryptedRSAPrivateKey.split(whereSeparator: \.isNewline).map(String.init)
+        var raw = try XCTUnwrap(Data(base64Encoded: lines.filter { !$0.hasPrefix(marker) }.joined()))
+        let publicKey = try OpenSSHPrivateKeyParser.publicKeyInfo(encryptedRSAPrivateKey).data
+        let position = try XCTUnwrap(raw.range(of: publicKey))
+        raw[position.upperBound - 2] ^= 0x01
+        let changed = Data([lines[0], raw.base64EncodedString(), lines[lines.count - 1]].joined(separator: "\n").utf8)
+
+        assertParserThrows(OpenSSHKeyParserError.encryptedKeyUnsupported) {
+            try OpenSSHPrivateKeyParser.verifiedPublicKeyInfo(changed, passphrase: nil)
+        }
+        assertParserThrows(OpenSSHKeyFileError.publicKeyMismatch) {
+            try OpenSSHPrivateKeyParser.parse(changed, passphrase: encryptedPassphrase)
+        }
+    }
+
+    func testSecurityKeyFileWithAForeignPublicPartIsRefused() {
+        let publicKey = Data((0..<32).map(UInt8.init))
+        let text = makeSecurityKeyFixture(
+            type: "sk-ssh-ed25519@openssh.com",
+            publicFields: [.string(Data(publicKey.reversed())), .string(Data("ssh:".utf8))],
+            privateFields: [
+                .string(publicKey),
+                .string(Data("ssh:".utf8)),
+                .byte(0x01),
+                .string(Data("handle".utf8)),
+                .string(Data()),
+            ]
+        )
+        assertParserThrows(OpenSSHKeyFileError.publicKeyMismatch) { try OpenSSHPrivateKeyParser.securityKeyInfo(text, passphrase: nil) }
+    }
+
+    func testUnknownKeyTypeIsRefusedBeforeItCanBeStored() {
+        let text = makeSecurityKeyFixture(type: "ssh-ed25519 AAAA\nssh-ed25519", publicFields: [], privateFields: [])
+        assertParserThrows(OpenSSHKeyParserError.invalidKeyType) { try OpenSSHPrivateKeyParser.publicKeyInfo(text) }
+    }
+
+    // MARK: - Limits
+
+    func testECDSANumberIsPaddedButNeverCut() throws {
+        let key = P256.Signing.PrivateKey()
+        let padded = makeP256Fixture(key: key, scalar: Data([0, 0]) + key.rawRepresentation)
+        XCTAssertEqual(
+            try OpenSSHPrivateKeyParser.parseSigner(padded, passphrase: nil).publicKeyBlob(),
+            try SSHKeySigner.ecdsaP256(key).publicKeyBlob()
+        )
+
+        let tooLong = makeP256Fixture(key: key, scalar: Data([1]) + key.rawRepresentation)
+        assertParserThrows(OpenSSHKeyParserError.invalidKeyData) { try OpenSSHPrivateKeyParser.parse(tooLong, passphrase: nil) }
+    }
+
+    func testOversizedKeyFileIsRefused() {
+        let key = Curve25519.Signing.PrivateKey()
+        let text = makeEd25519Fixture(key: key, publicPart: key.publicKey)
+            + String(repeating: "\n", count: OpenSSHPrivateKeyParser.maximumKeyFileBytes)
+        assertParserThrows(OpenSSHKeyParserError.invalidFormat) { try OpenSSHPrivateKeyParser.parse(text, passphrase: nil) }
+    }
+
+    func testDamagedRSAKeyDoesNotBlockTheKeysAfterIt() async throws {
+        let pem = try _RSA.Signing.PrivateKey(keySize: .bits2048).pemRepresentation
+        let material = try rsaMaterial(ofPEM: pem)
+        var privateExponent = try XCTUnwrap(material.privateExponent)
+        privateExponent[privateExponent.startIndex + 40] ^= 0x01
+        let damaged = Data(makeRSAFixture(material: material, privateExponent: privateExponent).utf8)
+        assertParserThrows(OpenSSHKeyParserError.invalidKeyData) { try OpenSSHPrivateKeyParser.parse(damaged, passphrase: nil) }
+
+        let good = Curve25519.Signing.PrivateKey()
+        let resolved = try await resolveAuthentication(
+            for: SSHHost(hostname: "127.0.0.1", port: 9, username: "u"),
+            auth: .keys([
+                SSHKeyMaterial(keyData: damaged),
+                SSHKeyMaterial(keyData: Data(makeEd25519Fixture(key: good, publicPart: good.publicKey).utf8)),
+            ])
+        )
+        guard case .keys(let offers) = resolved.kind else { return XCTFail("expected keys, got \(resolved.kind)") }
+        XCTAssertEqual(offers.count, 1)
+        XCTAssertEqual(resolved.skippedKeys.count, 1)
+    }
+
+    func testRSAKeyThatCannotSignBecauseOfItsSizeIsNamed() throws {
+        let pem = try _RSA.Signing.PrivateKey(unsafeKeySize: .init(bitCount: 1024)).pemRepresentation
+        assertParserThrows(OpenSSHKeyFileError.unsupportedRSAKeySize) { try OpenSSHPrivateKeyParser.parse(pem, passphrase: nil) }
+    }
+
+    // MARK: - PEM
+
+    func testUnencryptedPEMKeysAreRead() throws {
+        let rsa = try _RSA.Signing.PrivateKey(keySize: .bits2048)
+        let rsaNumbers = try rsa.publicKey.getKeyPrimitives()
+        let rsaBlob = try SSHKeySigner.rsa(
+            RSAKeyMaterial(modulus: rsaNumbers.modulus, publicExponent: rsaNumbers.publicExponent)
+        ).publicKeyBlob()
+        let p256 = P256.Signing.PrivateKey()
+        let p256Blob = try SSHKeySigner.ecdsaP256(p256).publicKeyBlob()
+        let p384 = P384.Signing.PrivateKey()
+        let p521 = P521.Signing.PrivateKey()
+        let ed25519 = Curve25519.Signing.PrivateKey()
+        // RFC 5915 with the curve, and RFC 8410.
+        var sec1 = Data([0x30, 0x31, 0x02, 0x01, 0x01, 0x04, 0x20])
+        sec1.append(p256.rawRepresentation)
+        sec1.append(Data([0xA0, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]))
+        var pkcs8Ed25519 = Data([0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20])
+        pkcs8Ed25519.append(ed25519.rawRepresentation)
+        let curveParameters = pemBlock("EC PARAMETERS", Data([0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]))
+
+        let files: [(name: String, text: String, blob: Data)] = [
+            ("RSA, PKCS #1", rsa.pemRepresentation, rsaBlob),
+            ("RSA, PKCS #8", rsa.pkcs8PEMRepresentation, rsaBlob),
+            ("P-256, SEC 1", curveParameters + pemBlock("EC PRIVATE KEY", sec1), p256Blob),
+            ("P-256, PKCS #8", p256.pemRepresentation, p256Blob),
+            ("P-384, PKCS #8", p384.pemRepresentation, try SSHKeySigner.ecdsaP384(p384).publicKeyBlob()),
+            ("P-521, PKCS #8", p521.pemRepresentation, try SSHKeySigner.ecdsaP521(p521).publicKeyBlob()),
+            ("Ed25519, PKCS #8", pemBlock("PRIVATE KEY", pkcs8Ed25519), try SSHKeySigner.ed25519(ed25519).publicKeyBlob()),
+        ]
+        for file in files {
+            for text in [file.text, file.text.replacingOccurrences(of: "\n", with: "\r\n")] {
+                let data = Data(text.utf8)
+                XCTAssertFalse(try OpenSSHPrivateKeyParser.isEncrypted(data), file.name)
+                XCTAssertEqual(try OpenSSHPrivateKeyParser.publicKeyInfo(data).data, file.blob, file.name)
+                XCTAssertEqual(try OpenSSHPrivateKeyParser.verifiedPublicKeyInfo(data, passphrase: nil).data, file.blob, file.name)
+
+                let key = try OpenSSHPrivateKeyParser.parse(data, passphrase: nil)
+                XCTAssertEqual(parsePublicKeyLine(String(openSSHPublicKey: key.publicKey))?.data, file.blob, file.name)
+                let digest = SHA256.hash(data: Data("pem".utf8))
+                XCTAssertTrue(key.publicKey.isValidSignature(try key.sign(digest: digest), for: digest), file.name)
+            }
+        }
+    }
+
+    func testEncryptedPEMKeyNamesTheWayToConvertIt() {
+        let label = "RSA PRIVATE KEY"
+        let traditional = "-----BEGIN \(label)-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END \(label)-----\n"
+        for text in [traditional, pemBlock("ENCRYPTED PRIVATE KEY", Data([0x30, 0x00]))] {
+            assertParserThrows(OpenSSHKeyFileError.encryptedPEM) { try OpenSSHPrivateKeyParser.publicKeyInfo(text) }
+            assertParserThrows(OpenSSHKeyFileError.encryptedPEM) { try OpenSSHPrivateKeyParser.parse(text, passphrase: "x") }
+        }
+        XCTAssertTrue(OpenSSHKeyFileError.encryptedPEM.localizedDescription.contains("ssh-keygen -p -f <file>"))
+    }
+
+    func testPEMKeyWithAnUnsupportedCurveIsNotTakenForAnother() {
+        // secp256k1 numbers have the size of P-256 numbers.
+        var sec1 = Data([0x30, 0x2E, 0x02, 0x01, 0x01, 0x04, 0x20])
+        sec1.append(P256.Signing.PrivateKey().rawRepresentation)
+        sec1.append(Data([0xA0, 0x07, 0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x0A]))
+        let text = pemBlock("EC PRIVATE KEY", sec1)
+        assertParserThrows(OpenSSHKeyParserError.invalidKeyType) { try OpenSSHPrivateKeyParser.parse(text, passphrase: nil) }
+    }
+
+    // MARK: - Helpers
+
+    private func assertParserThrows<Failure: Error & Equatable, Value>(
+        _ expected: Failure,
+        line: UInt = #line,
+        _ body: () throws -> Value
+    ) {
+        XCTAssertThrowsError(try body(), line: line) { error in
+            XCTAssertEqual(error as? Failure, expected, "\(error)", line: line)
+        }
+    }
+
+    private func pemBlock(_ label: String, _ der: Data) -> String {
+        "-----BEGIN \(label)-----\n\(der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed]))\n-----END \(label)-----\n"
+    }
+
+    private func makeEd25519Fixture(key: Curve25519.Signing.PrivateKey, publicPart: Curve25519.Signing.PublicKey) -> String {
+        makeSecurityKeyFixture(
+            type: "ssh-ed25519",
+            publicFields: [.string(publicPart.rawRepresentation)],
+            privateFields: [
+                .string(key.publicKey.rawRepresentation),
+                .string(key.rawRepresentation + key.publicKey.rawRepresentation),
+                .string(Data("test".utf8)),
+            ]
+        )
+    }
+
+    private func makeP256Fixture(key: P256.Signing.PrivateKey, scalar: Data) -> String {
+        let point = key.publicKey.x963Representation
+        return makeSecurityKeyFixture(
+            type: "ecdsa-sha2-nistp256",
+            publicFields: [.string(Data("nistp256".utf8)), .string(point)],
+            privateFields: [.string(Data("nistp256".utf8)), .string(point), .string(scalar), .string(Data("test".utf8))]
+        )
+    }
+
+    private func makeRSAFixture(material: RSAKeyMaterial, privateExponent: Data) -> String {
+        makeSecurityKeyFixture(
+            type: "ssh-rsa",
+            publicFields: [.string(material.publicExponent), .string(material.modulus)],
+            privateFields: [
+                .string(material.modulus),
+                .string(material.publicExponent),
+                .string(privateExponent),
+                .string(Data([1])),
+                .string(material.prime1 ?? Data()),
+                .string(material.prime2 ?? Data()),
+                .string(Data("test".utf8)),
+            ]
+        )
+    }
+
+    private func rsaMaterial(ofPEM pem: String) throws -> RSAKeyMaterial {
+        guard case .rsa(let material) = try OpenSSHPrivateKeyParser.parseSigner(pem, passphrase: nil) else {
+            throw OpenSSHKeyParserError.invalidKeyType
+        }
+        return material
+    }
+
     private func parsePublicKeyLine(_ line: String) -> (type: String, data: Data)? {
         let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
         guard parts.count >= 2,
@@ -525,6 +852,13 @@ private struct SSHTestWireReader {
     mutating func readUInt32() -> UInt32? {
         buffer.readInteger(as: UInt32.self)
     }
+}
+
+private final class RecordedErrors: @unchecked Sendable {
+    private let lock = NSLock()
+    private var errors: [Error] = []
+    var first: Error? { lock.withLock { errors.first } }
+    func add(_ error: Error) { lock.withLock { errors.append(error) } }
 }
 
 private extension Data {

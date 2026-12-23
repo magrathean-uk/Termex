@@ -79,10 +79,19 @@ final class ServerFormSupportTests: XCTestCase {
         let current = fingerprint(draft())
         let token = tracker.begin(for: current)
         tracker.complete(generation: token, status: .success("ok"))
+        var edited = draft()
+        edited.startupCommand = "uptime"
+        tracker.draftChanged(to: fingerprint(edited))
+        XCTAssertEqual(tracker.visibleStatus(for: fingerprint(edited)), .success("ok"))
+    }
+
+    func testRenameDropsResultBecauseTheNameSelectsAnSSHConfigEntry() {
+        var tracker = OnboardingProbeTracker()
+        let token = tracker.begin(for: fingerprint(draft()))
+        tracker.complete(generation: token, status: .success("ok"))
         var renamed = draft()
-        renamed.name = "Renamed"
-        tracker.draftChanged(to: fingerprint(renamed))
-        XCTAssertEqual(tracker.visibleStatus(for: fingerprint(renamed)), .success("ok"))
+        renamed.name = "work"
+        XCTAssertEqual(tracker.visibleStatus(for: fingerprint(renamed)), .idle)
     }
 
     func testKeyOrderDoesNotChangeFingerprint() {
@@ -176,6 +185,22 @@ final class ServerFormSupportTests: XCTestCase {
             ),
             ["second", "first", "new"]
         )
+    }
+
+    func testDefaultKeyIsTickedOnlyForANewServerWithoutKeys() {
+        func ticked(
+            _ selected: Set<String> = [], mode: AuthMode = .key, isNew: Bool = true, defaultKeyID: String? = "default"
+        ) -> Set<String> {
+            ServerKeySelection.preselecting(
+                defaultKeyID, in: selected, authMode: mode, isNewServer: isNew, listed: ["default", "other"]
+            )
+        }
+        XCTAssertEqual(ticked(), ["default"])
+        XCTAssertEqual(ticked(mode: .auto), ["default"])
+        XCTAssertEqual(ticked(["other"]), ["other"])
+        XCTAssertEqual(ticked(mode: .password), [])
+        XCTAssertEqual(ticked(isNew: false), [])
+        XCTAssertEqual(ticked(defaultKeyID: "deleted"), [])
     }
 
     func testCommandsOfSnippetsMissingOnThisDeviceAreKept() {
@@ -354,9 +379,5 @@ final class ServerFormSupportTests: XCTestCase {
         var ssh = builder
         ssh.connectionTransport = .ssh
         XCTAssertNil(ssh.makeDraft())
-    }
-
-    func testFormAndFooterShareOneColumn() {
-        XCTAssertEqual(OnboardingLayoutMetrics.maxContentWidth, TermexDesign.contentMaxWidth)
     }
 }

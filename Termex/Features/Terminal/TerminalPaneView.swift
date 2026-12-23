@@ -5,21 +5,24 @@ import TerminalKit
 struct TerminalPaneView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @State private var viewModel: TerminalSessionViewModel?
     @Environment(\.termexSceneID) private var sceneID
     private var theme: TerminalColorScheme {
         AppSettings.shared.terminalColorScheme
     }
 
-    let server: ServerProfile
-    let onClose: () -> Void
-
-    init(server: ServerProfile, onClose: @escaping () -> Void) {
-        self.server = server
-        self.onClose = onClose
-        // Refused at the session limit: no model exists, so nothing can connect.
-        _viewModel = State(initialValue: SessionStore.shared.viewModel(for: server))
+    /// The session in the store. The surface gate creates it when the pane appears.
+    private var viewModel: TerminalSessionViewModel? {
+        SessionStore.shared.existingViewModel(for: server.id)
     }
+
+    let server: ServerProfile
+    /// False for a pane behind the one in front.
+    let isShown: Bool
+    /// Set for a temporary member of a named workplace.
+    let onAddToWorkplace: (() -> Void)?
+    /// Runs a snippet that Shortcuts or Siri sent to this server.
+    let onShortcutSnippet: (Snippet) -> Void
+    let onClose: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,8 +49,14 @@ struct TerminalPaneView: View {
                         Button("Reset Terminal", systemImage: "arrow.counterclockwise.circle") {
                             controller.resetTerminal()
                         }
+                        if let onAddToWorkplace {
+                            Section {
+                                Button("Add to Workspace", systemImage: "plus.rectangle.on.folder", action: onAddToWorkplace)
+                                    .accessibilityIdentifier("terminal.pane.addToWorkplace")
+                            }
+                        }
                     } label: {
-                        Label("Terminal Display", systemImage: "ellipsis")
+                        Label("Pane Options", systemImage: "ellipsis")
                             .labelStyle(.iconOnly)
                             .foregroundStyle(.secondary)
                             .frame(width: TermexDesign.Control.minTapSize, height: TermexDesign.Control.minTapSize)
@@ -70,22 +79,21 @@ struct TerminalPaneView: View {
             .background(Color(uiColor: theme.chromeBackgroundColor))
             .environment(\.colorScheme, theme.preferredChromeColorScheme)
 
-            if let viewModel {
-                TerminalSurfaceGate(server: server, compact: true, onBackToLibrary: onBackToLibrary) {
-                    TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
-                        .onAppear {
-                            viewModel.connect(using: modelContext)
-                        }
-                        .terminalAlerts(viewModel)
-                }
-            } else {
-                SessionLimitView(
-                    serverName: server.displayName,
-                    compact: true,
-                    onBackToLibrary: onBackToLibrary,
-                    onRetry: { viewModel = SessionStore.shared.viewModel(for: server) }
-                )
+            TerminalSurfaceGate(server: server, compact: true, onBackToLibrary: onBackToLibrary) { viewModel in
+                TerminalSurfaceView(viewModel: viewModel, showExtraKeys: false)
+                    .onAppear {
+                        viewModel.connect(using: modelContext)
+                    }
+                    .task(id: ShortcutSnippetDelivery.activeRequestID) {
+                        await ShortcutSnippetDelivery(
+                            viewModel: viewModel,
+                            modelContext: modelContext,
+                            run: onShortcutSnippet
+                        ).deliver()
+                    }
+                    .terminalAlerts(viewModel)
             }
+            .environment(\.terminalPaneIsShown, isShown)
         }
         .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
     }

@@ -15,11 +15,6 @@
     <key>CFBundleLocalizations</key>
     <array>
         <string>en</string>
-        <string>fr</string>
-        <string>de</string>
-        <string>es</string>
-        <string>ja</string>
-        <string>zh-Hans</string>
     </array>
     <key>CFBundleName</key>
     <string>$(PRODUCT_NAME)</string>
@@ -46,6 +41,8 @@
     <string>public.app-category.utilities</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
@@ -56,7 +53,7 @@
         <string>_ssh._tcp</string>
     </array>
     <key>NSFaceIDUsageDescription</key>
-    <string>Termex uses Face ID to unlock the app.</string>
+    <string>Termex uses Face ID to unlock the app and to sign in to servers with keys that you protect with it.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Termex uses your local network to connect to nearby SSH hosts.</string>
     <key>NSSupportsLiveActivities</key>
@@ -69,6 +66,8 @@
         <dict/>
     </dict>
     <key>UIApplicationSupportsIndirectInputEvents</key>
+    <true/>
+    <key>UIFileSharingEnabled</key>
     <true/>
     <key>UILaunchScreen</key>
     <dict/>

@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Termex
@@ -36,17 +37,103 @@ final class AppLockWindowShieldTests: XCTestCase {
             }
         )
         XCTAssertFalse(shieldWindow.isHidden)
+        XCTAssertTrue(hostWindow.accessibilityElementsHidden, "VoiceOver must not reach the sheet behind the shield")
+        XCTAssertFalse(shieldWindow.accessibilityElementsHidden)
 
         coordinator.update(hostWindow: hostWindow, isPresented: false, blocksInput: false)
 
         XCTAssertTrue(hostWindow.isKeyWindow)
         XCTAssertTrue(shieldWindow.isHidden)
+        XCTAssertFalse(hostWindow.accessibilityElementsHidden)
 
         coordinator.update(hostWindow: hostWindow, isPresented: true, blocksInput: true)
         XCTAssertTrue(shieldWindow.isKeyWindow)
+        XCTAssertTrue(hostWindow.accessibilityElementsHidden)
 
         coordinator.setHostWindow(nil)
 
         XCTAssertTrue(shieldWindow.isHidden)
+        XCTAssertFalse(hostWindow.accessibilityElementsHidden)
+    }
+
+    func testLockedAppIsCoveredUntilItIsUnlocked() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("The app-hosted test did not provide a window scene.")
+        }
+        let suite = "AppLockWindowShieldTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: "appLockEnabled")
+        let appLock = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+
+        let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: Color.clear
+                .modifier(AppLockProtection(appLock: appLock))
+                .environment(\.scenePhase, .active)
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            originalKeyWindow?.makeKey()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        func waitUntil(covered: Bool) async throws -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                let hasShield = scene.windows.contains {
+                    $0 !== window && !$0.isHidden && $0.isKeyWindow && $0.windowLevel > window.windowLevel
+                }
+                if hasShield == covered, window.accessibilityElementsHidden == covered { return true }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return false
+        }
+
+        let covered = try await waitUntil(covered: true)
+        XCTAssertTrue(covered, "a locked app shows its content")
+        XCTAssertTrue(appLock.isLocked)
+
+        await appLock.authenticateIfNeeded()
+
+        XCTAssertFalse(appLock.isLocked)
+        let uncovered = try await waitUntil(covered: false)
+        XCTAssertTrue(uncovered)
+    }
+
+    func testStartupFailureScreenLocksAgainInTheBackground() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("The app-hosted test did not provide a window scene.")
+        }
+        let suite = "AppLockWindowShieldTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: "appLockEnabled")
+        let appLock = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+        await appLock.authenticateIfNeeded()
+        XCTAssertFalse(appLock.isLocked)
+
+        let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: FatalErrorView(message: "The store could not be opened.", appLock: appLock) {}
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            originalKeyWindow?.makeKey()
+            defaults.removePersistentDomain(forName: suite)
+            // The app that hosts the tests heard the notification too.
+            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        }
+
+        // The screen listens once it has appeared, so the notification is repeated until it does.
+        let deadline = Date().addingTimeInterval(5)
+        while !appLock.isLocked, Date() < deadline {
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(appLock.isLocked)
     }
 }

@@ -8,8 +8,14 @@ Usage: run-job --timeout 2400 OUTDIR -- scripts/check_ssh_peer.sh [--app]
 
 Creates two loopback-only OpenSSH servers and disposable keys under TMPDIR,
 runs the SSHCore client and SFTP peer checks, and removes the fixture. The
-injected shared-transport timeout test is run as a separate lane. --app runs
-the saved-profile resolver and known-host validation on a clean simulator.
+target accepts only the hybrid post-quantum key exchange, which needs OpenSSH
+9.9 or later, and the jump host only the classical one. The injected
+shared-transport timeout test is run as a separate lane. --app runs the
+saved-profile resolver and known-host validation on a clean simulator.
+
+The simulator is an iPhone 17 Pro on the newest installed iOS runtime. Set
+TERMEX_PEER_SIM_RUNTIME or TERMEX_PEER_SIM_DEVICE_TYPE to a simctl identifier
+to choose another one.
 USAGE
   exit 0
 fi
@@ -56,6 +62,15 @@ def interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
+def newest_ios_runtime():
+    listing = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'runtimes', '--json'], text=True))
+    runtimes = [item for item in listing['runtimes']
+                if item.get('isAvailable') and '.SimRuntime.iOS-' in item['identifier']]
+    if not runtimes:
+        raise RuntimeError('No iOS simulator runtime is installed')
+    return max(runtimes, key=lambda item: [int(part) for part in item['version'].split('.')])['identifier']
+
+
 def run_tests(command, expected, env, timeout, marker=None):
     result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, timeout=timeout)
@@ -80,6 +95,7 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
         run('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(root / name), stdout=subprocess.DEVNULL)
     user = getpass.getuser()
     ports = {'jump': choose_port(), 'target': choose_port()}
+    key_exchanges = {'jump': 'curve25519-sha256', 'target': 'mlkem768x25519-sha256'}
     while ports['jump'] == ports['target']:
         ports['target'] = choose_port()
     processes = []
@@ -93,6 +109,8 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
                 f'StrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n'
                 f'UsePAM no\nAllowUsers {user}\nAllowAgentForwarding yes\n'
                 'AllowTcpForwarding yes\nSubsystem sftp internal-sftp\n'
+                # Each daemon allows one key exchange, so the client has to be able to do both.
+                f'KexAlgorithms {key_exchanges[name]}\n'
             )
             output = open(root / (name + '.log'), 'wb')
             process = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', str(config)],
@@ -134,10 +152,12 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
             # Only the installed simulator app needs the disposable key in this mode.
             env.pop('TERMEX_UI_TEST_KEY_TEXT', None)
             run('hostload', 'admit', '--pool', 'sim', '--wait', '1200', timeout=1250)
+            runtime = env.get('TERMEX_PEER_SIM_RUNTIME') or newest_ios_runtime()
+            device_type = (env.get('TERMEX_PEER_SIM_DEVICE_TYPE')
+                           or 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro')
+            print(f'Simulator: {device_type} on {runtime}', flush=True)
             sim = subprocess.check_output([
-                'xcrun', 'simctl', 'create', 'termex-saved-route-peer',
-                'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro',
-                'com.apple.CoreSimulator.SimRuntime.iOS-27-2'
+                'xcrun', 'simctl', 'create', 'termex-saved-route-peer', device_type, runtime
             ], text=True).strip()
             try:
                 derived = env.get('TERMEX_XCODE_DERIVED_DATA_PATH') or str(

@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: takes the maximum packet size from the configuration and scales the channel window from it.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: takes the maximum packet size from the configuration and scales the channel window from it,
+// and refuses a channel that can't be opened.
 
 import NIOCore
 
@@ -115,7 +116,12 @@ extension SSHChannelMultiplexer {
         let channel: SSHChildChannel?
 
         switch message {
-        case .channelOpen:
+        case .channelOpen(let message):
+            if case .unusable(reasonCode: let reasonCode, description: let description) = message.type {
+                let refusal = SSHMessage.ChannelOpenFailureMessage(recipientChannel: message.senderChannel, reasonCode: reasonCode, description: description, language: "")
+                self.writeFromChannel(.channelOpenFailure(refusal), nil)
+                return
+            }
             channel = try self.openNewChannel(initializer: self.childChannelInitializer)
 
         case .channelOpenConfirmation(let message):

@@ -26,6 +26,21 @@ final class AppModeManager {
         Task { await SSHTransportAdapter.live.setNetworkPolicy(allowsConnections) }
     }
 
+    /// Why Demo Mode cannot start now, or nil. It switches every live connection off, so nothing
+    /// that is running may end without the user's doing.
+    nonisolated static func demoModeBlocker(hasSessions: Bool, hasTransfers: Bool, isSyncing: Bool) -> String? {
+        if hasSessions {
+            return "Demo Mode switches live connections off. Disconnect your sessions first."
+        }
+        if hasTransfers {
+            return "Demo Mode switches live connections off. Wait for your transfers to finish, or cancel them first."
+        }
+        if isSyncing {
+            return "Turn off Sync with iCloud and restart Termex first, so that the samples do not reach your other devices."
+        }
+        return nil
+    }
+
     nonisolated static func isDemoModeEnabled(in defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: demoModeDefaultsKey) != nil {
             return defaults.bool(forKey: demoModeDefaultsKey)
