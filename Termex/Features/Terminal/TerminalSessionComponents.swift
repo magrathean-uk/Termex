@@ -25,6 +25,27 @@ extension TerminalSessionViewModel {
     }
 }
 
+extension TerminalSessionViewModel {
+    /// Disconnecting ends a plain remote shell and whatever runs in it. A persistent tmux session
+    /// keeps running on the server; local and demo terminals have no remote work to lose.
+    var disconnectStopsCommands: Bool {
+        isConnected && establishedSessionKind == .plainShell
+    }
+}
+
+private struct DisconnectStopsCommandsKey: EnvironmentKey {
+    /// Ask when nobody has said otherwise.
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// Set by `terminalAlerts`, so the session toolbar knows whether to ask before disconnecting.
+    fileprivate var disconnectStopsCommands: Bool {
+        get { self[DisconnectStopsCommandsKey.self] }
+        set { self[DisconnectStopsCommandsKey.self] = newValue }
+    }
+}
+
 struct TerminalSurfaceView: View {
     var viewModel: TerminalSessionViewModel
     @Environment(\.modelContext) private var modelContext
@@ -395,6 +416,7 @@ struct TerminalAlertsModifier: ViewModifier {
             } message: {
                 Text(viewModel.passphrasePrompt?.message ?? "Enter passphrase to unlock key.")
             }
+            .environment(\.disconnectStopsCommands, viewModel.disconnectStopsCommands)
     }
 
     private func handleAutoFix(_ fix: SSHDiagnostic.AutoFix) {
@@ -458,10 +480,7 @@ struct TerminalSessionToolbar: ToolbarContent {
         }
 
         ToolbarItem(placement: .topBarLeading) {
-            Button(Self.closeTitle(isConnected: isConnected), systemImage: "xmark", action: onClose)
-                .tint(.red)
-                .accessibilityHint(Self.closeHint(isConnected: isConnected))
-                .accessibilityIdentifier("terminal.disconnect")
+            TerminalCloseButton(isConnected: isConnected, onClose: onClose)
         }
 
         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -471,6 +490,33 @@ struct TerminalSessionToolbar: ToolbarContent {
                 .accessibilityIdentifier("terminal.search")
             Button("Actions", systemImage: "slider.horizontal.3", action: onActions)
                 .accessibilityIdentifier("terminal.more")
+        }
+    }
+}
+
+/// The red X. Asks first when disconnecting would end a shell that nothing keeps running on the server.
+private struct TerminalCloseButton: View {
+    let isConnected: Bool
+    let onClose: () -> Void
+    @Environment(\.disconnectStopsCommands) private var disconnectStopsCommands
+    @State private var confirmingDisconnect = false
+
+    var body: some View {
+        Button(TerminalSessionToolbar.closeTitle(isConnected: isConnected), systemImage: "xmark") {
+            if isConnected, disconnectStopsCommands {
+                confirmingDisconnect = true
+            } else {
+                onClose()
+            }
+        }
+        .tint(.red)
+        .accessibilityHint(TerminalSessionToolbar.closeHint(isConnected: isConnected))
+        .accessibilityIdentifier("terminal.disconnect")
+        .confirmationDialog("Disconnect?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
+            Button("Disconnect", role: .destructive, action: onClose)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Running commands will stop.")
         }
     }
 }

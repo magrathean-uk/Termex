@@ -529,7 +529,7 @@ final class TerminalSessionEngine {
                     )
                 }
 
-                let tmuxConfig = self.server.tmuxSessionConfig
+                let tmuxConfig = self.startupTmuxConfig
 
                 try Task.checkCancellation()
                 await MainActor.run {
@@ -631,6 +631,7 @@ final class TerminalSessionEngine {
                         if let startup = self.startupCommand {
                             self.sendSnippet(startup)
                         }
+                        self.reportSkippedStartupSnippets()
                     }
                     }
 
@@ -984,7 +985,37 @@ final class TerminalSessionEngine {
     // MARK: - I/O
 
     private var startupCommand: String? {
-        server.startupExecutionScript
+        StartupCommandPlan.script(
+            environmentVariables: server.environmentVariables,
+            startupCommands: runnableStartupCommands
+        )
+    }
+
+    private var startupTmuxConfig: TmuxSessionConfig {
+        var config = server.tmuxSessionConfig
+        config.startupCommand = StartupCommandPlan.joinCommands(runnableStartupCommands)
+        return config
+    }
+
+    /// Startup runs unattended, so nobody can fill in a snippet's `{{placeholder}}`: such a snippet is
+    /// left out rather than sent with its braces. The typed startup command goes out as written.
+    private var runnableStartupCommands: [String] {
+        server.startupSnippetCommands.filter { !SnippetPlaceholders.hasPlaceholders($0) }
+            + [server.startupCommand].compactMap { $0 }
+    }
+
+    /// Says which values were missing, so a left-out startup snippet is never silent.
+    private func reportSkippedStartupSnippets() {
+        var names: [String] = []
+        for name in server.startupSnippetCommands.flatMap({ SnippetPlaceholders.names(in: $0) })
+        where !names.contains(name) {
+            names.append(name)
+        }
+        guard !names.isEmpty else { return }
+        let message = "A startup snippet was not sent because it needs values for: \(names.joined(separator: ", ")). "
+            + "Run it from Snippets, or edit the server and enter the finished command as its startup command."
+        recordEvent(kind: "startup.snippet.skipped", message: message)
+        errorMessage = message
     }
 
     /// Reports at or before this count no longer describe the shell's folder: a reconnect or a
@@ -2010,6 +2041,8 @@ final class TerminalSessionEngine {
                 : resumedConnection
                     ? "Reattached to persistent tmux session"
                     : "Attached to persistent tmux session"
+            // Startup commands only run in a session this connection created.
+            if createdNew { reportSkippedStartupSnippets() }
             presentStartupCommandFailureIfNeeded()
             return attachedOutput
         }

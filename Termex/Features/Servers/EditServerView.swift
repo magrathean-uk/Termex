@@ -385,21 +385,7 @@ struct EditServerView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(snippets) { snippet in
-                            Button {
-                                toggleStartupSnippet(snippet.id)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(snippet.displayName)
-                                        Text(snippet.command)
-                                            .font(TermexDesign.Typography.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Image(systemName: startupSnippetIDs.contains(snippet.id) ? "checkmark.square.fill" : "square")
-                                }
-                            }
+                            startupSnippetRow(snippet)
                         }
                     }
                 }
@@ -830,6 +816,34 @@ struct EditServerView: View {
         } else {
             selectedCertificateIDs.insert(id)
         }
+    }
+
+    /// Startup cannot ask for `{{placeholder}}` values, so a snippet that needs them cannot be chosen.
+    /// One chosen earlier can still be cleared.
+    private func startupSnippetRow(_ snippet: Snippet) -> some View {
+        let isSelected = startupSnippetIDs.contains(snippet.id)
+        let placeholders = SnippetPlaceholders.names(in: snippet.command)
+        return Button {
+            toggleStartupSnippet(snippet.id)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(snippet.displayName)
+                    Text(snippet.command)
+                        .font(TermexDesign.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if !placeholders.isEmpty {
+                        Text("Not sent at startup: needs values for \(placeholders.joined(separator: ", ")). Enter the finished command above instead.")
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+            }
+        }
+        .disabled(!placeholders.isEmpty && !isSelected)
     }
 
     private func toggleStartupSnippet(_ id: UUID) {
