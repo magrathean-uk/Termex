@@ -71,3 +71,11 @@ final class TransferRecord {
         self.isResumable = false
     }
 }
+
+extension TransferRecord {
+    /// False for an upload whose staged copy is gone, for example after a
+    /// cancel: there is nothing left to send.
+    var canRetry: Bool {
+        kind == .download || FileManager.default.fileExists(atPath: localPath)
+    }
+}

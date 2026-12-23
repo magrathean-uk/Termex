@@ -2,6 +2,8 @@ import Foundation
 
 public enum SFTPError: Error, Equatable, Sendable {
     case invalidPacket
+    /// A frame longer than any valid reply, or text that was read as a length.
+    case oversizedPacket(length: UInt32)
     case unsupportedVersion(received: UInt32)
     case subsystemUnavailable
     case unexpectedPacket
@@ -55,9 +57,9 @@ extension SFTPError {
     }
 }
 
-/// A rename that must not replace anything found its target present, for
-/// example created by another writer while an upload was staged. Neither file
-/// was changed.
+/// A rename that must not replace anything found its target present: the new
+/// name is taken, or another writer created the file while an upload was
+/// staged. Neither file was changed.
 public struct SFTPTargetExistsError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
     public let path: String
 
@@ -66,7 +68,7 @@ public struct SFTPTargetExistsError: Error, Equatable, Sendable, CustomStringCon
     }
 
     public var description: String {
-        "\(path) appeared on the server during the transfer and was not overwritten."
+        "\(path) already exists on the server and was not overwritten."
     }
 
     public var errorDescription: String? { description }
@@ -79,6 +81,11 @@ extension SFTPError: LocalizedError {
         switch self {
         case .invalidPacket:
             return "The SFTP server sent a malformed packet."
+        case .oversizedPacket(let length):
+            // Text read as a length starts at 0x09 (a tab) in its first byte.
+            return length >= 0x0900_0000
+                ? "The server sent text instead of SFTP data. A login script on the server probably prints a message; it must stay silent for non-interactive sessions."
+                : "The SFTP server sent a packet that is too large (\(length) bytes)."
         case .unsupportedVersion(let received):
             return "The SFTP server speaks protocol version \(received); Termex supports version 3."
         case .subsystemUnavailable:

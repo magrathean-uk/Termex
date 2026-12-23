@@ -16,33 +16,32 @@ final class OverwritePolicy {
 
     var uiPresenter: (String, Int) async -> UIDecision = { _, _ in .cancel }
 
-    private var stickyBatchID: UUID?
-    private var stickyDecision: Decision?
+    /// "Apply to all" choices by batch, so that queuing another batch does not
+    /// clear the choice of one that still runs.
+    private var stickyDecisions: [UUID: Decision] = [:]
 
-    func beginBatch(_ batchID: UUID) {
-        if stickyBatchID != batchID {
-            stickyBatchID = nil
-            stickyDecision = nil
-        }
-    }
-
-    func resolve(path: String, batchID: UUID, batchSize: Int) async -> Decision {
-        if stickyBatchID == batchID, let stickyDecision {
-            return stickyDecision
+    /// `reusesStickyRename` is false when the file found at `path` can be the
+    /// transfer's own work: renaming without asking would make a second copy.
+    func resolve(
+        path: String,
+        batchID: UUID,
+        batchSize: Int,
+        reusesStickyRename: Bool = true
+    ) async -> Decision {
+        if let sticky = stickyDecisions[batchID], reusesStickyRename || sticky != .rename {
+            return sticky
         }
 
         let uiDecision = await uiPresenter(path, batchSize)
         switch uiDecision {
         case .overwrite(let applyToAll):
             if applyToAll, batchSize > 1 {
-                stickyBatchID = batchID
-                stickyDecision = .overwrite
+                stickyDecisions[batchID] = .overwrite
             }
             return .overwrite
         case .rename(let applyToAll):
             if applyToAll, batchSize > 1 {
-                stickyBatchID = batchID
-                stickyDecision = .rename
+                stickyDecisions[batchID] = .rename
             }
             return .rename
         case .cancel:

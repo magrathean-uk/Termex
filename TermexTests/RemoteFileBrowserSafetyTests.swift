@@ -50,6 +50,83 @@ final class RemoteFileBrowserSafetyTests: XCTestCase {
         let validCalls = await backend.calls
         XCTAssertEqual(validCalls, ["mkdir:/srv/new folder", "rename:/srv/old:/srv/new name"])
     }
+
+    @MainActor
+    func testStoredTransferReasonsAreShownAsSentences() {
+        for code in ["integrityMismatch", "recordNotSaved", "unsafeDestination", "appTerminated", "backgroundExpired"] {
+            XCTAssertTrue(TransferRowView.failureText(for: code).hasSuffix("."), "\(code) is shown as it is stored")
+        }
+        XCTAssertEqual(TransferRowView.failureText(for: "Permission denied: /srv/a"), "Permission denied: /srv/a")
+    }
+
+    func testWaitingAndPausedTransfersCanBeCancelledLikeRunningOnes() {
+        for state: TransferRecord.State in [.queued, .running, .retrying, .paused, .resumable] {
+            XCTAssertTrue(TransferClassification.canCancel(state), state.rawValue)
+        }
+        for state: TransferRecord.State in [.completedVerified, .completedUnverified, .failed, .cancelled] {
+            XCTAssertFalse(TransferClassification.canCancel(state), state.rawValue)
+        }
+    }
+}
+
+/// How the shared session of the file browser ends and is replaced.
+final class SFTPSessionGateLifetimeTests: XCTestCase {
+    func testCloseDuringAnOpenEndsTheSessionThatArrivesLate() async throws {
+        let ended = expectation(description: "late session closed")
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let gate = SFTPSessionGate()
+        let opening = Task {
+            try await gate.open(using: {
+                startedContinuation.yield()
+                // Lasts until `close()` gives the open up; the session arrives all the same.
+                try? await Task.sleep(for: .seconds(60))
+                return SFTPSession(writer: SilentSFTPWriter(), onClose: { ended.fulfill() })
+            })
+        }
+        for await _ in started { break }
+
+        await gate.close()
+
+        await fulfillment(of: [ended], timeout: 5)
+        do {
+            _ = try await opening.value
+            XCTFail("The caller must not get a session that was closed")
+        } catch {
+            XCTAssertEqual(error as? SFTPError, .channelClosed)
+        }
+    }
+
+    func testGateThatIsReleasedEndsItsSession() async throws {
+        let ended = expectation(description: "session closed")
+        var gate: SFTPSessionGate? = SFTPSessionGate()
+        _ = try await gate?.open(using: {
+            SFTPSession(writer: SilentSFTPWriter(), onClose: { ended.fulfill() })
+        })
+
+        gate = nil
+
+        await fulfillment(of: [ended], timeout: 5)
+    }
+
+    func testCallersThatFindTheSameDeadSessionShareOneReopen() async throws {
+        let gate = SFTPSessionGate()
+        let dead = SFTPSession(writer: SilentSFTPWriter())
+        let fresh = SFTPSession(writer: SilentSFTPWriter())
+        _ = try await gate.open(using: { dead })
+
+        await gate.discard(dead)
+        let reopened = try await gate.open(using: { fresh })
+        XCTAssertTrue(reopened === fresh)
+
+        // The second caller reports the old session after the first has reopened.
+        await gate.discard(dead)
+        let current = try await gate.open(using: { SFTPSession(writer: SilentSFTPWriter()) })
+        XCTAssertTrue(current === fresh)
+    }
+}
+
+private struct SilentSFTPWriter: SFTPWriter {
+    func write(_ packet: SFTPPacket) async throws {}
 }
 
 private actor BrowserSafetyBackend: RemoteFileBrowserBackend {

@@ -53,6 +53,34 @@ final class IntegrityVerifierTests: XCTestCase {
 
         XCTAssertTrue(executor.commands.first?.contains("'/tmp/a'\"'\"'b'") == true)
     }
+
+    func testTimeLimitForTheSizeReachesTheExecutor() async throws {
+        let executor = TimeoutRecordingExecutor()
+        let verifier = IntegrityVerifier(commandExecutor: executor)
+        let size: UInt64 = 5 * 1024 * 1024 * 1024
+
+        _ = try await verifier.verify(remotePath: "/tmp/large", expectedLocalHex: expectedDigest, expectedSizeBytes: size)
+
+        XCTAssertEqual(executor.timeouts, [IntegrityVerifier.timeout(forSizeBytes: size)])
+    }
+
+    func testTimeLimitIsBoundedForAnySizeTheServerNames() {
+        XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: UInt64.max), 3_600)
+    }
+}
+
+/// Has its own `execute(_:timeout:)`, as the SSH executor does.
+private final class TimeoutRecordingExecutor: RemoteCommandExecuting, @unchecked Sendable {
+    var timeouts: [TimeInterval] = []
+
+    func execute(_ command: String) async throws -> RemoteCommandResult {
+        try await execute(command, timeout: 0)
+    }
+
+    func execute(_ command: String, timeout: TimeInterval) async throws -> RemoteCommandResult {
+        timeouts.append(timeout)
+        return RemoteCommandResult(stdout: Data(), stderr: Data(), exitStatus: 127)
+    }
 }
 
 private final class MockRemoteCommandExecutor: RemoteCommandExecuting, @unchecked Sendable {

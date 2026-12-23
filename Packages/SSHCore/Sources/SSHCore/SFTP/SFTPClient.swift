@@ -105,14 +105,21 @@ public struct SFTPClient: Sendable {
         overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
-        let tmpPath = temporaryRemotePath(for: remotePath)
         // Local file first: a failure here must not leave a remote handle open.
         let file = try FileHandle(forReadingFrom: localURL)
         let total: UInt64
+        let target: SFTPReplacementTarget?
+        let tmpPath: String
         let handle: SFTPHandle
         do {
             total = try localByteCount(localURL)
-            handle = try await session.openHandle(path: tmpPath, flags: [.write, .create, .truncate])
+            target = try await overwrite ? session.replacementTarget(for: remotePath) : nil
+            tmpPath = temporaryRemotePath(for: target?.path ?? remotePath)
+            handle = try await session.openHandle(
+                path: tmpPath,
+                flags: [.write, .create, .truncate],
+                attrs: target?.stagingAttributes ?? .empty
+            )
         } catch {
             try? file.close()
             throw error
@@ -150,7 +157,7 @@ public struct SFTPClient: Sendable {
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            try await session.moveIntoPlace(oldPath: tmpPath, newPath: remotePath, replacing: overwrite)
+            try await moveIntoPlace(tmpPath, remotePath: remotePath, target: target)
             return hasher.finalize().hexString
         } catch {
             try? file.close()
@@ -186,10 +193,16 @@ public struct SFTPClient: Sendable {
         // Local file first: a failure here must not leave a remote handle open.
         let file = try FileHandle(forReadingFrom: localURL)
         let total: UInt64
+        let target: SFTPReplacementTarget?
         let handle: SFTPHandle
         do {
             total = try localByteCount(localURL)
-            handle = try await session.openHandle(path: temporaryRemotePath, flags: flags)
+            target = try await overwrite ? session.replacementTarget(for: remotePath) : nil
+            handle = try await session.openHandle(
+                path: temporaryRemotePath,
+                flags: flags,
+                attrs: target?.stagingAttributes ?? .empty
+            )
         } catch {
             try? file.close()
             throw error
@@ -243,7 +256,7 @@ public struct SFTPClient: Sendable {
             try await session.close(handle: handle)
             closedHandle = true
             if renameToFinal {
-                try await session.moveIntoPlace(oldPath: temporaryRemotePath, newPath: remotePath, replacing: overwrite)
+                try await moveIntoPlace(temporaryRemotePath, remotePath: remotePath, target: target)
             }
             return try hashLocalFile(localURL)
         } catch {
@@ -282,8 +295,6 @@ public struct SFTPClient: Sendable {
         inFlightWindow: Int = Self.defaultInFlightWindow,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
-        let attrs = try await session.stat(path: remotePath)
-        let total = attrs.size ?? 0
         let tmpURL = localURL.deletingLastPathComponent()
             .appendingPathComponent(".termex-tmp-\(UUID().uuidString)-\(localURL.lastPathComponent)")
         // Local temp file first: a failure to open it must not leave a remote
@@ -308,10 +319,11 @@ public struct SFTPClient: Sendable {
         var closedHandle = false
 
         do {
+            let opened = try await openedAttributes(of: handle)
             try await readChunks(
                 handle: handle,
                 startOffset: 0,
-                statSize: attrs.size,
+                statSize: opened.size,
                 chunkSize: chunkSize,
                 window: inFlightWindow,
                 onChunk: { chunk in
@@ -339,9 +351,20 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    /// Dispatches between the windowed pipeline (size known from STAT, or
-    /// from FSTAT of the opened handle) and a serial until-EOF loop (size
-    /// unknown — rare, e.g. some special files).
+    /// What FSTAT says about the opened file, which can differ from an earlier
+    /// STAT of its path. Empty when the server refuses FSTAT; any other error,
+    /// such as a lost connection, is thrown.
+    private func openedAttributes(of handle: SFTPHandle) async throws -> SFTPFileAttributes {
+        do {
+            return try await session.fstat(handle: handle)
+        } catch let error as SFTPError where error.isServerReply {
+            return .empty
+        }
+    }
+
+    /// Dispatches between the windowed pipeline (size known from FSTAT of the
+    /// opened handle) and a serial until-EOF loop (size unknown, or 0, which
+    /// files under /proc and on some mounts report although they have contents).
     private func readChunks(
         handle: SFTPHandle,
         startOffset: UInt64,
@@ -351,7 +374,7 @@ public struct SFTPClient: Sendable {
         onChunk: (Data) throws -> Void,
         progress: @Sendable (Progress) -> Void
     ) async throws {
-        if let statSize {
+        if let statSize, statSize > 0 {
             try await pipelinedRead(
                 handle: handle,
                 startOffset: startOffset,
@@ -398,6 +421,9 @@ public struct SFTPClient: Sendable {
         guard total > startOffset else { return }
         let window = max(window, 1)
         let chunkLength = UInt64(max(chunkSize, 1))
+        // Replies wait in memory for the one before them. Stay within a few
+        // windows of it, so a withheld reply cannot pull in the whole file.
+        let maxAhead = UInt64(window) * chunkLength * 4
 
         try await withThrowingTaskGroup(of: (offset: UInt64, requested: UInt32, data: Data).self) { group in
             var nextRequestOffset = startOffset
@@ -419,7 +445,8 @@ public struct SFTPClient: Sendable {
             }
 
             func fillWindow() {
-                while !sawEOF, nextRequestOffset < total, inFlight < window {
+                while !sawEOF, nextRequestOffset < total, inFlight < window,
+                      nextRequestOffset < nextDeliverOffset + maxAhead {
                     let length = UInt32(min(chunkLength, total - nextRequestOffset))
                     addRequest(offset: nextRequestOffset, length: length)
                     nextRequestOffset += UInt64(length)
@@ -444,8 +471,6 @@ public struct SFTPClient: Sendable {
                     }
                 }
 
-                fillWindow()
-
                 while let chunk = completed[nextDeliverOffset] {
                     completed.removeValue(forKey: nextDeliverOffset)
                     if chunk.isEmpty {
@@ -456,6 +481,8 @@ public struct SFTPClient: Sendable {
                     nextDeliverOffset += UInt64(chunk.count)
                     progress(.init(bytesTransferred: nextDeliverOffset, bytesTotal: total))
                 }
+
+                fillWindow()
             }
 
             if nextDeliverOffset < total {
@@ -512,6 +539,11 @@ public struct SFTPClient: Sendable {
         // one created just now is empty and removed again on failure.
         let createdPartial = !FileManager.default.fileExists(atPath: temporaryLocalURL.path)
         if createdPartial {
+            // The Downloads folder of a new installation does not exist yet.
+            try FileManager.default.createDirectory(
+                at: temporaryLocalURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
             FileManager.default.createFile(atPath: temporaryLocalURL.path, contents: nil)
         }
         let file: FileHandle
@@ -534,8 +566,9 @@ public struct SFTPClient: Sendable {
         do {
             // Everything below describes the file this handle reads, which can
             // differ from any earlier STAT of the path. A server that cannot
-            // FSTAT gives no size or mtime: no resume, and read to EOF.
-            let opened = (try? await session.fstat(handle: handle)) ?? .empty
+            // FSTAT gives no size or mtime: no resume, and read to EOF. Any
+            // other error ends the attempt here, while the partial is intact.
+            let opened = try await openedAttributes(of: handle)
             try Task.checkCancellation()
             // Given the fingerprint the partial was started from, resume only
             // while the opened file matches it, else restart. (Without one,
@@ -574,8 +607,8 @@ public struct SFTPClient: Sendable {
                 progress: progress
             )
             // EOF before the opened file's size means it shrank mid-transfer;
-            // never install that truncated copy.
-            if let size = opened.size, try file.offset() != size {
+            // never install that truncated copy. (A size of 0 says nothing.)
+            if let size = opened.size, size > 0, try file.offset() != size {
                 throw SFTPError.serverFailure(message: "The remote file changed during the download.")
             }
             try file.close()
@@ -667,8 +700,13 @@ public struct SFTPClient: Sendable {
         replacing: Bool = true,
         chunkSize: Int = Self.defaultChunkSize
     ) async throws -> String {
-        let tmpPath = temporaryRemotePath(for: path)
-        let handle = try await session.openHandle(path: tmpPath, flags: [.write, .create, .truncate])
+        let target: SFTPReplacementTarget? = try await replacing ? session.replacementTarget(for: path) : nil
+        let tmpPath = temporaryRemotePath(for: target?.path ?? path)
+        let handle = try await session.openHandle(
+            path: tmpPath,
+            flags: [.write, .create, .truncate],
+            attrs: target?.stagingAttributes ?? .empty
+        )
         var hasher = SHA256()
         var offset = 0
         var closedHandle = false
@@ -687,7 +725,7 @@ public struct SFTPClient: Sendable {
             // Editor save of a file the user opened: replacing it is the intent.
             // A new file (replacing: false) refuses an existing target with
             // SFTPTargetExistsError instead of overwriting it.
-            try await session.moveIntoPlace(oldPath: tmpPath, newPath: path, replacing: replacing)
+            try await moveIntoPlace(tmpPath, remotePath: path, target: target)
             return hasher.finalize().hexString
         } catch {
             if !closedHandle {
@@ -833,8 +871,9 @@ public struct SFTPClient: Sendable {
         try await session.removeDirectory(path: path)
     }
 
+    /// Throws `SFTPTargetExistsError` when `newPath` is already taken.
     public func rename(oldPath: String, newPath: String) async throws {
-        try await session.rename(oldPath: oldPath, newPath: newPath)
+        try await session.renameWithoutReplacing(oldPath: oldPath, newPath: newPath)
     }
 
     private func downloadDirectoryContents(
@@ -875,6 +914,15 @@ public struct SFTPClient: Sendable {
             case .symlink, .unknown:
                 continue
             }
+        }
+    }
+
+    /// `target` is the file to replace, or nil when nothing may be replaced.
+    private func moveIntoPlace(_ temporaryPath: String, remotePath: String, target: SFTPReplacementTarget?) async throws {
+        if let target {
+            try await session.replace(oldPath: temporaryPath, target: target)
+        } else {
+            try await session.renameWithoutReplacing(oldPath: temporaryPath, newPath: remotePath)
         }
     }
 

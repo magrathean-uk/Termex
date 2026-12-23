@@ -1,19 +1,29 @@
 import AgentKit
 import Foundation
+import NIOCore
+@preconcurrency import NIOSSH
 import Observation
 import SSHCore
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 protocol RemoteFileBrowserBackend: RemoteFileEditorBackend, Sendable {
     func homeDirectory() async throws -> String
     func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry]
+    /// Whether `path` leads to a folder, following symbolic links.
+    func remoteIsDirectory(_ path: String) async throws -> Bool
     func createDirectory(path: String) async throws
     func rename(oldPath: String, newPath: String) async throws
     func removeFile(path: String) async throws
     func removeDirectory(path: String) async throws
     func chmod(path: String, permissions: UInt32) async throws
     func close() async
+}
+
+extension RemoteFileBrowserBackend {
+    // For backends that never list a link.
+    func remoteIsDirectory(_ path: String) async throws -> Bool { false }
 }
 
 struct RemoteBrowserDownloadSelectionPlan: Equatable {
@@ -129,8 +139,13 @@ final class RemoteFileBrowserViewModel {
     private var loadGeneration = 0
     var errorMessage: String?
     var pendingDeletion: RemoteBrowserPendingDeletion?
-    /// Confirms queued uploads and downloads; progress lives in Transfers.
+    /// Confirms queued uploads and downloads (progress lives in Transfers), and a save whose editor was closed.
     private(set) var transferNotice: String?
+    /// The editor on screen.
+    var editor: RemoteFileEditorViewModel?
+    /// Closed editors whose save failed, waiting to be shown again with the user's text.
+    private var unsavedEditors: [RemoteFileEditorViewModel] = []
+    private var savesInProgress = 0
     /// Files in the demo sandbox are simulated; the browser says so.
     var isDemo: Bool { backend is DemoRemoteFileBrowserBackend }
 
@@ -180,9 +195,26 @@ final class RemoteFileBrowserViewModel {
         return false
     }
 
-    func enter(_ entry: SFTPClient.DirectoryEntry) async {
-        guard entry.isDirectory else { return }
-        await load(path: entry.path)
+    /// Opens a folder, or the editor for a file. The listing does not say where a link leads, so that is looked up first.
+    func open(_ entry: SFTPClient.DirectoryEntry) async {
+        var isDirectory = entry.isDirectory
+        if entry.kind == .symlink || entry.kind == .unknown {
+            let generation = loadGeneration
+            do {
+                isDirectory = try await backend.remoteIsDirectory(entry.path)
+            } catch {
+                guard generation == loadGeneration else { return }
+                errorMessage = "Can't open \(entry.filename). \(error.localizedDescription)"
+                return
+            }
+            // The user may have moved on while the server answered.
+            guard generation == loadGeneration, editor == nil else { return }
+        }
+        if isDirectory {
+            await load(path: entry.path)
+        } else {
+            editor = editorViewModel(for: entry)
+        }
     }
 
     func goUp() async {
@@ -198,7 +230,7 @@ final class RemoteFileBrowserViewModel {
             try await backend.createDirectory(path: join(currentPath, trimmed))
             await load()
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -213,7 +245,7 @@ final class RemoteFileBrowserViewModel {
             try await backend.rename(oldPath: entry.path, newPath: join(currentPath, trimmed))
             await load()
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -232,14 +264,35 @@ final class RemoteFileBrowserViewModel {
             }
             await load()
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = deletionFailure(error, isDirectory: current.isDirectory)
         }
     }
 
+    /// Servers mostly refuse to delete a folder that is not empty with a bare "Failure".
+    private func deletionFailure(_ error: Error, isDirectory: Bool) -> String {
+        guard isDirectory, case SFTPError.serverFailure(let message) = error else {
+            return error.localizedDescription
+        }
+        return message.isEmpty ? "The folder may not be empty." : "The folder may not be empty. The server said: \(message)"
+    }
+
     func deleteEntries(matching paths: Set<String>) async -> RemoteBrowserDeleteResult {
+        let shownKinds = Dictionary(entries.map { ($0.path, $0.kind) }, uniquingKeysWith: { first, _ in first })
+        guard await ensureConfirmedMetadata(action: "Deleting") else {
+            return RemoteBrowserDeleteResult(
+                deletedPaths: [],
+                failedPaths: paths,
+                deletedCount: 0,
+                failedCount: paths.count,
+                failureReasons: Dictionary(paths.map { ($0, "Could not refresh details from the server.") }, uniquingKeysWith: { first, _ in first })
+            )
+        }
         let selectedEntries = entries.filter { paths.contains($0.path) }
+        let goneCount = paths.subtracting(selectedEntries.map(\.path)).count
         guard !selectedEntries.isEmpty else {
-            errorMessage = "Select one or more files or folders to delete."
+            errorMessage = goneCount > 0
+                ? "The selected items are no longer in this folder."
+                : "Select one or more files or folders to delete."
             return RemoteBrowserDeleteResult(
                 deletedPaths: [],
                 failedPaths: [],
@@ -257,6 +310,16 @@ final class RemoteFileBrowserViewModel {
         itemFailures = [:]
 
         for entry in selectedEntries {
+            // The user chose what was on screen, which the refresh may have shown to be something else by now.
+            if let shown = shownKinds[entry.path], shown != entry.kind {
+                failureCount += 1
+                failedPaths.insert(entry.path)
+                reasons[entry.path] = "This item has changed on the server. Check it, then delete it again."
+                if firstFailure == nil {
+                    firstFailure = "\(entry.filename): This item has changed on the server."
+                }
+                continue
+            }
             do {
                 if entry.isDirectory {
                     try await backend.removeDirectory(path: entry.path)
@@ -266,11 +329,12 @@ final class RemoteFileBrowserViewModel {
                 deletedCount += 1
                 deletedPaths.insert(entry.path)
             } catch {
+                let reason = deletionFailure(error, isDirectory: entry.isDirectory)
                 failureCount += 1
                 failedPaths.insert(entry.path)
-                reasons[entry.path] = String(describing: error)
+                reasons[entry.path] = reason
                 if firstFailure == nil {
-                    firstFailure = "\(entry.filename): \(String(describing: error))"
+                    firstFailure = "\(entry.filename): \(reason)"
                 }
             }
         }
@@ -278,7 +342,11 @@ final class RemoteFileBrowserViewModel {
         await load()
         itemFailures = reasons
 
+        let goneNote = goneCount > 0 ? " \(goneCount) selected item(s) were no longer in this folder." : ""
         guard failureCount > 0 else {
+            if goneCount > 0 {
+                errorMessage = "Deleted \(deletedCount) item(s).\(goneNote)"
+            }
             return RemoteBrowserDeleteResult(
                 deletedPaths: deletedPaths,
                 failedPaths: failedPaths,
@@ -287,9 +355,9 @@ final class RemoteFileBrowserViewModel {
             )
         }
         if deletedCount > 0 {
-            errorMessage = "Deleted \(deletedCount) item(s). Failed to delete \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+            errorMessage = "Deleted \(deletedCount) item(s).\(goneNote) Failed to delete \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
         } else {
-            errorMessage = "Failed to delete \(failureCount) item(s). First failure: \(firstFailure ?? "Unknown error.")"
+            errorMessage = "Failed to delete \(failureCount) item(s).\(goneNote) First failure: \(firstFailure ?? "Unknown error.")"
         }
         return RemoteBrowserDeleteResult(
             deletedPaths: deletedPaths,
@@ -444,7 +512,7 @@ final class RemoteFileBrowserViewModel {
             try await backend.chmod(path: entry.path, permissions: permissions)
             await load()
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -496,9 +564,9 @@ final class RemoteFileBrowserViewModel {
             } catch {
                 failureCount += 1
                 failedPaths.insert(entry.path)
-                reasons[entry.path] = String(describing: error)
+                reasons[entry.path] = error.localizedDescription
                 if firstFailure == nil {
-                    firstFailure = "\(entry.filename): \(String(describing: error))"
+                    firstFailure = "\(entry.filename): \(error.localizedDescription)"
                 }
             }
         }
@@ -541,7 +609,35 @@ final class RemoteFileBrowserViewModel {
         )
     }
 
+    /// Runs a write from `editor` to its end, even when its sheet is closed meanwhile. In that case the result is
+    /// shown here: a notice if the text reached the server, otherwise the editor again, with the text still in it.
+    func finishSave(
+        in editor: RemoteFileEditorViewModel,
+        closesEditor: Bool = true,
+        _ write: @MainActor () async -> Bool
+    ) async {
+        savesInProgress += 1
+        let saved = await write()
+        savesInProgress -= 1
+        if self.editor === editor {
+            if saved && closesEditor { self.editor = nil }
+        } else if saved {
+            transferNotice = closesEditor ? "Saved \(editor.title)." : editor.copyNotice
+        } else {
+            unsavedEditors.append(editor)
+            showUnsavedEditor()
+        }
+    }
+
+    /// Shows an editor whose save failed after it was closed, once no other editor is open.
+    func showUnsavedEditor() {
+        guard editor == nil, !unsavedEditors.isEmpty else { return }
+        editor = unsavedEditors.removeFirst()
+    }
+
     func close() async {
+        // An open editor or a running save still needs the session, which then ends with the backend.
+        guard editor == nil, savesInProgress == 0 else { return }
         await backend.close()
     }
 
@@ -568,7 +664,7 @@ final class RemoteFileBrowserViewModel {
                 isLoading = false
                 return
             }
-            let reason = String(describing: error)
+            let reason = error.localizedDescription
             if !loadOfflineSnapshot(path: path, reason: reason) {
                 listingState = .unavailable(path: path, reason: reason)
             }
@@ -677,56 +773,90 @@ final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
     }
 
     func homeDirectory() async throws -> String {
-        try await sftp().realpath(".")
+        try await withSFTP(repeatable: true) { try await $0.realpath(".") }
     }
 
     func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] {
-        try await sftp().listDirectory(path)
+        try await withSFTP(repeatable: true) { try await $0.listDirectory(path) }
+    }
+
+    func remoteIsDirectory(_ path: String) async throws -> Bool {
+        let attrs = try await withSFTP(repeatable: true) { try await $0.stat(path: path) }
+        guard let permissions = attrs.permissions else { return false }
+        return (permissions & 0o170000) == 0o040000
     }
 
     func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile {
-        let file = try await sftp().readFile(path: path)
+        let file = try await withSFTP(repeatable: true) { try await $0.readFile(path: path) }
         return RemoteEditDraft.LoadedFile(contents: file.contents, hash: file.hash)
     }
 
     func saveFile(path: String, contents: Data) async throws -> String {
-        try await sftp().writeFile(path: path, contents: contents)
+        try await withSFTP { try await $0.writeFile(path: path, contents: contents) }
     }
 
     func saveNewFile(path: String, contents: Data) async throws -> String {
         do {
-            return try await sftp().writeFile(path: path, contents: contents, replacing: false)
+            return try await withSFTP { try await $0.writeFile(path: path, contents: contents, replacing: false) }
         } catch is SFTPTargetExistsError {
             throw RemoteFileAlreadyExistsError(path: path)
         }
     }
 
     func createDirectory(path: String) async throws {
-        try await sftp().createDirectory(path: path)
+        try await withSFTP { try await $0.createDirectory(path: path) }
     }
 
     func rename(oldPath: String, newPath: String) async throws {
-        try await sftp().rename(oldPath: oldPath, newPath: newPath)
+        try await withSFTP { try await $0.rename(oldPath: oldPath, newPath: newPath) }
     }
 
     func removeFile(path: String) async throws {
-        try await sftp().removeFile(path: path)
+        try await withSFTP { try await $0.removeFile(path: path) }
     }
 
     func removeDirectory(path: String) async throws {
-        try await sftp().removeDirectory(path: path)
+        try await withSFTP { try await $0.removeDirectory(path: path) }
     }
 
     func chmod(path: String, permissions: UInt32) async throws {
-        try await sftp().chmod(path: path, permissions: permissions)
+        try await withSFTP { try await $0.chmod(path: path, permissions: permissions) }
     }
 
     func close() async {
         await sessionGate.close()
     }
 
-    private func sftp() async throws -> SFTPClient {
-        SFTPClient(session: try await sftpSession())
+    /// Runs `operation` on the shared session. A session that has died with its connection is dropped, so that the
+    /// next call opens a new one. A read is repeated once on it; a change is not, because its outcome is unknown.
+    private func withSFTP<T: Sendable>(
+        repeatable: Bool = false,
+        _ operation: (SFTPClient) async throws -> T
+    ) async throws -> T {
+        var mayRepeat = repeatable
+        while true {
+            let session = try await sftpSession()
+            do {
+                return try await operation(SFTPClient(session: session))
+            } catch where Self.isConnectionLoss(error) {
+                await sessionGate.discard(session)
+                guard mayRepeat, !Task.isCancelled else { throw SFTPError.connectionLost }
+                mayRepeat = false
+            }
+        }
+    }
+
+    private static func isConnectionLoss(_ error: Error) -> Bool {
+        if let sftpError = error as? SFTPError {
+            switch sftpError {
+            case .channelClosed, .noConnection, .connectionLost:
+                return true
+            default:
+                return false
+            }
+        }
+        // What a pending request, or a write to a closed channel, ends with when the transport goes away.
+        return error is ChannelError || error is NIOSSHError || error is IOError
     }
 
     private func sftpSession() async throws -> SFTPSession {
@@ -746,7 +876,7 @@ final class LiveRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
 struct RemoteFileBrowserSheet: View {
     @State private var viewModel: RemoteFileBrowserViewModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.editMode) private var editMode
+    @State private var editMode: EditMode = .inactive
     @State private var showingUploadImporter = false
     @State private var showingNewFolder = false
     @State private var newFolderName = ""
@@ -756,7 +886,6 @@ struct RemoteFileBrowserSheet: View {
     @State private var chmodMode = ""
     @State private var showingBatchChmod = false
     @State private var batchChmodMode = ""
-    @State private var editorViewModel: RemoteFileEditorViewModel?
     @State private var selectedEntryPaths: Set<String> = []
 
     init(viewModel: RemoteFileBrowserViewModel) {
@@ -819,7 +948,7 @@ struct RemoteFileBrowserSheet: View {
                                 .disabled(!RemoteBrowserDownloadEligibility(entry).isEligible)
                                 if !entry.isDirectory {
                                     Button {
-                                        editorViewModel = viewModel.editorViewModel(for: entry)
+                                        Task { await viewModel.open(entry) }
                                     } label: {
                                         Label("Edit", systemImage: "square.and.pencil")
                                     }
@@ -868,7 +997,6 @@ struct RemoteFileBrowserSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") {
-                        Task { await viewModel.close() }
                         dismiss()
                     }
                 }
@@ -904,7 +1032,7 @@ struct RemoteFileBrowserSheet: View {
                         } label: {
                             Label("Delete Selected", systemImage: "trash")
                         }
-                        .disabled(selectedEntryPaths.isEmpty)
+                        .disabled(selectedEntryPaths.isEmpty || !viewModel.hasConfirmedMetadata)
                         .accessibilityIdentifier("remoteFiles.deleteSelected")
                     }
                 }
@@ -924,6 +1052,8 @@ struct RemoteFileBrowserSheet: View {
                     EditButton()
                 }
             }
+            // Outside the toolbar, so that the Edit button, the list and `isEditing` share one value.
+            .environment(\.editMode, $editMode)
             .task {
                 await viewModel.load()
             }
@@ -1020,9 +1150,13 @@ struct RemoteFileBrowserSheet: View {
             ) { result in
                 viewModel.handleUploadImportResult(result)
             }
-            .sheet(item: $editorViewModel) { viewModel in
-                RemoteFileEditorSheet(viewModel: viewModel)
+            .sheet(item: $viewModel.editor, onDismiss: { viewModel.showUnsavedEditor() }) { editor in
+                RemoteFileEditorSheet(viewModel: editor, browser: viewModel)
             }
+        }
+        // Covers every way of closing the sheet: Done, a swipe and the keyboard.
+        .onDisappear {
+            Task { await viewModel.close() }
         }
     }
 
@@ -1041,7 +1175,7 @@ struct RemoteFileBrowserSheet: View {
             entryLabel(for: entry)
         } else {
             Button {
-                open(entry)
+                Task { await viewModel.open(entry) }
             } label: {
                 entryLabel(for: entry)
             }
@@ -1061,14 +1195,6 @@ struct RemoteFileBrowserSheet: View {
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
             }
-        }
-    }
-
-    private func open(_ entry: SFTPClient.DirectoryEntry) {
-        if entry.isDirectory {
-            Task { await viewModel.enter(entry) }
-        } else {
-            editorViewModel = viewModel.editorViewModel(for: entry)
         }
     }
 
@@ -1171,19 +1297,23 @@ struct RemoteFileBrowserSheet: View {
     }
 
     private var isEditing: Bool {
-        editMode?.wrappedValue.isEditing == true
+        editMode.isEditing
     }
 }
 
 private struct RemoteFileEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var viewModel: RemoteFileEditorViewModel
+    /// Sees each save to its end, and shows the result if this sheet has been closed by then.
+    let browser: RemoteFileBrowserViewModel
     @State private var confirmingDiscard = false
+    @State private var confirmingCloseDuringSave = false
     @State private var confirmingReload = false
     @State private var confirmingOverwrite = false
 
-    init(viewModel: RemoteFileEditorViewModel) {
+    init(viewModel: RemoteFileEditorViewModel, browser: RemoteFileBrowserViewModel) {
         _viewModel = State(initialValue: viewModel)
+        self.browser = browser
     }
 
     var body: some View {
@@ -1195,7 +1325,9 @@ private struct RemoteFileEditorSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") {
-                            if viewModel.hasUnsavedChanges {
+                            if viewModel.isSaving {
+                                confirmingCloseDuringSave = true
+                            } else if viewModel.hasUnsavedChanges {
                                 confirmingDiscard = true
                             } else {
                                 dismiss()
@@ -1206,9 +1338,7 @@ private struct RemoteFileEditorSheet: View {
                         ToolbarItem(placement: .confirmationAction) {
                             Button {
                                 Task {
-                                    if await viewModel.save() {
-                                        dismiss()
-                                    }
+                                    await browser.finishSave(in: viewModel) { await viewModel.save() }
                                 }
                             } label: {
                                 if viewModel.isSaving {
@@ -1222,13 +1352,27 @@ private struct RemoteFileEditorSheet: View {
                     }
                 }
                 .task {
-                    await viewModel.load()
+                    // An editor that comes back after a failed save keeps its text.
+                    if viewModel.isLoading { await viewModel.load() }
                 }
                 .onDisappear {
-                    viewModel.invalidate()
+                    // The browser still needs the result of a running save.
+                    if !viewModel.isSaving { viewModel.invalidate() }
                 }
         }
         .interactiveDismissDisabled(viewModel.hasUnsavedChanges)
+        .confirmationDialog("Close while saving?", isPresented: $confirmingCloseDuringSave, titleVisibility: .visible) {
+            Button("Close Editor") {
+                if viewModel.isSaving { dismiss() }
+            }
+            Button("Keep Waiting", role: .cancel) {}
+        } message: {
+            Text("\(viewModel.title) is still being saved, and closing the editor does not stop that. Files shows the result.")
+        }
+        .onChange(of: viewModel.isSaving) { _, isSaving in
+            // The question is out of date now, and would hide the result.
+            if !isSaving { confirmingCloseDuringSave = false }
+        }
         .confirmationDialog("Discard your changes?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Discard Changes", role: .destructive) { dismiss() }
             Button("Keep Editing", role: .cancel) {}
@@ -1246,9 +1390,7 @@ private struct RemoteFileEditorSheet: View {
         .confirmationDialog("Overwrite the remote file?", isPresented: $confirmingOverwrite, titleVisibility: .visible) {
             Button("Overwrite Anyway", role: .destructive) {
                 Task {
-                    if await viewModel.overwriteAnyway() {
-                        dismiss()
-                    }
+                    await browser.finishSave(in: viewModel) { await viewModel.overwriteAnyway() }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -1301,10 +1443,7 @@ private struct RemoteFileEditorSheet: View {
                 if case .conflict(let reason) = viewModel.state {
                     conflictBanner(reason: reason, viewModel: viewModel)
                 }
-                TextEditor(text: $viewModel.text)
-                    .font(TermexDesign.Typography.body.monospaced())
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
+                CodeTextEditor(text: $viewModel.text)
                     .padding(.horizontal, 10)
                     .disabled(viewModel.isSaving)
             }
@@ -1320,12 +1459,66 @@ private struct RemoteFileEditorSheet: View {
                 .foregroundStyle(.secondary)
             HStack {
                 Button("Reload") { confirmingReload = true }
-                Button("Keep a Copy") { Task { await viewModel.keepACopy() } }
+                Button("Keep a Copy") {
+                    Task {
+                        await browser.finishSave(in: viewModel, closesEditor: false) {
+                            await viewModel.keepACopy() != nil
+                        }
+                    }
+                }
                 Button("Overwrite Anyway", role: .destructive) { confirmingOverwrite = true }
             }
             .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
+    }
+}
+
+/// A plain text view for code. `TextEditor` has no way to turn off smart punctuation, which replaces typed quotes
+/// and hyphens with characters that break scripts and configuration files.
+private struct CodeTextEditor: UIViewRepresentable {
+    @Binding var text: String
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.textColor = .label
+        // The size of `TermexDesign.Typography.body`, scaled with Dynamic Type.
+        view.font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .regular))
+        view.adjustsFontForContentSizeCategory = true
+        view.keyboardDismissMode = .interactive
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.smartInsertDeleteType = .no
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.text = $text
+        // Setting the same text again would move the cursor and clear undo.
+        if view.text != text { view.text = text }
+        view.isEditable = isEnabled
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            text.wrappedValue = textView.text
+        }
     }
 }

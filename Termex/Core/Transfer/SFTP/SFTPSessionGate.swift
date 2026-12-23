@@ -20,6 +20,15 @@ import SSHCore
 internal actor SFTPSessionGate {
     private var session: SFTPSession?
     private var openTask: Task<SFTPSession, Error>?
+    /// Tells an open that was in flight during a `close()` that its session is no longer wanted.
+    private var closeCount = 0
+
+    deinit {
+        // An owner can go away without calling `close()`, for example a file
+        // browser that was swiped away. Its channel must not stay open.
+        guard let session else { return }
+        Task { await session.close() }
+    }
 
     /// Returns the cached session, or invokes `opener` and caches its
     /// result. If `opener` throws, the failure is NOT cached — the next
@@ -33,28 +42,65 @@ internal actor SFTPSessionGate {
     /// `openTask` set by the first caller.
     func open(using opener: @Sendable @escaping () async throws -> SFTPSession) async throws -> SFTPSession {
         if let session { return session }
-        if let openTask { return try await openTask.value }
 
-        // Synchronous: store the in-flight Task BEFORE the first suspension
-        // so the next caller sees it on entry.
-        let task = Task { try await opener() }
-        openTask = task
+        let closesBefore = closeCount
+        let task: Task<SFTPSession, Error>
+        if let openTask {
+            task = openTask
+        } else {
+            // Synchronous: store the in-flight Task BEFORE the first suspension
+            // so the next caller sees it on entry.
+            task = Task { try await opener() }
+            openTask = task
+        }
 
+        let opened: SFTPSession
         do {
-            let opened = try await task.value
-            session = opened
-            openTask = nil
-            return opened
+            opened = try await task.value
         } catch {
             // Don't cache the failure — let the next call retry.
-            openTask = nil
-            throw error
+            if openTask == task { openTask = nil }
+            // `close()` cancels the open; the caller itself was not cancelled.
+            throw closeCount == closesBefore ? error : SFTPError.channelClosed
         }
+        // `close()` ends a session that arrives after it.
+        guard closeCount == closesBefore else { throw SFTPError.channelClosed }
+        // The first caller to resume caches the session; by the time a later
+        // one does, it may already have been discarded.
+        if openTask == task {
+            session = opened
+            openTask = nil
+        }
+        return opened
     }
 
+    /// Forgets a session whose connection has gone, so that the next `open`
+    /// starts a new one. A session that has been replaced already is left
+    /// alone: callers that fail together share one reopen.
+    func discard(_ dead: SFTPSession) {
+        guard session === dead else { return }
+        session = nil
+        // Returns the lease on the connection. Not awaited, so that a dead
+        // channel cannot hold up the reopen.
+        Task { await dead.close() }
+    }
+
+    /// Ends the current session and gives up one that is still opening,
+    /// without waiting for that open, which can stall. A later `open` starts
+    /// a new session.
     func close() async {
-        await session?.close()
+        closeCount += 1
+        let current = session
+        let pending = openTask
         session = nil
         openTask = nil
+        if let pending {
+            pending.cancel()
+            Task {
+                guard let late = try? await pending.value else { return }
+                await late.close()
+            }
+        }
+        await current?.close()
     }
 }

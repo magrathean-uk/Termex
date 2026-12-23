@@ -31,15 +31,15 @@ final class SFTPPipeliningTests: XCTestCase {
             )
         }
 
-        guard case .stat(let statID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected STAT")
-        }
-        await session.receive(.attrs(requestID: statID, attrs: .init(size: 8)))
-
         guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
             return XCTFail("Expected OPEN")
         }
         await session.receive(.handle(requestID: openID, handle: Data([1])))
+
+        guard case .fstat(let fstatID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected FSTAT")
+        }
+        await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 8)))
 
         // Collect both concurrent READs, then answer the SECOND one first.
         var reads: [(id: UInt32, offset: UInt64)] = []
@@ -62,6 +62,57 @@ final class SFTPPipeliningTests: XCTestCase {
         let hash = try await task.value
         XCTAssertEqual(try Data(contentsOf: destination), expected)
         XCTAssertEqual(hash, SHA256.hash(data: expected).hexString)
+    }
+
+    /// A server that withholds one reply must not make the app hold the rest
+    /// of the file in memory while it waits.
+    func testDownloadStopsRequestingWhileOneReplyIsWithheld() async throws {
+        let writer = ManualPipelineWriter()
+        let session = SFTPSession(writer: writer)
+        await writer.attach(session)
+        let sftp = SFTPClient(session: session)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("download.bin")
+
+        let task = Task {
+            try await sftp.download(
+                remotePath: "/remote/source.bin",
+                localURL: destination,
+                chunkSize: 1,
+                inFlightWindow: 2
+            )
+        }
+        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected OPEN")
+        }
+        await session.receive(.handle(requestID: openID, handle: Data([1])))
+        guard case .fstat(let fstatID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected FSTAT")
+        }
+        await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 1_000)))
+
+        // Answer every READ but the first, for as long as new ones arrive.
+        var requested = 0
+        while let packet = try await writer.nextPacketIfAny() {
+            guard case .read(let id, _, let offset, _) = packet else {
+                return XCTFail("Expected READ, got \(packet)")
+            }
+            requested += 1
+            if offset > 0 {
+                await session.receive(.data(requestID: id, data: Data([1])))
+            }
+        }
+        XCTAssertLessThan(requested, 100)
+
+        task.cancel()
+        if case .close(let closeID, _)? = try await writer.nextPacketIfAny() {
+            await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        }
+        _ = try? await task.value
     }
 
     func testPipelinedUploadKeepsMultipleWritesInFlight() async throws {
@@ -113,6 +164,11 @@ final class SFTPPipeliningTests: XCTestCase {
         }
         await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
 
+        guard case .lstat(let lstatID, _) = try await writer.nextPacket() else {
+            return XCTFail("Expected LSTAT of the target")
+        }
+        await session.receive(.status(requestID: lstatID, code: .noSuchFile, message: "", language: ""))
+
         guard case .rename(let renameID, _, _) = try await writer.nextPacket() else {
             return XCTFail("Expected RENAME")
         }
@@ -138,6 +194,15 @@ private actor ManualPipelineWriter: SFTPWriter {
         } else {
             waiters.removeFirst().resume(returning: packet)
         }
+    }
+
+    /// The next packet, or nil when none arrives for 300 ms.
+    func nextPacketIfAny() async throws -> SFTPPacket? {
+        for _ in 0..<30 {
+            if !packets.isEmpty { return packets.removeFirst() }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return nil
     }
 
     func nextPacket() async throws -> SFTPPacket {
