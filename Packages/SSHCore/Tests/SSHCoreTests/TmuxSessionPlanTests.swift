@@ -828,7 +828,8 @@ final class TmuxSessionPlanTests: XCTestCase {
             XCTAssertTrue(terminal.waits { attachedClientCount(sandbox) == 1 }, terminal.text)
             // Let the client draw before the key arrives.
             Thread.sleep(forTimeInterval: 0.5)
-            terminal.type("\u{02}d")
+            // paste-buffer on tmux 3.8 delivers Ctrl-B as the two characters ^B, which the client types into the pane.
+            terminal.press("C-b", "d")
             XCTAssertEqual(terminal.exitStatus(), 0, terminal.text)
             XCTAssertTrue(terminal.text.contains(TmuxClientEnd.detached.marker), terminal.text)
             XCTAssertTrue(sandbox.hasSession(name))
@@ -1006,6 +1007,10 @@ private final class TestTerminal {
         try? text.write(toFile: inputPath, atomically: true, encoding: .utf8)
         outer("load-buffer", inputPath)
         outer("paste-buffer", "-d", "-r")
+    }
+
+    func press(_ keys: String...) {
+        run(tmux, ["-L", "terminal", "-f", "/dev/null", "send-keys"] + keys)
     }
 
     func waits(_ condition: () -> Bool) -> Bool {

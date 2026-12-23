@@ -254,7 +254,8 @@ final class TermexLimitsTests {
     }
 
     @Test func savedTitlesAreLimitedAndTheNewestStay() {
-        let (terminal, _) = TerminalTestHarness.makeTerminal()
+        // Terminal holds its delegate weakly. Window operations, including the title stack, return at once when it is gone.
+        let (terminal, delegate) = TerminalTestHarness.makeTerminal()
         let limit = Terminal.maximumSavedTitles
         for index in 0..<(limit + 5) {
             terminal.feed(text: "\(esc)]1;title \(index)\u{07}\(esc)]2;title \(index)\u{07}\(esc)[22;0t")
@@ -268,6 +269,7 @@ final class TermexLimitsTests {
 
         terminal.feed(text: "\(esc)]2;other\u{07}\(esc)[23;0t")
         #expect(terminal.terminalTitle == "title \(limit + 4)")
+        _ = delegate
     }
 
     @Test func rectangleChecksumKeepsSixteenBits() throws {
