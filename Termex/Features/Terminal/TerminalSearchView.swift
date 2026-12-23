@@ -65,28 +65,36 @@ struct TerminalSearchView: View {
                     )
                     Spacer()
                 } else {
-                    List(Array(controller.currentSearchResults.enumerated()), id: \.element.id) { index, match in
-                        Button {
-                            _ = controller.selectSearchResult(at: index)
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(match.preview.isEmpty ? " " : match.preview)
-                                        .font(TermexDesign.Typography.body.monospaced())
-                                        .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
-                                        .multilineTextAlignment(.leading)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                if controller.hasSelectedSearchMatch, index == controller.currentSearchIndex {
-                                    Image(systemName: "checkmark")
-                                        .fontWeight(.semibold)
-                                        .foregroundStyle(.tint)
-                                        .accessibilityLabel("Current")
-                                }
-                            }
-                            .padding(.vertical, 4)
+                    List {
+                        if controller.olderSearchMatchCount > 0 {
+                            Text("Showing the newest \(controller.currentSearchResults.count) matches. Use a longer search term to find older ones.")
+                                .font(TermexDesign.Typography.helper)
+                                .foregroundStyle(.secondary)
+                                .listRowBackground(Color(uiColor: theme.backgroundColor))
                         }
-                        .listRowBackground(Color(uiColor: theme.backgroundColor))
+                        ForEach(controller.currentSearchResults) { match in
+                            Button {
+                                _ = controller.selectSearchResult(id: match.id)
+                            } label: {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(match.preview.isEmpty ? " " : match.preview)
+                                            .font(TermexDesign.Typography.body.monospaced())
+                                            .foregroundStyle(Color(uiColor: theme.chromeForegroundColor))
+                                            .multilineTextAlignment(.leading)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    if match.id == controller.selectedSearchMatchID {
+                                        Image(systemName: "checkmark")
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(.tint)
+                                            .accessibilityLabel("Current")
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            .listRowBackground(Color(uiColor: theme.backgroundColor))
+                        }
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
@@ -128,6 +136,7 @@ struct TerminalSearchView: View {
             controller.search(for: newValue)
         }
         .onDisappear {
+            // Keeps the query and the selected match for the next time the sheet opens.
             controller.suspendLiveSearch()
         }
     }
@@ -149,10 +158,10 @@ struct TerminalSearchView: View {
                 .foregroundStyle(.secondary)
         case .results:
             if controller.hasSelectedSearchMatch {
-                Text("Match \(controller.currentSearchIndex + 1) of \(controller.currentSearchResults.count)")
+                Text("Match \(controller.currentSearchMatchNumber) of \(controller.searchMatchCount)")
                     .foregroundStyle(.secondary)
             } else {
-                Text("\(controller.currentSearchResults.count) matches")
+                Text("\(controller.searchMatchCount) matches")
                     .foregroundStyle(.secondary)
             }
         }
@@ -178,7 +187,7 @@ struct TerminalSearchView: View {
                         .textSelection(.enabled)
                 }
                 if controller.selectedSearchMatchWasTrimmed {
-                    Text("The selected match has left the retained history.")
+                    Text("The selected match is no longer in the list.")
                         .foregroundStyle(.secondary)
                 }
                 Button("Return to live output") {

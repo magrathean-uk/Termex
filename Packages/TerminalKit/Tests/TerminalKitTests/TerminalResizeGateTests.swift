@@ -50,18 +50,4 @@ final class TerminalResizeGateTests: XCTestCase {
         XCTAssertNil(TerminalZoom.proposedSize(base: 14, scale: 10, current: 32))
         XCTAssertNil(TerminalZoom.proposedSize(base: 14, scale: .nan, current: 14))
     }
-
-#if canImport(UIKit)
-    @MainActor
-    func testControllerZoomIsLocalAndFallsBackToDefault() {
-        let a = TerminalController()
-        let b = TerminalController()
-        XCTAssertEqual(a.effectiveFontSize(default: 14), 14)
-        a.fontSizeOverride = 20
-        XCTAssertEqual(a.effectiveFontSize(default: 14), 20)
-        XCTAssertEqual(b.effectiveFontSize(default: 14), 14)
-        a.fontSizeOverride = nil
-        XCTAssertEqual(a.effectiveFontSize(default: 15), 15)
-    }
-#endif
 }

@@ -1,22 +1,57 @@
+import Foundation
 import XCTest
 import TerminalKit
 
 @MainActor
 final class TerminalControllerSearchSessionTests: XCTestCase {
-    func testSuspendLiveSearchClearsQueryAndResults() async {
+    func testClosingTheSearchKeepsQueryAndSelectedMatch() async {
         let controller = TerminalController()
-        controller.feed(Data("alpha\nbravo\ncharlie\n".utf8))
-
-        controller.search(for: "br", debounce: 0)
-        XCTAssertEqual(controller.currentSearchQuery, "br")
+        controller.feed(Data("alpha hit\nbravo hit\ncharlie\n".utf8))
+        controller.search(for: "hit", debounce: 0)
         await waitUntil("results") { controller.searchState == .results }
-        XCTAssertEqual(controller.currentSearchResults.count, 1)
+        let selected = controller.selectSearchResult(at: 1)
 
         controller.suspendLiveSearch()
+        XCTAssertEqual(controller.searchState, .idle)
+        XCTAssertTrue(controller.currentSearchResults.isEmpty)
+        XCTAssertFalse(controller.hasSelectedSearchMatch)
+        XCTAssertEqual(controller.currentSearchQuery, "hit")
+
+        controller.feed(Data("delta hit\n".utf8))
+        controller.search(for: controller.currentSearchQuery, debounce: 0)
+        // The search field reports the restored text as an edit; that must not start the search over.
+        controller.search(for: "hit")
+        await waitUntil("resumed") { controller.searchState == .results }
+        XCTAssertEqual(controller.currentSearchResults.count, 3)
+        XCTAssertEqual(controller.selectedSearchMatchID, selected?.id)
+        XCTAssertEqual(controller.currentSearchIndex, 1)
+    }
+
+    func testResetForgetsQueryAndSelection() async {
+        let controller = TerminalController()
+        controller.feed(Data("alpha\nbravo\n".utf8))
+        controller.search(for: "br", debounce: 0)
+        await waitUntil("results") { controller.searchState == .results }
+        controller.selectSearchResult(at: 0)
+
+        controller.resetSearch()
 
         XCTAssertEqual(controller.currentSearchQuery, "")
+        XCTAssertNil(controller.selectedSearchMatchID)
         XCTAssertTrue(controller.currentSearchResults.isEmpty)
         XCTAssertEqual(controller.currentSearchIndex, 0)
+    }
+
+    func testMatchNumberCountsMatchesLeftOutOfTheList() async {
+        let controller = TerminalController()
+        controller.feed(Data((0..<1200).map { "hit \($0)\n" }.joined().utf8))
+        controller.search(for: "hit", debounce: 0)
+        await waitUntil("results") { controller.searchState == .results }
+
+        XCTAssertEqual(controller.currentSearchResults.count, 1000)
+        XCTAssertEqual(controller.searchMatchCount, 1200)
+        XCTAssertEqual(controller.selectPreviousSearchResult()?.preview, "hit 1199")
+        XCTAssertEqual(controller.currentSearchMatchNumber, 1200)
     }
 
     private func waitUntil(_ description: String, timeout: TimeInterval = 10, _ condition: () -> Bool) async {

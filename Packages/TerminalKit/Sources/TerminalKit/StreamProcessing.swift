@@ -11,64 +11,76 @@ public final class UTF8StreamDecoder {
     public init() {}
 
     /// Decodes raw bytes into validated UTF-8, replacing invalid sequences with U+FFFD.
-    /// Incomplete trailing multi-byte sequences are buffered until the next call.
+    /// Only the true start of a character is buffered until the next call. A lead byte followed by something
+    /// that cannot continue it is replaced at once, so the plain text after it is never held back.
     public func decode(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
-        let input = Array(pending) + Array(bytes)
-        pending.removeAll()
-        var output: [UInt8] = []
-        output.reserveCapacity(input.count)
-        var i = 0
-        while i < input.count {
-            let byte = input[i]
-            let seqLen: Int
-            if byte & 0x80 == 0 {
-                seqLen = 1
-            } else if byte >= 0xC2 && byte <= 0xDF {
-                seqLen = 2
-            } else if byte >= 0xE0 && byte <= 0xEF {
-                seqLen = 3
-            } else if byte >= 0xF0 && byte <= 0xF4 {
-                seqLen = 4
-            } else {
-                output.append(contentsOf: [0xEF, 0xBF, 0xBD])
-                i += 1
-                continue
-            }
-            if i + seqLen > input.count {
-                pending = Array(input[i...])
-                break
-            }
-            var valid = true
-            for j in 1..<seqLen {
-                if input[i + j] & 0xC0 != 0x80 {
-                    valid = false
-                    break
+        guard !pending.isEmpty else { return validated(bytes) }
+        let joined: [UInt8] = pending + bytes
+        pending.removeAll(keepingCapacity: true)
+        return validated(joined[...])
+    }
+
+    private func validated(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
+        bytes.withUnsafeBufferPointer { input in
+            var output: [UInt8] = []
+            output.reserveCapacity(input.count)
+            // Valid input is copied in runs rather than one character at a time.
+            var runStart = 0
+            var i = 0
+            while i < input.count {
+                if input[i] < 0x80 {
+                    i += 1
+                    continue
+                }
+                switch Self.character(at: i, in: input) {
+                case .complete(let length):
+                    i += length
+                case .incomplete:
+                    output.append(contentsOf: input[runStart..<i])
+                    pending.append(contentsOf: input[i...])
+                    return output
+                case .invalid:
+                    output.append(contentsOf: input[runStart..<i])
+                    output.append(contentsOf: [0xEF, 0xBF, 0xBD])
+                    i += 1
+                    runStart = i
                 }
             }
-            if valid, seqLen > 1 {
-                let firstContinuation = input[i + 1]
-                switch byte {
-                case 0xE0 where firstContinuation < 0xA0:
-                    valid = false // Overlong 3-byte encoding.
-                case 0xED where firstContinuation > 0x9F:
-                    valid = false // UTF-16 surrogate range.
-                case 0xF0 where firstContinuation < 0x90:
-                    valid = false // Overlong 4-byte encoding.
-                case 0xF4 where firstContinuation > 0x8F:
-                    valid = false // Above U+10FFFF.
-                default:
-                    break
-                }
-            }
-            if valid {
-                output.append(contentsOf: input[i..<(i + seqLen)])
-                i += seqLen
-            } else {
-                output.append(contentsOf: [0xEF, 0xBF, 0xBD])
-                i += 1
+            output.append(contentsOf: input[runStart...])
+            return output
+        }
+    }
+
+    private enum MultiByteCharacter {
+        case complete(length: Int)
+        /// Every byte present fits, but the input ends before the last one.
+        case incomplete
+        case invalid
+    }
+
+    private static func character(at i: Int, in input: UnsafeBufferPointer<UInt8>) -> MultiByteCharacter {
+        let lead = input[i]
+        let length: Int
+        switch lead {
+        case 0xC2...0xDF: length = 2
+        case 0xE0...0xEF: length = 3
+        case 0xF0...0xF4: length = 4
+        default: return .invalid
+        }
+        for offset in 1..<length {
+            guard i + offset < input.count else { return .incomplete }
+            let byte = input[i + offset]
+            guard byte & 0xC0 == 0x80 else { return .invalid }
+            guard offset == 1 else { continue }
+            switch lead {
+            case 0xE0 where byte < 0xA0: return .invalid // Overlong 3-byte encoding.
+            case 0xED where byte > 0x9F: return .invalid // UTF-16 surrogate range.
+            case 0xF0 where byte < 0x90: return .invalid // Overlong 4-byte encoding.
+            case 0xF4 where byte > 0x8F: return .invalid // Above U+10FFFF.
+            default: break
             }
         }
-        return output
+        return .complete(length: length)
     }
 
     /// Flush any buffered incomplete bytes as replacement characters.
@@ -76,6 +88,44 @@ public final class UTF8StreamDecoder {
         guard !pending.isEmpty else { return [] }
         pending.removeAll()
         return [0xEF, 0xBF, 0xBD]
+    }
+}
+
+/// ISO 8859-1 on the wire for a terminal that works in UTF-8 throughout. Convert what a session receives
+/// and what it sends; everything between the two stays UTF-8.
+public enum TerminalLatin1 {
+    /// Session output as UTF-8. Every byte is one character, so chunks need no joining.
+    public static func utf8(from bytes: [UInt8]) -> [UInt8] {
+        guard bytes.contains(where: { $0 >= 0x80 }) else { return bytes }
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count + bytes.count / 4)
+        for byte in bytes {
+            if byte < 0x80 {
+                output.append(byte)
+            } else {
+                output.append(0xC0 | (byte >> 6))
+                output.append(0x80 | (byte & 0x3F))
+            }
+        }
+        return output
+    }
+
+    /// Session input (keys, pastes, snippets) as ISO 8859-1. A character the encoding does not have goes out
+    /// as `?`. Bytes that are not UTF-8, such as an old-style mouse report, pass unchanged.
+    public static func bytes(fromUTF8 input: ArraySlice<UInt8>) -> [UInt8] {
+        guard input.contains(where: { $0 >= 0x80 }),
+              let text = String(bytes: input, encoding: .utf8) else { return Array(input) }
+        var output: [UInt8] = []
+        output.reserveCapacity(input.count)
+        // Composed first: "e" and a combining accent are one Latin 1 character.
+        for character in text.precomposedStringWithCanonicalMapping {
+            if character.unicodeScalars.allSatisfy({ $0.value <= 0xFF }) {
+                output.append(contentsOf: character.unicodeScalars.map { UInt8($0.value) })
+            } else {
+                output.append(UInt8(ascii: "?"))
+            }
+        }
+        return output
     }
 }
 

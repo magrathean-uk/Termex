@@ -93,6 +93,27 @@ final class UTF8StreamDecoderTests: XCTestCase {
 
     // MARK: - Invalid sequences
 
+    func testStrayLeadByteDoesNotHoldBackPlainText() {
+        let decoder = UTF8StreamDecoder()
+        // ISO Latin 1 "é$" and "ña": both lead bytes promise more bytes than the chunk holds.
+        XCTAssertEqual(decoder.decode([0xE9, 0x24][...]), [0xEF, 0xBF, 0xBD, 0x24])
+        XCTAssertEqual(decoder.decode([0xF1, 0x61][...]), [0xEF, 0xBF, 0xBD, 0x61])
+        XCTAssertTrue(decoder.flush().isEmpty)
+    }
+
+    func testStartThatCannotBecomeACharacterIsReplacedAtOnce() {
+        let decoder = UTF8StreamDecoder()
+        // 0xE0 0x80 is the start of an overlong encoding, whatever follows.
+        XCTAssertEqual(decoder.decode([0xE0, 0x80][...]), [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD])
+        XCTAssertTrue(decoder.flush().isEmpty)
+    }
+
+    func testValidTextAroundInvalidBytesIsKept() {
+        let decoder = UTF8StreamDecoder()
+        let input = Array("a€".utf8) + [0xFF] + Array("é😀b".utf8)
+        XCTAssertEqual(decoder.decode(input[...]), Array("a€\u{FFFD}é😀b".utf8))
+    }
+
     func testInvalidLeadingByte() {
         let decoder = UTF8StreamDecoder()
         // 0xFF is never valid in UTF-8
