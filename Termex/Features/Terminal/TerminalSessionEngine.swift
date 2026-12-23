@@ -7,7 +7,6 @@ import NIOPosix
 import Observation
 import SSHCore
 import SwiftData
-import MagratheanStats
 import SwiftUI
 import TerminalKit
 import UIKit
@@ -1135,7 +1134,7 @@ final class TerminalSessionEngine {
               establishedSessionKind == .persistentTmux || establishedSessionKind == .plainShell else { return }
         telemetryConnectedAt = Date()
         TermexTelemetry.connection(ok: true)
-        if server.usePersistentTmux { TermexTelemetry.feature("tmux") }
+        if server.usePersistentTmux { TermexTelemetry.feature(.tmux) }
     }
 
     /// Reports the length of a session that was connected.
@@ -1148,7 +1147,7 @@ final class TerminalSessionEngine {
     private func handleConnectionFailure(_ error: Error, using modelContext: ModelContext) {
         if !isDemoModeEnabledProvider() {
             if telemetryConnectedAt == nil { TermexTelemetry.connection(ok: false) }
-            UsageTelemetry.count(.error, "connection_failed")
+            TermexTelemetry.connectionError()
         }
         noteTelemetryEnded()
         let diagnostic = SSHDiagnostic.from(error)
@@ -2603,7 +2602,7 @@ final class TerminalSessionEngine {
     }
 
     private func recordEvent(kind: String, message: String) {
-        if kind == "forward.start" { TermexTelemetry.feature("port_forward") }
+        if kind == "forward.start" { TermexTelemetry.feature(.portForward) }
         SessionEventStore.shared.record(serverID: server.id, kind: kind, message: message)
     }
 

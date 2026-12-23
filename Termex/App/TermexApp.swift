@@ -66,6 +66,11 @@ struct TermexApp: App {
                 }
             }
         }
+        // Here and not in RootView, which is not on screen during onboarding. A launch in the background never
+        // becomes active.
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { TermexTelemetry.sceneBecameActive() }
+        }
         .commands {
             TerminalCommandMenu()
         }
