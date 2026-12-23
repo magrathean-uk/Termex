@@ -1955,6 +1955,26 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(record.downloadedFileURL())), Data("done".utf8))
     }
 
+    /// The answer of the server before the question can be wrong, for example when it is slow. The
+    /// question then says that the existing file stays, so a check that works later changes nothing.
+    func testReplacingKeepsTheFileThatTheQuestionPromisedToKeep() async throws {
+        let harness = try makeHarness()
+        harness.backend.canVerifyFiles = false
+        harness.backend.verifyOutcome = .verified
+        harness.policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: false) }
+        let destination = harness.directory.appendingPathComponent("promised.bin")
+        try Data("original".utf8).write(to: destination)
+
+        harness.engine.enqueueDownload(remotePath: "/remote/promised.bin", to: destination)
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .completedVerified)
+        XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(record.downloadedFileURL())), Data("done".utf8))
+    }
+
     func testCancelledDownloadPreservesExistingFile() async throws {
         let harness = try makeHarness()
         let destination = harness.directory.appendingPathComponent("cancel.bin")
@@ -2334,6 +2354,28 @@ final class TransferEngineTests: XCTestCase {
 
         XCTAssertEqual(harness.engine.recent.first?.state, .completedVerified)
         try await harness.waitUntil { harness.engine.host.hostname == "192.0.2.7" }
+    }
+
+    func testTransferChosenOnTheNewServerSurvivesTheSwitch() async throws {
+        let harness = try makeHarness()
+        harness.backend.hold("upload:/remote/running.txt")
+        let running = try harness.makeLocalFile(named: "running.txt", contents: "abcdef")
+        let waiting = try harness.makeLocalFile(named: "waiting.txt", contents: "abcdef")
+        harness.engine.enqueueUpload(localFiles: [running, waiting], to: "/remote")
+        try await harness.backend.waitUntilReached("upload:/remote/running.txt")
+
+        harness.updateHost("192.0.2.7")
+        let destination = harness.directory.appendingPathComponent("chosen.bin")
+        harness.engine.enqueueDownload(remotePath: "/remote/chosen.bin", to: destination)
+        harness.backend.release("upload:/remote/running.txt")
+        try await harness.waitForRecentCount(3)
+
+        func state(_ path: String) -> TransferRecord.State? {
+            harness.engine.recent.first { $0.remotePath == path }?.state
+        }
+        XCTAssertEqual(state("/remote/running.txt"), .completedVerified)
+        XCTAssertEqual(state("/remote/waiting.txt"), .failed, "it was meant for the old server")
+        XCTAssertEqual(state("/remote/chosen.bin"), .completedVerified)
     }
 
     func testNewLoginForTheSameServerLeavesPausedTransfersAlone() throws {

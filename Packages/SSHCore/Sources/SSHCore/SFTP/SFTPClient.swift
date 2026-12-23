@@ -816,17 +816,25 @@ public struct SFTPClient: Sendable {
     /// that the server names, so that another run into the same folder goes on
     /// with what is missing or has changed.
     ///
+    /// `removesOtherItems` is for a folder that holds nothing but this download. What
+    /// an earlier run brought and this one did not find or copy is deleted at the end.
+    ///
     /// The size of the folder is not known before its end, so `progress`
     /// reports a total of 0 until then.
     public func downloadFolder(
         remotePath: String,
         localURL: URL,
         chunkSize: Int = Self.defaultChunkSize,
+        removesOtherItems: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> SFTPFolderTransferResult {
         let client = sharingRequestLimit()
         let counter = SFTPFolderByteCounter()
         var copied: [(order: [Int], line: String)] = []
+        var arrived: Set<String> = []
+        func noteArrival(of item: FolderDownload) {
+            arrived.insert(String(decoding: item.local.path.utf8.dropFirst(localURL.path.utf8.count + 1), as: UTF8.self))
+        }
         var skipped: [SFTPFolderTransferResult.SkippedItem] = []
         var failed: [SFTPFolderTransferResult.FailedItem] = []
 
@@ -896,8 +904,10 @@ public struct SFTPClient: Sendable {
             finished: { outcome in
                 switch outcome {
                 case .listed(let item, let listing):
+                    noteArrival(of: item)
                     return items(of: listing, order: item.order, in: item.local)
                 case .copied(let item, let bytes, let hash):
+                    noteArrival(of: item)
                     copied.append((item.order, "\(item.entry.path):\(bytes):\(hash)\n"))
                 case .failed(let item, let message):
                     failed.append(.init(path: item.entry.path, message: message))
@@ -909,6 +919,11 @@ public struct SFTPClient: Sendable {
             }
         )
 
+        if removesOtherItems {
+            for path in try FileManager.default.subpathsOfDirectory(atPath: localURL.path) where !arrived.contains(path) {
+                try? FileManager.default.removeItem(at: localURL.appendingPathComponent(path))
+            }
+        }
         let bytes = counter.bytes
         progress(.init(bytesTransferred: bytes, bytesTotal: bytes, filesTransferred: copied.count))
         // In listing order, whichever file arrived first.

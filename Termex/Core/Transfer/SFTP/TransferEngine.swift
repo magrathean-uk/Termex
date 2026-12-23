@@ -297,6 +297,8 @@ final class TransferEngine {
     private var backend: (any TransferBackend)?
     /// A changed address or login that arrived during a transfer.
     private var pendingConnection: TransferConnectionContext?
+    /// Transfers that the user started while the connection to another server was waiting.
+    private var meantForPendingServer: Set<UUID> = []
     /// Whether the server can check downloads; nil until it was asked.
     private var canVerifyDownloads: Bool?
     /// Copies of chosen files that are still being made, by record. Such a
@@ -332,6 +334,8 @@ final class TransferEngine {
     private struct RunMemory {
         /// The user chose Overwrite for this record's target.
         var overwriteConsented = false
+        /// The question said that the existing file stays, whatever a later check finds.
+        var keepsExisting = false
         /// The last run downloaded a folder.
         var isFolder = false
         /// A run got past the overwrite check, so a target found by a later
@@ -434,6 +438,9 @@ final class TransferEngine {
         )
         // The running transfer keeps its connection; the next one gets this.
         guard currentRecordID == nil else {
+            if Self.serverKey(connection.host) != Self.serverKey(pendingConnection?.host ?? host) {
+                meantForPendingServer = []
+            }
             pendingConnection = connection
             return
         }
@@ -444,6 +451,7 @@ final class TransferEngine {
         guard let connection = pendingConnection else { return }
         pendingConnection = nil
         apply(connection)
+        meantForPendingServer = []
     }
 
     private func apply(_ connection: TransferConnectionContext) {
@@ -474,7 +482,7 @@ final class TransferEngine {
     /// can be there already. It goes to another machine or account only after
     /// the user has pressed Retry.
     private func stopTransfersForOldServer() {
-        let waiting = active
+        let waiting = active.filter { !meantForPendingServer.contains($0.id) }
         guard !waiting.isEmpty else { return }
         for record in waiting {
             if record.kind == .upload, let path = record.temporaryPath {
@@ -626,6 +634,7 @@ final class TransferEngine {
             record.state = .retrying
         }
         active.append(record)
+        if pendingConnection != nil { meantForPendingServer.insert(record.id) }
         save()
         startQueuedTransfers()
     }
@@ -741,6 +750,7 @@ final class TransferEngine {
         }
         modelContext.insert(record)
         active.append(record)
+        if pendingConnection != nil { meantForPendingServer.insert(record.id) }
         updateLivenessCount()
     }
 
@@ -851,6 +861,7 @@ final class TransferEngine {
             // Only an explicit Overwrite may replace an existing upload target;
             // every other upload finalises without replacing anything.
             var overwriteConsented = false
+            var keepsExisting = false
             if try await shouldPromptForOverwrite(record, backend: transferBackend) {
                 let memory = runMemory[record.id] ?? RunMemory()
                 var canReplace = true
@@ -878,8 +889,11 @@ final class TransferEngine {
                 switch decision {
                 case .overwrite:
                     overwriteConsented = true
+                    keepsExisting = !canReplace || (memory.overwriteConsented && memory.keepsExisting)
                     runMemory[record.id, default: RunMemory()].overwriteConsented = true
-                    memos.rememberOverwriteConsent(for: record.id)
+                    runMemory[record.id, default: RunMemory()].keepsExisting = keepsExisting
+                    // After a restart the saved answer would have lost its condition.
+                    if !keepsExisting { memos.rememberOverwriteConsent(for: record.id) }
                 case .rename:
                     if record.kind == .upload {
                         record.remotePath = try await renamedUploadPath(record.remotePath, backend: transferBackend)
@@ -900,7 +914,8 @@ final class TransferEngine {
                 for: record,
                 backend: transferBackend,
                 isDirectoryDownload: isDirectoryDownload,
-                overwrite: overwriteConsented
+                overwrite: overwriteConsented,
+                keepsExisting: keepsExisting
             )
             activeTransferTask = transferTask
             activeTransferRecordID = record.id
@@ -1350,7 +1365,8 @@ final class TransferEngine {
         for record: TransferRecord,
         backend: any TransferBackend,
         isDirectoryDownload: Bool,
-        overwrite: Bool
+        overwrite: Bool,
+        keepsExisting: Bool
     ) async throws -> Task<TransferExecutionResult, Error> {
         switch record.kind {
         case .upload:
@@ -1421,7 +1437,7 @@ final class TransferEngine {
             }
             let remotePath = record.remotePath
             // Where the check cannot work, as the question about this file said, nothing is replaced.
-            let mustBeChecked = overwrite && canVerifyDownloads != false
+            let mustBeChecked = overwrite && !keepsExisting
             let gate = TransferProgressEmissionGate(isFolderDownload: isDirectoryDownload)
             let progress = progressUpdater(for: record, gate: gate)
             return Task {
@@ -1460,7 +1476,7 @@ final class TransferEngine {
                         remotePath: remotePath, temporaryLocal: temporaryLocal, backend: backend
                     )
                 }
-                var replaces = overwrite
+                var replaces = overwrite && !keepsExisting
                 var note: String?
                 switch verification {
                 case .verified?:

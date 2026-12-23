@@ -178,7 +178,7 @@ final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         local: URL,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> SFTPFolderTransferResult {
-        try await sftp().downloadFolder(remotePath: remote, localURL: local) { update in
+        try await sftp().downloadFolder(remotePath: remote, localURL: local, removesOtherItems: true) { update in
             progress(update.bytesTransferred, update.bytesTotal)
         }
     }

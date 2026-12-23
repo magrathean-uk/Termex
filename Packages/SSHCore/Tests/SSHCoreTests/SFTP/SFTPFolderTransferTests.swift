@@ -65,6 +65,23 @@ final class SFTPFolderTransferTests: XCTestCase {
         XCTAssertEqual(second.bytesTransferred, first.bytesTransferred)
     }
 
+    func testSecondRunDropsWhatIsGoneFromTheServer() async throws {
+        let server = FolderServer(
+            files: ["/data/kept": Data("one".utf8), "/data/old/gone": Data("two".utf8)],
+            folders: ["/data": [.file("kept", size: 3, mtime: 1_000), .folder("old")], "/data/old": [.file("gone")]]
+        )
+        let sftp = await server.client()
+        let destination = try scratchFolder()
+        _ = try await sftp.downloadFolder(remotePath: "/data", localURL: destination, removesOtherItems: true)
+        XCTAssertEqual(try files(in: destination), ["kept": "one", "old/gone": "two"])
+
+        await server.replace("/data/kept", with: Data("one".utf8), listing: "/data", as: [.file("kept", size: 3, mtime: 1_000)])
+        let second = try await sftp.downloadFolder(remotePath: "/data", localURL: destination, removesOtherItems: true)
+
+        XCTAssertTrue(second.isComplete)
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: destination.path), ["kept"])
+    }
+
     /// 20 files of 40 chunks each: several are open at a time, and together
     /// they never ask for more than one file may.
     func testDownloadFetchesSeveralFilesAtOnceWithinOneRequestLimit() async throws {
