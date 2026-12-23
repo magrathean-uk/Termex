@@ -93,8 +93,6 @@ final class SessionStore {
         }
     }
 
-    var sessionCount: Int { viewModels.count }
-
     /// Called by TerminalSessionViewModel when its connection state changes.
     func updateConnectionStatus(for serverID: UUID, connected: Bool) {
         // The model of an ended session must not bring its server back.

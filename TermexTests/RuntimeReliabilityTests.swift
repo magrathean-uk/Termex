@@ -1,3 +1,4 @@
+import ConfigKit
 import NIOCore
 import SSHCore
 import SwiftData
@@ -60,6 +61,11 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(TerminalSessionViewState(statusText: "Connecting", isConnected: false, sessionBadge: nil).showsProgress)
         XCTAssertFalse(TerminalSessionViewState(statusText: "Connected", isConnected: true, sessionBadge: nil).showsProgress)
         XCTAssertFalse(TerminalSessionViewState(statusText: "Failed", isConnected: false, sessionBadge: .error).showsProgress)
+        XCTAssertFalse(
+            TerminalSessionViewState(
+                statusText: "Session ended.", isConnected: false, sessionBadge: nil, offersReconnect: true
+            ).showsProgress
+        )
     }
 
 
@@ -74,8 +80,8 @@ final class RuntimeReliabilityTests: XCTestCase {
 
         engine.start(using: context)
         engine.send(ArraySlice(Array("help\r".utf8)))
-        engine.sceneChanged(.didEnterBackground, using: context)
-        engine.sceneChanged(.didBecomeActive, using: context)
+        engine.applicationDidEnterBackground()
+        engine.applicationDidBecomeActive(using: context)
         await engine.startForward(
             SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 0),
             source: .manual
@@ -266,17 +272,19 @@ final class RuntimeReliabilityTests: XCTestCase {
 
         await firstSession.finish()
 
-        let stayedDisconnectedWithoutReconnect = await waitFor(timeout: 2.0) {
+        let endedWithoutReconnect = await waitFor(timeout: 2.0) {
             !engine.isConnected
-                && !engine.showReconnectPrompt
-                && factory.createdCount() == 1
+                && engine.showReconnectPrompt
+                && engine.statusText == "Session ended."
         }
-        XCTAssertTrue(stayedDisconnectedWithoutReconnect)
+        XCTAssertTrue(endedWithoutReconnect)
+        let reconnected = await waitFor(timeout: 0.5) { factory.createdCount() > 1 }
+        XCTAssertFalse(reconnected)
 
         engine.disconnect()
     }
 
-    func testAutoResumeForwardRecoveryKeepsRestoredAndSkippedRows() async throws {
+    func testAutoResumeRestoresConfiguredForwardAndPreviewOnItsPort() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
         let passwordID = "forward-recovery-password"
@@ -314,6 +322,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             transportRegistry: registry,
             secureStore: secureStore.adapter
         )
+        engine.isNetworkAvailable = { true }
 
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == .connected }
@@ -353,19 +362,18 @@ final class RuntimeReliabilityTests: XCTestCase {
                 })
                 && engine.activeForwards.contains(where: {
                     $0.source == .preview
-                        && $0.forward.bindPort == 0
-                        && $0.status == .inactive
-                        && $0.lastError == "Bind port 0 cannot be restored reliably after reconnect."
+                        && $0.forward.bindPort == 49152
+                        && $0.status == .active
                 })
-                && engine.forwardError == "Forward recovery restored 1 of 2; skipped 1, failed 0. First issue: Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."
+                && engine.forwardError == nil
         }
         XCTAssertTrue(recovered)
         XCTAssertEqual(factory.createdCount(), 2)
         let startedPorts = await transport.startedBindPorts()
-        XCTAssertEqual(startedPorts, [8080, 0, 8080])
+        XCTAssertEqual(startedPorts, [8080, 0, 8080, 49152])
 
         let previewRow = try XCTUnwrap(engine.activeForwards.first(where: { $0.source == .preview }))
-        XCTAssertNil(ForwardWebPreviewPlanner.previewURL(for: previewRow))
+        XCTAssertEqual(ForwardWebPreviewPlanner.previewURL(for: previewRow)?.absoluteString, "http://127.0.0.1:49152/")
 
         engine.disconnect()
     }
@@ -398,6 +406,17 @@ final class RuntimeReliabilityTests: XCTestCase {
         engine.start(using: context)
         let reachedAuthenticating = await waitFor { engine.connectionPhase == .authenticating }
         XCTAssertTrue(reachedAuthenticating)
+
+        trustProgress.publish(
+            activePrompt: KnownHostTrustRequest(
+                hostname: "other.example.com",
+                port: 22,
+                fingerprint: "SHA256:other",
+                keyType: "ssh-ed25519"
+            )
+        )
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(engine.connectionPhase, .authenticating, "another server's question is not this one's")
 
         trustProgress.publish(
             activePrompt: KnownHostTrustRequest(
@@ -773,10 +792,7 @@ final class RuntimeReliabilityTests: XCTestCase {
 
         let recovered = recoveredNonConfigForwards(from: [manual, preview, config, failedPreview])
 
-        XCTAssertEqual(recovered.count, 2)
-        XCTAssertEqual(recovered[0].1, .manual)
-        XCTAssertEqual(recovered[1].1, .preview)
-        XCTAssertEqual(recovered[1].0.bindPort, 0)
+        XCTAssertEqual(recovered.map(\.id), [manual.id, preview.id])
     }
 
     func testPersistentTmuxDoesNotAutoReconnectAfterAttachFailure() {
@@ -802,6 +818,55 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(ConnectionPhase.authenticating.statusText, "Authenticating")
         XCTAssertEqual(ConnectionPhase.openingShell.statusText, "Opening shell")
         XCTAssertEqual(ConnectionPhase.failed.statusText, nil)
+    }
+
+    func testForwardsOfTheServerWinOverTheSSHConfigAndRemovedOnesStayAway() throws {
+        let suite = "forward-merge-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = ServerProfile(name: "Merge", hostname: "example.com", username: "deploy")
+        func config(ports: [Int]) -> ResolvedHostConfig {
+            ResolvedHostConfig(
+                hostAlias: "example.com",
+                hostName: "example.com",
+                localForwards: ports.map {
+                    SSHForwardSpec(kind: .local, bindAddress: "127.0.0.1", bindPort: $0, targetHost: "db1", targetPort: 5432)
+                }
+            )
+        }
+        func forwards(_ config: ResolvedHostConfig?) -> [String] {
+            ForwardingCoordinator.configuredForwards(
+                config: config, server: ServerSnapshot(server: server), defaults: defaults
+            ).forwards.map { "\($0.bindPort) \($0.targetHost ?? "")" }
+        }
+
+        XCTAssertEqual(forwards(config(ports: [5432, 6432])), ["5432 db1", "6432 db1"], "an empty list takes the config's")
+
+        server.portForwards = [
+            PortForwardConfig(type: .local, bindPort: 5432, targetAddress: "db2", targetPort: 5432),
+            PortForwardConfig(type: .remote, bindPort: 6432, targetAddress: "db2", targetPort: 5432),
+        ]
+        XCTAssertEqual(forwards(config(ports: [5432, 6432])), ["5432 db2", "6432 db2", "6432 db1"])
+
+        server.portForwards = []
+        XCTAssertEqual(forwards(nil), [], "a config that cannot be read changes nothing")
+        XCTAssertEqual(forwards(config(ports: [5432, 6432])), ["6432 db1"], "a removed forward came back")
+        XCTAssertEqual(forwards(config(ports: [6432])), ["6432 db1"])
+        XCTAssertEqual(forwards(config(ports: [5432, 6432])), ["5432 db1", "6432 db1"], "new in the config again")
+
+        ForwardingCoordinator.noteForwardsTakenOver(
+            [PortForwardConfig(type: .local, bindPort: 6432)], serverID: server.id, defaults: defaults
+        )
+        XCTAssertEqual(forwards(config(ports: [5432, 6432])), ["5432 db1"])
+    }
+
+    func testOnlyAddressesOfTheLocalNetworkAskForItsPermission() {
+        for host in ["192.168.1.4", "10.0.0.1", "nas.local", "fd00::1", "fc00::1", "FE80::1%en0", "[fd12::1]", "::1"] {
+            XCTAssertTrue(LocalNetworkPermissionTrigger.requiresLocalNetworkPermission(for: host), host)
+        }
+        for host in ["fd.example.com", "fcserver", "fdroid.example.org", "2001:db8::1", "192.0.2.10", "example.com"] {
+            XCTAssertFalse(LocalNetworkPermissionTrigger.requiresLocalNetworkPermission(for: host), host)
+        }
     }
 
     func testForwardRestoreSummaryIncludesPrimaryIssueForRecovery() {
@@ -832,7 +897,7 @@ final class RuntimeReliabilityTests: XCTestCase {
 
         XCTAssertEqual(
             summary.userMessage,
-            "Started 1 of 2 port forward(s); skipped 0, failed 1."
+            "Started 1 of 2 port forwards; skipped 0, failed 1."
         )
     }
 
@@ -889,13 +954,13 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
         let targetContainer = try makeContainer()
         let targetContext = ModelContext(targetContainer)
 
         _ = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
-            password: "secret",
+            password: "archive-secret",
             into: targetContext
         )
 
@@ -919,7 +984,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
         let targetContainer = try makeContainer()
         let targetContext = ModelContext(targetContainer)
         let localRecord = KnownHostRecord(
@@ -944,7 +1009,7 @@ final class RuntimeReliabilityTests: XCTestCase {
 
         _ = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
-            password: "secret",
+            password: "archive-secret",
             into: targetContext
         )
 
@@ -1054,7 +1119,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         sourceContext.insert(key)
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
         let targetContainer = try makeContainer()
         let targetContext = ModelContext(targetContainer)
         let secureStore = FailingSecureStore(failAfterSaveCount: 1)
@@ -1062,7 +1127,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertThrowsError(
             try TermexArchiveTransfer.importArchive(
                 from: archiveURL,
-                password: "secret",
+                password: "archive-secret",
                 into: targetContext,
                 secureStore: secureStore.adapter
             )
@@ -1133,7 +1198,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
         let tamperedURL = archiveURL.deletingLastPathComponent()
             .appendingPathComponent("future-\(archiveURL.lastPathComponent)")
 
@@ -1156,7 +1221,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertThrowsError(
             try TermexArchiveTransfer.importArchive(
                 from: tamperedURL,
-                password: "secret",
+                password: "archive-secret",
                 into: targetContext
             )
         ) { error in
@@ -1178,7 +1243,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
         let tamperedURL = archiveURL.deletingLastPathComponent()
             .appendingPathComponent("iterations-\(archiveURL.lastPathComponent)")
         let archiveData = try Data(contentsOf: archiveURL)
@@ -1200,7 +1265,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertThrowsError(
             try TermexArchiveTransfer.importArchive(
                 from: tamperedURL,
-                password: "secret",
+                password: "archive-secret",
                 into: targetContext
             )
         ) { error in
@@ -1538,7 +1603,7 @@ private actor RecordingSSHTransport {
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { [self] _, _, _, _, _, _, _, _, _, _, _ in
+            openShell: { [self] _, _, _, _, _, _, _, _, _, _, _, _ in
                 await recordOpenShell()
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
@@ -1603,7 +1668,7 @@ private enum RecordingSSHTransportError: Error {
 private actor TrustProgressSSHTransport {
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { _, _, _, _, _, _, _, _, _, _, progress in
+            openShell: { _, _, _, _, _, _, _, _, _, _, progress, _ in
                 progress?(.authenticating)
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 throw CancellationError()
@@ -1626,7 +1691,7 @@ private actor ForwardRecoverySSHTransport {
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
-            openShell: { _, _, _, _, _, _, _, _, _, _, _ in
+            openShell: { _, _, _, _, _, _, _, _, _, _, _, _ in
                 throw RecordingSSHTransportError.unexpectedNetwork
             },
             disconnect: { _ in },

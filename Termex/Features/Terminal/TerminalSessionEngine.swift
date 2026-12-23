@@ -24,7 +24,7 @@ func shouldAutoReconnectPersistentTmux(
 /// The network or the server could not be reached, which a later attempt can cure.
 /// Credentials, host keys and settings need the user and are never retried.
 func isTransientConnectionFailure(_ error: Error) -> Bool {
-    if let error = error as? SSHCoreError {
+    if let error = SSHCoreError.reason(of: error) {
         switch error {
         case .timeout, .connectionLost, .invalidChannel:
             return true
@@ -116,11 +116,12 @@ func inactiveForwardMessage(for forward: SSHForward) -> String {
 
 func shouldClearForwardErrorAfterRecovery(activeForwards: [ForwardSession], recoveredIndex: Int) -> Bool {
     !activeForwards.enumerated().contains { index, forward in
-        index != recoveredIndex && (forward.status == .inactive || forward.status == .error)
+        index != recoveredIndex && forward.status != .active && !forward.isStoppedByUser
     }
 }
 
 func forwardIssueMessage(for session: ForwardSession) -> String? {
+    guard !session.isStoppedByUser else { return nil }
     let lastError = session.lastError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     switch session.status {
     case .active:
@@ -139,7 +140,7 @@ func forwardIssueMessage(for session: ForwardSession) -> String? {
 
 func remainingForwardIssueMessage(activeForwards: [ForwardSession], excluding excludedID: UUID? = nil) -> String? {
     activeForwards
-        .first(where: { $0.id != excludedID && ($0.status == .inactive || $0.status == .error) })
+        .first(where: { $0.id != excludedID && $0.status != .active && !$0.isStoppedByUser })
         .flatMap(forwardIssueMessage(for:))
 }
 
@@ -153,37 +154,9 @@ func retriedForwardFailureMessage(session: ForwardSession, forwardError: String?
     return nil
 }
 
-func recoveredNonConfigForwards(from activeForwards: [ForwardSession]) -> [(SSHForward, ForwardSource)] {
-    activeForwards.compactMap { session in
-        guard session.shouldAttemptRecovery else { return nil }
-        switch session.source {
-        case .manual, .preview:
-            return (session.forward, session.source)
-        case .config:
-            return nil
-        }
-    }
-}
-
-enum TerminalSessionSceneEvent: Equatable {
-    case didEnterBackground
-    case didBecomeActive
-    case networkDidRestore
-}
-
-enum ConnectionTransportUnavailableError: LocalizedError {
-    case unavailable(ConnectionTransport)
-
-    var errorDescription: String? {
-        switch self {
-        case .unavailable(.mosh):
-            return "Mosh is not available in this build. Use SSH for this server until the bundled Mosh client is installed."
-        case .unavailable(.eternalTerminal):
-            return "Eternal Terminal is not available in this build. Use SSH for this server until the bundled ET client is installed."
-        case .unavailable(let transport):
-            return "\(transport.displayName) transport is not available in this build."
-        }
-    }
+/// The rows that a reconnect starts again although no configuration names them.
+func recoveredNonConfigForwards(from activeForwards: [ForwardSession]) -> [ForwardSession] {
+    activeForwards.filter { $0.source != .config && $0.shouldAttemptRecovery }
 }
 
 @MainActor @Observable
@@ -216,6 +189,9 @@ final class TerminalSessionEngine {
     private var backgroundDisconnectMessagePending = false
     /// The liveness probe that decides whether a returned-to session is still attached.
     private var connectionCheckTask: Task<Void, Never>?
+    private var receivedOutputDuringCheck = false
+    /// Without a network a probe can only fail, and its failure closes the connection.
+    @ObservationIgnored var isNetworkAvailable: @MainActor () -> Bool = { NetworkMonitor.shared.isConnected }
     /// Set when the idle policy closes the session, so the close that follows is
     /// reported as planned rather than as a transport failure and is not retried.
     private var idleDisconnectMessage: String?
@@ -260,7 +236,6 @@ final class TerminalSessionEngine {
     @ObservationIgnored private var passphraseRequestID: UUID?
     /// How long an attach may stay without confirmation.
     @ObservationIgnored var persistentTmuxAttachTimeout: Duration = .seconds(20)
-    private var configuredForwards: [SSHForward] = []
     private var cachedProxyHops: [SSHProxyHop] = []
     private var cachedAuth: SSHAuthentication?
     private var cachedHost: SSHHost?
@@ -268,6 +243,7 @@ final class TerminalSessionEngine {
     private var forwardAgentEnabled = false
     private var keepAliveInterval: TimeInterval?
     private var passphraseContinuation: CheckedContinuation<String?, Never>?
+    private var passphraseWaiter: UUID?
     private var reconnectAttempt = 0
     /// The engine, not the user, is bringing a lost session back. Stays set over
     /// failed attempts, so that the next one follows.
@@ -306,8 +282,8 @@ final class TerminalSessionEngine {
     private var userReconnectPending = false
     /// Set by the user's "Start New tmux Session" choice; consumed by the next connect.
     private var startNewTmuxForNextConnect = false
-    /// Keeps "Started a new tmux session." on screen briefly instead of clearing it on the next output chunk.
-    private var holdsNewTmuxSessionNotice = false
+    /// A notice that stays on screen briefly instead of going with the next output chunk.
+    private var heldNotice: String?
     private var suppressTerminalDeviceAttributesUntil: Date = .distantPast
     var transferConnectionContext: TransferConnectionContext? {
         guard let cachedHost, let cachedAuth else { return nil }
@@ -328,8 +304,15 @@ final class TerminalSessionEngine {
     private let trustProgress: KnownHostsTrustProgressAdapter
     private let hasSavedTmuxSession: (UUID) -> Bool
     private let localSessionFactory: @Sendable (String) -> any TerminalTransportSession
-    /// One-shot password override for retry-with-password auto-fix
-    private var overridePassword: String?
+    /// Passwords typed after a refused login, each for the one server that refused it. They serve
+    /// the reconnects of this session too, until the user disconnects or the server refuses them.
+    private var typedPasswords = TypedPasswords()
+    /// The jump host that needs the next typed password, or nil for the destination.
+    private var passwordRequester: JumpHostLogin?
+    /// Set by the switch below the password field.
+    var savesTypedPassword = false
+    /// A typed password that goes to the Keychain once the server has accepted it.
+    private var passwordToSave: String?
 
     enum EnvironmentalStatus {
         case good, moderate, poor
@@ -455,21 +438,35 @@ final class TerminalSessionEngine {
         connect(using: modelContext)
     }
 
-    func sceneChanged(_ event: TerminalSessionSceneEvent, using modelContext: ModelContext) {
-        switch event {
-        case .didEnterBackground:
-            applicationDidEnterBackground()
-        case .didBecomeActive:
-            applicationDidBecomeActive(using: modelContext)
-        case .networkDidRestore:
-            networkDidRestore(using: modelContext)
-        }
-    }
-
     /// Retry connection with a user-supplied password (auth failure auto-fix)
     func connectWithPassword(_ password: String, using modelContext: ModelContext) {
-        overridePassword = password
+        typedPasswords.set(password, for: passwordRequester)
+        passwordToSave = savesTypedPassword && canSaveTypedPassword ? password : nil
+        savesTypedPassword = false
         connect(using: modelContext)
+    }
+
+    /// False for a jump host, whose login is not that of this server, for a server that is not
+    /// saved, and for one that logs in with keys only and would never use a saved password.
+    var canSaveTypedPassword: Bool {
+        passwordRequester == nil && server.modelContext != nil && server.authMode != .key
+    }
+
+    private func saveAcceptedPassword() {
+        guard let password = passwordToSave else { return }
+        passwordToSave = nil
+        let previousID = server.passwordKeychainID
+        do {
+            try CredentialRepair.savePassword(password, for: server, secureStore: secureStore)
+            // With an earlier password the link is saved already.
+            if previousID == nil { try server.modelContext?.save() }
+        } catch {
+            if previousID == nil, let id = server.passwordKeychainID {
+                server.passwordKeychainID = nil
+                secureStore.delete(id)
+            }
+            errorMessage = "The connection is open, but the password could not be saved. \(error.localizedDescription)"
+        }
     }
 
     func connect(using modelContext: ModelContext) {
@@ -513,27 +510,23 @@ final class TerminalSessionEngine {
         forwardError = nil
         sessionBadge = nil
         lifecycleState = reconnectAttempt > 0 ? .reconnecting : .connecting
-        pendingTmuxAttachMode = .none
-        pendingTmuxAttachOutputBuffer = []
-        pendingTmuxScript = nil
+        clearPendingTmuxAttach()
         tmuxClientEnd = nil
         closedAfterTmuxClientEnd = false
-        tmuxResumeCoordinator = nil
         pendingTmuxStartupCommandFailure = false
         didPresentTmuxStartupCommandFailure = false
         pendingTmuxRecoveryResult = nil
         establishedSessionKind = nil
         userReconnectPending = false
-        pendingTmuxAttachTask?.cancel()
-        pendingTmuxAttachTask = nil
+        heldNotice = nil
         trustPromptMonitorTask?.cancel()
         trustPromptMonitorTask = nil
         reconnectTask?.cancel()
         stallWatchdogTask?.cancel()
         tearDownInputWriter()
         let generation = beginConnectionGeneration()
-        let passwordOverride = overridePassword
-        overridePassword = nil
+        let typedPasswords = self.typedPasswords
+        passwordRequester = nil
         Log.sessionDebug(
             "terminal connect start server id=\(server.id.uuidString) name=\(server.displayName) reconnectAttempt=\(reconnectAttempt)",
             serverID: server.id
@@ -558,7 +551,7 @@ final class TerminalSessionEngine {
             interactiveHandshake: max(SSHConnectionTimeouts.default.interactiveHandshake, TimeInterval(settings.connectionTimeout)),
             shellChannelOpen: SSHConnectionTimeouts.default.shellChannelOpen
         )
-        outputTask = Task(priority: .userInitiated) { [serverSnapshot, container, interval, runtimeDefaults, timeouts, passwordOverride, reconnectingFromResume, generation, weak self] in
+        outputTask = Task(priority: .userInitiated) { [serverSnapshot, container, interval, runtimeDefaults, timeouts, typedPasswords, reconnectingFromResume, generation, weak self] in
             guard let self else { return }
             var forwardRestoreTask: Task<Void, Never>?
             defer {
@@ -567,12 +560,9 @@ final class TerminalSessionEngine {
                     // A newer attempt owns the session, input writer, tmux
                     // resume and background task now; leave them alone.
                     guard self.connectionGeneration == generation else { return }
-                    self.pendingTmuxAttachTask?.cancel()
-                    self.pendingTmuxAttachTask = nil
+                    self.clearPendingTmuxAttach()
                     self.trustPromptMonitorTask?.cancel()
                     self.trustPromptMonitorTask = nil
-                    self.pendingTmuxAttachOutputBuffer = []
-                    self.tmuxResumeCoordinator = nil
                     self.outputTask = nil
                     self.session = nil
                     self.tearDownInputWriter()
@@ -580,10 +570,7 @@ final class TerminalSessionEngine {
                     self.establishedSessionKind = nil
                     self.isConnected = false
                     self.stopStallWatchdog()
-                    if self.backgroundTaskID != .invalid {
-                        UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
-                        self.backgroundTaskID = .invalid
-                    }
+                    self.endBackgroundTask()
                     self.resumePendingReconnectIfNeeded()
                 }
             }
@@ -611,7 +598,8 @@ final class TerminalSessionEngine {
                     context: context,
                     keyResolver: keyResolver,
                     secureStore: self.secureStore,
-                    passwordOverride: passwordOverride,
+                    passwordOverride: typedPasswords.destination,
+                    jumpHostPasswords: typedPasswords.jumpHosts,
                     keepAliveInterval: interval,
                     agentForwardingDefault: runtimeSettings.agentForwarding
                 )
@@ -646,6 +634,11 @@ final class TerminalSessionEngine {
                     self.forwardAgentEnabled = connectionPlan.forwardAgent
                     self.keepAliveInterval = connectionPlan.keepAliveInterval
                     self.connectionReport = connectionPlan.report
+                    let skippedKeys = connectionPlan.readFailures.map(\.message)
+                    self.connectionReport.skippedKeys = skippedKeys.isEmpty ? nil : skippedKeys
+                    for message in skippedKeys {
+                        self.recordEvent(kind: "auth.key.skipped", message: message)
+                    }
                 }
 
                 await LocalNetworkPermissionTrigger.requestIfNeeded(
@@ -658,23 +651,32 @@ final class TerminalSessionEngine {
                     : nil
                 try Task.checkCancellation()
                 await MainActor.run {
-                    self.startTrustPromptMonitor()
+                    self.startTrustPromptMonitor(for: [host] + proxyHops.map(\.host))
                 }
                 let transportDriver = await MainActor.run {
                     self.transportRegistry.transport(for: self.server)
                 }
-                let terminalSession = try await transportDriver.open(
-                    context: TerminalTransportContext(
-                        server: serverSnapshot,
-                        connectionPlan: connectionPlan,
-                        terminalSize: TerminalTransportSize(
-                            columns: termSize?.columns ?? 80,
-                            rows: termSize?.rows ?? 24
-                        ),
-                        timeouts: timeouts,
-                        runtimeSettings: runtimeSettings,
-                        command: tmuxLoader
+                var transportContext = TerminalTransportContext(
+                    server: serverSnapshot,
+                    connectionPlan: connectionPlan,
+                    terminalSize: TerminalTransportSize(
+                        columns: termSize?.columns ?? 80,
+                        rows: termSize?.rows ?? 24
                     ),
+                    timeouts: timeouts,
+                    runtimeSettings: runtimeSettings,
+                    command: tmuxLoader
+                )
+                // A banner can hold what the login still needs, such as a link to approve it.
+                transportContext.loginBanner = { [weak self] banner in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.connectionGeneration == generation, !self.isConnected,
+                              self.session == nil else { return }
+                        self.setConnectionPhase(.authenticating, status: "Message from \(banner.hostname): \(banner.text)")
+                    }
+                }
+                let terminalSession = try await transportDriver.open(
+                    context: transportContext,
                     progress: { [weak self] progress in
                         Task { @MainActor [weak self] in
                             guard let self, self.connectionGeneration == generation else { return }
@@ -698,6 +700,7 @@ final class TerminalSessionEngine {
                     self.stopTrustPromptMonitor()
                     self.pendingTmuxAttachTask?.cancel()
                     self.session = terminalSession
+                    self.saveAcceptedPassword()
                     // The surface may have resized before or during connection; the remote only
                     // knows the size the channel opened with. Send the latest grid now.
                     if let grid = self.terminalController.terminalSize {
@@ -707,13 +710,6 @@ final class TerminalSessionEngine {
                     self.recordActivity()
                     if let banner = terminalSession.bannerMessage, !banner.isEmpty {
                         self.feedTerminal(terminalOutput(forBanner: banner))
-                    }
-                    if self.backgroundTaskID != .invalid {
-                        UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
-                    }
-                    self.backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TermexSSH") {
-                        UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
-                        self.backgroundTaskID = .invalid
                     }
                     self.startStallWatchdog()
                     if shouldUsePersistentTmux {
@@ -746,7 +742,10 @@ final class TerminalSessionEngine {
                     } else {
                         self.bypassPersistentTmuxForNextConnect = false
                         self.startNewTmuxForNextConnect = false
-                        self.finishTransportConnection(resumedConnection: reconnectingFromResume, kind: .plainShell)
+                        self.finishTransportConnection(
+                            resumedConnection: reconnectingFromResume && self.hasEstablishedSession,
+                            kind: .plainShell
+                        )
                         if let startup = self.startupTyping {
                             self.send(Array(startup.utf8)[...])
                         }
@@ -768,8 +767,11 @@ final class TerminalSessionEngine {
                     )
                 }
 
-                for await chunk in terminalSession.output {
+                for await received in terminalSession.output {
                     if Task.isCancelled { break }
+                    let chunk = terminalSession.textEncoding == .isoLatin1
+                        ? TerminalLatin1.utf8(from: received)
+                        : received
 
                     await MainActor.run {
                         // The status line of tmux changes every minute, so output says nothing
@@ -777,20 +779,14 @@ final class TerminalSessionEngine {
                         if self.establishedSessionKind != .persistentTmux {
                             self.recordActivity()
                         }
-                        if self.pendingReconnectContainer != nil, !self.appInBackground, self.isConnected {
-                            self.pendingReconnectContainer = nil
-                            self.pendingReconnectWithoutPersistentTmux = false
-                            self.shouldAutoReconnectOnResume = false
-                            self.autoResumeReconnectBudget.clear()
-                            self.backgroundDisconnectMessagePending = false
-                        }
+                        self.noteOutputAfterReturn()
                         if self.connectionPhase == .checkingConnection, !self.appInBackground, !chunk.isEmpty {
                             self.confirmConnection(evidence: "The remote side sent output.")
                         }
                         let attachResolvedChunk = self.resolvePendingTmuxAttachIfNeeded(from: chunk)
                         let displayChunk = self.consumeRuntimeTmuxMarkersIfNeeded(from: attachResolvedChunk)
                         self.feedTerminal(displayChunk)
-                        if self.statusText != nil, self.pendingTmuxAttachMode == .none, !self.holdsNewTmuxSessionNotice,
+                        if self.statusText != nil, self.pendingTmuxAttachMode == .none, self.heldNotice == nil,
                            self.pendingTmuxRecoveryResult == nil {
                             self.statusText = nil
                         }
@@ -801,7 +797,9 @@ final class TerminalSessionEngine {
                 if !Task.isCancelled {
                     await MainActor.run {
                         guard self.connectionGeneration == generation else { return }
+                        self.terminalController.finishOutput()
                         self.stopStallWatchdog()
+                        self.noteTelemetryEnded()
                         self.connectionCheckTask?.cancel()
                         self.connectionCheckTask = nil
                         if !self.userInitiatedDisconnect {
@@ -821,12 +819,7 @@ final class TerminalSessionEngine {
                                 self.autoResumeReconnectBudget.clear()
                             }
                             let bypassedPersistentTmux = self.hasBypassedPersistentTmux
-                            self.pendingTmuxAttachTask?.cancel()
-                            self.pendingTmuxAttachTask = nil
-                            self.pendingTmuxAttachMode = .none
-                            self.pendingTmuxAttachOutputBuffer = []
-                            self.pendingTmuxScript = nil
-                            self.tmuxResumeCoordinator = nil
+                            self.clearPendingTmuxAttach()
                             self.establishedSessionKind = nil
                             self.isConnected = false
                             let hasQueuedReconnect = self.pendingReconnectContainer != nil
@@ -942,14 +935,9 @@ final class TerminalSessionEngine {
         statusText = nil
         showReconnectPrompt = false
         sessionBadge = nil
-        pendingTmuxAttachMode = .none
-        pendingTmuxAttachTask?.cancel()
-        pendingTmuxAttachTask = nil
+        clearPendingTmuxAttach()
         trustPromptMonitorTask?.cancel()
         trustPromptMonitorTask = nil
-        pendingTmuxAttachOutputBuffer = []
-        pendingTmuxScript = nil
-        tmuxResumeCoordinator = nil
         pendingTmuxStartupCommandFailure = false
         didPresentTmuxStartupCommandFailure = false
         bypassPersistentTmuxForNextConnect = false
@@ -957,17 +945,14 @@ final class TerminalSessionEngine {
         pendingTmuxRecoveryResult = nil
         establishedSessionKind = nil
         userReconnectPending = false
-        holdsNewTmuxSessionNotice = false
+        heldNotice = nil
         pendingReconnectContainer = nil
         pendingReconnectWithoutPersistentTmux = false
         connectionReport.lastStatus = "Disconnected"
         connectionError = nil
         errorMessage = nil
         recordEvent(kind: "disconnect.manual", message: "Disconnected by user.")
-        if backgroundTaskID != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskID)
-            backgroundTaskID = .invalid
-        }
+        endBackgroundTask()
         let wasLocalSession = activeConnectionTransport == .local
         // A new generation fences off everything the old attempt still has in
         // flight: progress, cleanup, forward restore and reconnect tasks.
@@ -1033,7 +1018,29 @@ final class TerminalSessionEngine {
         cachedHost = nil
         cachedProxyHops = []
         cachedAgentProvider = nil
-        overridePassword = nil
+        // Not `passwordRequester`: an error sheet that is still open must point at the right server.
+        typedPasswords = TypedPasswords()
+        passwordToSave = nil
+        savesTypedPassword = false
+    }
+
+    /// Everything that waits for tmux to confirm the attach.
+    private func clearPendingTmuxAttach() {
+        pendingTmuxAttachTask?.cancel()
+        pendingTmuxAttachTask = nil
+        pendingTmuxAttachMode = .none
+        pendingTmuxAttachOutputBuffer = []
+        pendingTmuxScript = nil
+        tmuxResumeCoordinator = nil
+    }
+
+    /// Forgets the reconnect that a return to the app or to the network has queued.
+    private func clearQueuedReconnect() {
+        pendingReconnectContainer = nil
+        pendingReconnectWithoutPersistentTmux = false
+        shouldAutoReconnectOnResume = false
+        autoResumeReconnectBudget.clear()
+        backgroundDisconnectMessagePending = false
     }
 
     private func setConnectionPhase(_ phase: ConnectionPhase, status: String? = nil) {
@@ -1068,16 +1075,25 @@ final class TerminalSessionEngine {
         }
     }
 
-    private func startTrustPromptMonitor() {
+    /// Follows only the trust questions for this attempt's own hosts, jump hosts included, and makes
+    /// them appear in the window that shows this server.
+    private func startTrustPromptMonitor(for hosts: [SSHHost]) {
+        let endpoints = Set(hosts.map { KnownHostEndpointKey(hostname: $0.hostname, port: $0.port) })
+        let serverID = server.id
         trustPromptMonitorTask?.cancel()
+        // Noted before the connection starts, so that no question can come first.
+        let attempt = KnownHostsPromptCoordinator.shared.connectionAttemptStarted(to: endpoints) {
+            SessionStore.shared.sceneSessionIdentifier(presenting: serverID)
+        }
         trustPromptMonitorTask = Task { @MainActor [weak self] in
+            defer { KnownHostsPromptCoordinator.shared.connectionAttemptEnded(attempt) }
             guard let self else { return }
             var sawPrompt = false
             for await snapshot in self.trustProgress.snapshots() {
                 guard !Task.isCancelled, self.outputTask != nil, !self.isConnected else {
                     break
                 }
-                if snapshot.isPresentingPrompt {
+                if snapshot.isWaiting(for: endpoints) {
                     sawPrompt = true
                     self.setConnectionPhase(.awaitingTrust)
                 } else if sawPrompt, self.connectionPhase == .awaitingTrust {
@@ -1096,7 +1112,8 @@ final class TerminalSessionEngine {
 
     /// Counts a successful SSH connection once per connection, and the tmux feature when it is in use.
     private func noteTelemetryConnected() {
-        guard !isDemoModeEnabledProvider(), telemetryConnectedAt == nil else { return }
+        guard !isDemoModeEnabledProvider(), telemetryConnectedAt == nil,
+              establishedSessionKind == .persistentTmux || establishedSessionKind == .plainShell else { return }
         telemetryConnectedAt = Date()
         TermexTelemetry.connection(ok: true)
         if server.usePersistentTmux { TermexTelemetry.feature("tmux") }
@@ -1116,6 +1133,16 @@ final class TerminalSessionEngine {
         }
         noteTelemetryEnded()
         let diagnostic = SSHDiagnostic.from(error)
+        passwordRequester = (error as? JumpHostCredentialsError)?.login
+            ?? (error as? SSHConnectionFailure)?.jumpHost.map {
+                JumpHostLogin(hostname: $0.hostname, port: $0.port, username: $0.username)
+            }
+        if case .authenticationFailed? = SSHCoreError.reason(of: error) {
+            // An empty one counts as none, so that a saved password gets its turn again.
+            typedPasswords.set("", for: passwordRequester)
+            if passwordRequester == nil { passwordToSave = nil }
+        }
+        if !keepsQueuedReconnect(after: error) { clearQueuedReconnect() }
         // A host-key question that ran into the timeout is still the user's to answer.
         let retriesAutomatically = isReconnectingAutomatically
             && hasEstablishedSession
@@ -1127,17 +1154,13 @@ final class TerminalSessionEngine {
         // Opens the error sheet, so it stays empty while the engine goes on by itself.
         connectionError = retriesAutomatically ? nil : error
         errorMessage = nil
-        pendingTmuxAttachMode = .none
-        pendingTmuxAttachTask?.cancel()
-        pendingTmuxAttachTask = nil
-        pendingTmuxAttachOutputBuffer = []
-        tmuxResumeCoordinator = nil
+        clearPendingTmuxAttach()
         lifecycleState = .failed
         setConnectionPhase(.failed, status: diagnostic.summary)
         pendingTmuxRecoveryResult = nil
         establishedSessionKind = nil
         sessionBadge = retriesAutomatically ? .paused : .error
-        showReconnectPrompt = !appInBackground && !retriesAutomatically
+        showReconnectPrompt = !retriesAutomatically && !(appInBackground && shouldAutoReconnectOnResume)
         connectionReport.lastStatus = "Failed"
         connectionReport.lastError = reconnectAttempt > 0
             ? "\(diagnostic.summary) (after \(reconnectAttempt) reconnect attempt\(reconnectAttempt == 1 ? "" : "s"))"
@@ -1151,6 +1174,14 @@ final class TerminalSessionEngine {
             scheduleReconnect(using: modelContext, status: "Reconnecting", allowActiveOutputTask: true)
             connectionReport.lastError = diagnostic.summary
         }
+    }
+
+    /// Leaving the app during an attempt queues another one. After an answer that only the user can
+    /// change it would ask the same question again, or send a refused password a second time.
+    private func keepsQueuedReconnect(after error: Error) -> Bool {
+        if isTransientConnectionFailure(error) { return true }
+        // In the background a password or key can be missing only because the device is locked.
+        return appInBackground && (error is AuthResolutionError || error is JumpHostCredentialsError)
     }
 
     // MARK: - I/O
@@ -1170,6 +1201,7 @@ final class TerminalSessionEngine {
     private func feedTerminal(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
         if let lastFedGeneration, lastFedGeneration != connectionGeneration {
+            terminalController.forgetReportedHost()
             terminalController.feed(bytes: Self.newSessionModes[...])
         }
         lastFedGeneration = connectionGeneration
@@ -1221,7 +1253,8 @@ final class TerminalSessionEngine {
         UploadDestination.resolve(
             reportedPath: terminalController.remoteCWD,
             reportCount: terminalController.remoteCWDReportCount,
-            staleThroughCount: staleRemoteFolderReportCount
+            staleThroughCount: staleRemoteFolderReportCount,
+            otherHost: terminalController.remoteCWDIsFromAnotherHost ? (terminalController.remoteCWDHost ?? "") : nil
         )
     }
 
@@ -1244,7 +1277,11 @@ final class TerminalSessionEngine {
         // carry no ordering guarantee, so rapid input (or a split paste) could
         // reach the channel out of order, and `try?` swallowed failed writes.
         ensureInputWriter()
-        inputContinuation?.yield(PendingInputWrite(session: session, payload: Data(data)))
+        // Keys, pastes, snippets and startup commands all pass here.
+        let payload = session.textEncoding == .isoLatin1
+            ? Data(TerminalLatin1.bytes(fromUTF8: data))
+            : Data(data)
+        inputContinuation?.yield(PendingInputWrite(session: session, payload: payload))
     }
 
     private struct PendingInputWrite: Sendable {
@@ -1363,24 +1400,29 @@ final class TerminalSessionEngine {
                 await MainActor.run {
                     guard let self else { return }
                     self.recordActivity()
-                    if self.pendingReconnectContainer != nil, !self.appInBackground, self.isConnected {
-                        self.pendingReconnectContainer = nil
-                        self.pendingReconnectWithoutPersistentTmux = false
-                        self.shouldAutoReconnectOnResume = false
-                        self.autoResumeReconnectBudget.clear()
-                        self.backgroundDisconnectMessagePending = false
-                    }
+                    self.noteOutputAfterReturn()
                     self.feedTerminal(chunk)
                 }
             }
             await MainActor.run {
                 guard let self, self.connectionGeneration == generation else { return }
+                self.terminalController.finishOutput()
                 self.outputTask = nil
                 if self.activeConnectionTransport == .local {
+                    self.connectionCheckTask?.cancel()
+                    self.connectionCheckTask = nil
                     self.session = nil
                     self.activeConnectionTransport = nil
                     self.establishedSessionKind = nil
                     self.isConnected = false
+                    if self.pendingReconnectContainer == nil, !self.userReconnectPending {
+                        // `exit` ends the session for good, and nothing else says how to go on.
+                        self.recordEvent(kind: "session.ended", message: "Session ended.")
+                        self.lifecycleState = .idle
+                        self.setConnectionPhase(.idle, status: "Session ended.")
+                        self.sessionBadge = nil
+                        self.showReconnectPrompt = true
+                    }
                     self.resumePendingReconnectIfNeeded()
                 }
             }
@@ -1395,6 +1437,7 @@ final class TerminalSessionEngine {
             KeyUnlockCache.shared.clearAll()
         }
         guard !isDemoModeEnabled, isConnected || outputTask != nil || isReconnectingAutomatically else { return }
+        if activeConnectionTransport != .local { beginBackgroundTask() }
         connectionCheckTask?.cancel()
         connectionCheckTask = nil
         shouldAutoReconnectOnResume = true
@@ -1402,6 +1445,21 @@ final class TerminalSessionEngine {
         lifecycleState = .suspended
         connectionPhase = .suspended
         sessionBadge = .paused
+    }
+
+    /// Keeps the app running for a while after each switch away. iOS ends the allowance when it is
+    /// used up, so every time needs a request of its own.
+    private func beginBackgroundTask() {
+        endBackgroundTask()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TermexSSH") {
+            self.endBackgroundTask()
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
     }
 
     /// Leaves the reconnect, or the check of a connection made meanwhile, to the next
@@ -1416,6 +1474,7 @@ final class TerminalSessionEngine {
 
     func applicationDidBecomeActive(using modelContext: ModelContext) {
         appInBackground = false
+        endBackgroundTask()
         guard !isDemoModeEnabled, !userInitiatedDisconnect else { return }
 
         if isConnected {
@@ -1501,11 +1560,14 @@ final class TerminalSessionEngine {
     /// Moves a connected-looking session to "Checking connection" and asks the
     /// transport whether it still answers. The visible buffer is untouched. An
     /// answer confirms the session; silence, an error or a missing session sends
-    /// it down the existing reconnect path. Any output also confirms it (see the
-    /// output loop), so a lively shell never waits for the probe.
+    /// it down the existing reconnect path. Any output also shows it as connected (see
+    /// the output loop), so a lively shell never waits for the probe. The probe goes on
+    /// then, because the output can be older than the interruption.
     private func beginConnectionCheck(using modelContext: ModelContext, reason: String) {
         connectionCheckTask?.cancel()
+        receivedOutputDuringCheck = false
         let checkedSession = session
+        let needsNetwork = activeConnectionTransport != .local
         let generation = connectionGeneration
         let container = modelContext.container
         lifecycleState = .reconnecting
@@ -1516,21 +1578,36 @@ final class TerminalSessionEngine {
         recordEvent(kind: "connection.check.started", message: "\(reason). Checking that the connection still responds.")
 
         connectionCheckTask = Task { @MainActor [weak self] in
+            // A connection can survive a gap in the network. If it does not, the transport
+            // notices by itself and the output ends.
+            while needsNetwork, let self, !self.isNetworkAvailable() {
+                guard !Task.isCancelled, self.connectionGeneration == generation else { return }
+                if self.connectionPhase == .checkingConnection, self.statusText != Self.waitingForNetworkStatus {
+                    self.setConnectionPhase(.checkingConnection, status: Self.waitingForNetworkStatus)
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let self, !Task.isCancelled, self.connectionGeneration == generation else { return }
+            if self.statusText == Self.waitingForNetworkStatus {
+                self.setConnectionPhase(.checkingConnection)
+            }
             let answer: Bool?
             if let checkedSession {
                 answer = await checkedSession.checkConnectionLiveness()
             } else {
                 answer = false
             }
-            guard let self, !Task.isCancelled,
-                  self.connectionGeneration == generation,
-                  self.isConnected,
-                  self.connectionPhase == .checkingConnection else { return }
+            guard !Task.isCancelled, self.connectionGeneration == generation else { return }
             self.connectionCheckTask = nil
+            guard self.isConnected,
+                  self.connectionPhase == .checkingConnection || self.connectionPhase == .connected else { return }
             switch answer {
             case .some(true):
+                self.clearQueuedReconnect()
                 self.confirmConnection(evidence: "The connection answered a keepalive.")
             case nil:
+                // Without a probe, output is the only sign of life there is.
+                if self.receivedOutputDuringCheck { self.clearQueuedReconnect() }
                 self.confirmConnection(evidence: "This transport has no probe of its own; relying on its own state.")
             case .some(false):
                 self.failConnectionCheck(session: checkedSession, container: container)
@@ -1538,11 +1615,22 @@ final class TerminalSessionEngine {
         }
     }
 
-    /// Fresh evidence arrived: a probe answer or output from the remote side.
+    private static let waitingForNetworkStatus = "Waiting for the network"
+
+    /// Output after a return can have waited here since before the interruption, so the queued
+    /// reconnect stays until the probe has answered.
+    private func noteOutputAfterReturn() {
+        guard !appInBackground, isConnected else { return }
+        if connectionCheckTask != nil {
+            receivedOutputDuringCheck = true
+        } else if pendingReconnectContainer != nil {
+            clearQueuedReconnect()
+        }
+    }
+
+    /// Evidence arrived: a probe answer or output from the remote side.
     private func confirmConnection(evidence: String) {
         guard isConnected, connectionPhase == .checkingConnection else { return }
-        connectionCheckTask?.cancel()
-        connectionCheckTask = nil
         lifecycleState = .connected
         connectionPhase = .connected
         statusText = nil
@@ -1592,7 +1680,6 @@ final class TerminalSessionEngine {
         guard isConnected else { return }
         let type = NetworkMonitor.shared.connectionType
         let message = "Network path changed while connected: \(type)"
-        connectionReport.lastStatus = "Network path changed"
         recordEvent(kind: "network.path.changed", message: message)
         Log.sshInfo(message, serverID: server.id)
         guard !isDemoModeEnabled, !userInitiatedDisconnect else { return }
@@ -1618,32 +1705,59 @@ final class TerminalSessionEngine {
         // The restore task outlives a disconnect until its connection task
         // ends; stop writing forwards once this attempt is cancelled or replaced.
         guard !Task.isCancelled, connectionGeneration == generation, forwardEpoch == epoch else { return }
-        let newConfigForwards = ForwardingCoordinator.configuredForwards(config: config, server: server)
+        let configured = ForwardingCoordinator.configuredForwards(config: config, server: server)
+        for note in configured.notes {
+            recordEvent(kind: "forward.config.skipped", message: note)
+        }
 
-        configuredForwards = newConfigForwards
-
-        let nonConfigForwards = recoveredNonConfigForwards(from: activeForwards)
-        // Take the list over: stop every old handle (a shell EOF or a failed
-        // check can leave a live lease behind a row) and wait for pending stops,
-        // so the old listener has released a fixed port before rebinding.
-        // The epoch stays: a manual start this same attempt began (credentials
-        // are cached before the shell opens) still belongs to this connection.
-        _ = detachAllForwards(advancingEpoch: false)
+        // Stop every old handle (a shell EOF or a failed check can leave a live
+        // lease behind a row) and wait for pending stops, so the old listener
+        // has released a fixed port before rebinding. The epoch stays: a manual
+        // start this same attempt began (credentials are cached before the shell
+        // opens) still belongs to this connection.
+        // The rows of forwards that the user added stay in the list, because
+        // nothing else remembers them: a connection that drops again before
+        // their turn must still find them there.
+        forwardRetryOnPortRelease.removeAll()
+        let oldHandles = activeForwards.map(\.handle)
+        activeForwards.removeAll { $0.source == .config }
+        for index in activeForwards.indices where activeForwards[index].status == .active {
+            activeForwards[index].status = .inactive
+            activeForwards[index].lastError = nil
+        }
+        forwardError = nil
+        stopForwardHandles(oldHandles, host: forwardHost)
+        let waitingRows = recoveredNonConfigForwards(from: activeForwards)
+        let oldRowIDs = Set(activeForwards.map(\.id))
         let ownsConnection = {
             !Task.isCancelled && self.connectionGeneration == generation && self.forwardEpoch == epoch
         }
         // Bounded: a stop stuck on a silent peer must not hold every restore.
         await waitForPendingForwardStops(limit: forwardStopWaitLimit)
         guard ownsConnection() else { return }
-        // A forward a manual start of this connection is still binding, or one
-        // that start already added, is not restored a second time.
-        let isOwnedElsewhere = { (forward: SSHForward) -> Bool in
+        // What listens on the address of this forward already: a manual start of
+        // this connection that is still binding, or a row this connection added.
+        let owner = { (forward: SSHForward) -> (forward: SSHForward, hasRow: Bool)? in
             let sameBind = { (other: SSHForward) in
                 other.kind == forward.kind && other.bindAddress == forward.bindAddress && other.bindPort == forward.bindPort
             }
-            return self.inFlightForwardStarts.values.contains {
-                $0.generation == generation && $0.epoch == epoch && sameBind($0.forward)
-            } || self.activeForwards.contains { sameBind($0.forward) }
+            for start in self.inFlightForwardStarts.values
+            where start.generation == generation && start.epoch == epoch && sameBind(start.forward) {
+                return (start.forward, false)
+            }
+            for row in self.activeForwards
+            where !oldRowIDs.contains(row.id) && !row.isStoppedByUser && sameBind(row.forward) {
+                return (row.forward, true)
+            }
+            return nil
+        }
+        // Puts a result in the place of the row that waited for it.
+        let show = { (row: ForwardSession, waitingID: UUID?) in
+            if let index = self.activeForwards.firstIndex(where: { $0.id == waitingID }) {
+                self.activeForwards[index] = row
+            } else {
+                self.activeForwards.append(row)
+            }
         }
         var total = 0
 
@@ -1652,20 +1766,18 @@ final class TerminalSessionEngine {
         var failedCount = 0
         var primaryIssue: String?
 
-        let attemptRestore = { (forward: SSHForward, source: ForwardSource) async -> Bool in
+        // Dismissed while it was starting: nobody wants the forward any more.
+        let isDismissed = { (waitingID: UUID?) -> Bool in
+            guard let waitingID else { return false }
+            return !self.activeForwards.contains { $0.id == waitingID }
+        }
+
+        // Returns nil when the result no longer matters.
+        let attemptRestore = { (forward: SSHForward, source: ForwardSource, waitingID: UUID?) async -> Bool? in
             guard let host = self.cachedHost, let auth = self.cachedAuth else {
                 let message = "Skipping \(self.describeForward(forward)) because the connection is no longer active."
                 primaryIssue = primaryIssue ?? message
-                self.activeForwards.append(
-                    ForwardSession(
-                        handle: SSHForwardHandle(boundAddress: forward.bindAddress, boundPort: forward.bindPort),
-                        forward: forward,
-                        source: source,
-                        status: .inactive,
-                        lastError: "Connection is no longer active.",
-                        shouldAttemptRecovery: false
-                    )
-                )
+                show(Self.idleRow(for: forward, source: source, status: .inactive, message: "Connection is no longer active."), waitingID)
                 self.recordEvent(kind: "forward.skipped", message: message)
                 Log.forwardError(message, serverID: self.server.id)
                 return false
@@ -1681,11 +1793,11 @@ final class TerminalSessionEngine {
                     self.cachedAgentProvider,
                     self.keepAliveInterval
                 )
-                guard ownsConnection() else {
+                guard ownsConnection(), !isDismissed(waitingID) else {
                     await self.stopForwardHandles([handle], host: host)?.value
-                    return false
+                    return nil
                 }
-                self.activeForwards.append(ForwardSession(handle: handle, forward: forward, source: source))
+                show(ForwardSession(handle: handle, forward: forward, source: source), waitingID)
                 let actionKind = isRecovery ? "forward.restored" : "forward.start"
                 let actionVerb = isRecovery ? "Restored" : "Started"
                 self.recordEvent(
@@ -1695,20 +1807,13 @@ final class TerminalSessionEngine {
                 Log.forwardInfo("\(actionVerb) \(self.describeForward(forward))", serverID: self.server.id)
                 return true
             } catch {
-                guard ownsConnection() else { return false }
+                guard ownsConnection(), !isDismissed(waitingID) else { return nil }
                 let diagnostic = SSHDiagnostic.from(error)
                 let actionVerb = isRecovery ? "restore" : "start"
                 let message = "Failed to \(actionVerb) \(self.describeForward(forward)): \(diagnostic.summary)"
                 primaryIssue = primaryIssue ?? message
-                let failed = ForwardSession(
-                    handle: SSHForwardHandle(boundAddress: forward.bindAddress, boundPort: forward.bindPort),
-                    forward: forward,
-                    source: source,
-                    status: .error,
-                    lastError: diagnostic.summary,
-                    shouldAttemptRecovery: false
-                )
-                self.activeForwards.append(failed)
+                let failed = Self.idleRow(for: forward, source: source, status: .error, message: diagnostic.summary)
+                show(failed, waitingID)
                 // The port may still be held by an old listener whose stop is
                 // late (or by a stale start not yet stopped): retry once then.
                 self.forwardRetryOnPortRelease.insert(failed.id)
@@ -1718,33 +1823,51 @@ final class TerminalSessionEngine {
             }
         }
 
-        for (forward, source) in newConfigForwards.map({ ($0, ForwardSource.config) }) + nonConfigForwards {
+        var restores: [(forward: SSHForward, source: ForwardSource, waitingID: UUID?)] = []
+        for forward in configured.forwards { restores.append((forward, .config, nil)) }
+        for row in waitingRows { restores.append((row.forward, row.source, row.id)) }
+        for (forward, source, waitingID) in restores {
             guard ownsConnection() else { return }
-            if isOwnedElsewhere(forward) { continue }
-            if source == .config, userStoppedForwards.contains(describeForward(forward)) { continue }
-            total += 1
-            let decision = ForwardingCoordinator.recoveryDecision(for: forward)
+            // Dismissed, or started again by hand, while it waited for its turn.
+            if isDismissed(waitingID) { continue }
+            if source == .config, userStoppedForwards.contains(describeForward(forward)) {
+                var row = Self.idleRow(for: forward, source: source, status: .inactive, message: nil)
+                row.isStoppedByUser = true
+                show(row, nil)
+                continue
+            }
+            if let (other, hasRow) = owner(forward) {
+                if ForwardingCoordinator.leadToSameTarget(other, forward) {
+                    // The same forward runs already. One that is still starting may fail, so the
+                    // waiting row stays until then.
+                    if hasRow { activeForwards.removeAll { $0.id == waitingID } }
+                    continue
+                }
+                total += 1
+                failedCount += 1
+                let message = "\(describeForward(forward)) was not started, because \(describeForward(other)) uses the same address and port."
+                primaryIssue = primaryIssue ?? message
+                show(Self.idleRow(for: forward, source: source, status: .error, message: message), waitingID)
+                recordEvent(kind: "forward.failed", message: message)
+                Log.forwardError(message, serverID: server.id)
+                continue
+            }
+            let decision = ForwardingCoordinator.recoveryDecision(for: forward, serverID: server.id)
             switch decision.action {
             case .restore:
-                if await attemptRestore(forward, source) {
+                guard let isStarted = await attemptRestore(forward, source, waitingID) else { continue }
+                total += 1
+                if isStarted {
                     successfulCount += 1
                 } else {
                     failedCount += 1
                 }
             case .skip:
+                total += 1
                 skippedCount += 1
                 let message = "Skipped \(describeForward(forward)): \(decision.message)"
                 primaryIssue = primaryIssue ?? message
-                activeForwards.append(
-                    ForwardSession(
-                        handle: SSHForwardHandle(boundAddress: forward.bindAddress, boundPort: forward.bindPort),
-                        forward: forward,
-                        source: source,
-                        status: .inactive,
-                        lastError: decision.message,
-                        shouldAttemptRecovery: false
-                    )
-                )
+                show(Self.idleRow(for: forward, source: source, status: .inactive, message: decision.message), waitingID)
                 recordEvent(kind: "forward.skipped", message: message)
                 Log.forwardInfo(message, serverID: server.id)
             }
@@ -1764,6 +1887,28 @@ final class TerminalSessionEngine {
         } else if successfulCount > 0 {
             forwardError = nil
         }
+    }
+
+    /// A row without a listener. It waits for Retry and is not started again by itself.
+    private static func idleRow(
+        for forward: SSHForward,
+        source: ForwardSource,
+        status: ForwardSession.Status,
+        message: String?
+    ) -> ForwardSession {
+        ForwardSession(
+            handle: SSHForwardHandle(boundAddress: forward.bindAddress, boundPort: forward.bindPort),
+            forward: forward,
+            source: source,
+            status: status,
+            lastError: message,
+            shouldAttemptRecovery: false
+        )
+    }
+
+    /// Stopping a forward works without a login, so any host will do once the credentials are gone.
+    private var forwardHost: SSHHost {
+        cachedHost ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
     }
 
     @MainActor
@@ -1848,6 +1993,7 @@ final class TerminalSessionEngine {
         }
 
         activeForwards[index].status = .error
+        activeForwards[index].isStoppedByUser = false
         activeForwards[index].shouldAttemptRecovery = false
         activeForwards[index].lastError = retriedForwardFailureMessage(
             session: session,
@@ -1901,17 +2047,23 @@ final class TerminalSessionEngine {
             forwardError = remainingForwardIssueMessage(activeForwards: activeForwards)
             return
         }
-        // Dismissing a failed row is not a wish to keep the forward stopped.
-        if session.source == .config, session.status == .active {
+        // Dismissing a failed row is not a wish to keep the forward stopped. A manual forward counts too:
+        // it may have been saved to the server meanwhile, and would start again at the next reconnect.
+        if session.status == .active {
             userStoppedForwards.insert(describeForward(session.forward))
         }
         // Dismissing an inactive row still stops its handle: the row can hide a
         // live lease, and stopping a released handle is a no-op.
-        let host =
-            cachedHost
-            ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
-        await stopForwardHandles([session.handle], host: host)?.value
-        activeForwards.removeAll { $0.id == session.id }
+        await stopForwardHandles([session.handle], host: forwardHost)?.value
+        if session.source == .config, session.status == .active,
+           let index = activeForwards.firstIndex(where: { $0.id == session.id }) {
+            // The row stays, because a configured forward can be started again only from there.
+            activeForwards[index].status = .inactive
+            activeForwards[index].lastError = nil
+            activeForwards[index].isStoppedByUser = true
+        } else {
+            activeForwards.removeAll { $0.id == session.id }
+        }
         forwardError = remainingForwardIssueMessage(activeForwards: activeForwards)
     }
 
@@ -1921,14 +2073,9 @@ final class TerminalSessionEngine {
     /// can still hold a lease, and stopping a released handle is a no-op.
     /// Bumps the forward epoch so a start still in flight is stopped on return.
     @discardableResult
-    private func detachAllForwards(advancingEpoch: Bool = true) -> Task<Void, Never>? {
-        if advancingEpoch {
-            forwardEpoch &+= 1
-        }
+    private func detachAllForwards() -> Task<Void, Never>? {
+        forwardEpoch &+= 1
         forwardRetryOnPortRelease.removeAll()
-        let host =
-            cachedHost
-            ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
         var handles: [SSHForwardHandle] = []
         if isDemoModeEnabled {
             stopDemoForwardServers()
@@ -1937,7 +2084,18 @@ final class TerminalSessionEngine {
         }
         activeForwards = []
         forwardError = nil
-        return stopForwardHandles(handles, host: host)
+        return stopForwardHandles(handles, host: forwardHost)
+    }
+
+    /// Like `detachAllForwards`, but the rows stay for the next connection.
+    private func deactivateAllForwards(reason: String) -> Task<Void, Never>? {
+        forwardEpoch &+= 1
+        forwardRetryOnPortRelease.removeAll()
+        for index in activeForwards.indices where activeForwards[index].status == .active {
+            activeForwards[index].status = .inactive
+            activeForwards[index].lastError = reason
+        }
+        return stopForwardHandles(activeForwards.map(\.handle), host: forwardHost)
     }
 
     /// Starts the remote stops now and tracks them until they finish.
@@ -2025,10 +2183,7 @@ final class TerminalSessionEngine {
             activeForwards[index].lastError = reason
         }
         if !isDemoModeEnabled {
-            let host =
-                cachedHost
-                ?? SSHHost(hostname: server.hostname, port: server.port, username: server.username)
-            stopForwardHandles(handles, host: host)
+            stopForwardHandles(handles, host: forwardHost)
         }
         recordEvent(kind: "forward.inactive", message: "Marked active forwards inactive after \(reason).")
         Log.forwardInfo("Marked active forwards inactive after \(reason)", serverID: server.id)
@@ -2042,12 +2197,7 @@ final class TerminalSessionEngine {
         eventKind: String,
         eventMessage: String
     ) {
-        pendingTmuxAttachTask?.cancel()
-        pendingTmuxAttachTask = nil
-        pendingTmuxAttachMode = .none
-        pendingTmuxAttachOutputBuffer = []
-        pendingTmuxScript = nil
-        tmuxResumeCoordinator = nil
+        clearPendingTmuxAttach()
         establishedSessionKind = nil
         isReconnectingAutomatically = false
         isConnected = false
@@ -2061,7 +2211,8 @@ final class TerminalSessionEngine {
         connectionReport.lastError = lastError
         recordEvent(kind: eventKind, message: eventMessage)
         let currentSession = session
-        let forwardStops = detachAllForwards()
+        // The rows stay, so that the next connection starts the forwards that the user added by hand.
+        let forwardStops = deactivateAllForwards(reason: "connection closed")
         Task {
             await forwardStops?.value
             await currentSession?.close()
@@ -2185,33 +2336,59 @@ final class TerminalSessionEngine {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
                 guard !Task.isCancelled else { break }
-                await MainActor.run {
-                    guard let self,
-                          self.isConnected,
-                          self.outputTask != nil,
-                          self.connectionPhase == .connected,
-                          !self.appInBackground else { return }
-                    guard self.hasExceededIdleTimeout(idleTimeout, now: Date()) else { return }
-
-                    // A planned disconnect under the user's idle policy. A quiet
-                    // terminal is not a failed one, so this is not an error.
-                    let message = idleDisconnectStatusMessage(after: idleTimeout)
-                    self.idleDisconnectMessage = message
-                    self.lifecycleState = .idle
-                    self.setConnectionPhase(.idle, status: message)
-                    self.sessionBadge = .paused
-                    self.showReconnectPrompt = true
-                    self.connectionReport.lastStatus = message
-                    self.connectionReport.lastError = nil
-                    self.recordEvent(kind: "idle.disconnect", message: message + ".")
-                    self.stopStallWatchdog()
-                    let currentSession = self.session
-                    Task {
-                        await currentSession?.close()
-                    }
-                }
+                await self?.closeIfIdle(after: idleTimeout)
             }
         }
+    }
+
+    /// A planned disconnect under the user's idle policy. A quiet terminal is not a failed one,
+    /// so this is not an error.
+    func closeIfIdle(after idleTimeout: TimeInterval) async {
+        let generation = connectionGeneration
+        let isIdle = { () -> Bool in
+            self.connectionGeneration == generation
+                && self.isConnected
+                && self.outputTask != nil
+                && self.connectionPhase == .connected
+                && !self.appInBackground
+                && self.hasExceededIdleTimeout(idleTimeout, now: Date())
+        }
+        guard isIdle() else { return }
+        if await hasForwardInUse() {
+            recordActivity()
+            return
+        }
+        // The user may have typed, or left the app, in the meantime.
+        guard isIdle() else { return }
+
+        let message = idleDisconnectStatusMessage(after: idleTimeout)
+        idleDisconnectMessage = message
+        // A reconnect queued by an earlier return to the app would open the session again.
+        clearQueuedReconnect()
+        connectionCheckTask?.cancel()
+        connectionCheckTask = nil
+        lifecycleState = .idle
+        setConnectionPhase(.idle, status: message)
+        sessionBadge = .paused
+        showReconnectPrompt = true
+        connectionReport.lastStatus = message
+        connectionReport.lastError = nil
+        recordEvent(kind: "idle.disconnect", message: message + ".")
+        stopStallWatchdog()
+        let currentSession = session
+        Task {
+            await currentSession?.close()
+        }
+    }
+
+    /// Someone can work through a forward while the terminal is quiet. A web preview counts for as
+    /// long as its forward runs, because a page that is only being read sends nothing.
+    private func hasForwardInUse() async -> Bool {
+        for session in activeForwards where session.status == .active {
+            if session.source == .preview { return true }
+            if await transport.forwardIsInUse(session.handle) { return true }
+        }
+        return false
     }
 
     private func stopStallWatchdog() {
@@ -2220,11 +2397,9 @@ final class TerminalSessionEngine {
     }
 
     private func beginPendingTmuxAttach(resumedConnection: Bool) {
-        pendingTmuxAttachTask?.cancel()
-        pendingTmuxAttachTask = nil
+        clearPendingTmuxAttach()
         pendingTmuxAttachMode = resumedConnection ? .resumed : .initial
-        pendingTmuxAttachOutputBuffer = []
-        tmuxResumeCoordinator = TmuxResumeCoordinator(mode: resumedConnection ? .reconnect : .initial)
+        tmuxResumeCoordinator = TmuxResumeCoordinator()
         suppressTerminalDeviceAttributesUntil = Date().addingTimeInterval(8)
         lifecycleState = .attachingTmux
         connectionPhase = .attachingTmux
@@ -2243,8 +2418,6 @@ final class TerminalSessionEngine {
                 // The server may be waiting for an answer, such as a new password. Show it.
                 self.feedTerminal(self.pendingTmuxAttachOutputBuffer)
                 let commandNeverRan = self.pendingTmuxScript != nil
-                _ = self.tmuxResumeCoordinator?.timeout()
-                self.tmuxResumeCoordinator = nil
                 self.failPendingTmuxAttach(
                     result: .attachFailed,
                     statusText: "Timed out waiting for tmux attach confirmation.",
@@ -2285,14 +2458,17 @@ final class TerminalSessionEngine {
         lifecycleState = .connected
         connectionPhase = .connected
         noteTelemetryConnected()
-        sessionBadge = resumedConnection ? .reconnected : .connected
+        // Only tmux brings the earlier shell back. Without it the folder, the variables and the
+        // running program are gone, although the old text is still above the new prompt.
+        let replacedShell = resumedConnection && kind == .plainShell
+        sessionBadge = resumedConnection && !replacedShell ? .reconnected : .connected
         connectionReport.lastStatus = "Connected"
         connectionReport.lastError = nil
         pendingTmuxRecoveryResult = nil
-        statusText = createdNewTmuxSession
+        heldNotice = createdNewTmuxSession
             ? "Started a new tmux session."
-            : resumedConnection ? "Reconnected." : nil
-        holdsNewTmuxSessionNotice = createdNewTmuxSession
+            : replacedShell ? "Connected again in a new shell. The earlier shell ended." : nil
+        statusText = heldNotice ?? (resumedConnection ? "Reconnected." : nil)
         if kind == .persistentTmux {
             recordEvent(
                 kind: createdNewTmuxSession ? "tmux.session.created" : "tmux.attach.success",
@@ -2303,8 +2479,11 @@ final class TerminalSessionEngine {
                         : "Attached to the persistent tmux session."
             )
         }
-        if createdNewTmuxSession {
-            clearNewTmuxSessionNotice(after: 3)
+        if replacedShell {
+            recordEvent(kind: "shell.replaced", message: "Connected again in a new shell. The earlier shell ended.")
+            clearHeldNotice(after: 6)
+        } else if createdNewTmuxSession {
+            clearHeldNotice(after: 3)
         } else if resumedConnection {
             clearTransientStatus(after: 2.5)
         }
@@ -2320,9 +2499,7 @@ final class TerminalSessionEngine {
     private func resolvePendingTmuxAttachIfNeeded(from chunk: [UInt8]) -> [UInt8] {
         guard pendingTmuxAttachMode != .none else { return chunk }
 
-        var coordinator = tmuxResumeCoordinator ?? TmuxResumeCoordinator(
-            mode: pendingTmuxAttachMode == .resumed ? .reconnect : .initial
-        )
+        var coordinator = tmuxResumeCoordinator ?? TmuxResumeCoordinator()
         let result = coordinator.consume(chunk)
         tmuxResumeCoordinator = coordinator
         pendingTmuxAttachOutputBuffer = result.cleanedOutput
@@ -2335,15 +2512,11 @@ final class TerminalSessionEngine {
         }
 
         if result.attachResult == .attached || result.attachResult == .created {
-            pendingTmuxAttachTask?.cancel()
-            pendingTmuxAttachTask = nil
             // Only a confirmed reattach to the existing session counts as resumed.
             let createdNew = result.attachResult == .created
             let resumedConnection = pendingTmuxAttachMode == .resumed && !createdNew
             let attachedOutput = result.cleanedOutput
-            pendingTmuxAttachMode = .none
-            pendingTmuxAttachOutputBuffer = []
-            tmuxResumeCoordinator = nil
+            clearPendingTmuxAttach()
             finishTransportConnection(
                 resumedConnection: resumedConnection,
                 kind: .persistentTmux,
@@ -2362,7 +2535,6 @@ final class TerminalSessionEngine {
         }
 
         if let failure = result.attachResult {
-            tmuxResumeCoordinator = nil
             let presentation = tmuxFailurePresentation(for: failure)
             failPendingTmuxAttach(
                 result: failure,
@@ -2514,6 +2686,11 @@ final class TerminalSessionEngine {
                         keychainID: key.keychainID,
                         message: "Enter passphrase for \(key.displayName)"
                     )
+                    // Another pane may get the passphrase of the same key first.
+                    passphraseWaiter = KeyUnlockCache.shared.whenPassphraseIsStored(for: key.keychainID) { [weak self] passphrase in
+                        guard let self, self.passphraseRequestID == requestID else { return }
+                        self.answerPassphrase(passphrase)
+                    }
                 }
             },
             onCancel: {
@@ -2524,21 +2701,33 @@ final class TerminalSessionEngine {
     }
 
     func submitPassphrase() {
-        guard let prompt = passphrasePrompt else { return }
-        let entry = passphraseEntry
+        guard passphrasePrompt != nil else { return }
+        // The resolver caches it once it has opened the key, so that a wrong one reaches no other pane.
+        answerPassphrase(passphraseEntry)
+    }
+
+    private func answerPassphrase(_ passphrase: String) {
         passphraseEntry = ""
-        KeyUnlockCache.shared.storePassphrase(entry, for: prompt.keychainID)
         passphrasePrompt = nil
         passphraseRequestID = nil
+        stopWaitingForPassphrase()
         let continuation = passphraseContinuation
         passphraseContinuation = nil
-        continuation?.resume(returning: entry)
+        continuation?.resume(returning: passphrase)
+    }
+
+    private func stopWaitingForPassphrase() {
+        if let passphraseWaiter {
+            KeyUnlockCache.shared.cancelWaiter(passphraseWaiter)
+        }
+        passphraseWaiter = nil
     }
 
     func cancelPassphrase() {
         passphrasePrompt = nil
         passphraseEntry = ""
         passphraseRequestID = nil
+        stopWaitingForPassphrase()
         let continuation = passphraseContinuation
         passphraseContinuation = nil
         continuation?.resume(returning: nil)
@@ -2572,8 +2761,7 @@ final class TerminalSessionEngine {
     }
 
     private func startDemoConfiguredForwards() async {
-        let forwards = ForwardingCoordinator.configuredForwards(config: nil, server: ServerSnapshot(server: server))
-        configuredForwards = forwards
+        let forwards = ForwardingCoordinator.configuredForwards(config: nil, server: ServerSnapshot(server: server)).forwards
         for forward in forwards where !activeForwards.contains(where: { $0.forward.bindPort == forward.bindPort }) {
             _ = startDemoForward(forward, source: .config)
         }
@@ -2586,12 +2774,13 @@ final class TerminalSessionEngine {
 
     // MARK: - Status
 
-    private func clearNewTmuxSessionNotice(after delay: TimeInterval) {
+    private func clearHeldNotice(after delay: TimeInterval) {
+        let generation = connectionGeneration
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard let self, self.holdsNewTmuxSessionNotice else { return }
-            self.holdsNewTmuxSessionNotice = false
-            if self.statusText == "Started a new tmux session." {
+            guard let self, self.connectionGeneration == generation, let notice = self.heldNotice else { return }
+            self.heldNotice = nil
+            if self.statusText == notice {
                 self.statusText = nil
             }
         }

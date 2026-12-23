@@ -77,8 +77,16 @@ final class TerminalSessionViewModel {
         TerminalSessionViewState(
             statusText: engine.statusText,
             isConnected: engine.isConnected,
-            sessionBadge: engine.sessionBadge
+            sessionBadge: engine.sessionBadge,
+            offersReconnect: engine.showReconnectPrompt
         )
+    }
+
+    /// Whether the error sheet may offer to keep the password that the user types there.
+    var canSaveTypedPassword: Bool { engine.canSaveTypedPassword }
+    var savesTypedPassword: Bool {
+        get { engine.savesTypedPassword }
+        set { engine.savesTypedPassword = newValue }
     }
 
     var errorMessage: String? {
@@ -126,10 +134,6 @@ final class TerminalSessionViewModel {
     func disconnect() {
         input.reset()
         engine.disconnect()
-    }
-
-    func sceneChanged(_ event: TerminalSessionSceneEvent, using modelContext: ModelContext) {
-        engine.sceneChanged(event, using: modelContext)
     }
 
     func applicationDidEnterBackground() {
@@ -225,8 +229,10 @@ struct TerminalSessionViewState: Equatable {
     var statusText: String?
     var isConnected: Bool
     var sessionBadge: SessionBadge?
+    /// A session that ended by itself has no error badge, but nothing is under way either.
+    var offersReconnect = false
 
     var showsProgress: Bool {
-        !isConnected && sessionBadge != .error
+        !isConnected && sessionBadge != .error && !offersReconnect
     }
 }

@@ -144,6 +144,9 @@ struct ForwardSession: Identifiable {
     var status: Status = .active
     var lastError: String?
     var shouldAttemptRecovery: Bool = true
+    /// The user stopped this configured forward. That is no fault, and it stays off until Retry or
+    /// the next new connection.
+    var isStoppedByUser = false
 
     var requiresRemoteStop: Bool {
         status == .active

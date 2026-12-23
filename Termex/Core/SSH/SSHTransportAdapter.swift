@@ -15,7 +15,9 @@ struct SSHTransportAdapter: Sendable {
         Int,
         // Runs on the terminal in place of the login shell; nil starts the shell.
         String?,
-        (@Sendable (SSHConnectionProgress) -> Void)?
+        (@Sendable (SSHConnectionProgress) -> Void)?,
+        // Gets each login banner while the login is still running.
+        (@Sendable (SSHLoginBanner) -> Void)?
     ) async throws -> SSHShellSession
     /// Releases the pool lease the given shell took when it opened. Closing
     /// the shell already does this, so after close() it is a no-op.
@@ -32,9 +34,11 @@ struct SSHTransportAdapter: Sendable {
     var stopForward: @Sendable (SSHHost, SSHForwardHandle) async -> Void
     var checkForward: @Sendable (SSHHost, SSHForwardHandle) async -> Bool
     var setNetworkPolicy: @Sendable (Bool) async -> Void
+    /// Whether a client has a connection open through this forward.
+    var forwardIsInUse: @Sendable (SSHForwardHandle) async -> Bool = { _ in false }
 
     static let live = Self(
-        openShell: { host, auth, proxyHops, forwardAgent, agentProvider, timeouts, keepAlive, columns, rows, command, progress in
+        openShell: { host, auth, proxyHops, forwardAgent, agentProvider, timeouts, keepAlive, columns, rows, command, progress, loginBanner in
             try await SSHClient.shared.openShell(
                 on: host,
                 auth: auth,
@@ -46,7 +50,8 @@ struct SSHTransportAdapter: Sendable {
                 initialColumns: columns,
                 initialRows: rows,
                 command: command,
-                progress: progress
+                progress: progress,
+                loginBanner: loginBanner
             )
         },
         disconnect: { shell in

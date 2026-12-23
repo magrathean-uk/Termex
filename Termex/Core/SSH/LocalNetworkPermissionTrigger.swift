@@ -4,6 +4,7 @@ import Network
 /// Triggers the iOS local network permission dialog only when a likely LAN target
 /// is about to be used for SSH.
 enum LocalNetworkPermissionTrigger {
+    private static let shownKey = "localNetworkPromptShown"
     @MainActor private static var browser: NWBrowser?
     @MainActor private static var hasRequestedPermission = false
 
@@ -14,7 +15,12 @@ enum LocalNetworkPermissionTrigger {
         guard hosts.contains(where: requiresLocalNetworkPermission(for:)) else { return }
 
         hasRequestedPermission = true
-        await startPrompt()
+        let wasShownBefore = UserDefaults.standard.bool(forKey: shownKey)
+        UserDefaults.standard.set(true, forKey: shownKey)
+        let prompt = Task { await startPrompt() }
+        // The connection waits only for the first prompt. iOS remembers the answer, but a device that
+        // was set up from a backup asks again, so the browser still starts.
+        if !wasShownBefore { await prompt.value }
     }
 
     @MainActor
@@ -32,7 +38,7 @@ enum LocalNetworkPermissionTrigger {
         if Self.browser === browser { Self.browser = nil }
     }
 
-    private static func requiresLocalNetworkPermission(for rawHost: String) -> Bool {
+    static func requiresLocalNetworkPermission(for rawHost: String) -> Bool {
         let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !host.isEmpty else { return false }
 
@@ -70,10 +76,11 @@ enum LocalNetworkPermissionTrigger {
     }
 
     private static func isLocalIPv6(_ host: String) -> Bool {
-        let normalized = host.lowercased()
-        return normalized == "::1"
-            || normalized.hasPrefix("fe80:")
-            || normalized.hasPrefix("fc")
-            || normalized.hasPrefix("fd")
+        // Only a real address counts: a public host name can start with "fc" or "fd" as well. The
+        // part after "%" names an interface, which this device may not have.
+        let text = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard let address = IPv6Address(String(text.prefix { $0 != "%" })),
+              let firstByte = address.rawValue.first else { return false }
+        return address.isLoopback || address.isLinkLocal || firstByte & 0xFE == 0xFC
     }
 }

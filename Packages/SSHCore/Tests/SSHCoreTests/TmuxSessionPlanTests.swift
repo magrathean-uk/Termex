@@ -33,22 +33,6 @@ final class TmuxSessionPlanTests: XCTestCase {
         )
     }
 
-    func testRequirementsSummaryIncludesDirectoryAndStartupNote() {
-        let config = TmuxSessionConfig(
-            id: UUID(),
-            name: "Workspace",
-            username: "bolyki",
-            hostname: "example.com",
-            workingDirectory: "/work/project",
-            startupCommand: "make test"
-        )
-
-        XCTAssertEqual(
-            TmuxSessionPlan.requirementsSummary(for: config),
-            "Remote prerequisites: tmux 2.2 or later. New sessions start in /work/project. Startup command will run on first attach."
-        )
-    }
-
     func testStartupCommandMarkerStoresCommandValueAndComparesByValue() {
         let config = TmuxSessionConfig(
             id: UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!,
@@ -98,11 +82,11 @@ final class TmuxSessionPlanTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            TmuxSessionPlan.prepareScript(for: missingConfig),
-            TmuxSessionPlan.prepareScript(for: emptyConfig)
+            TmuxSessionPlan.attachCommand(for: missingConfig),
+            TmuxSessionPlan.attachCommand(for: emptyConfig)
         )
 
-        let tildeScript = TmuxSessionPlan.prepareScript(for: tildeConfig)
+        let tildeScript = TmuxSessionPlan.attachCommand(for: tildeConfig)
         XCTAssertTrue(tildeScript.contains("requested_dir='~'"))
         XCTAssertTrue(tildeScript.contains("case \"$requested_dir\" in"))
         XCTAssertTrue(tildeScript.contains("\"~\")"))
@@ -169,12 +153,12 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertTrue(script.contains(#"attach_hook="run-shell \"printf %s $termex_attach_marker > #{client_tty}; tmux set-hook -u -t '#{session_id}' client-attached >/dev/null 2>&1 || true\"""#))
         XCTAssertFalse(script.contains("client-attached \"run-shell \"printf"))
         XCTAssertTrue(script.contains("client-attached"))
-        XCTAssertFalse(script.contains(TmuxSessionPlan.attachSuccessMarker))
+        XCTAssertFalse(script.contains(TmuxAttachResult.attached.marker))
         XCTAssertTrue(script.contains("tmux set-hook -u -t"))
         XCTAssertTrue(script.contains("\ntmux -u attach-session -t"))
         XCTAssertTrue(script.contains("tmux_status=$?"))
         XCTAssertTrue(script.contains(#"exit "$tmux_status""#))
-        XCTAssertFalse(script.contains(TmuxSessionPlan.attachFailureMarker))
+        XCTAssertFalse(script.contains(TmuxAttachResult.attachFailed.marker))
         XCTAssertTrue(script.contains(#"printf '\n%s\n' "$termex_tmux_marker_attach_failed""#))
         XCTAssertTrue(script.contains("printf"))
     }
@@ -267,14 +251,6 @@ final class TmuxSessionPlanTests: XCTestCase {
         }
     }
 
-    func testAttachResultParsesKnownMarkers() {
-        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxSessionPlan.attachSuccessMarker), .attached)
-        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.tmuxMissing.marker), .tmuxMissing)
-        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.workingDirectoryMissing.marker), .workingDirectoryMissing)
-        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.startupCommandFailed.marker), .startupCommandFailed)
-        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.attachFailed.marker), .attachFailed)
-    }
-
     // MARK: - Restore safety (#57)
 
     private func decisionConfig(
@@ -291,21 +267,12 @@ final class TmuxSessionPlanTests: XCTestCase {
         )
     }
 
-    func testNewMarkersRoundTrip() {
-        XCTAssertEqual(TmuxAttachResult.fromMarker("__TERMEX_TMUX_CREATED__"), .created)
-        XCTAssertEqual(TmuxAttachResult.fromMarker("__TERMEX_TMUX_SESSION_GONE__"), .sessionGone)
-        XCTAssertEqual(TmuxAttachResult.created.marker, "__TERMEX_TMUX_CREATED__")
-        XCTAssertEqual(TmuxAttachResult.sessionGone.marker, "__TERMEX_TMUX_SESSION_GONE__")
-        XCTAssertEqual(TmuxAttachResult.fromMarker(TmuxAttachResult.attached.marker), .attached)
-    }
-
     func testScriptNeverInspectsOnlyTheFirstPane() {
         for intent in [TmuxAttachIntent.initial, .restore, .startNew] {
             let script = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: intent)
             XCTAssertTrue(script.contains("list-panes -s -t"), "must list every pane of the session")
             XCTAssertFalse(script.contains("head -n 1"))
         }
-        XCTAssertFalse(TmuxSessionPlan.prepareScript(for: decisionConfig()).contains("head -n 1"))
     }
 
     func testRestoreScriptReportsSessionGoneAndInitialDoesNot() {
@@ -473,6 +440,26 @@ final class TmuxSessionPlanTests: XCTestCase {
                 XCTAssertEqual(sandbox.tmuxRun("list-panes", "-s", "-t", name, "-F", "#{pane_pid}").out, pid)
             }
         }
+    }
+
+    /// Released versions gave the session of a Mosh connection a name of its own.
+    func testRealTmuxAdoptsTheSessionOfAnEarlierMoshConnection() throws {
+        let sandbox = try makeSandbox()
+        makeSinglePaneSession(sandbox, name: "termex_575757570000")
+        for intent in [TmuxAttachIntent.initial, .restore] {
+            let result = probe(sandbox, intent)
+            XCTAssertEqual(result.status, 0, result.out)
+            XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
+            XCTAssertEqual(sessionNames(sandbox), ["termex_575757570000"])
+        }
+
+        // A session with the present name goes first.
+        let current = TmuxSessionPlan.sessionName(for: decisionConfig())
+        sandbox.tmuxRun("set-option", "-u", "-t", "termex_575757570000", "@termexServerID")
+        makeSinglePaneSession(sandbox, name: current)
+        XCTAssertEqual(probe(sandbox, .restore).status, 0)
+        let owner = sandbox.tmuxRun("show-options", "-t", current, "-v", "@termexServerID").out
+        XCTAssertEqual(owner.trimmingCharacters(in: .whitespacesAndNewlines), decisionConfig().id.uuidString.lowercased())
     }
 
     /// A login shell can stop at the first failed command. Finding no earlier session is not one.

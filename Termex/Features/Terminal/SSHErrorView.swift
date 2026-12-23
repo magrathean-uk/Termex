@@ -85,11 +85,45 @@ struct SSHDiagnostic {
         if let e = error as? KnownHostsError {
             return fromKnownHosts(e)
         }
+        if let e = error as? KnownHostsJumpRouteError {
+            return fromKnownHosts(e.mismatch, routeNote: "\n\n" + e.explanation)
+        }
         if let e = error as? SSHFPError {
             return fromSSHFP(e)
         }
+        if let e = error as? JumpHostCredentialsError {
+            return fromJumpHostCredentials(e)
+        }
         if let e = error as? AuthResolutionError {
             return fromAuthResolution(e)
+        }
+        if let e = error as? SSHRequestRefusedError {
+            return fromRefusedRequest(e)
+        }
+        if let e = error as? SSHLoginMethodUnavailableError {
+            return SSHDiagnostic(
+                kind: .authentication,
+                title: "Login Method Not Supported",
+                summary: e.errorDescription ?? "The server asks for a login method that Termex does not support.",
+                detail: "Your password or key was not necessarily wrong. The server now accepts only: \(e.serverMethods.joined(separator: ", ")).",
+                suggestion: e.serverMethods.contains("publickey")
+                    ? "Use an SSH key that the server accepts, or ask its administrator to allow password login."
+                    : "Ask the server's administrator to allow login with a password or an SSH key.",
+                rawMessage: "SSHLoginMethodUnavailableError: \(e.serverMethods.joined(separator: ","))"
+            )
+        }
+        if let e = error as? SSHKeySigningError {
+            return SSHDiagnostic(
+                kind: .authentication,
+                title: "Key Not Used",
+                summary: "The SSH key did not sign the login.",
+                detail: e.reason,
+                suggestion: "Connect again and confirm with Face ID, your passcode or your security key.",
+                rawMessage: "SSHKeySigningError"
+            )
+        }
+        if let e = error as? SSHConnectionFailure {
+            return fromConnectionFailure(e)
         }
         if let e = error as? SSHCoreError {
             return fromSSHCore(e)
@@ -382,7 +416,7 @@ struct SSHDiagnostic {
 
     // MARK: KnownHostsError
 
-    private static func fromKnownHosts(_ e: KnownHostsError) -> SSHDiagnostic {
+    private static func fromKnownHosts(_ e: KnownHostsError, routeNote: String = "") -> SSHDiagnostic {
         switch e {
         case .keyMismatch(let hostname, let port, let expected, let received):
             return .init(
@@ -395,7 +429,7 @@ struct SSHDiagnostic {
                 Expected: \(expected)
                 Received: \(received)
 
-                This could indicate a legitimate server rebuild — or a man-in-the-middle attack. Do not proceed unless you are certain the server changed its key intentionally.
+                This could indicate a legitimate server rebuild — or a man-in-the-middle attack. Do not proceed unless you are certain the server changed its key intentionally.\(routeNote)
                 """,
                 suggestion: "If you rebuilt or reinstalled the server, tap \"Update Key & Reconnect\" to accept the new key.",
                 rawMessage: e.errorDescription ?? String(describing: e),
@@ -477,9 +511,9 @@ struct SSHDiagnostic {
             return .init(
                 kind: .general,
                 title: "Jump Host Not Found",
-                summary: "The configured jump host does not exist.",
-                detail: "The connection references a jump host \"\(serverName)\" that is no longer saved in Termex.",
-                suggestion: "Edit this server's proxy/jump host setting and choose an existing server, or re-create the missing jump host.",
+                summary: "The saved jump host does not exist.",
+                detail: "\"\(serverName)\" connects through a jump host that is no longer saved in Termex. Termex did not try a direct connection.",
+                suggestion: "Edit \"\(serverName)\" and choose another jump host or a direct connection. If you use iCloud sync, the jump host may still be on its way.",
                 rawMessage: e.errorDescription ?? String(describing: e)
             )
         case .jumpHostCycle(let serverName):
@@ -492,6 +526,67 @@ struct SSHDiagnostic {
                 rawMessage: e.errorDescription ?? String(describing: e)
             )
         }
+    }
+
+    /// The user opened another server, so the jump host that needs the answer is named everywhere.
+    private static func fromJumpHostCredentials(_ e: JumpHostCredentialsError) -> SSHDiagnostic {
+        let reason = fromAuthResolution(e.reason)
+        return .init(
+            kind: .authentication,
+            title: reason.title,
+            summary: "Jump host \(e.name): \(reason.summary)",
+            detail: "The connection goes through \(e.host.username)@\(e.host.hostname):\(e.host.port). \(reason.detail)",
+            suggestion: "Enter the password of \(e.name) to connect. It is sent to this jump host only. To keep it, enter it under Edit Server of the jump host, or save the jump host as a server first.",
+            rawMessage: e.errorDescription ?? String(describing: e),
+            autoFix: .retryWithPassword(password: "")
+        )
+    }
+
+    // MARK: SSHConnectionFailure
+
+    /// Adds which server failed and what it had to say to the text for the reason.
+    private static func fromConnectionFailure(_ e: SSHConnectionFailure) -> SSHDiagnostic {
+        let base = fromSSHCore(e.reason)
+        var summary = base.summary
+        var detail = base.detail
+        var suggestion = base.suggestion
+        var rawMessage = base.rawMessage
+        if let hop = e.jumpHost {
+            let name = "\(hop.username)@\(hop.hostname):\(hop.port)"
+            summary = base.autoFix != nil
+                ? "The jump host \(hop.hostname) rejected your credentials."
+                : "The jump host \(hop.hostname) could not be used. \(base.summary)"
+            detail = "This happened at the jump host \(name), before the server itself was reached. \(base.detail)"
+            if base.autoFix != nil {
+                suggestion = "Enter the password for the jump host \(name) below, or correct its login where the jump host is set up."
+            }
+            rawMessage += " at jump host \(name)"
+        }
+        if let banner = e.banner {
+            detail += "\n\nMessage from the server:\n\(banner)"
+        }
+        return .init(
+            kind: base.kind,
+            title: base.title,
+            summary: summary,
+            detail: detail,
+            suggestion: suggestion,
+            rawMessage: rawMessage,
+            autoFix: base.autoFix
+        )
+    }
+
+    // MARK: SSHRequestRefusedError
+
+    private static func fromRefusedRequest(_ e: SSHRequestRefusedError) -> SSHDiagnostic {
+        .init(
+            kind: .refused,
+            title: "Request Refused",
+            summary: e.errorDescription ?? "The server refused what Termex asked for.",
+            detail: "The login succeeded, but this account may not do what Termex asked for. Some accounts are limited to file transfers or to one fixed command.",
+            suggestion: "Ask the server's administrator what this account is allowed to do, or log in with another account.",
+            rawMessage: "SSHRequestRefusedError.\(e)"
+        )
     }
 
     // MARK: SSHCoreError
@@ -512,7 +607,7 @@ struct SSHDiagnostic {
                 kind: .timeout,
                 title: "Operation Timed Out",
                 summary: "The SSH operation timed out.",
-                detail: "The connection took longer than allowed. The limit includes the time in which you check a new host key. It can also run out on a slow network or when the server is under heavy load.",
+                detail: "The connection took longer than allowed, for example because the network is slow or the server is under heavy load. A connection also ends when a question about a new host key stays unanswered for too long.",
                 suggestion: "Try again. If you were still checking the host key, have the server's fingerprint ready first. Otherwise check your network connection.",
                 rawMessage: "SSHCoreError.timeout"
             )
@@ -651,6 +746,8 @@ struct SSHErrorView: View {
     let diagnostic: SSHDiagnostic
     /// Configured keys that were left out of this attempt, each with its reason.
     let skippedKeys: [String]
+    /// Whether to keep the typed password for this server; nil where it cannot be kept.
+    let savesPassword: Binding<Bool>?
     let onReconnect: (() -> Void)?
     let onAutoFix: ((SSHDiagnostic.AutoFix) -> Void)?
     let onDismiss: () -> Void
@@ -662,12 +759,14 @@ struct SSHErrorView: View {
     init(
         diagnostic: SSHDiagnostic,
         skippedKeys: [String] = [],
+        savesPassword: Binding<Bool>? = nil,
         onReconnect: (() -> Void)? = nil,
         onAutoFix: ((SSHDiagnostic.AutoFix) -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.diagnostic = diagnostic
         self.skippedKeys = diagnostic.kind == .authentication ? skippedKeys : []
+        self.savesPassword = savesPassword
         self.onReconnect = onReconnect
         self.onAutoFix = onAutoFix
         self.onDismiss = onDismiss
@@ -820,6 +919,19 @@ struct SSHErrorView: View {
                 SecureField("Password", text: $enteredPassword)
                     .textFieldStyle(.roundedBorder)
                     .textContentType(.password)
+
+                if let savesPassword {
+                    Toggle("Save password for this server", isOn: savesPassword)
+                        .font(TermexDesign.Typography.body)
+                        .accessibilityIdentifier("sshError.savePassword")
+                }
+                Text(savesPassword?.wrappedValue == true
+                    ? "Termex saves it in the Keychain once the server has accepted it."
+                    : "Termex uses it until you disconnect and does not save it.")
+                    .font(TermexDesign.Typography.helper)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Button {
                     let pw = enteredPassword

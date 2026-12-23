@@ -6,6 +6,8 @@ import TerminalKit
 protocol TerminalTransportSession: Sendable {
     var output: AsyncStream<[UInt8]> { get }
     var bannerMessage: String? { get }
+    /// How the remote side encodes text. The app works in UTF-8 and converts at the session's edge.
+    var textEncoding: TerminalTextEncoding { get }
     /// How the remote side ended, known once `output` has finished. nil: this transport cannot tell.
     var end: SSHShellEnd? { get }
     /// The server would not run the command of the context, so this is a login shell
@@ -23,6 +25,7 @@ protocol TerminalTransportSession: Sendable {
 }
 
 extension TerminalTransportSession {
+    var textEncoding: TerminalTextEncoding { .utf8 }
     var end: SSHShellEnd? { nil }
     var needsTypedCommand: Bool { false }
 
@@ -46,7 +49,6 @@ struct TerminalRuntimeSettings: Equatable, Sendable {
     var deleteSendsBackspace: Bool
     var forceLineMode: Bool
     var allowClipboardWriting: Bool
-    var closeOnDisconnect: Bool
     var sshfpCheck: Bool
     var agentForwarding: Bool
     var keepAliveInterval: TimeInterval?
@@ -59,7 +61,6 @@ struct TerminalRuntimeSettings: Equatable, Sendable {
         deleteSendsBackspace: Bool = false,
         forceLineMode: Bool = false,
         allowClipboardWriting: Bool = true,
-        closeOnDisconnect: Bool = false,
         sshfpCheck: Bool = false,
         agentForwarding: Bool = false,
         keepAliveInterval: TimeInterval? = nil
@@ -71,7 +72,6 @@ struct TerminalRuntimeSettings: Equatable, Sendable {
         self.deleteSendsBackspace = deleteSendsBackspace
         self.forceLineMode = forceLineMode
         self.allowClipboardWriting = allowClipboardWriting
-        self.closeOnDisconnect = closeOnDisconnect
         self.sshfpCheck = sshfpCheck
         self.agentForwarding = agentForwarding
         self.keepAliveInterval = keepAliveInterval
@@ -98,7 +98,6 @@ enum TerminalRuntimeSettingsResolver {
             deleteSendsBackspace: server.deleteSendsBackspaceOverride ?? defaults.defaultDeleteSendsBackspace,
             forceLineMode: server.forceLineModeOverride ?? defaults.defaultForceLineMode,
             allowClipboardWriting: server.allowClipboardWritingOverride ?? defaults.defaultAllowClipboardWriting,
-            closeOnDisconnect: server.closeOnDisconnectOverride ?? defaults.defaultCloseOnDisconnect,
             sshfpCheck: server.sshfpCheckOverride ?? defaults.defaultSSHFPCheck,
             agentForwarding: server.agentForwardingOverride ?? defaults.defaultAgentForwarding,
             keepAliveInterval: keepAliveInterval
@@ -114,6 +113,8 @@ struct TerminalTransportContext: Sendable {
     var runtimeSettings: TerminalRuntimeSettings
     /// Runs on the terminal in place of the login shell. One line, valid in every login shell.
     var command: String?
+    /// Gets each login banner while the login is still running.
+    var loginBanner: (@Sendable (SSHLoginBanner) -> Void)? = nil
 
     init(
         server: ServerSnapshot,
@@ -163,35 +164,20 @@ struct AnyTerminalTransportDriver: TerminalTransportDriver {
 
 struct TerminalTransportRegistry: Sendable {
     private let sshDriver: AnyTerminalTransportDriver
-    private let localDriver: AnyTerminalTransportDriver
     private let moshDriver: AnyTerminalTransportDriver
-    private let eternalTerminalDriver: AnyTerminalTransportDriver
 
-    init(
-        sshTransport: SSHTransportAdapter,
-        localRootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-    ) {
-        sshDriver = AnyTerminalTransportDriver(SSHTerminalTransportDriver(transport: sshTransport))
-        localDriver = AnyTerminalTransportDriver(LocalTerminalTransportDriver(rootURL: localRootURL))
-        moshDriver = AnyTerminalTransportDriver(
-            MoshTerminalTransportDriver(clientCoreFactory: MoshClientCoreProviderFactory.makeFactory())
-        )
-        eternalTerminalDriver = AnyTerminalTransportDriver(EternalTerminalTransportDriver())
+    init(sshTransport: SSHTransportAdapter) {
+        self.init(sshDriver: AnyTerminalTransportDriver(SSHTerminalTransportDriver(transport: sshTransport)))
     }
 
     init(
         sshDriver: AnyTerminalTransportDriver,
-        localDriver: AnyTerminalTransportDriver? = nil,
-        moshDriver: AnyTerminalTransportDriver? = nil,
-        eternalTerminalDriver: AnyTerminalTransportDriver? = nil,
-        localRootURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        moshDriver: AnyTerminalTransportDriver? = nil
     ) {
         self.sshDriver = sshDriver
-        self.localDriver = localDriver ?? AnyTerminalTransportDriver(LocalTerminalTransportDriver(rootURL: localRootURL))
         self.moshDriver = moshDriver ?? AnyTerminalTransportDriver(
             MoshTerminalTransportDriver(clientCoreFactory: MoshClientCoreProviderFactory.makeFactory())
         )
-        self.eternalTerminalDriver = eternalTerminalDriver ?? AnyTerminalTransportDriver(EternalTerminalTransportDriver())
     }
 
     func transport(for server: ServerProfile) -> AnyTerminalTransportDriver {
@@ -199,11 +185,12 @@ struct TerminalTransportRegistry: Sendable {
         case .ssh:
             return sshDriver
         case .local:
-            return localDriver
+            // The session engine opens a local terminal by itself and does not ask for this.
+            return AnyTerminalTransportDriver(LocalTerminalTransportDriver())
         case .mosh:
             return moshDriver
         case .eternalTerminal:
-            return eternalTerminalDriver
+            return AnyTerminalTransportDriver(EternalTerminalTransportDriver())
         }
     }
 }
@@ -231,14 +218,17 @@ struct SSHTerminalTransportDriver: TerminalTransportDriver {
             throw TerminalTransportError.missingConnectionPlan(kind)
         }
 
+        let textEncoding = context.runtimeSettings.textEncoding
         guard let command = context.command else {
             return SSHTerminalTransportSession(
-                try await openShell(plan: plan, context: context, command: nil, progress: progress)
+                try await openShell(plan: plan, context: context, command: nil, progress: progress),
+                textEncoding: textEncoding
             )
         }
         do {
             return SSHTerminalTransportSession(
-                try await openShell(plan: plan, context: context, command: command, progress: progress)
+                try await openShell(plan: plan, context: context, command: command, progress: progress),
+                textEncoding: textEncoding
             )
         } catch let refusal as SSHRequestRefusedError {
             Log.sshInfo(
@@ -247,6 +237,7 @@ struct SSHTerminalTransportDriver: TerminalTransportDriver {
             )
             return SSHTerminalTransportSession(
                 try await openShell(plan: plan, context: context, command: nil, progress: progress),
+                textEncoding: textEncoding,
                 needsTypedCommand: true
             )
         }
@@ -269,7 +260,8 @@ struct SSHTerminalTransportDriver: TerminalTransportDriver {
             context.terminalSize.columns,
             context.terminalSize.rows,
             command,
-            progress
+            progress,
+            context.loginBanner
         )
     }
 }
@@ -277,10 +269,12 @@ struct SSHTerminalTransportDriver: TerminalTransportDriver {
 final class SSHTerminalTransportSession: TerminalTransportSession, @unchecked Sendable {
     /// The pooled SSH shell; disconnect hands it back so only its own lease is released.
     let shell: SSHShellSession
+    let textEncoding: TerminalTextEncoding
     let needsTypedCommand: Bool
 
-    init(_ shell: SSHShellSession, needsTypedCommand: Bool = false) {
+    init(_ shell: SSHShellSession, textEncoding: TerminalTextEncoding = .utf8, needsTypedCommand: Bool = false) {
         self.shell = shell
+        self.textEncoding = textEncoding
         self.needsTypedCommand = needsTypedCommand
     }
 
@@ -319,7 +313,6 @@ final class SSHTerminalTransportSession: TerminalTransportSession, @unchecked Se
 
 struct LocalTerminalTransportDriver: TerminalTransportDriver {
     let kind: ConnectionTransport = .local
-    var rootURL: URL
 
     func open(
         context: TerminalTransportContext,
@@ -327,7 +320,6 @@ struct LocalTerminalTransportDriver: TerminalTransportDriver {
     ) async throws -> TerminalTransportSession {
         _ = progress
         return LocalTerminalTransportSession(
-            rootURL: rootURL,
             username: context.server.username.isEmpty ? "local" : context.server.username
         )
     }
@@ -590,20 +582,14 @@ struct MoshTerminalTransportDriver: TerminalTransportDriver {
         guard let connectionPlan = context.connectionPlan else {
             throw TerminalTransportError.missingConnectionPlan(kind)
         }
+        try MoshReadiness.requireDirectRoute(jumpHostCount: connectionPlan.proxyHops.count)
         guard let clientCoreFactory else {
             throw MoshTransportError.clientCoreUnavailable
         }
 
         progress?(.openingShell)
-        // Never the plan's own tmux session: the engine's command attaches the one that SSH uses.
-        // That command also sets the environment of the tmux session, and of nothing else.
-        let bootstrapPlan = MoshBootstrapPlan.make(
-            serverID: context.server.id,
-            usePersistentTmux: false,
-            environment: context.command == nil
-                ? StartupCommandPlan.environmentDictionary(from: context.server.environmentVariables)
-                : [:]
-        )
+        // The session engine attaches tmux and sets the environment inside the session, as it does over SSH.
+        let bootstrapPlan = MoshBootstrapPlan.make()
         let startCommand = context.command.map { "\(bootstrapPlan.command) -- \($0)" } ?? bootstrapPlan.command
         let commandResult = try await commandExecutorFactory(connectionPlan)
             .execute(startCommand)
@@ -618,22 +604,18 @@ struct MoshTerminalTransportDriver: TerminalTransportDriver {
     }
 }
 
-enum EternalTerminalTransportError: Equatable, LocalizedError {
-    case clientCoreUnavailable
-
-    var errorDescription: String? {
-        "Eternal Terminal client core is not bundled in this build. Install bundled ET support before using Eternal Terminal."
-    }
-}
-
+/// Eternal Terminal was never built. A server saved with it still opens far enough to say so.
 struct EternalTerminalTransportDriver: TerminalTransportDriver {
+    struct NotSupportedError: LocalizedError {
+        var errorDescription: String? { ConnectionTransport.eternalTerminal.unavailableReason() }
+    }
+
     let kind: ConnectionTransport = .eternalTerminal
 
     func open(
-        context: TerminalTransportContext,
-        progress: (@Sendable (SSHConnectionProgress) -> Void)?
+        context _: TerminalTransportContext,
+        progress _: (@Sendable (SSHConnectionProgress) -> Void)?
     ) async throws -> TerminalTransportSession {
-        _ = (context, progress)
-        throw EternalTerminalTransportError.clientCoreUnavailable
+        throw NotSupportedError()
     }
 }

@@ -6,7 +6,6 @@ struct DiagnosticsEvent: Codable, Identifiable, Hashable {
     var subsystem: String
     var state: String
     var serverID: UUID
-    var workspaceID: UUID?
     var message: String
     var errorCode: String?
 
@@ -19,7 +18,6 @@ struct DiagnosticsEvent: Codable, Identifiable, Hashable {
         subsystem: String,
         state: String,
         serverID: UUID,
-        workspaceID: UUID? = nil,
         message: String,
         errorCode: String? = nil
     ) {
@@ -28,7 +26,6 @@ struct DiagnosticsEvent: Codable, Identifiable, Hashable {
         self.subsystem = subsystem
         self.state = state
         self.serverID = serverID
-        self.workspaceID = workspaceID
         self.message = message
         self.errorCode = errorCode
     }
@@ -41,7 +38,6 @@ struct DiagnosticsEvent: Codable, Identifiable, Hashable {
         case state
         case kind
         case serverID
-        case workspaceID
         case message
         case errorCode
     }
@@ -65,7 +61,6 @@ struct DiagnosticsEvent: Codable, Identifiable, Hashable {
         }
 
         serverID = try container.decode(UUID.self, forKey: .serverID)
-        workspaceID = try container.decodeIfPresent(UUID.self, forKey: .workspaceID)
         message = try container.decode(String.self, forKey: .message)
         errorCode = try container.decodeIfPresent(String.self, forKey: .errorCode)
     }
@@ -79,7 +74,6 @@ struct DiagnosticsEvent: Codable, Identifiable, Hashable {
         try container.encode(state, forKey: .state)
         try container.encode(state, forKey: .kind)
         try container.encode(serverID, forKey: .serverID)
-        try container.encodeIfPresent(workspaceID, forKey: .workspaceID)
         try container.encode(message, forKey: .message)
         try container.encodeIfPresent(errorCode, forKey: .errorCode)
     }
@@ -111,7 +105,6 @@ final class SessionEventStore {
 
     func record(
         serverID: UUID,
-        workspaceID: UUID? = nil,
         state: String,
         message: String,
         errorCode: String? = nil,
@@ -125,7 +118,6 @@ final class SessionEventStore {
                 subsystem: subsystem,
                 state: state,
                 serverID: serverID,
-                workspaceID: workspaceID,
                 message: message,
                 errorCode: errorCode
             )
@@ -138,11 +130,6 @@ final class SessionEventStore {
 
     func recentEvents(for serverID: UUID, limit: Int = 20) -> [DiagnosticsEvent] {
         Array(events.filter { $0.serverID == serverID }.suffix(limit).reversed())
-    }
-
-    func clear(serverID: UUID) {
-        events.removeAll { $0.serverID == serverID }
-        schedulePersist()
     }
 
     func clearAll() {

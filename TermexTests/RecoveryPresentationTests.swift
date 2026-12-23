@@ -89,6 +89,51 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertEqual(changed.kind, .hostKeyChanged)
     }
 
+    /// A password typed after a failure at a jump host must not look like one for the server.
+    func testFailureAtAJumpHostNamesItAndShowsItsBanner() {
+        let jumpHost = SSHJumpHost(hostname: "jump.example.com", port: 2222, username: "ada", index: 0)
+        let refused = SSHDiagnostic.from(
+            SSHConnectionFailure(reason: .authenticationFailed, jumpHost: jumpHost, banner: "Authorised users only")
+        )
+        XCTAssertTrue(refused.summary.contains("jump.example.com"))
+        XCTAssertTrue(refused.suggestion.contains("ada@jump.example.com:2222"))
+        XCTAssertTrue(refused.detail.contains("Authorised users only"))
+        XCTAssertEqual(refused.autoFix, .retryWithPassword(password: ""))
+        XCTAssertEqual(refused.kind, .authentication)
+
+        let lost = SSHDiagnostic.from(SSHConnectionFailure(reason: .timeout, jumpHost: jumpHost, banner: nil))
+        XCTAssertNil(lost.autoFix)
+        XCTAssertEqual(lost.kind, .timeout)
+
+        let missing = SSHDiagnostic.from(
+            JumpHostCredentialsError(
+                name: "Bastion",
+                host: SSHHost(hostname: "jump.example.com", port: 22, username: "ada"),
+                reason: .missingPassword
+            )
+        )
+        XCTAssertTrue(missing.summary.contains("Bastion"))
+        XCTAssertEqual(missing.autoFix, .retryWithPassword(password: ""))
+    }
+
+    func testChangedKeyBehindAJumpHostCanStillBeAccepted() {
+        let error = KnownHostsJumpRouteError(
+            mismatch: .keyMismatch(hostname: "10.0.0.5", port: 22, expected: "SHA256:old", received: "SHA256:new"),
+            jumpHosts: ["jump.example.com"]
+        )
+        let diagnostic = SSHDiagnostic.from(error)
+        XCTAssertEqual(diagnostic.autoFix, .updateHostKey(hostname: "10.0.0.5", port: 22))
+        XCTAssertTrue(diagnostic.detail.contains("jump.example.com"))
+    }
+
+    func testRefusedRequestDoesNotLookLikeAFailedLogin() {
+        for refusal in [SSHRequestRefusedError.command, .shell] {
+            let diagnostic = SSHDiagnostic.from(refusal)
+            XCTAssertEqual(diagnostic.title, "Request Refused")
+            XCTAssertNil(diagnostic.autoFix)
+        }
+    }
+
     @MainActor
     func testKeysThatWereLeftOutAreNamedOnlyForARefusedLogin() {
         let skipped = ["Key Deploy could not be read: its data is missing from the keychain."]

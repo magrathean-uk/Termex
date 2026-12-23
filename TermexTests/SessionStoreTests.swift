@@ -23,7 +23,7 @@ final class SessionStoreTests: XCTestCase {
         let viewModel = try XCTUnwrap(store.viewModel(for: server))
 
         viewModel.connect(using: context)
-        let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
         XCTAssertTrue(attaching)
         driver.sessions.first?.emit(TmuxAttachResult.created.marker + "\r\n")
         let connected = await eventually { viewModel.isConnected }
@@ -54,7 +54,7 @@ final class SessionStoreTests: XCTestCase {
 
             viewModel.connect(using: context)
             if persistentTmux {
-                let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+                let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
                 XCTAssertTrue(attaching)
                 driver.sessions.first?.emit(TmuxAttachResult.created.marker + "\r\n")
             }
@@ -145,7 +145,7 @@ final class SessionStoreTests: XCTestCase {
         let server = try makeServer(in: context, persistentTmux: true)
         let viewModel = try XCTUnwrap(store.viewModel(for: server))
         viewModel.connect(using: context)
-        let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+        let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
         XCTAssertTrue(attaching)
         XCTAssertFalse(viewModel.isConnected)
 
@@ -323,7 +323,7 @@ final class SessionStoreTests: XCTestCase {
 
         store.remove(serverID: server.id)
         XCTAssertNil(store.existingViewModel(for: server.id))
-        XCTAssertEqual(store.sessionCount, 0)
+        XCTAssertTrue(store.sessionServerIDs.isEmpty)
     }
 
     func testLateConnectionOfAnEndedSessionIsNotRecorded() throws {
@@ -370,7 +370,7 @@ final class SessionStoreTests: XCTestCase {
 
         store.remove(serverID: server.id)
         let shownAgain = await eventually(timeout: 1) {
-            store.ownerScene(of: server.id) != nil || appearances.value > 1 || store.sessionCount > 0
+            store.ownerScene(of: server.id) != nil || appearances.value > 1 || !store.sessionServerIDs.isEmpty
         }
         XCTAssertFalse(shownAgain)
     }
@@ -391,7 +391,7 @@ final class SessionStoreTests: XCTestCase {
                         server: server,
                         isDemoModeEnabled: { false },
                         transport: SSHTransportAdapter(
-                            openShell: { _, _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
+                            openShell: { _, _, _, _, _, _, _, _, _, _, _, _ in throw StubFailure() },
                             disconnect: { _ in },
                             startForward: { _, _, _, _, _, _, _ in throw StubFailure() },
                             stopForward: { _, _ in },

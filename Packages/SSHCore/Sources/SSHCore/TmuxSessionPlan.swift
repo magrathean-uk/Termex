@@ -75,33 +75,6 @@ public enum TmuxAttachResult: String, Sendable, Equatable {
             return Self.startupCommandFailedMarker
         }
     }
-
-    public init?(marker: String) {
-        switch marker {
-        case Self.attachedMarker:
-            self = .attached
-        case Self.createdMarker:
-            self = .created
-        case Self.sessionGoneMarker:
-            self = .sessionGone
-        case Self.tmuxMissingMarker:
-            self = .tmuxMissing
-        case Self.tmuxTooOldMarker:
-            self = .tmuxTooOld
-        case Self.attachFailedMarker:
-            self = .attachFailed
-        case Self.workingDirectoryMissingMarker:
-            self = .workingDirectoryMissing
-        case Self.startupCommandFailedMarker:
-            self = .startupCommandFailed
-        default:
-            return nil
-        }
-    }
-
-    public static func fromMarker(_ marker: String) -> TmuxAttachResult? {
-        TmuxAttachResult(marker: marker)
-    }
 }
 
 /// Why the tmux client of an attached session stopped, as the attach script reports it.
@@ -126,8 +99,6 @@ public enum TmuxAttachIntent: Sendable, Equatable {
 
 public enum TmuxSessionPlan {
     public static let remotePathBootstrap = #"export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH""#
-    public static let attachSuccessMarker = TmuxAttachResult.attachedMarker
-    public static let attachFailureMarker = TmuxAttachResult.attachFailedMarker
     /// The first version with `set-hook`, which confirms the attach.
     public static let minimumTmuxVersion = "2.2"
     /// Printed by the loader once it reads the terminal, and the terminal no longer echoes.
@@ -211,19 +182,6 @@ public enum TmuxSessionPlan {
         "-" + String(config.id.uuidString.lowercased().prefix(8))
     }
 
-    public static func prepareScript(for config: TmuxSessionConfig) -> String {
-        return """
-        \(remotePathBootstrap)
-        \(markerBootstrap)
-        \(workingDirectorySetup(for: config.workingDirectory))
-        \(tmuxAvailabilityCheck)
-
-        \(sessionDecision(for: config, intent: .initial))
-
-        echo READY:\(sessionName(for: config))
-        """
-    }
-
     /// The whole script for `scriptInput(for:)`. It always runs in `/bin/sh`.
     public static func attachCommand(
         for config: TmuxSessionConfig,
@@ -286,11 +244,15 @@ public enum TmuxSessionPlan {
     ///
     /// A session carries the server's identifier in a user option, so it is found after the
     /// user renamed it in tmux. Sessions of earlier versions have only the generated name,
-    /// of which the id suffix also survives an edited host or user name. A session with a
-    /// live pane goes before one without, then the most recently active. An error other
-    /// than "tmux is not running" stops the script: it says nothing about the session.
+    /// of which the id suffix also survives an edited host or user name, or the name that a
+    /// Mosh connection gave them. A session with a live pane goes before one without, then
+    /// the most recently active. An error other than "tmux is not running" stops the script:
+    /// it says nothing about the session.
     private static func sessionLookup(for config: TmuxSessionConfig) -> String {
         let suffixPattern = shellQuoted(sessionNameSuffix(for: config) + "$")
+        // Released versions named the session of a Mosh connection this way.
+        let compactID = config.id.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let earlierMoshPattern = shellQuoted(" termex_\(compactID.prefix(12))$")
         return """
         termex_server_id=\(shellQuoted(config.id.uuidString.lowercased()))
         termex_attach_failed() {
@@ -321,6 +283,9 @@ public enum TmuxSessionPlan {
                     fi
                 done
                 termex_session=$(printf '%s\\n' "$termex_rows" | grep -e \(suffixPattern) | sed -n 1p | cut -d ' ' -f 3) || termex_session=""
+                if [ -z "$termex_session" ]; then
+                    termex_session=$(printf '%s\\n' "$termex_rows" | grep -e \(earlierMoshPattern) | sed -n 1p | cut -d ' ' -f 3) || termex_session=""
+                fi
                 if [ -n "$termex_session" ]; then
                     return 0
                 fi
@@ -440,15 +405,6 @@ public enum TmuxSessionPlan {
         \(startupCommandBlock(for: config))
         printf '%s\\n' "$termex_attach_marker"
         """
-    }
-
-    public static func requirementsSummary(for config: TmuxSessionConfig) -> String {
-        let workingDirectory = normalizedText(config.workingDirectory)
-        let directorySummary = workingDirectory.isEmpty ? "~" : workingDirectory
-        let startupSummary = normalizedText(config.startupCommand).isEmpty
-            ? ""
-            : " Startup command will run on first attach."
-        return "Remote prerequisites: tmux \(minimumTmuxVersion) or later. New sessions start in \(directorySummary).\(startupSummary)"
     }
 
     /// Works out `session_dir` and defines `termex_require_session_dir`, which
