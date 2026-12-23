@@ -126,6 +126,11 @@ public enum TmuxSessionPlan {
         fi
         termex_login_value=$(printf '%s\\n' "$termex_login_environment" | sed -n "s/^$1=//p" | sed -n 1p)
     }
+    # .bashrc and .zshrc count only for an interactive shell. TMUX is set, so that a start
+    # file that opens tmux by itself leaves it alone.
+    termex_read_interactive_value() {
+        termex_login_value=$(TMUX=termex "${SHELL:-/bin/sh}" -l -i -c env </dev/null 2>/dev/null | sed -n "s/^$1=//p" | sed -n 1p) || true
+    }
     """
 
     // MARK: - Getting the script to the server
@@ -226,6 +231,10 @@ public enum TmuxSessionPlan {
         PATH="$PATH:$termex_login_value"
     fi
     if ! termex_has_tmux; then
+        termex_read_interactive_value PATH
+        PATH="$PATH:$termex_login_value"
+    fi
+    if ! termex_has_tmux; then
         echo "ERROR: tmux is required on the remote host. Install tmux and reconnect."
         printf '\\n%s\\n' "$termex_tmux_marker_missing"
         exit 1
@@ -319,6 +328,9 @@ public enum TmuxSessionPlan {
         termex_find_session
         if [ -z "$termex_session" ]; then
             termex_read_login_value TMUX_TMPDIR
+            if [ "$termex_login_value" = "$TMUX_TMPDIR" ] && grep -qs TMUX_TMPDIR "$HOME/.bashrc" "${ZDOTDIR:-$HOME}/.zshrc"; then
+                termex_read_interactive_value TMUX_TMPDIR
+            fi
             if [ -d "$termex_login_value" ] && [ "$termex_login_value" != "$TMUX_TMPDIR" ]; then
                 export TMUX_TMPDIR="$termex_login_value"
                 termex_find_session

@@ -698,6 +698,26 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
     }
 
+    /// Many accounts set it only for interactive shells.
+    func testRealTmuxFindsSessionBehindASocketDirectoryOfTheInteractiveShell() throws {
+        let sandbox = try makeSandbox()
+        makeSinglePaneSession(sandbox, name: TmuxSessionPlan.sessionName(for: decisionConfig()))
+        let start = "case $- in *i*) ;; *) return ;; esac\nexport TMUX_TMPDIR='\(sandbox.dir)'\n"
+        for (file, text) in [(".zshrc", start), (".bashrc", start), (".profile", ". \"$HOME/.bashrc\"\n")] {
+            try text.write(toFile: sandbox.dir + "/" + file, atomically: true, encoding: .utf8)
+        }
+        let elsewhere = sandbox.dir + "/elsewhere"
+        try FileManager.default.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)
+
+        for shell in ["/bin/bash", "/bin/zsh"] where FileManager.default.isExecutableFile(atPath: shell) {
+            let result = sandbox.script(
+                "SHELL=\(shell) TMUX_TMPDIR='\(elsewhere)'\nexport SHELL\n"
+                    + TmuxSessionPlan.decisionProbeScript(for: decisionConfig(), intent: .restore)
+            )
+            XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), "\(shell): \(result.out)")
+        }
+    }
+
     func testOldTmuxIsReportedBeforeAnythingIsCreated() throws {
         let sandbox = try makeSandbox()
         func run(version: String) -> String {
@@ -953,6 +973,7 @@ private final class TestTerminal {
     private let run: (String, [String]) -> (status: Int32, out: String)
     private let tmux: String
     private let inputPath: String
+    private let statusPath: String
 
     init(
         _ command: [String],
@@ -963,7 +984,11 @@ private final class TestTerminal {
         self.run = run
         self.tmux = tmux
         inputPath = directory + "/terminal-input"
+        statusPath = directory + "/terminal-status"
+        try? FileManager.default.removeItem(atPath: statusPath)
+        // Not `pane_dead_status`: some builds of tmux lose it now and then.
         let program = (["/usr/bin/env", "-u", "TMUX"] + command).map(TmuxSessionPlan.shellQuoted).joined(separator: " ")
+            + "; echo $? > \(TmuxSessionPlan.shellQuoted(statusPath))"
         close()
         outer("new-session", "-d", "-x", "250", "-y", "50", "sleep 60")
         outer("set-option", "-g", "remain-on-exit", "on")
@@ -995,8 +1020,13 @@ private final class TestTerminal {
 
     /// nil when the program is still running after a few seconds.
     func exitStatus() -> Int32? {
-        guard waits({ outer("display-message", "-p", "#{pane_dead}").hasPrefix("1") }) else { return nil }
-        return Int32(outer("display-message", "-p", "#{pane_dead_status}").trimmingCharacters(in: .whitespacesAndNewlines))
+        var status: Int32?
+        _ = waits {
+            let text = try? String(contentsOfFile: statusPath, encoding: .utf8)
+            status = text.flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return status != nil
+        }
+        return status
     }
 
     func close() { outer("kill-server") }
