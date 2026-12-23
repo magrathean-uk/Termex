@@ -11,7 +11,7 @@ final class SSHClientLateChannelTests: XCTestCase {
     private let host = SSHHost(hostname: "late.example", port: 22, username: "u")
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     /// Two leases on one connection: the shell open under test, and another
@@ -139,8 +139,7 @@ private final class LateShell: @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             DispatchQueue.global().asyncAfter(deadline: .now() + delay) { continuation.resume() }
         }
-        let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-        let session = SSHShellSession(channel: channel, output: output, continuation: continuation)
+        let session = SSHShellSession(channel: channel, output: ShellOutputQueue())
         lock.withLock { self.session = session }
         return session
     }

@@ -83,6 +83,64 @@ final class SSHConnectionLivenessTests: XCTestCase {
         await end(connection, channel)
     }
 
+    /// The other tests use a server that never replies. This one answers, as a real one does.
+    func testAnsweredKeepAlivesKeepTheConnectionOpen() async throws {
+        let server = try await LoopbackSSHServer.start()
+        let client = SSHClient()
+        await client.setHostKeyValidator(PinnedHostKeys(server))
+        let (shell, connection) = try await session(client, server, keepAliveInterval: 1)
+
+        let channel = try XCTUnwrap(connection.channel)
+        let alive = await connection.checkLiveness(on: channel, deadline: 3)
+        XCTAssertTrue(alive, "the server answers the probe")
+        // Three missed replies would close the connection after four seconds.
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        XCTAssertTrue(connection.isActive)
+        XCTAssertNil(shell.end)
+
+        server.goSilent()
+        let closed = try await waitUntil(seconds: 10) { !connection.isActive }
+        XCTAssertTrue(closed, "a silent server must be noticed")
+        try await client.shutdown()
+        try await server.stop()
+    }
+
+    func testProbingAllConnectionsClosesOnlyTheDeadOnes() async throws {
+        let healthy = try await LoopbackSSHServer.start()
+        let dead = try await LoopbackSSHServer.start()
+        let client = SSHClient()
+        await client.setHostKeyValidator(PinnedHostKeys(healthy, dead))
+        let (healthyShell, healthyConnection) = try await session(client, healthy, keepAliveInterval: nil)
+        let (deadShell, deadConnection) = try await session(client, dead, keepAliveInterval: nil)
+
+        dead.goSilent()
+        await client.probeAllConnections()
+
+        let closed = try await waitUntil(seconds: 10) { !deadConnection.isActive && deadShell.end != nil }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(deadShell.end, .connectionLost)
+        XCTAssertTrue(healthyConnection.isActive)
+        XCTAssertNil(healthyShell.end)
+        try await client.shutdown()
+        try await healthy.stop()
+        try await dead.stop()
+    }
+
+    /// An open shell and the pooled connection under it.
+    private func session(
+        _ client: SSHClient,
+        _ server: LoopbackSSHServer,
+        keepAliveInterval: TimeInterval?
+    ) async throws -> (SSHShellSession, SSHConnection) {
+        let auth = SSHAuthentication.password(LoopbackSSHServer.password)
+        let shell = try await client.openShell(on: server.host, auth: auth, keepAliveInterval: keepAliveInterval)
+        let key = ConnectionKey(host: server.host, auth: auth, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let connection = try await client.pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
+            throw SSHCoreError.connectionLost
+        }
+        return (shell, connection)
+    }
+
     private func silentTransport() async throws -> (SSHConnection, NIOAsyncTestingChannel) {
         let channel = NIOAsyncTestingChannel()
         let connection = SSHConnection(host: SSHHost(hostname: "quiet.example", port: 22, username: "u"), group: channel.eventLoop)

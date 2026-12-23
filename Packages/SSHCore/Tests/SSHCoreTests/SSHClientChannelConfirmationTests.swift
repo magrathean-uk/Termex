@@ -18,7 +18,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
     func testShellWhoseOpenIsNotConfirmedInTimeTimesOutAndHoldsNoLease() async throws {
         let rig = try await LoopbackSSH.start(holdConfirmation: true)
         let client = SSHClient()
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(SSHHost(hostname: "127.0.0.1", port: 22, username: "u")) }
         let channel = rig.client
         let host = host
@@ -42,7 +42,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
     func testShellWhoseOpenIsConfirmedInTimeIsReturned() async throws {
         let rig = try await LoopbackSSH.start(holdConfirmation: false)
         let client = SSHClient()
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(SSHHost(hostname: "127.0.0.1", port: 22, username: "u")) }
         let channel = rig.client
         let host = host
@@ -65,7 +65,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
     /// The rig's connection in the pool, under the lease of another session.
     private func sharedConnection(_ rig: LoopbackSSH, _ client: SSHClient) async throws -> (SSHConnection, ConnectionKey) {
         let host = sharedHost
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(host) }
         return (connection, key)
     }
@@ -74,7 +74,7 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
         let host = sharedHost
         let channel = rig.client
         let slot = ChildChannelSlot()
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(host) }
         return try await client.openLeasedShell(on: connection, key: key, timeout: 5, slot: slot) {
             try await client.createShellSession(on: channel, host: host, slot: slot, initialColumns: 80, initialRows: 24, requestAgentForwarding: false)

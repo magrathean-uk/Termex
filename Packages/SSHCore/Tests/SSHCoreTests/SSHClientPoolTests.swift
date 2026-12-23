@@ -11,7 +11,7 @@ final class SSHClientPoolTests: XCTestCase {
     private let host = SSHHost(hostname: "pool.example", port: 22, username: "u")
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     func testConcurrentConnectsForOneRouteShareOneConnection() async throws {
@@ -429,8 +429,7 @@ final class SSHClientPoolTests: XCTestCase {
 private func makeShellWithChannel() async throws -> (SSHShellSession, NIOAsyncTestingChannel) {
     let channel = NIOAsyncTestingChannel()
     try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
-    let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-    return (SSHShellSession(channel: channel, output: output, continuation: continuation), channel)
+    return (SSHShellSession(channel: channel, output: ShellOutputQueue()), channel)
 }
 
 private func makeShell() async throws -> SSHShellSession {

@@ -16,7 +16,7 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
     private let timeouts = SSHConnectionTimeouts(transportConnect: 1, interactiveHandshake: 1, shellChannelOpen: 0.3)
 
     private func key() -> ConnectionKey {
-        ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
     }
 
     /// `probe` stands in for the keepalive probe: the hanging test transport
@@ -99,8 +99,7 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
             let connection = try await hangingTransport(host)
             let shellChannel = NIOAsyncTestingChannel()
             try await shellChannel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
-            let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-            let shell = SSHShellSession(channel: shellChannel, output: output, continuation: continuation)
+            let shell = SSHShellSession(channel: shellChannel, output: ShellOutputQueue())
 
             let unregistered = await shell.checkConnectionLiveness()
             XCTAssertFalse(unregistered, "no transport probe wired")

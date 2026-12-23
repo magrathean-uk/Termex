@@ -34,7 +34,7 @@ final class AgentForwardingRequestTests: XCTestCase {
         let first = InstanceProvider()
         let second = InstanceProvider()
         func key(_ provider: AgentIdentityProvider?, _ forward: Bool, hops: [SSHProxyHop] = []) -> ConnectionKey {
-            ConnectionKey(host: host, proxyHops: hops, forwardAgent: forward, agentProvider: provider)
+            ConnectionKey(host: host, auth: .none, proxyHops: hops, forwardAgent: forward, agentProvider: provider)
         }
         XCTAssertEqual(key(first, true), key(first, true), "same provider instance keeps pooling")
         XCTAssertNotEqual(key(first, true), key(nil, true), "no provider must not reuse a forwarding connection")
@@ -49,7 +49,7 @@ final class AgentForwardingRequestTests: XCTestCase {
 
     func testShellSendsAgentRequestOnceBeforePtyAndShell() throws {
         let events = try outboundEvents {
-            ShellChannelHandler(output: Self.discardingContinuation(), terminal: "xterm-256color",
+            ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
                                 initialColumns: 80, initialRows: 24, requestAgentForwarding: true)
         }
         XCTAssertEqual(events, ["auth-agent-req", "pty-req", "shell"])
@@ -57,10 +57,22 @@ final class AgentForwardingRequestTests: XCTestCase {
 
     func testShellSendsNoAgentRequestWhenNotRequested() throws {
         let events = try outboundEvents {
-            ShellChannelHandler(output: Self.discardingContinuation(), terminal: "xterm-256color",
+            ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
                                 initialColumns: 80, initialRows: 24, requestAgentForwarding: false)
         }
         XCTAssertEqual(events, ["pty-req", "shell"])
+    }
+
+    /// A command takes the place of the login shell, on the same terminal.
+    func testShellWithACommandSendsAnExecRequestInsteadOfAShellRequest() throws {
+        let attempt = CommandAttempt()
+        let events = try outboundEvents {
+            ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
+                                initialColumns: 80, initialRows: 24, requestAgentForwarding: true,
+                                command: "tmux attach", attempt: attempt)
+        }
+        XCTAssertEqual(events, ["auth-agent-req", "pty-req", "exec"])
+        XCTAssertTrue(attempt.requestWasSent)
     }
 
     // MARK: Exec channel
@@ -139,11 +151,6 @@ final class AgentForwardingRequestTests: XCTestCase {
         return recorder.names
     }
 
-    private static func discardingContinuation() -> AsyncStream<[UInt8]>.Continuation {
-        var captured: AsyncStream<[UInt8]>.Continuation!
-        _ = AsyncStream<[UInt8]> { captured = $0 }
-        return captured
-    }
 }
 
 private final class OutboundEventRecorder: ChannelOutboundHandler, @unchecked Sendable {

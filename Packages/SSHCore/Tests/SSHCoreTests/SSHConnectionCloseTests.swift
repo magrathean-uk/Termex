@@ -48,12 +48,11 @@ final class SSHConnectionCloseTests: XCTestCase {
         let made = SSHConnection(host: host, group: transport.eventLoop)
         made.channel = transport
         let client = SSHClient()
-        let key = ConnectionKey(host: host, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
         let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { made }
         let peer = SilentPeer()
         let channel = try await connectedChannel(behind: peer)
-        let (output, continuation) = AsyncStream<[UInt8]>.makeStream()
-        let shell = SSHShellSession(channel: channel, output: output, continuation: continuation)
+        let shell = SSHShellSession(channel: channel, output: ShellOutputQueue())
         await client.registerShell(shell, on: connection, key: key)
 
         let done = Flag()
