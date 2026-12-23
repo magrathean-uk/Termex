@@ -3,28 +3,25 @@ import Foundation
 /// Pure route-restore policy for RootView. It keeps persistence precedence testable
 /// without requiring SwiftUI navigation state or SwiftData fetches.
 enum RootRouteRestoreCoordinator {
+    /// A window comes back to the screen it saved. The resume record is one list for the whole app, so it
+    /// decides only for a window that saved nothing, or whose old route does not name its servers.
     static func shouldRestoreResumeTarget(_ target: ResumeTarget?, over route: PersistedRootRoute) -> Bool {
         guard let target else { return false }
         if route.kind == .none { return true }
-        guard target.lastUpdatedAt > route.updatedAt else { return false }
-        return !routeMatchesResumeTarget(route, target: target)
+        guard route.serverIDs.isEmpty, route.closedServerIDs.isEmpty else { return false }
+        return target.lastUpdatedAt > route.updatedAt
     }
 
-    static func routeMatchesResumeTarget(_ route: PersistedRootRoute, target: ResumeTarget) -> Bool {
-        switch route.kind {
-        case .server:
-            // The terminal the user was in stays in front of its resumable siblings.
-            guard let serverID = route.id ?? route.serverIDs.first else { return false }
-            return target.serverIDs.contains(serverID)
-        case .workspace:
-            return Set(route.serverIDs) == Set(target.serverIDs)
-        case .workplace:
-            // A resumed session that belongs to the saved workplace must not displace it.
-            guard !route.serverIDs.isEmpty, !target.serverIDs.isEmpty else { return false }
-            return Set(target.serverIDs).isSubset(of: Set(route.serverIDs))
-        case .none:
-            return false
-        }
+    /// What is left of the resume record without the sessions that other windows come back with and those
+    /// that are open already.
+    static func uncovered(
+        _ target: ResumeTarget?,
+        by otherRoutes: [PersistedRootRoute],
+        openServerIDs: Set<UUID>
+    ) -> ResumeTarget? {
+        guard let target else { return nil }
+        let covered = openServerIDs.union(otherRoutes.flatMap(\.serverIDs))
+        return target.retainingOnlyServers(in: Set(target.serverIDs).subtracting(covered))
     }
 
     /// The server in use comes first, because a small screen shows only the first panes.

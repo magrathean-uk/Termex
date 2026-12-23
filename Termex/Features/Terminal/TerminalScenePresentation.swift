@@ -17,6 +17,18 @@ extension EnvironmentValues {
     }
 }
 
+private struct TerminalPaneIsShownKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// False for a pane that stays alive behind the one in front. Its terminal goes on, but need not draw.
+    var terminalPaneIsShown: Bool {
+        get { self[TerminalPaneIsShownKey.self] }
+        set { self[TerminalPaneIsShownKey.self] = newValue }
+    }
+}
+
 /// Reports the system session behind the window this view is in, so another window
 /// can ask the system to bring it forward.
 struct SceneSessionReader: UIViewRepresentable {
@@ -53,18 +65,22 @@ struct SceneSessionReader: UIViewRepresentable {
 
 /// Renders a terminal surface only in the window that owns it. A second window
 /// never takes the view silently: it is offered the other window or an explicit move.
-/// Once the session has ended, the content's model is spent and is not shown again.
+/// Creates the session when it appears, never while it draws, and hands the current one to the content.
+/// Once that session has ended, its model is spent; a new one needs the user's Connect.
 struct TerminalSurfaceGate<Content: View>: View {
     let server: ServerProfile
     /// Kept apart from `server`, which another window may delete.
     private let serverID: UUID
     var compact = false
     let onBackToLibrary: () -> Void
-    let content: () -> Content
+    let content: (TerminalSessionViewModel) -> Content
 
     @Environment(\.termexSceneID) private var sceneID
     @Environment(\.modelContext) private var modelContext
     @State private var endCountAtStart: Int?
+    /// Refused at the session limit: no model exists, so nothing can connect.
+    @State private var isRefused = false
+    @State private var showOtherWindowFailed = false
     private let store: SessionStore
 
     init(
@@ -72,7 +88,7 @@ struct TerminalSurfaceGate<Content: View>: View {
         compact: Bool = false,
         store: SessionStore = .shared,
         onBackToLibrary: @escaping () -> Void,
-        @ViewBuilder content: @escaping () -> Content
+        @ViewBuilder content: @escaping (TerminalSessionViewModel) -> Content
     ) {
         self.server = server
         self.serverID = server.id
@@ -86,10 +102,21 @@ struct TerminalSurfaceGate<Content: View>: View {
         let owner = store.ownerScene(of: serverID)
         Group {
             if sessionEnded {
-                TerminalSessionEndedView(compact: compact, onBackToLibrary: onBackToLibrary)
-            } else if owner == sceneID {
-                content()
-            } else if owner != nil {
+                TerminalSessionEndedView(
+                    compact: compact,
+                    onConnect: serverStillExists ? connectAgain : nil,
+                    onBackToLibrary: onBackToLibrary
+                )
+            } else if isRefused {
+                SessionLimitView(
+                    serverName: server.displayName,
+                    compact: compact,
+                    onBackToLibrary: onBackToLibrary,
+                    onRetry: openTerminal
+                )
+            } else if owner == sceneID, let viewModel = store.existingViewModel(for: serverID) {
+                content(viewModel)
+            } else if let owner, owner != sceneID {
                 TerminalShownElsewhereView(
                     serverName: server.displayName,
                     compact: compact,
@@ -98,6 +125,12 @@ struct TerminalSurfaceGate<Content: View>: View {
                     onMoveHere: moveHere,
                     onBackToLibrary: onBackToLibrary
                 )
+                .alert("Could Not Show the Other Window", isPresented: $showOtherWindowFailed) {
+                    Button("Move Here", action: moveHere)
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("You can use the terminal in this window instead.")
+                }
             } else {
                 // Not yet claimed: nothing is rendered that could take a surface.
                 ProgressView()
@@ -106,10 +139,10 @@ struct TerminalSurfaceGate<Content: View>: View {
         }
         .onAppear {
             if endCountAtStart == nil { endCountAtStart = store.sessionEndCount(for: serverID) }
-            claimIfFree()
+            openIfNotEnded()
         }
         .onChange(of: owner) { _, newOwner in
-            if newOwner == nil { claimIfFree() }
+            if newOwner == nil { openIfNotEnded() }
         }
         .onDisappear {
             store.releaseSurface(for: serverID, scene: sceneID)
@@ -121,10 +154,36 @@ struct TerminalSurfaceGate<Content: View>: View {
         return store.sessionEndCount(for: serverID) != endCountAtStart
     }
 
-    private func claimIfFree() {
-        guard !sessionEnded,
+    /// False after the server was deleted, and for a one-off session, which was never saved.
+    private var serverStillExists: Bool {
+        let id = serverID
+        let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == id })
+        return ((try? modelContext.fetchCount(descriptor)) ?? 0) > 0
+    }
+
+    private func openIfNotEnded() {
+        guard !sessionEnded else { return }
+        openTerminal()
+    }
+
+    /// Takes the terminal unless another window shows it, and creates its session when there is none.
+    private func openTerminal() {
+        let owner = store.ownerScene(of: serverID)
+        let isFree = owner == nil || owner == sceneID
+        let refused = isFree && store.viewModel(for: server) == nil
+        isRefused = refused
+        guard isFree, !refused,
               store.claimSurface(for: serverID, scene: sceneID, using: modelContext) == .granted else { return }
         if !compact { store.noteShownAlone(serverID) }
+    }
+
+    private func connectAgain() {
+        guard serverStillExists else {
+            onBackToLibrary()
+            return
+        }
+        endCountAtStart = store.sessionEndCount(for: serverID)
+        openTerminal()
     }
 
     private func moveHere() {
@@ -135,8 +194,17 @@ struct TerminalSurfaceGate<Content: View>: View {
     private func showOtherWindow() {
         guard let identifier = store.sceneSessionIdentifier(presenting: serverID),
               let session = UIApplication.shared.openSessions.first(where: { $0.persistentIdentifier == identifier })
-        else { return }
-        UIApplication.shared.requestSceneSessionActivation(session, userActivity: nil, options: nil, errorHandler: nil)
+        else {
+            showOtherWindowFailed = true
+            return
+        }
+        let failed = $showOtherWindowFailed
+        UIApplication.shared.activateSceneSession(
+            for: UISceneSessionActivationRequest(session: session, userActivity: nil, options: nil),
+            errorHandler: { @Sendable _ in
+                Task { @MainActor in failed.wrappedValue = true }
+            }
+        )
     }
 }
 
@@ -188,9 +256,11 @@ struct TerminalShownElsewhereView: View {
 }
 
 /// Shown when the session was ended elsewhere, for example with Disconnect in another window.
-/// Connecting again is left to the user, who opens the server from the library.
+/// Connecting again is left to the user.
 struct TerminalSessionEndedView: View {
     var compact = false
+    /// Nil when there is no saved server to connect to any more.
+    let onConnect: (() -> Void)?
     let onBackToLibrary: () -> Void
 
     var body: some View {
@@ -199,7 +269,7 @@ struct TerminalSessionEndedView: View {
                 Text("This session was disconnected.")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
-                backButton
+                HStack { actions }
                     .controlSize(.small)
             }
             .padding(8)
@@ -208,15 +278,21 @@ struct TerminalSessionEndedView: View {
             ContentUnavailableView {
                 Label("Session Ended", systemImage: "rectangle.slash")
             } description: {
-                Text("This session was disconnected. Open the server from the library to connect again.")
+                Text("This session was disconnected.")
             } actions: {
-                backButton
+                actions
             }
             .accessibilityIdentifier("terminal.sessionEnded")
         }
     }
 
-    private var backButton: some View {
+    @ViewBuilder
+    private var actions: some View {
+        if let onConnect {
+            Button("Connect", action: onConnect)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("terminal.connectAgain")
+        }
         Button("Back to Library", action: onBackToLibrary)
             .buttonStyle(.bordered)
             .accessibilityIdentifier("terminal.backToLibrary")

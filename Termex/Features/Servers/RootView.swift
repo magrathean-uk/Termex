@@ -9,6 +9,7 @@ struct RootView: View {
         case server(UUID)
         case workplace(UUID)
         case workspace([UUID])
+        case multiTerminal
         case settings
         case sshConfig
         case sharedServers
@@ -198,7 +199,9 @@ struct RootView: View {
                             let savedForThis = saved.kind == .workplace && saved.id == workplace.id
                             let members = WorkplaceMembers.merged(
                                 savedRouteIDs: savedForThis ? saved.serverIDs : [],
-                                workplaceIDs: workplace.serverIDs
+                                workplaceIDs: workplace.serverIDs,
+                                temporaryIDs: savedForThis ? saved.temporaryServerIDs : [],
+                                closedIDs: savedForThis ? saved.closedServerIDs : []
                             )
                             TerminalWorkspaceView(
                                 workplaceBacked: true,
@@ -206,7 +209,9 @@ struct RootView: View {
                                 initialMemberIDs: members,
                                 initialFocusedPaneID: savedForThis
                                     ? WorkplaceMembers.retainedFocus(saved.focusedPaneID, members: members)
-                                    : nil
+                                    : nil,
+                                initialTemporaryIDs: savedForThis ? saved.temporaryServerIDs : [],
+                                initialClosedIDs: savedForThis ? saved.closedServerIDs : []
                             )
                         } else {
                             ContentUnavailableView(
@@ -226,6 +231,8 @@ struct RootView: View {
                         } else {
                             TerminalWorkspaceView(initialServers: workspaceServers)
                         }
+                    case .multiTerminal:
+                        TerminalWorkspaceView()
                     case .settings:
                         SettingsView()
                     case .sshConfig:
@@ -382,7 +389,13 @@ struct RootView: View {
         .animation(TermexDesign.Motion.standard, value: scenePhase)
         .onAppear {
             let isNewScene = storedSceneID.isEmpty
-            if isNewScene { storedSceneID = fallbackSceneID }
+            if isNewScene {
+                storedSceneID = fallbackSceneID
+                if !sessionStore.hasOtherScene(than: sceneID) {
+                    RootRoutePersistence.adoptLastWindow(scene: sceneID)
+                }
+            }
+            _ = sessionStore.isLaunchWindow(sceneID)
             if scenePhase == .active { sessionStore.noteSceneActive(sceneID) }
             #if DEBUG
             let args = ProcessInfo.processInfo.arguments
@@ -448,11 +461,16 @@ struct RootView: View {
         .onChange(of: path.isEmpty) { _, isEmpty in
             // Only an open route needs the cache; kept longer, it would hold one-off profiles
             // after their session has ended.
-            if isEmpty { routeServerCache.removeAll() }
+            guard isEmpty else { return }
+            routeServerCache.removeAll()
+            // Every way back to the library ends here, the system's Back button included. Otherwise the next
+            // launch opens the screen that the user has left.
+            RootRoutePersistence.clear(scene: sceneID)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
+                sessionStore.rememberWindow(sceneID)
                 sessionStore.sceneDidEnterBackground(sceneID)
                 TransferEngineRegistry.shared.livenessGuard.handleAppDidEnterBackground()
             case .active:
@@ -467,7 +485,7 @@ struct RootView: View {
                     consumeShortcutRequestIfNeeded()
                 }
             case .inactive:
-                break
+                sessionStore.rememberWindow(sceneID)
             @unknown default:
                 break
             }
@@ -617,6 +635,7 @@ struct RootView: View {
         let others = ordered.filter { !$0.isFavorite }
 
         activeSessionsSection
+        resumableSessionsSection(colliding: colliding)
 
         if !summaries.isEmpty {
             Section("Needs Attention") {
@@ -668,6 +687,19 @@ struct RootView: View {
         }
     }
 
+    /// tmux sessions from an earlier launch that no window has opened again.
+    @ViewBuilder
+    private func resumableSessionsSection(colliding: Set<String>) -> some View {
+        let resumable = servers.filter { $0.usePersistentTmux && sessionStore.isWaitingToResume($0.id) }
+        if !resumable.isEmpty {
+            Section("Sessions to Resume") {
+                ForEach(resumable) { server in
+                    serverRow(server, colliding: colliding, idPrefix: "root.resume")
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func summaryRow(_ summary: DashboardLayout.Summary) -> some View {
         switch summary {
@@ -703,9 +735,8 @@ struct RootView: View {
                     .accessibilityIdentifier("root.demoTerminal")
                 }
             #endif
-            NavigationLink {
-                TerminalWorkspaceView()
-            } label: {
+            // By value, so that `path` knows when the workspace is left.
+            NavigationLink(value: Route.multiTerminal) {
                 Label("Multi-Terminal", systemImage: "rectangle.split.2x2")
             }
             NavigationLink {
@@ -1233,9 +1264,15 @@ struct RootView: View {
                             feedback.show(.success, "Opened \(resolved.displayName).", requestID: envelope.id)
                         }
                     }
-                    RootRoutePersistence.save(.server(serverID), scene: sceneID)
-                    path = NavigationPath()
-                    path.append(Route.server(serverID))
+                    // A terminal that this window shows already, full screen or in a workspace, takes the
+                    // snippet where it is.
+                    let takesSnippetInPlace = envelope?.request.snippetID != nil
+                        && sessionStore.ownerScene(of: serverID) == sceneID
+                    if !takesSnippetInPlace {
+                        RootRoutePersistence.save(.server(serverID), scene: sceneID)
+                        path = NavigationPath()
+                        path.append(Route.server(serverID))
+                    }
                     onAutoOpenConsumed?()
                     return
                 }
@@ -1270,23 +1307,23 @@ struct RootView: View {
     }
 
     private func restoreLastRoute() {
-        let resumeTarget = sessionStore.persistedResumeTarget(validServers: servers)
+        let resumeTarget = sessionStore.launchResumeTarget(for: sceneID, validServers: servers)
         let persistedRoute = RootRoutePersistence.load(scene: sceneID)
         if RootRouteRestoreCoordinator.shouldRestoreResumeTarget(resumeTarget, over: persistedRoute) {
-            restoreResumableSessionsIfNeeded(target: resumeTarget)
+            restoreResumableSessions(target: resumeTarget)
             return
         }
 
         switch persistedRoute.kind {
         case .none:
-            restoreResumableSessionsIfNeeded(target: resumeTarget)
+            restoreResumableSessions(target: resumeTarget)
             return
         case .server:
             guard let serverID = persistedRoute.id,
                   servers.contains(where: { $0.id == serverID })
             else {
                 RootRoutePersistence.clear(scene: sceneID)
-                restoreResumableSessionsIfNeeded(target: resumeTarget)
+                restoreResumableSessions(target: resumeTarget)
                 return
             }
             path.append(Route.server(serverID))
@@ -1295,7 +1332,7 @@ struct RootView: View {
                   resolvedWorkplace(for: workplaceID) != nil
             else {
                 RootRoutePersistence.clear(scene: sceneID)
-                restoreResumableSessionsIfNeeded(target: resumeTarget)
+                restoreResumableSessions(target: resumeTarget)
                 return
             }
             path.append(Route.workplace(workplaceID))
@@ -1304,7 +1341,7 @@ struct RootView: View {
             let servers = orderedServers(from: workspaceIDs)
             guard !servers.isEmpty else {
                 RootRoutePersistence.clear(scene: sceneID)
-                restoreResumableSessionsIfNeeded(target: resumeTarget)
+                restoreResumableSessions(target: resumeTarget)
                 return
             }
 
@@ -1324,8 +1361,9 @@ struct RootView: View {
         )
     }
 
-    private func restoreResumableSessionsIfNeeded(target: ResumeTarget? = nil) {
-        guard let target = target ?? sessionStore.persistedResumeTarget(validServers: servers) else {
+    /// Opens the sessions that are left to this window, or stays in the library, which lists them.
+    private func restoreResumableSessions(target: ResumeTarget?) {
+        guard let target else {
             RootRoutePersistence.clear(scene: sceneID)
             return
         }

@@ -104,6 +104,20 @@ final class WorkspaceLayoutPlanTests: XCTestCase {
         XCTAssertNil(WorkspaceFocusTarget.resolve(keyboardFocused: nil, lastFocused: nil, members: []))
     }
 
+    func testUnavailableMemberComesToTheFrontOnlyWhenChosen() {
+        let missing = UUID(), a = UUID(), b = UUID()
+        func front(keyboard: UUID? = nil, last: UUID?, available: [UUID]) -> UUID? {
+            WorkspaceFocusTarget.front(
+                keyboardFocused: keyboard, lastFocused: last, members: [missing, a, b], available: available
+            )
+        }
+        XCTAssertEqual(front(last: nil, available: [a, b]), a)
+        XCTAssertEqual(front(last: missing, available: [a, b]), missing)
+        XCTAssertEqual(front(keyboard: b, last: missing, available: [a, b]), b)
+        XCTAssertEqual(front(last: UUID(), available: [a, b]), a)
+        XCTAssertEqual(front(last: nil, available: []), missing)
+    }
+
     func testPaneOwnedByAnotherWindowIsNoFocusTarget() {
         let elsewhere = UUID(), here = UUID(), unclaimed = UUID()
         let owners = [elsewhere: "window-1", here: "window-2"]

@@ -4,32 +4,22 @@ import SwiftUI
 import TerminalKit
 import UniformTypeIdentifiers
 
-/// Entry point for a full-screen terminal. Checks the session limit before any
+/// Entry point for a full-screen terminal. The surface gate checks the session limit before any
 /// connectable model exists, and lets only the owning window render the surface.
 struct TerminalScreen: View {
     private let server: ServerProfile
     private let closeNavigation: (() -> Void)?
-    @State private var viewModel: TerminalSessionViewModel?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.termexSceneID) private var sceneID
 
     init(server: ServerProfile, closeNavigation: (() -> Void)? = nil) {
         self.server = server
         self.closeNavigation = closeNavigation
-        _viewModel = State(initialValue: SessionStore.shared.viewModel(for: server))
     }
 
     var body: some View {
-        if let viewModel {
-            TerminalSurfaceGate(server: server, onBackToLibrary: backToLibrary) {
-                TerminalSessionScreen(viewModel: viewModel, closeNavigation: closeNavigation)
-            }
-        } else {
-            SessionLimitView(
-                serverName: server.displayName,
-                onBackToLibrary: backToLibrary,
-                onRetry: { viewModel = SessionStore.shared.viewModel(for: server) }
-            )
+        TerminalSurfaceGate(server: server, onBackToLibrary: backToLibrary) { viewModel in
+            TerminalSessionScreen(viewModel: viewModel, closeNavigation: closeNavigation)
         }
     }
 
@@ -259,8 +249,12 @@ struct TerminalSessionScreen: View {
             RootRoutePersistence.save(.server(viewModel.server.id), scene: sceneID)
             viewModel.connect(using: modelContext)
         }
-        .task(id: activeShortcutID) {
-            await deliverPendingShortcutSnippet()
+        .task(id: ShortcutSnippetDelivery.activeRequestID) {
+            await ShortcutSnippetDelivery(
+                viewModel: viewModel,
+                modelContext: modelContext,
+                run: runSnippet
+            ).deliver()
         }
         .terminalAlerts(viewModel)
         .sheet(isPresented: $showingForwards, onDismiss: {
@@ -555,71 +549,6 @@ struct TerminalSessionScreen: View {
         )
     }
 
-    /// The shortcut request handed over to a terminal. It is stored in user defaults, which a view does not
-    /// observe; its feedback changes right after the hand-over, so reading that first makes a terminal
-    /// already on screen notice the request.
-    private var activeShortcutID: UUID? {
-        guard ShortcutFeedbackCenter.shared.current != nil else { return nil }
-        return TermexShortcutRequestStore().activeEnvelope()?.id
-    }
-
-    /// Delivers the active shortcut snippet request, if it targets this
-    /// terminal's server. Waits for the connection, claims the request id once
-    /// and never reports remote success: only that the text was sent.
-    private func deliverPendingShortcutSnippet() async {
-        let store = TermexShortcutRequestStore()
-        let serverID = viewModel.server.id
-        guard case .pending(let envelope) = store.activeStatus(for: serverID),
-              let snippetID = envelope.request.snippetID
-        else { return }
-        let feedback = ShortcutFeedbackCenter.shared
-        let serverName = viewModel.server.displayName
-
-        while !viewModel.isConnected {
-            if Task.isCancelled { return }
-            // Superseded, expired or abandoned: whoever dropped it reports.
-            guard case .pending = store.activeStatus(for: serverID, requestID: envelope.id) else { return }
-            feedback.show(.progress, "Waiting for \(serverName) to connect…", requestID: envelope.id)
-            try? await Task.sleep(nanoseconds: 300_000_000)
-        }
-        if Task.isCancelled { return }
-
-        // The one-time claim: fails if superseded, expired or already taken.
-        guard store.claim(requestID: envelope.id, serverID: serverID) != nil else { return }
-
-        let descriptor = FetchDescriptor<Snippet>(
-            predicate: #Predicate { $0.id == snippetID }
-        )
-        guard let snippet = try? modelContext.fetch(descriptor).first else {
-            feedback.show(.failure, "The snippet for this shortcut no longer exists. Nothing was sent to \(serverName).", requestID: envelope.id)
-            return
-        }
-        let snippetName = snippet.displayName
-        feedback.show(.progress, "Sending \(snippetName) to \(serverName)…", requestID: envelope.id)
-        if SnippetPlaceholders.hasPlaceholders(snippet.command) {
-            runSnippet(snippet)
-            feedback.show(.success, "\(snippetName) needs values before it can be sent to \(serverName).", requestID: envelope.id)
-        } else {
-            runSnippet(snippet)
-            feedback.show(
-                .success,
-                viewModel.inputModifierState.isHoldingLine
-                    ? "\(snippetName) is waiting on the line for \(serverName). Press Return in the terminal to send it."
-                    : "Sent \(snippetName) to \(serverName). Check the terminal for the result.",
-                requestID: envelope.id
-            )
-        }
-    }
-
-    /// Closing the terminal abandons a shortcut request still waiting for it.
-    private func abandonPendingShortcut() {
-        let store = TermexShortcutRequestStore()
-        if case .pending(let envelope) = store.activeStatus(for: viewModel.server.id),
-           store.discardActive(requestID: envelope.id) {
-            ShortcutFeedbackCenter.shared.show(.failure, "The shortcut was cancelled before it was sent to \(viewModel.server.displayName).", requestID: envelope.id)
-        }
-    }
-
     private func enqueueUpload(_ urls: [URL]) {
         guard let engine = requireTransferEngine(action: "Upload") else {
             return
@@ -680,7 +609,7 @@ struct TerminalSessionScreen: View {
     private func disconnectAndClose() {
         guard !isClosing else { return }
         isClosing = true
-        abandonPendingShortcut()
+        ShortcutSnippetDelivery.abandon(for: viewModel.server)
         // Otherwise the next launch opens this server and connects again.
         RootRoutePersistence.clear(scene: sceneID)
         let serverID = viewModel.server.id

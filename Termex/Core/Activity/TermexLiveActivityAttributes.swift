@@ -13,6 +13,9 @@ struct TermexLiveActivityAttributes: ActivityAttributes {
         var transferBytesTransferred: Int64?
         var transferBytesTotal: Int64?
         var transferDirection: String?
+        /// The app is suspended, so nothing moves until it is opened. Optional, because an activity that an
+        /// earlier version started has no such value.
+        var isPaused: Bool?
     }
 
     var title: String
@@ -21,10 +24,11 @@ struct TermexLiveActivityAttributes: ActivityAttributes {
 extension TermexLiveActivityAttributes.ContentState {
     var totalTransfers: Int { runningTransfers + retryingTransfers }
     var isRetrying: Bool { transferPhase == "retrying" }
+    private var paused: Bool { isPaused == true }
 
     /// 0...1 when a single transfer reports a usable total.
     var transferFraction: Double? {
-        guard let total = transferBytesTotal, total > 0, let done = transferBytesTransferred else { return nil }
+        guard !paused, let total = transferBytesTotal, total > 0, let done = transferBytesTransferred else { return nil }
         return min(1, max(0, Double(done) / Double(total)))
     }
 
@@ -36,6 +40,7 @@ extension TermexLiveActivityAttributes.ContentState {
 
     /// Zero counts are omitted. Never names a server or file.
     var detailLine: String {
+        if paused { return "Open Termex to continue" }
         var parts: [String] = []
         if activeSessions > 0 { parts.append(plural(activeSessions, "SSH session", "SSH sessions")) }
         if runningTransfers > 0 { parts.append(plural(runningTransfers, "transfer", "transfers")) }
@@ -44,6 +49,7 @@ extension TermexLiveActivityAttributes.ContentState {
     }
 
     var headline: String {
+        if paused { return "Termex is paused" }
         if totalTransfers == 0 { return plural(activeSessions, "SSH session", "SSH sessions") }
         if totalTransfers == 1 {
             if isRetrying { return "\(directionWord) retrying" }
@@ -54,6 +60,7 @@ extension TermexLiveActivityAttributes.ContentState {
 
     /// One meaningful fact for the compact presentation.
     var compactText: String {
+        if paused { return "Paused" }
         if totalTransfers == 1 {
             if isRetrying { return "Retrying" }
             if let f = transferFraction { return "\(directionWord) \(Int(f * 100)) %" }
@@ -64,6 +71,7 @@ extension TermexLiveActivityAttributes.ContentState {
     }
 
     var compactSymbol: String {
+        if paused { return "pause.circle" }
         if totalTransfers > 0 { return transferDirection == "up" ? "arrow.up" : "arrow.down" }
         return "terminal"
     }

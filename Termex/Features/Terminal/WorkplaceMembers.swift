@@ -5,16 +5,22 @@ import Foundation
 enum WorkplaceMembers {
     /// The ordered member ids to show. The saved route order wins; members the
     /// workplace gained since are appended in the workplace's own order. Members the
-    /// workplace no longer lists are dropped, because the user removed them on purpose.
+    /// workplace no longer lists are dropped, because the user removed them on purpose,
+    /// unless they are temporary members of this window. A pane closed here stays closed.
     /// Duplicate ids collapse to their first position.
-    static func merged(savedRouteIDs: [UUID], workplaceIDs: [UUID]) -> [UUID] {
-        let current = Set(workplaceIDs)
+    static func merged(
+        savedRouteIDs: [UUID],
+        workplaceIDs: [UUID],
+        temporaryIDs: [UUID] = [],
+        closedIDs: [UUID] = []
+    ) -> [UUID] {
+        let current = Set(workplaceIDs).union(temporaryIDs)
         var seen = Set<UUID>()
         var result: [UUID] = []
         for id in savedRouteIDs where current.contains(id) && seen.insert(id).inserted {
             result.append(id)
         }
-        for id in workplaceIDs where seen.insert(id).inserted {
+        for id in workplaceIDs where !closedIDs.contains(id) && seen.insert(id).inserted {
             result.append(id)
         }
         return result
