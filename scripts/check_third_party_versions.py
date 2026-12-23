@@ -50,7 +50,7 @@ def main():
         compare("third-party-notices.md", legal, rf"^\| {escaped} \| {number}", name, version)
         compare("third-party-notices.md", legal, rf"^### {escaped} {number}", name, version, required=False)
 
-    section = legal.split("## Modified swift-nio-ssh", 1)[1].split("\nTwo files are new", 1)[0]
+    section = legal.split("## Modified swift-nio-ssh", 1)[1].split("\nFour files are new", 1)[0]
     listed = set(re.findall(r"^- `([^`]+)`", section, re.MULTILINE))
     files = [FORK / "Package.swift", *(path for path in (FORK / "Sources").rglob("*") if path.is_file())]
     marked = {str(path.relative_to(FORK)) for path in files
