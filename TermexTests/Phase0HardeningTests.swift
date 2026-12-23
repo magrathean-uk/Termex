@@ -4,8 +4,9 @@ import XCTest
 @testable import Termex
 
 /// Covers the iOS 26 hardening pass: versioned-schema container open, the
-/// shortcut-snippet expiry guard, the tmux-marker prefilter, and the
-/// size-proportional integrity-verify timeout.
+/// shortcut-snippet expiry guard, the tmux-marker prefilter, the
+/// size-proportional integrity-verify timeout, and transfers that meet a
+/// launch, a background pause or the deletion of their server.
 final class Phase0HardeningTests: XCTestCase {
     func testVersionedContainerOpensAndPersistsAcrossReopen() throws {
         let baselineID = ObjectIdentifier(TermexSchemaV1.self)
@@ -148,4 +149,161 @@ final class Phase0HardeningTests: XCTestCase {
         let large = IntegrityVerifier.timeout(forSizeBytes: 5 * 1024 * 1024 * 1024)
         XCTAssertGreaterThan(large, 100)
     }
+
+    // MARK: - Transfers
+
+    @MainActor
+    func testStartupRepairLeavesARunningTransferAlone() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let serverID = UUID().uuidString
+        let record = TransferRecord(
+            serverID: serverID,
+            kind: .upload,
+            localPath: "/tmp/one.txt",
+            remotePath: "/remote/one.txt",
+            bytesTotal: 10
+        )
+        // Paused, so that the engine loads the record without starting it.
+        record.state = .paused
+        context.insert(record)
+        try context.save()
+        let registry = TransferEngineRegistry()
+        let engine = registry.engine(
+            forServerID: serverID,
+            host: SSHHost(hostname: "host.example", username: "deploy"),
+            auth: .none,
+            modelContext: context
+        )
+        defer { engine.testTearDown() }
+        record.state = .running
+
+        XCTAssertNil(try StartupMaintenance.repair(in: context, transfers: registry))
+        XCTAssertEqual(record.state, .running)
+
+        // Without an engine that runs it, the record is left over from an earlier launch.
+        XCTAssertNotNil(try StartupMaintenance.repair(in: context, transfers: TransferEngineRegistry()))
+        XCTAssertEqual(record.state, .failed)
+    }
+
+    @MainActor
+    func testUploadPausedInBackgroundResumesOnceTheNetworkIsBack() async throws {
+        let backend = HeldUploadBackend()
+        let network = NetworkSwitch()
+        let engine = try makeUploadEngine(backend: backend, network: network)
+        defer { engine.testTearDown() }
+        engine.enqueueUpload(localFiles: [try makeUploadFile("one.txt")], to: "/remote")
+        try await waitUntil { backend.startedPaths.count == 1 }
+        XCTAssertFalse(engine.isPausedByBackgroundExpiry)
+
+        network.isOnline = false
+        engine.pauseForBackgroundExpiration()
+        // The engine's own retry comes while the device is offline, and gives up.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(engine.isPausedByBackgroundExpiry)
+
+        network.isOnline = true
+        backend.release()
+        engine.retryResumableTransfersIfNetworkAvailable()
+        try await waitUntil { engine.recent.first?.state == .completedVerified }
+        XCTAssertFalse(engine.isPausedByBackgroundExpiry)
+    }
+
+    @MainActor
+    func testCancelAllAndWaitEndsTheRunningUploadAndNeverStartsTheQueuedOne() async throws {
+        let backend = HeldUploadBackend()
+        let engine = try makeUploadEngine(backend: backend, network: NetworkSwitch())
+        defer { engine.testTearDown() }
+        engine.enqueueUpload(
+            localFiles: [try makeUploadFile("one.txt"), try makeUploadFile("two.txt")],
+            to: "/remote"
+        )
+        try await waitUntil { backend.startedPaths == ["/remote/one.txt"] }
+
+        let stopped = await engine.cancelAllAndWait()
+
+        XCTAssertTrue(stopped)
+        XCTAssertFalse(engine.isWorkerRunning)
+        XCTAssertTrue(engine.active.isEmpty)
+        XCTAssertEqual(backend.startedPaths, ["/remote/one.txt"])
+    }
+
+    @MainActor
+    private func makeUploadEngine(backend: HeldUploadBackend, network: NetworkSwitch) throws -> TransferEngine {
+        TransferEngine(
+            serverID: UUID().uuidString,
+            host: SSHHost(hostname: "host.example", username: "deploy"),
+            auth: .none,
+            modelContext: try ArchiveImportFixture.makeContext(),
+            backendFactory: { _ in backend },
+            livenessGuard: LivenessGuard(),
+            backgroundRetryDelay: 0,
+            isNetworkAvailable: { network.isOnline }
+        )
+    }
+
+    private func makeUploadFile(_ name: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-hardening-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent(name)
+        try Data("sample".utf8).write(to: file)
+        return file
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition() {
+            guard Date() < deadline else { return XCTFail("Timed out", file: file, line: line) }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+}
+
+@MainActor
+private final class NetworkSwitch {
+    var isOnline = true
+}
+
+/// Keeps every upload in flight until it is cancelled or released.
+private final class HeldUploadBackend: TransferBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: [String] = []
+    private var released = false
+
+    var startedPaths: [String] { lock.withLock { paths } }
+    func release() { lock.withLock { released = true } }
+
+    func uploadFile(
+        local: URL,
+        remoteFinal: String,
+        temporaryRemote: String,
+        resumeOffset: UInt64,
+        overwrite: Bool,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> UploadTransferResult {
+        lock.withLock { paths.append(remoteFinal) }
+        while !lock.withLock({ released }) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return UploadTransferResult(localHash: "abc123", verification: .verified)
+    }
+
+    func downloadFile(
+        remote: String,
+        localFinal: URL,
+        temporaryLocal: URL,
+        resumeOffset: UInt64,
+        progress: @Sendable (UInt64, UInt64) -> Void
+    ) async throws -> String {
+        throw CocoaError(.featureUnsupported)
+    }
+
+    func homeDirectory() async throws -> String { "/home/deploy" }
+    func remoteExists(_ path: String) async throws -> Bool { false }
+    func remoteIsDirectory(_ path: String) async throws -> Bool { false }
+    func remoteFileSize(_ path: String) async throws -> UInt64? { nil }
+    func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome { .verified }
+    func close() async {}
 }

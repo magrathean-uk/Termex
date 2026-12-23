@@ -78,6 +78,7 @@ private struct FatalErrorView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var exportURL: URL?
     @State private var exportError: String?
+    @State private var isPreparingExport = false
 
     var body: some View {
         List {
@@ -104,7 +105,11 @@ private struct FatalErrorView: View {
 
             Section {
                 Button(StartupRecoveryContent.supportTitle, systemImage: "square.and.arrow.up") {
-                    shareDiagnostics()
+                    Task { await shareDiagnostics() }
+                }
+                .disabled(isPreparingExport)
+                if isPreparingExport {
+                    ProgressView("Preparing diagnostics…")
                 }
                 if let exportError {
                     Text(exportError)
@@ -146,10 +151,12 @@ private struct FatalErrorView: View {
         }
     }
 
-    private func shareDiagnostics() {
+    private func shareDiagnostics() async {
         exportError = nil
+        isPreparingExport = true
+        defer { isPreparingExport = false }
         do {
-            exportURL = try DiagnosticsArchiveBuilder.buildArchive(
+            exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
                 for: DiagnosticsArchiveRequest(
                     scopeName: "Startup failure",
                     serverID: nil,

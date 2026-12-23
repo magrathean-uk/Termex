@@ -550,7 +550,28 @@ enum SettingsEffectNotes {
     static let session = "Keep Screen Awake applies immediately. Idle Session Timeout applies to sessions started or reconnected after the change."
     static let sync = "Changing iCloud sync takes effect the next time Termex launches."
     static let resetKeeps = "Your servers, keys, known hosts and snippets are not affected."
-    static let wipeScope = "all servers, keys, certificates, known hosts, snippets, workspaces and saved credentials"
+    static let wipeScope = "all servers, keys, certificates, known hosts, snippets, workspaces, saved credentials, transfer history, session logs and temporary files"
+    static let wipeKeeps = "Finished downloads stay in Termex until you delete the app."
+    private static let wipeReachesEveryDevice = "iCloud sync is on, so the servers, keys, certificates, snippets and workspaces also disappear from iCloud and from every other device that syncs with it."
+
+    // Pass the mode the store was opened with: a change to the switch only counts from the next launch.
+    static func wipeTitle(syncMode: SyncMode) -> String {
+        syncMode == .appleCloud ? "Wipe All App Data on Every Device?" : "Wipe All App Data?"
+    }
+
+    static func wipeButton(syncMode: SyncMode) -> String {
+        syncMode == .appleCloud ? "Wipe on Every Device" : "Wipe Everything"
+    }
+
+    static func wipeMessage(syncMode: SyncMode) -> String {
+        let reach = syncMode == .appleCloud ? " \(wipeReachesEveryDevice)" : ""
+        return "This deletes \(wipeScope) from this device.\(reach) \(wipeKeeps) This cannot be undone."
+    }
+
+    static func wipeFooter(syncMode: SyncMode) -> String {
+        let reach = syncMode == .appleCloud ? " \(wipeReachesEveryDevice)" : ""
+        return "Wipe All App Data deletes \(wipeScope).\(reach) \(wipeKeeps)"
+    }
 }
 
 struct SettingsView: View {
@@ -565,6 +586,7 @@ struct SettingsView: View {
     @State private var showingResetConfirmation = false
     @State private var wipeErrorMessage: String?
     @State private var wipeResultMessage: String?
+    private let launchSyncMode = TermexModelContainerFactory.launchSyncMode
 
     init() {
         _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
@@ -827,7 +849,7 @@ struct SettingsView: View {
         } header: {
             Text("Reset")
         } footer: {
-            Text("Reset Settings changes only the preferences above. \(SettingsEffectNotes.resetKeeps) Wipe All App Data deletes \(SettingsEffectNotes.wipeScope).")
+            Text("Reset Settings changes only the preferences above. \(SettingsEffectNotes.resetKeeps) \(SettingsEffectNotes.wipeFooter(syncMode: launchSyncMode))")
         }
         }
         .navigationTitle("Settings")
@@ -845,15 +867,15 @@ struct SettingsView: View {
             Text("This resets every preference on this screen, the defaults for new servers, and iCloud sync (which applies at the next launch). \(SettingsEffectNotes.resetKeeps)")
         }
         .alert(
-            "Wipe All App Data?",
+            SettingsEffectNotes.wipeTitle(syncMode: launchSyncMode),
             isPresented: $showingWipeConfirmation
         ) {
-            Button("Wipe Everything", role: .destructive) {
+            Button(SettingsEffectNotes.wipeButton(syncMode: launchSyncMode), role: .destructive) {
                 wipeAllAppData()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This deletes \(SettingsEffectNotes.wipeScope) from this device. This cannot be undone.")
+            Text(SettingsEffectNotes.wipeMessage(syncMode: launchSyncMode))
         }
         .alert(
             "Reset Failed",

@@ -1,3 +1,4 @@
+import ConfigKit
 import SwiftData
 import SSHCore
 import SwiftUI
@@ -560,7 +561,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(store.savedPayloads.count, 2)
     }
 
-    func testServerProfileWriterReplacesEditedPasswordAfterSave() throws {
+    func testServerProfileWriterReplacesEditedPasswordUnderTheSameIdentifier() throws {
         let container = try makeContainer()
         let context = ModelContext(container)
         let store = RecordingSecureStore()
@@ -604,9 +605,154 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.username, "admin")
         XCTAssertEqual(server.tmuxWorkingDirectory, "~/prod")
         XCTAssertEqual(server.startupCommand, "uptime")
-        XCTAssertNotEqual(server.passwordKeychainID, "old-password")
+        // Another device holds the old server's password under the old identifier, so a new
+        // destination gets a new one.
+        let newID = try XCTUnwrap(server.passwordKeychainID)
+        XCTAssertNotEqual(newID, "old-password")
         XCTAssertEqual(store.deletedIDs, ["old-password"])
-        XCTAssertEqual(store.savedPayloads[server.passwordKeychainID!], Data("new-secret".utf8))
+        XCTAssertEqual(store.savedPayloads, [newID: Data("new-secret".utf8)])
+
+        // With the same destination the identifier stays, so other devices keep their password.
+        var changedPassword = draft
+        changedPassword.password = "newer-secret"
+        try ServerProfileWriter.save(
+            changedPassword, mode: .update(server), context: context, secureStore: store.adapter
+        )
+        XCTAssertEqual(server.passwordKeychainID, newID)
+        XCTAssertEqual(store.deletedIDs, ["old-password"])
+        XCTAssertEqual(store.savedPayloads, [newID: Data("newer-secret".utf8)])
+    }
+
+    func testRenamedServerKeepsItsPasswordIdentifierOnlyWhenSSHConfigLeadsToTheSamePlace() throws {
+        let aliases = [
+            "alpha": ResolvedHostConfig(hostAlias: "alpha", hostName: "alpha.example"),
+            "beta": ResolvedHostConfig(hostAlias: "beta", hostName: "beta.example"),
+            "alpha-again": ResolvedHostConfig(hostAlias: "alpha-again", hostName: "alpha.example"),
+            "alpha-admin": ResolvedHostConfig(hostAlias: "alpha-admin", hostName: "alpha.example", user: "admin"),
+            "alpha-port": ResolvedHostConfig(hostAlias: "alpha-port", hostName: "alpha.example", port: 2200),
+            "alpha-jump": ResolvedHostConfig(hostAlias: "alpha-jump", hostName: "alpha.example", proxyJump: ["gw"]),
+        ]
+        let cases: [(from: String, to: String, keepsIdentifier: Bool)] = [
+            ("alpha", "beta", false),
+            ("alpha", "Display Name", false),
+            ("alpha", "alpha-admin", false),
+            ("alpha", "alpha-port", false),
+            ("alpha", "alpha-jump", false),
+            ("First", "unreadable", false),
+            ("alpha", "alpha-again", true),
+            ("First", "Second", true),
+        ]
+        for (from, to, keepsIdentifier) in cases {
+            let context = ModelContext(try makeContainer())
+            let store = RecordingSecureStore()
+            store.seed(id: "old-password", value: "old-secret")
+            let server = ServerProfile(
+                name: from, hostname: "shared.example", username: "deploy", passwordKeychainID: "old-password"
+            )
+            context.insert(server)
+            try context.save()
+
+            try ServerProfileWriter.save(
+                OnboardingServerDraft(
+                    name: to,
+                    hostname: "shared.example",
+                    port: 22,
+                    username: "deploy",
+                    password: "new-secret",
+                    authMode: .password,
+                    preferredKeyIDs: [],
+                    preferredCertificateIDs: [],
+                    identitiesOnly: false,
+                    portForwards: [],
+                    jumpHostID: nil
+                ),
+                mode: .update(server),
+                context: context,
+                secureStore: store.adapter,
+                configLookup: { host in
+                    if host == "unreadable" { throw CommitFailure() }
+                    return aliases[host] ?? ResolvedHostConfig(hostAlias: host, hostName: host)
+                }
+            )
+
+            let id = try XCTUnwrap(server.passwordKeychainID)
+            XCTAssertEqual(id == "old-password", keepsIdentifier, "\(from) to \(to)")
+            XCTAssertEqual(store.savedPayloads, [id: Data("new-secret".utf8)], "\(from) to \(to)")
+        }
+    }
+
+    func testEditedNameDoesNotUncoverTheSecretBehindIt() {
+        let r = DiagnosticsRedactor.generic
+        let cases: [(input: String, expected: String)] = [
+            // The name is overwritten, deleted or made longer; the value stays on the screen.
+            ("password=hunter2\u{1B}[16Dordinary", "ordinary=*******"),
+            ("password=hunter2" + String(repeating: "\u{08}", count: 16) + "ordinary", "ordinary=*******"),
+            ("password=hunter2\u{1B}[16D\u{1B}[8P", "=*******"),
+            ("password=hunter2\u{1B}[8D\u{1B}[1@x", "passwordx=*******"),
+            // Only the second name is overwritten.
+            ("token=Hn7tr2 password=hunter2\u{1B}[16Dordinary", "token=\(r) ordinary********"),
+            // Edits after which the redactor still finds the value.
+            ("PASSWORX=hunter2 next\u{1B}[14DD", "PASSWORD=\(r) next"),
+            ("token=Hn7tr2 next\u{1B}[10DZ", "token=\(r) next"),
+            // The whole line is printed again, or erased with spaces.
+            ("token=Hn7tr2 next\u{1B}[17Dmy token=Hn7tr2 next", "my token=\(r) next"),
+            ("token=Hn7" + String(repeating: "\u{08} \u{08}", count: 9) + "ls", "ls       "),
+        ]
+        for (input, expected) in cases {
+            let output = DiagnosticsRedactor.redact(input)
+            XCTAssertEqual(output, expected)
+            XCTAssertEqual(DiagnosticsRedactor.redact(output), output)
+        }
+    }
+
+    func testServerWithoutACredentialStaysEditableWhileItsLoginModeIsKept() throws {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        func draft(name: String, authMode: AuthMode) -> OnboardingServerDraft {
+            OnboardingServerDraft(
+                name: name,
+                hostname: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                password: "",
+                authMode: authMode,
+                preferredKeyIDs: [],
+                preferredCertificateIDs: [],
+                identitiesOnly: false,
+                portForwards: [],
+                jumpHostID: nil
+            )
+        }
+
+        for (mode, other) in [(AuthMode.auto, AuthMode.password), (.password, .key), (.key, .auto)] {
+            let server = ServerProfile(
+                name: "Imported",
+                hostname: "prod.example.com",
+                username: "deploy",
+                authModeRaw: mode.rawValue
+            )
+            context.insert(server)
+            try context.save()
+
+            XCTAssertThrowsError(
+                try ServerProfileWriter.save(
+                    draft(name: "Switched", authMode: other), mode: .update(server), context: context, secureStore: store.adapter
+                ),
+                "Switching from \(mode) to \(other) needs a credential"
+            )
+            XCTAssertEqual(server.name, "Imported")
+
+            try ServerProfileWriter.save(
+                draft(name: "Renamed", authMode: mode), mode: .update(server), context: context, secureStore: store.adapter
+            )
+            XCTAssertEqual(server.name, "Renamed")
+        }
+        XCTAssertThrowsError(
+            try ServerProfileWriter.save(
+                draft(name: "New", authMode: .auto), mode: .insert, context: context, secureStore: store.adapter
+            )
+        )
+        XCTAssertTrue(store.savedIDs.isEmpty)
     }
 
     func testServerProfileWriterDeletesEditedPasswordWhenSwitchingToKeyAuth() throws {
@@ -668,9 +814,9 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
         let draft = OnboardingServerDraft(
             name: "Broken",
-            hostname: "broken.example.com",
-            port: 2022,
-            username: "root",
+            hostname: "prod.example.com",
+            port: 22,
+            username: "deploy",
             password: "new-secret",
             authMode: .password,
             preferredKeyIDs: [],
@@ -696,8 +842,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.username, "deploy")
         XCTAssertEqual(server.passwordKeychainID, "old-password")
         XCTAssertEqual(store.savedPayloads["old-password"], Data("old-secret".utf8))
-        XCTAssertEqual(store.deletedIDs.count, 1)
-        XCTAssertNotEqual(store.deletedIDs.first, "old-password")
+        XCTAssertTrue(store.deletedIDs.isEmpty)
     }
 
     func testTmuxResumeCoordinatorConsumesSplitMarkersAndPreservesCleanOutput() {
@@ -787,6 +932,117 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 0)
     }
 
+    func testDeletingOneCopyOfAKeyKeepsReferencesAndSecretsUntilNoCopyRemains() throws {
+        for deletesTogether in [false, true] {
+            let store = RecordingSecureStore()
+            let context = ModelContext(try makeContainer())
+            let server = ServerProfile(name: "Prod", hostname: "prod", username: "root")
+            server.preferredKeyIDs = ["key-id"]
+            let copies = ["First", "Second"].map { name in
+                KeyRecord(name: name, keyType: "ed25519", keychainID: "key-id", passphraseKeychainID: "phrase-id")
+            }
+            context.insert(server)
+            copies.forEach { context.insert($0) }
+            try context.save()
+            store.seed(id: "key-id", value: "private")
+            store.seed(id: "phrase-id", value: "phrase")
+
+            if !deletesTogether {
+                try CredentialRepair.deleteKeys(
+                    [copies[0]], servers: [server], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache()
+                )
+                XCTAssertEqual(server.preferredKeyIDs, ["key-id"])
+                XCTAssertTrue(store.deletedIDs.isEmpty)
+                XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).map(\.name), ["Second"])
+            }
+
+            try CredentialRepair.deleteKeys(
+                deletesTogether ? copies : [copies[1]],
+                servers: [server], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache()
+            )
+            XCTAssertTrue(server.preferredKeyIDs.isEmpty)
+            XCTAssertEqual(Set(store.deletedIDs), ["key-id", "phrase-id"])
+        }
+    }
+
+    func testDeletingOneCopyOfACertificateKeepsItsReferencesUntilNoCopyRemains() throws {
+        let context = ModelContext(try makeContainer())
+        let id = UUID()
+        let copies = ["First", "Second"].map { name in
+            CertificateRecord(id: id, name: name, certType: "user", publicKeyData: Data([1]))
+        }
+        let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id")
+        key.certificateIDs = [id]
+        let server = ServerProfile(name: "Prod", hostname: "prod", username: "root")
+        server.preferredCertificateIDs = [id]
+        copies.forEach { context.insert($0) }
+        context.insert(key)
+        context.insert(server)
+        try context.save()
+
+        try CredentialRepair.deleteCertificate(copies[0], in: context)
+        XCTAssertEqual(key.certificateIDs, [id])
+        XCTAssertEqual(server.preferredCertificateIDs, [id])
+
+        try CredentialRepair.deleteCertificate(copies[1], in: context)
+        XCTAssertTrue(key.certificateIDs.isEmpty)
+        XCTAssertTrue(server.preferredCertificateIDs.isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<CertificateRecord>()).isEmpty)
+    }
+
+    func testImportingAKeyMissingOnThisDeviceRestoresTheRecordServersUse() throws {
+        let generated = KeyGenerator.generateEd25519(name: "deploy")
+        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(generated.privateKey)
+        let fingerprint = OpenSSHPublicKeyParser.fingerprint(for: publicInfo.data)
+
+        for storesPublicKey in [true, false] {
+            let store = RecordingSecureStore()
+            let context = ModelContext(try makeContainer())
+            context.insert(KeyRecord(
+                name: "Deploy",
+                keyType: publicInfo.type,
+                keychainID: "key-id",
+                publicKeyData: storesPublicKey ? publicInfo.data : nil,
+                // The unpadded form that OpenSSH prints.
+                fingerprint: storesPublicKey ? nil : "SHA256:\(fingerprint.dropLast())"
+            ))
+            try context.save()
+
+            let imported = try KeyImportService.importKey(
+                name: "Again",
+                keyText: String(decoding: generated.privateKey, as: UTF8.self),
+                secureStore: store.adapter,
+                modelContext: context
+            )
+
+            XCTAssertEqual(imported.keychainID, "key-id")
+            XCTAssertEqual(imported.name, "Deploy")
+            XCTAssertEqual(store.savedIDs, ["key-id"])
+            XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 1)
+        }
+    }
+
+    func testImportingAKeyLeavesOtherMissingKeysAlone() throws {
+        let store = RecordingSecureStore()
+        let context = ModelContext(try makeContainer())
+        let missing = try OpenSSHPrivateKeyParser.publicKeyInfo(KeyGenerator.generateEd25519(name: "other").privateKey)
+        context.insert(KeyRecord(
+            name: "Other", keyType: missing.type, keychainID: "other-id", publicKeyData: missing.data
+        ))
+        try context.save()
+
+        let imported = try KeyImportService.importKey(
+            name: "Deploy",
+            keyText: Self.usableKeyFixture,
+            secureStore: store.adapter,
+            modelContext: context
+        )
+
+        XCTAssertNotEqual(imported.keychainID, "other-id")
+        XCTAssertEqual(store.savedIDs, [imported.keychainID])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 2)
+    }
+
     func testCredentialRepairRetriesSavesUpdatesAndClearsKeyPassphrase() throws {
         let store = RecordingSecureStore()
         let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id")
@@ -824,6 +1080,32 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(key.keyType, expectedPublic.type)
         XCTAssertEqual(key.publicKeyData, expectedPublic.data)
         XCTAssertEqual(key.fingerprint, OpenSSHPublicKeyParser.fingerprint(for: expectedPublic.data))
+    }
+
+    func testOneOffServersAreReleasedWithTheirSession() {
+        var oneOffs = OneOffServers()
+        // As in SessionStore, the session is what keeps a profile that was never saved.
+        var sessions: [UUID: TerminalSessionViewModel] = [:]
+        func connectOnce(to host: String) -> UUID {
+            let server = ServerProfile(name: host, hostname: host, username: "deploy")
+            oneOffs.insert(server)
+            sessions[server.id] = TerminalSessionViewModel(server: server)
+            return server.id
+        }
+
+        let openID = connectOnce(to: "open.example")
+        for index in 0 ..< 5 {
+            let id = connectOnce(to: "host\(index).example")
+            XCTAssertEqual(oneOffs[id]?.hostname, "host\(index).example")
+            XCTAssertEqual(oneOffs.count, 2, "Ended sessions must not add up")
+            sessions[id] = nil
+            XCTAssertNil(oneOffs[id], "Disconnect must release the profile")
+        }
+        XCTAssertEqual(oneOffs[openID]?.hostname, "open.example")
+
+        // Wiping app data ends every session at once.
+        sessions.removeAll()
+        XCTAssertNil(oneOffs[openID])
     }
 
     private func makeContainer() throws -> ModelContainer {

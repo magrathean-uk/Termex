@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 import os
 
 /// Root-level shell for onboarding, demo mode and the main app.
@@ -84,16 +85,19 @@ struct ContentGate: View {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .background:
-                appLock.applicationDidEnterBackground()
             case .active:
                 appLock.applicationDidBecomeActive()
                 runStartupMaintenance()
-            case .inactive:
+            case .inactive, .background:
                 break
             @unknown default:
                 break
             }
+        }
+        // Posted once the last window has left the foreground. The scene phase is this window's own,
+        // and the lock covers every window, so closing one must not lock the others.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            appLock.applicationDidEnterBackground()
         }
         .onAppear {
             if scenePhase == .active {
@@ -108,7 +112,7 @@ struct ContentGate: View {
 
     private func runStartupMaintenance() {
         do {
-            let result = try AppDataMaintenance.repairDanglingReferences(in: modelContext)
+            let result = try StartupMaintenance.run(in: modelContext)
             missingLocalSecretsCount = result.missingLocalSecrets.count
             missingLocalSecretsSummary = result.missingLocalSecretsSummary
 
@@ -179,6 +183,39 @@ struct ContentGate: View {
             Log.general.error("Failed to save onboarding server: \(error.localizedDescription, privacy: .private)")
             return nil
         }
+    }
+}
+
+@MainActor
+enum StartupMaintenance {
+    /// The repair, or only its check for missing secrets while the repair has to wait. The check
+    /// changes no record, and the end of a transfer does not start the repair.
+    static func run(
+        in context: ModelContext,
+        transfers: TransferEngineRegistry = .shared,
+        secureStore: SecureStoreAdapter = .live
+    ) throws -> AppDataMaintenanceResult {
+        if let result = try repair(in: context, transfers: transfers, secureStore: secureStore) {
+            return result
+        }
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        var result = AppDataMaintenanceResult()
+        result.missingLocalSecrets = SecretInventory.catalog(servers: servers, keys: keys)
+            .missingLocalSecretReferences(secureStore: secureStore)
+        return result
+    }
+
+    /// The repair also marks every running transfer record as failed. That is right for one left
+    /// over from an earlier launch, but not while an engine runs it, so the repair then waits for
+    /// the next activation and returns nil.
+    static func repair(
+        in context: ModelContext,
+        transfers: TransferEngineRegistry = .shared,
+        secureStore: SecureStoreAdapter = .live
+    ) throws -> AppDataMaintenanceResult? {
+        guard transfers.runningTransfers.isEmpty else { return nil }
+        return try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: secureStore)
     }
 }
 

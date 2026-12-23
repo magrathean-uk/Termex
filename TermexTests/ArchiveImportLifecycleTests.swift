@@ -116,6 +116,71 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         XCTAssertEqual(store.value("local-password"), "new")
     }
 
+    func testImportWithoutSnippetAndEnvironmentFieldsKeepsTheDeviceValues() throws {
+        let serverID = UUID()
+        let snippetID = UUID()
+        let context = try ArchiveImportFixture.makeContext()
+        let local = ServerProfile(id: serverID, name: "Local", hostname: "host.example", username: "deploy")
+        local.startupSnippetIDs = [snippetID]
+        local.startupSnippetCommands = ["uptime"]
+        local.environmentVariables = [ServerEnvironmentVariable(key: "LANG", value: "C")]
+        local.startupCommand = "date"
+        context.insert(local)
+        try context.save()
+
+        // The fixture's server has none of the three fields, like an archive made before 3.1.
+        let url = try ArchiveImportFixture.writeArchive(
+            servers: [ArchiveImportFixture.server(id: serverID, name: "From archive")]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try TermexArchiveTransfer.importArchive(
+            from: url, password: ArchiveImportFixture.password, into: context,
+            secureStore: ArchiveImportMemoryStore().adapter
+        )
+
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(server.name, "From archive")
+        XCTAssertEqual(server.startupSnippetIDs, [snippetID])
+        XCTAssertEqual(server.startupSnippetCommands, ["uptime"])
+        XCTAssertEqual(server.environmentVariables.map(\.key), ["LANG"])
+        XCTAssertNil(server.startupCommand, "an absent startup command means that none is set")
+    }
+
+    // MARK: Export names what the archive cannot restore
+
+    func testExportWarningNamesSecretsTheArchiveCannotRestore() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        context.insert(KeyRecord(name: "Held", keyType: "ssh-ed25519", keychainID: "held-key"))
+        context.insert(ServerProfile(
+            name: "Complete", hostname: "a.example", username: "deploy", passwordKeychainID: "held-password"
+        ))
+        try context.save()
+        let store = ArchiveImportMemoryStore()
+        store.seed("held-key", "PRIVATE KEY")
+        store.seed("held-password", "hunter2")
+        XCTAssertNil(try TermexArchiveTransfer.exportWarning(from: context, secureStore: store.adapter))
+
+        context.insert(KeyRecord(
+            name: "Synced", keyType: "ssh-ed25519", keychainID: "absent-key", passphraseKeychainID: "absent-passphrase"
+        ))
+        context.insert(KeyRecord(name: "Enclave", keyType: "ecdsa-sha2-nistp256", keychainID: "enclave-key"))
+        store.seed("enclave-key", "termex-secure-enclave-p256-v1\nabc")
+        context.insert(ServerProfile(
+            name: "Incomplete", hostname: "b.example", username: "deploy", passwordKeychainID: "absent-password"
+        ))
+        try context.save()
+
+        XCTAssertEqual(
+            try TermexArchiveTransfer.exportWarning(from: context, secureStore: store.adapter),
+            """
+            Private keys not on this device: Synced.
+            Saved passphrases not on this device: Synced.
+            Passwords not on this device: Incomplete.
+            Secure Enclave keys, which work only on the device that made them: Enclave.
+            """
+        )
+    }
+
     // MARK: #25 a different host key for a trusted record is a conflict
 
     func testImportKeepsTrustedHostKeyWhenArchiveHasSameIDAndDifferentFingerprint() throws {

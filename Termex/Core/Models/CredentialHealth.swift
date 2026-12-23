@@ -370,6 +370,43 @@ enum CredentialHealth {
     }
 }
 
+extension KeyRecord {
+    /// Fingerprint in the form `OpenSSHPublicKeyParser` returns. Records stored
+    /// without the public key have only the text, with or without its prefix and padding.
+    var comparableFingerprint: String? {
+        if let publicKeyData {
+            return OpenSSHPublicKeyParser.fingerprint(for: publicKeyData)
+        }
+        guard var text = fingerprint, !text.isEmpty else { return nil }
+        if text.hasPrefix("SHA256:") {
+            text.removeFirst("SHA256:".count)
+        }
+        return text.hasSuffix("=") ? text : text + "="
+    }
+}
+
+enum CertificateLinks {
+    /// Links each certificate to every key it was issued for; login offers only
+    /// linked certificates. Returns the number of links added.
+    @discardableResult
+    static func attach(_ certificates: [CertificateRecord], to keys: [KeyRecord]) -> Int {
+        guard !keys.isEmpty else { return 0 }
+        var added = 0
+        for certificate in certificates {
+            let line = "\(certificate.certType) \(certificate.publicKeyData.base64EncodedString())"
+            guard let subject = OpenSSHPublicKeyParser.parseCertificate(line)?.subjectFingerprint else { continue }
+            for key in keys where key.comparableFingerprint == subject {
+                var ids = key.certificateIDs
+                guard !ids.contains(certificate.id) else { continue }
+                ids.append(certificate.id)
+                key.certificateIDs = ids
+                added += 1
+            }
+        }
+        return added
+    }
+}
+
 @MainActor
 enum CredentialRepair {
     static func savePassword(
@@ -434,7 +471,8 @@ enum CredentialRepair {
 
     /// Removes keys and the references servers hold to them. Their secrets are
     /// deleted only after the save succeeds; a failed save rolls the context
-    /// back and leaves every secret in place.
+    /// back and leaves every secret in place. Synced stores can hold several
+    /// records for one key, so references and secrets stay while a copy remains.
     static func deleteKeys(
         _ keys: [KeyRecord],
         servers: [ServerProfile],
@@ -443,14 +481,18 @@ enum CredentialRepair {
         unlockCache: KeyUnlockCache = .shared,
         save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
-        var secretIDs: [String] = []
-        var keychainIDs: [String] = []
-        for key in keys {
-            for server in servers {
-                _ = server.removeStaleKeyID(key.keychainID)
+        let deletedModelIDs = Set(keys.map(\.persistentModelID))
+        let remaining = try context.fetch(FetchDescriptor<KeyRecord>())
+            .filter { !deletedModelIDs.contains($0.persistentModelID) }
+        let removedKeyIDs = Set(keys.map(\.keychainID)).subtracting(remaining.map(\.keychainID))
+        let removedSecretIDs = SecretInventory.catalog(servers: [], keys: keys).ownedSecretIDs
+            .subtracting(SecretInventory.catalog(servers: servers, keys: remaining).ownedSecretIDs)
+        for server in servers {
+            for id in removedKeyIDs {
+                _ = server.removeStaleKeyID(id)
             }
-            secretIDs.append(contentsOf: SecretInventory.forKey(key).ownedSecretIDs)
-            keychainIDs.append(key.keychainID)
+        }
+        for key in keys {
             context.delete(key)
         }
         do {
@@ -459,8 +501,37 @@ enum CredentialRepair {
             context.rollback()
             throw error
         }
-        for id in secretIDs { secureStore.delete(id) }
-        for id in keychainIDs { unlockCache.clear(id: id) }
+        for id in removedSecretIDs { secureStore.delete(id) }
+        for id in removedKeyIDs { unlockCache.clear(id: id) }
+    }
+
+    /// Removes a certificate and, unless another record with the same id remains,
+    /// the references keys and servers hold to it.
+    static func deleteCertificate(
+        _ certificate: CertificateRecord,
+        in context: ModelContext,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws {
+        let id = certificate.id
+        let modelID = certificate.persistentModelID
+        let certificates = try context.fetch(FetchDescriptor<CertificateRecord>())
+        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        if !certificates.contains(where: { $0.id == id && $0.persistentModelID != modelID }) {
+            for key in keys where key.certificateIDs.contains(id) {
+                key.certificateIDs = key.certificateIDs.filter { $0 != id }
+            }
+            for server in servers {
+                _ = server.removePreferredCertificateID(id)
+            }
+        }
+        context.delete(certificate)
+        do {
+            try save(context)
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     static func reimportPrivateKey(

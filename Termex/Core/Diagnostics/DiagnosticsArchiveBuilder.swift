@@ -23,15 +23,37 @@ private struct DiagnosticsArchiveManifest: Codable {
     var crashDiagnosticCount: Int
 }
 
-@MainActor
+/// What a bundle takes from the main actor, copied so that the slow work can run elsewhere.
+private struct DiagnosticsArchiveSnapshot: Sendable {
+    let request: DiagnosticsArchiveRequest
+    let sessionEvents: [SessionEvent]
+    let diagnosticsEntries: [DiagnosticsLogEntry]
+    let systemVersion: String
+    let deviceModel: String
+}
+
 enum DiagnosticsArchiveBuilder {
     private static let bundleDirectoryName = "TermexDiagnostics"
     private static let bundleExtension = "termexdiag"
     private static let bundleRetention: TimeInterval = 7 * 24 * 60 * 60
 
+    /// Blocks the main thread while it redacts; a screen should call `buildArchiveInBackground`.
+    @MainActor
     static func buildArchive(for request: DiagnosticsArchiveRequest) throws -> URL {
-        try cleanupGeneratedArchives(removeAll: false)
+        try writeArchive(from: snapshot(for: request))
+    }
 
+    /// Redacting a full transcript can take seconds, so only the copy is made on the main actor.
+    @MainActor
+    static func buildArchiveInBackground(for request: DiagnosticsArchiveRequest) async throws -> URL {
+        let copied = snapshot(for: request)
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.writeArchive(from: copied)
+        }.value
+    }
+
+    @MainActor
+    private static func snapshot(for request: DiagnosticsArchiveRequest) -> DiagnosticsArchiveSnapshot {
         let sessionEvents: [SessionEvent]
         if let serverID = request.serverID {
             sessionEvents = SessionEventStore.shared.events.filter { $0.serverID == serverID }
@@ -45,9 +67,21 @@ enum DiagnosticsArchiveBuilder {
         } else {
             diagnosticsEntries = DiagnosticsLogStore.shared.entries
         }
+        return DiagnosticsArchiveSnapshot(
+            request: request,
+            sessionEvents: sessionEvents,
+            diagnosticsEntries: diagnosticsEntries,
+            systemVersion: UIDevice.current.systemVersion,
+            deviceModel: UIDevice.current.model
+        )
+    }
+
+    private static func writeArchive(from snapshot: DiagnosticsArchiveSnapshot) throws -> URL {
+        let request = snapshot.request
+        try cleanupGeneratedArchives(removeAll: false)
         try? Log.flushMirroredLogs()
-        let redactedSessionEvents = sessionEvents.map(redacted)
-        let redactedDiagnosticsEntries = diagnosticsEntries.map(redacted)
+        let redactedSessionEvents = snapshot.sessionEvents.map(redacted)
+        let redactedDiagnosticsEntries = snapshot.diagnosticsEntries.map(redacted)
         let redactedMirroredLogData = redacted(filteredMirroredLogData(serverID: request.serverID))
         let redactedConnectionReport = request.connectionReport.map(redacted)
         let redactedTranscript = redacted(request.transcript)
@@ -59,8 +93,8 @@ enum DiagnosticsArchiveBuilder {
             serverID: request.serverID,
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
             appBuild: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown",
-            systemVersion: UIDevice.current.systemVersion,
-            deviceModel: UIDevice.current.model,
+            systemVersion: snapshot.systemVersion,
+            deviceModel: snapshot.deviceModel,
             transcriptBytes: redactedTranscript?.count ?? 0,
             sessionEventCount: redactedSessionEvents.count,
             diagnosticsLogCount: redactedDiagnosticsEntries.count,
@@ -120,6 +154,7 @@ enum DiagnosticsArchiveBuilder {
         return archiveURL
     }
 
+    @MainActor
     static func clearStoredDiagnostics() throws {
         SessionEventStore.shared.clearAll()
         DiagnosticsLogStore.shared.clearAll()

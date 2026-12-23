@@ -11,6 +11,7 @@ struct AppDataMaintenanceResult {
     var removedJumpHostCycles = 0
     var removedWorkplaceServerReferences = 0
     var removedKeyCertificateReferences = 0
+    var linkedKeyCertificates = 0
     var failedStaleRunningTransfers = 0
     /// References that look dangling but were kept because iCloud sync may still be
     /// delivering their targets (#40). Not a mutation.
@@ -24,6 +25,7 @@ struct AppDataMaintenanceResult {
             || removedJumpHostCycles > 0
             || removedWorkplaceServerReferences > 0
             || removedKeyCertificateReferences > 0
+            || linkedKeyCertificates > 0
             || failedStaleRunningTransfers > 0
     }
 
@@ -39,6 +41,7 @@ struct AppDataMaintenanceResult {
             removedJumpHostCycles > 0 ? "jump cycles=\(removedJumpHostCycles)" : nil,
             removedWorkplaceServerReferences > 0 ? "workplace refs=\(removedWorkplaceServerReferences)" : nil,
             removedKeyCertificateReferences > 0 ? "key->cert refs=\(removedKeyCertificateReferences)" : nil,
+            linkedKeyCertificates > 0 ? "key->cert links=\(linkedKeyCertificates)" : nil,
             failedStaleRunningTransfers > 0 ? "stale transfers=\(failedStaleRunningTransfers)" : nil,
             hasMissingLocalSecrets ? "missing secrets=\(missingLocalSecrets.count)" : nil,
         ]
@@ -457,6 +460,8 @@ enum AppDataMaintenance {
                 result.removedKeyCertificateReferences += removed
             }
         }
+        // Only adds links between records that are both here, so sync need not have settled.
+        result.linkedKeyCertificates = CertificateLinks.attach(certificates, to: keys)
 
         for server in servers {
             result.removedKeyReferences += server.retainOnlyPreferredKeyIDs(

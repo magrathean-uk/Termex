@@ -61,4 +61,92 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertTrue(SettingsEffectNotes.wipeScope.contains("known hosts"))
         XCTAssertTrue(SettingsEffectNotes.resetKeeps.contains("servers"))
     }
+
+    private func makeServer(
+        _ name: String,
+        authMode: AuthMode = .key,
+        keyIDs: [String],
+        certificateIDs: [UUID] = []
+    ) -> ServerProfile {
+        let server = ServerProfile(name: name, hostname: "h.test", username: "ada", authModeRaw: authMode.rawValue)
+        server.preferredKeyIDs = keyIDs
+        server.preferredCertificateIDs = certificateIDs
+        return server
+    }
+
+    func testKeyDeletionNamesTheServersAndWhatIsLost() {
+        let key = KeyRecord(name: "Deploy", keyType: "ssh-ed25519", keychainID: "key-id")
+        let servers = [
+            makeServer("Prod", keyIDs: ["key-id"]),
+            makeServer("Password", authMode: .password, keyIDs: ["key-id"]),
+            makeServer("Other", keyIDs: ["other-id"]),
+        ]
+        let names = KeyIdentityPresentation.serverNames(using: key, in: servers)
+        XCTAssertEqual(names, ["Prod"])
+
+        func message(
+            keepsCopy: Bool = false,
+            location: KeyIdentityPresentation.KeyLocation = .stored,
+            syncMode: SyncMode = .localOnly
+        ) -> String {
+            KeyIdentityPresentation.keyDeletionMessage(
+                servers: names, keepsCopy: keepsCopy, location: location, syncMode: syncMode
+            )
+        }
+        XCTAssertTrue(message().contains("Prod"))
+        XCTAssertTrue(message().contains("cannot be undone"))
+        XCTAssertFalse(message().contains("iCloud"))
+        XCTAssertTrue(message(syncMode: .appleCloud).contains("every other device"))
+        XCTAssertTrue(message(location: .secureEnclave).contains("never be restored"))
+        XCTAssertTrue(message(location: .missingOnThisDevice, syncMode: .appleCloud).contains("Another device may still hold it"))
+        XCTAssertTrue(message(keepsCopy: true).contains("private key is kept"))
+    }
+
+    func testCertificateDeletionCountsServersThatUseItThroughItsKey() {
+        let certificate = CertificateRecord(name: "Cert", certType: "user", publicKeyData: Data([1]))
+        let key = KeyRecord(name: "Deploy", keyType: "ssh-ed25519", keychainID: "key-id")
+        key.certificateIDs = [certificate.id]
+        let servers = [
+            makeServer("Selected", keyIDs: ["key-id"], certificateIDs: [certificate.id]),
+            makeServer("Through key", keyIDs: ["key-id"]),
+            makeServer("Other certificate", keyIDs: ["key-id"], certificateIDs: [UUID()]),
+        ]
+        XCTAssertEqual(
+            KeyIdentityPresentation.serverNames(using: certificate, keys: [key], in: servers),
+            ["Selected", "Through key"]
+        )
+    }
+
+    func testPublicKeyLineOfAStoredKeyReadsBackAsTheSameKey() throws {
+        let generated = try XCTUnwrap(OpenSSHPublicKeyParser.parse(KeyGenerator.generateEd25519(name: "deploy").publicKey))
+        let key = KeyRecord(name: "Deploy", keyType: generated.type, keychainID: "key-id", publicKeyData: generated.data)
+
+        let line = try XCTUnwrap(KeyIdentityPresentation.publicKeyLine(for: key))
+        let parsed = try XCTUnwrap(OpenSSHPublicKeyParser.parse(line))
+        XCTAssertEqual(parsed.type, "ssh-ed25519")
+        XCTAssertEqual(parsed.data, generated.data)
+        XCTAssertEqual(parsed.comment, "Deploy")
+
+        key.publicKeyData = nil
+        XCTAssertNil(KeyIdentityPresentation.publicKeyLine(for: key))
+    }
+
+    func testWipeWarnsAboutEveryDeviceOnlyWhenTheStoreSyncs() {
+        let wording: [(SyncMode) -> String] = [
+            SettingsEffectNotes.wipeTitle(syncMode:),
+            SettingsEffectNotes.wipeButton(syncMode:),
+            SettingsEffectNotes.wipeMessage(syncMode:),
+            SettingsEffectNotes.wipeFooter(syncMode:),
+        ]
+        func namesOtherDevices(_ text: String) -> Bool {
+            text.lowercased().contains("every device") || text.lowercased().contains("every other device")
+        }
+        for text in wording {
+            XCTAssertTrue(namesOtherDevices(text(.appleCloud)), text(.appleCloud))
+            XCTAssertFalse(namesOtherDevices(text(.localOnly)), text(.localOnly))
+        }
+        XCTAssertTrue(SettingsEffectNotes.wipeMessage(syncMode: .appleCloud).contains("iCloud"))
+        XCTAssertFalse(SettingsEffectNotes.wipeMessage(syncMode: .localOnly).contains("iCloud"))
+        XCTAssertTrue(SettingsEffectNotes.wipeMessage(syncMode: .localOnly).contains("Finished downloads"))
+    }
 }
