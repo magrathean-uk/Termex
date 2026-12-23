@@ -1566,7 +1566,8 @@ enum TermexArchiveTransfer {
                         record.passwordKeychainID = nil
                         unboundThisServer = true
                     }
-                    let allowedForwarding = record.agentForwardingOverride == true
+                    let previousForwarding = record.agentForwardingOverride
+                    let allowedForwarding = previousForwarding == true
                     server.settings?.apply(to: record)
                     if server.settings?.agentForwardingOverride == true {
                         // The archive allows it for the destination that the archive carries.
@@ -1577,6 +1578,9 @@ enum TermexArchiveTransfer {
                         // Off rather than unset: unset falls back to ssh_config and the app default.
                         record.agentForwardingOverride = false
                         disabledForwardingForThisServer = true
+                    } else if previousForwarding == false, record.agentForwardingOverride == nil {
+                        // Switched off on this device; unset would let ssh_config switch it on.
+                        record.agentForwardingOverride = false
                     }
                 }
                 if unboundThisServer {

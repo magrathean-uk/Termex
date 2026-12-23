@@ -61,7 +61,11 @@ final class CloudKitImportMonitor {
                 : nil
             let ended = CloudKitSyncStatus.EndedEvent(event)
             MainActor.assumeIsolated {
-                if let update { CloudKitImportMonitor.shared.record(update) }
+                if let update {
+                    CloudKitImportMonitor.shared.record(update)
+                    // Also when no repair runs again before sync is switched off.
+                    DanglingReferenceLedger.standard.hasUnfinishedImport = !CloudKitImportMonitor.shared.state.isSettled
+                }
                 if let ended { CloudKitSyncStatus.shared.record(ended) }
             }
         }

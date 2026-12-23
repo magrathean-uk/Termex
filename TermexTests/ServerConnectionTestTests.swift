@@ -101,6 +101,20 @@ final class ServerConnectionTestTests: XCTestCase {
         XCTAssertEqual(password(logins.first?.authentication), "saved-secret")
     }
 
+    func testTypedPassphraseIsNotSharedBeforeItHasOpenedTheKey() async throws {
+        let model = ServerConnectionTestModel()
+        let key = KeyPrompt(keychainID: "test-key-\(UUID().uuidString)", displayName: "Key")
+        let request = Task { await model.requestPassphrase(for: key) }
+        for _ in 0..<200 where model.passphrasePrompt == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        model.answerPassphrase("mistyped")
+        let answer = await request.value
+        XCTAssertEqual(answer, "mistyped")
+        XCTAssertNil(KeyUnlockCache.shared.passphrase(for: key.keychainID))
+    }
+
     func testFailureNamesTheStep() async throws {
         do {
             _ = try await ServerConnectionTest.run(
@@ -126,6 +140,11 @@ final class ServerConnectionTestTests: XCTestCase {
             ),
             .hostKey
         )
+        let changedKey = KnownHostsJumpRouteError(
+            mismatch: .keyMismatch(hostname: "10.0.0.5", port: 22, expected: "SHA256:old", received: "SHA256:new"),
+            jumpHosts: ["gateway"]
+        )
+        XCTAssertEqual(ServerConnectionTest.failedStep(for: changedKey, reached: .authenticating), .hostKey)
         XCTAssertEqual(ServerConnectionTest.failedStep(for: AuthResolutionError.missingPassword, reached: nil), .signIn)
         XCTAssertEqual(ServerConnectionTest.failedStep(for: AuthResolutionError.jumpHostNotFound("Prod"), reached: nil), .host)
     }

@@ -29,6 +29,9 @@ struct ShortcutSnippetDelivery {
         let feedback = ShortcutFeedbackCenter.shared
         let serverName = viewModel.server.displayName
 
+        // A terminal that is on screen already gets no onAppear, which would connect it. This does
+        // nothing while the session is connected or an attempt is under way.
+        viewModel.connect(using: modelContext)
         while !viewModel.isConnected {
             if Task.isCancelled { return }
             // Superseded, expired or abandoned: whoever dropped it reports.

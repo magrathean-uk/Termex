@@ -134,6 +134,8 @@ struct DanglingReferencePolicy {
     var minimumAge: TimeInterval = DanglingReferencePolicy.defaultMinimumAge
     /// CloudKit import activity; the default (nothing seen) removes nothing with sync on.
     var importState: CloudKitImportState = .unknown
+    /// False when sync is chosen but this launch opened the store without it: no import can end.
+    var storeSyncs = true
 
     /// Records may be missing here that exist in iCloud, so nothing may be judged unused.
     var storeMayBeIncomplete: Bool {
@@ -149,7 +151,8 @@ struct DanglingReferencePolicy {
         return DanglingReferencePolicy(
             syncEnabled: syncEnabled,
             ledger: .standard,
-            importState: CloudKitImportMonitor.shared.state
+            importState: CloudKitImportMonitor.shared.state,
+            storeSyncs: TermexModelContainerFactory.launchSyncMode == .appleCloud
         )
     }
 }
@@ -207,7 +210,7 @@ private struct DanglingReferenceGate {
 
     init(policy: DanglingReferencePolicy) {
         self.policy = policy
-        if policy.syncEnabled {
+        if policy.syncEnabled, policy.storeSyncs {
             policy.ledger.hasUnfinishedImport = !policy.importState.isSettled
         }
         waits = policy.syncEnabled || policy.ledger.hasUnfinishedImport

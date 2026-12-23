@@ -840,6 +840,27 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertTrue(store.savedIDs.isEmpty)
     }
 
+    /// The form of a Local server shows no jump host, so a missing one must not block other edits.
+    func testLocalServerWithADeletedJumpHostCanBeSaved() throws {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        let server = ServerProfile(name: "Shell", hostname: "", username: "")
+        server.connectionTransport = .local
+        server.jumpHostID = UUID()
+        context.insert(server)
+        try context.save()
+
+        var draft = OnboardingServerDraft(
+            name: "Renamed", hostname: "", port: 22, username: "", password: "", authMode: server.authMode,
+            preferredKeyIDs: [], preferredCertificateIDs: [], identitiesOnly: false, portForwards: [],
+            jumpHostID: server.jumpHostID
+        )
+        draft.connectionTransport = .local
+        try ServerProfileWriter.save(draft, mode: .update(server), context: context, secureStore: store.adapter)
+        XCTAssertEqual(server.name, "Renamed")
+        XCTAssertNotNil(server.jumpHostID, "the choice is kept for a switch back")
+    }
+
     func testServerProfileWriterDeletesEditedPasswordWhenSwitchingToKeyAuth() throws {
         let container = try makeContainer()
         let context = ModelContext(container)

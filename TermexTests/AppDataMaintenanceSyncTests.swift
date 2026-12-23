@@ -472,6 +472,25 @@ final class LiveTransferRepairTests: XCTestCase {
         XCTAssertEqual(result.failedStaleRunningTransfers, 1)
         XCTAssertEqual(result.removedKeyReferences, 1, "the rest of the repair still runs")
     }
+
+    /// Sync was switched on in this launch, so the store is still open without it and no import can
+    /// end. Without a relaunch nothing would take the note back once sync is off again.
+    func testSyncThatNeverRanLeavesNoUnfinishedImport() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let suite = "NeverSynced.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ledger = DanglingReferenceLedger(defaults: defaults)
+
+        for (storeSyncs, unfinished) in [(false, false), (true, true)] {
+            _ = try AppDataMaintenance.repairDanglingReferences(
+                in: context,
+                secureStore: ArchiveImportMemoryStore().adapter,
+                policy: DanglingReferencePolicy(syncEnabled: true, ledger: ledger, storeSyncs: storeSyncs)
+            )
+            XCTAssertEqual(ledger.hasUnfinishedImport, unfinished)
+        }
+    }
 }
 
 @MainActor

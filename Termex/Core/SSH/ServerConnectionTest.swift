@@ -158,7 +158,7 @@ enum ServerConnectionTest {
 
     static func failedStep(for error: any Error, reached: SSHConnectionProgress?) -> Step {
         switch error {
-        case is KnownHostsError, is SSHFPError:
+        case is KnownHostsError, is KnownHostsJumpRouteError, is SSHFPError:
             return .hostKey
         case AuthResolutionError.jumpHostNotFound, AuthResolutionError.jumpHostCycle:
             return .host

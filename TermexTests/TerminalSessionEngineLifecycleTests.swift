@@ -1166,6 +1166,48 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    /// A pane that is on screen gets no onAppear, which would connect it.
+    func testShortcutConnectsATerminalThatIsAlreadyOnScreen() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        driver.session(attempt: 0)?.endOutput()
+        let lost = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(lost)
+        let store = TermexShortcutRequestStore()
+        store.request(.runSnippet(serverID: engine.server.id, snippetID: UUID()))
+        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
+        store.activate(envelope)
+        defer { _ = store.discardActive(requestID: envelope.id) }
+
+        let delivery = ShortcutSnippetDelivery(viewModel: TerminalSessionViewModel(engine: engine), modelContext: context) { _ in
+            XCTFail("the snippet does not exist")
+        }
+        let delivering = Task { await delivery.deliver() }
+        let connected = await eventually(timeout: 5) { engine.isConnected && driver.openCount() == 2 }
+        XCTAssertTrue(connected)
+        await delivering.value
+        engine.disconnect()
+    }
+
+    func testTypedPasswordStaysWithItsHostWhenTheServerIsEdited() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
+        engine.start(using: context)
+        try await answerPassword("typed", engine, context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+
+        engine.server.hostname = "elsewhere.example.com"
+        driver.session(attempt: 1)?.endOutput()
+        let lost = await eventually { !engine.isConnected }
+        XCTAssertTrue(lost)
+        engine.requestReconnect(using: context)
+        let reconnected = await eventually(timeout: 5) { engine.isConnected }
+        XCTAssertTrue(reconnected)
+        XCTAssertEqual(driver.plan(attempt: 2)?.host.hostname, "elsewhere.example.com")
+        XCTAssertEqual(password(driver.plan(attempt: 2)?.auth), "secret", "the typed password went to another host")
+        engine.disconnect()
+    }
+
     func testTypedPasswordIsSavedOnlyOnceTheServerHasAcceptedIt() async throws {
         let (engine, _, driver, context) = try makeSSHEngine()
         driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)

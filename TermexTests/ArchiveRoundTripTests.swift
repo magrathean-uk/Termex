@@ -157,17 +157,21 @@ final class ArchiveRoundTripTests: XCTestCase {
 
     func testAgentForwardingFollowsTheArchiveForItsOwnDestination() throws {
         let serverID = UUID()
-        let variants: [(archived: Bool?, hostname: String, expected: Bool?, note: String?)] = [
-            (true, "other.example", true, "Agent forwarding is now on for 1 server"),
-            (nil, "other.example", false, "Switched off agent forwarding for 1 server"),
-            (true, "host.example", true, nil),
-            (nil, "host.example", nil, nil)
+        let variants: [(local: Bool, archived: Bool?, hostname: String, expected: Bool?, note: String?)] = [
+            (true, true, "other.example", true, "Agent forwarding is now on for 1 server"),
+            (true, nil, "other.example", false, "Switched off agent forwarding for 1 server"),
+            (true, true, "host.example", true, nil),
+            (true, nil, "host.example", nil, nil),
+            // Switched off here: unset would let ssh_config switch it on.
+            (false, nil, "host.example", false, nil),
+            (false, nil, "other.example", false, nil)
         ]
         for variant in variants {
-            let label = "\(String(describing: variant.archived)) \(variant.hostname)"
+            let label = "\(variant.local) \(String(describing: variant.archived)) \(variant.hostname)"
             let context = try ArchiveImportFixture.makeContext()
             context.insert(ServerProfile(
-                id: serverID, name: "Local", hostname: "host.example", username: "deploy", agentForwardingOverride: true
+                id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+                agentForwardingOverride: variant.local
             ))
             try context.save()
             var settings: [String: Any] = ["isFavorite": false]

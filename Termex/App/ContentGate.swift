@@ -119,6 +119,8 @@ struct ContentGate: View {
     }
 
     private func runStartupMaintenance() {
+        // Here as well as in RootView, which is not on screen after a wipe.
+        try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
         do {
             let result = try StartupMaintenance.run(in: modelContext)
             missingLocalSecretsCount = result.missingLocalSecrets.count

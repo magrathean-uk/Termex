@@ -138,7 +138,12 @@ enum ServerProfileWriter {
                 agentForwardingOverride: draft.agentForwardingOverride
             )
             context.insert(profile)
-            try validateJumpHostSelection(serverID: profile.id, selectedJumpHostID: resolvedJumpHostID, context: context)
+            try validateJumpHostSelection(
+                serverID: profile.id,
+                selectedJumpHostID: resolvedJumpHostID,
+                transport: draft.connectionTransport,
+                context: context
+            )
             try commit(context)
             return profile.id
         } catch {
@@ -184,7 +189,12 @@ enum ServerProfileWriter {
             )
 
             apply(draft, to: server, passwordKeychainID: passwordKeychainID, jumpHostID: resolvedJumpHostID)
-            try validateJumpHostSelection(serverID: server.id, selectedJumpHostID: resolvedJumpHostID, context: context)
+            try validateJumpHostSelection(
+                serverID: server.id,
+                selectedJumpHostID: resolvedJumpHostID,
+                transport: draft.connectionTransport,
+                context: context
+            )
             try AppDataMaintenance.commitRemovingSecrets(
                 Set(oldSecureIDsToDeleteAfterCommit), in: context, secureStore: secureStore
             ) { try commit(context) }
@@ -248,7 +258,12 @@ enum ServerProfileWriter {
         if let customJumpHost = draft.customJumpHost {
             try validate(customJumpHost)
         }
-        try validateJumpHostSelection(serverID: existing?.id, selectedJumpHostID: draft.jumpHostID, context: context)
+        try validateJumpHostSelection(
+            serverID: existing?.id,
+            selectedJumpHostID: draft.jumpHostID,
+            transport: draft.connectionTransport,
+            context: context
+        )
     }
 
     private static func missingCredential(
@@ -519,9 +534,11 @@ enum ServerProfileWriter {
     private static func validateJumpHostSelection(
         serverID: UUID?,
         selectedJumpHostID: UUID?,
+        transport: ConnectionTransport,
         context: ModelContext
     ) throws {
-        guard selectedJumpHostID != nil else { return }
+        // The form does not show the jump host of a Local server. The choice is kept for a switch back.
+        guard selectedJumpHostID != nil, transport != .local else { return }
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         if let message = ServerGraphValidator.validationMessage(
             serverID: serverID,
