@@ -1620,20 +1620,6 @@ struct OnboardingView: View {
 enum OnboardingFlowPolicy {
     static let baseSteps: [OnboardingStep] = [.welcome, .server, .finish]
 
-    static func next(after step: OnboardingStep) -> OnboardingStep? {
-        guard let index = baseSteps.firstIndex(of: step), index < baseSteps.index(before: baseSteps.endIndex) else {
-            return nil
-        }
-        return baseSteps[baseSteps.index(after: index)]
-    }
-
-    static func previous(before step: OnboardingStep) -> OnboardingStep? {
-        guard let index = baseSteps.firstIndex(of: step), index > baseSteps.startIndex else {
-            return nil
-        }
-        return baseSteps[baseSteps.index(before: index)]
-    }
-
     static func progress(for step: OnboardingStep) -> (current: Int, total: Int)? {
         guard let index = baseSteps.firstIndex(of: step) else { return nil }
         return (current: index + 1, total: baseSteps.count)

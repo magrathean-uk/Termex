@@ -57,14 +57,6 @@ enum ExtraKeyLayout {
     /// Whole accessory row at the default text size (52 points).
     static let nominalAccessoryHeight: CGFloat = nominalKeyHeight + barInset + verticalPadding * 2
 
-    /// Whole terminal rows that fit once the accessory row has taken its height.
-    static func wholeRows(surfaceHeight: CGFloat, accessoryHeight: CGFloat, cellHeight: CGFloat) -> Int {
-        guard cellHeight > 0 else { return 0 }
-        let available = surfaceHeight - accessoryHeight
-        guard available > 0 else { return 0 }
-        return Int((available / cellHeight).rounded(.down))
-    }
-
     /// Key for the per-device "collapse the accessory row" choice.
     static let collapsedDefaultsKey = "terminal.accessoryRowCollapsed"
 
