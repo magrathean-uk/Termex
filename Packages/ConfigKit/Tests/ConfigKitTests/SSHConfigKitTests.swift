@@ -578,6 +578,17 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(bare.identityFiles, ["\(home)/.ssh/%r_%p"])
     }
 
+    func testAnEscapedPercentStaysOneWhileALoginIsStillToCome() throws {
+        let resolver = try loadConfig("""
+        Host bare
+          IdentityFile ~/.ssh/key_%%r_%r_%%p_%p
+        """)
+        let home = ("~" as NSString).expandingTildeInPath
+        var bare = try XCTUnwrap(resolver.resolve(host: "bare"))
+        bare.expandLoginTokens(user: "deploy", port: 2222)
+        XCTAssertEqual(bare.identityFiles, ["\(home)/.ssh/key_%r_deploy_%p_2222"])
+    }
+
     func testProxyNoneMeansDirectAndWinsOverLaterBlocks() throws {
         let resolver = try loadConfig("""
         Host bastion

@@ -571,8 +571,12 @@ private func resolvedHostConfig(
     let user = blocks.compactMap { $0.properties.user }.first
     let port = configuredPort(in: blocks)
     let hostName = resolvedHostName(for: host, in: blocks)
-    // %r and %p stay when the config sets no User or Port; the saved server may.
-    var identityFileTokens: [Character: String] = ["%": "%", "d": expandTilde("~"), "h": hostName, "n": host]
+    // %r and %p stay when the config sets no User or Port; the saved server may. An escaped percent
+    // sign stays escaped until then, see `expandLoginTokens`.
+    let isComplete = user != nil && port != nil
+    var identityFileTokens: [Character: String] = [
+        "%": isComplete ? "%" : "%%", "d": expandTilde("~"), "h": hostName, "n": host
+    ]
     identityFileTokens["r"] = user
     identityFileTokens["p"] = port.map { String($0) }
     let proxy = proxyRoute(explicit)
@@ -658,6 +662,16 @@ private func directiveSettings(_ directives: [ConfigDirective]) -> DirectiveSett
     settings.allowsKeys = firstValues["pubkeyauthentication"] != "no"
         && (preferred.map { $0.contains("publickey") } ?? true)
     return settings
+}
+
+extension ResolvedHostConfig {
+    /// Fills in the `%r` and `%p` of the identity files that wait for a login, because the config
+    /// sets no User or Port. Call it once.
+    public mutating func expandLoginTokens(user savedUser: String, port savedPort: Int) {
+        guard user == nil || port == nil else { return }
+        let tokens: [Character: String] = ["%": "%", "r": savedUser, "p": String(savedPort)]
+        identityFiles = identityFiles.map { expandTokens(in: $0, tokens) }
+    }
 }
 
 /// Expands the given `%` tokens. Any other stays as written, so that the error shows it.
