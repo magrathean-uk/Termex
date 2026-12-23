@@ -572,8 +572,17 @@ public enum TmuxSessionPlan {
     // entire injection-defense surface for `tmuxAttachCommand` etc., which
     // splice user-controlled hostname / username text into shell scripts.
     static func shellQuoted(_ value: String) -> String {
-        guard !value.isEmpty else { return "''" }
-        return "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+        // By unicode scalar: a quote and a combining mark after it are one Character, and a
+        // search for the quote alone does not find it there. The shell does.
+        var quoted = "'"
+        for scalar in value.unicodeScalars {
+            if scalar == "'" {
+                quoted += "'\"'\"'"
+            } else {
+                quoted.unicodeScalars.append(scalar)
+            }
+        }
+        return quoted + "'"
     }
 
     private static func normalizedText(_ value: String?) -> String {

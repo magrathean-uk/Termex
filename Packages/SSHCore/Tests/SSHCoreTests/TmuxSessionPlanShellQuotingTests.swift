@@ -52,6 +52,9 @@ final class TmuxSessionPlanShellQuotingTests: XCTestCase {
         "'\"'\"'",
         // Payloads chained with the escape sequence so we exercise repeats.
         "'a'b'c'd'e'",
+        // A quote and a combining mark are one Character in Swift, but two for the shell.
+        "it'\u{301}s; echo injected",
+        "'\u{20DD}'\u{301}",
         // A long string to confirm length isn't a constraint.
         String(repeating: "x", count: 1024),
         String(repeating: "'", count: 32),
