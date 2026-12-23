@@ -1,4 +1,4 @@
-// swift-tools-version:5.10
+// swift-tools-version:6.4
 //===----------------------------------------------------------------------===//
 //
 // This source file is part of the SwiftNIO open source project
@@ -13,7 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 // Modified by MAGRATHEAN UK LTD for Termex, 2026: raised the minimum versions of swift-nio, swift-crypto, swift-atomics and swift-docc-plugin and added the CryptoExtras dependency
-// and NIOPosix for the tests.
+// and NIOPosix for the tests, raised the tools version to 6.4 and named language mode 5, which tools version 5.10 implied.
 
 import PackageDescription
 
@@ -108,7 +108,8 @@ let package = Package(
             ],
             swiftSettings: strictConcurrencySettings
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )
 
 // ---    STANDARD CROSS-REPO SETTINGS DO NOT EDIT   --- //
