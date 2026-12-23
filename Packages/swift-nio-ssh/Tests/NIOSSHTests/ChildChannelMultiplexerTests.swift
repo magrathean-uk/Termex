@@ -1568,6 +1568,20 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         XCTAssertEqual(initializedChannels, channelTypes)
     }
 
+    func testUnusableChannelOpenRequestIsRefused() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+
+        let request = SSHMessage.channelOpen(.init(type: .unusable(reasonCode: 3, description: "Unknown channel type"), senderChannel: 7, initialWindowSize: 1, maximumPacketSize: 1))
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(request))
+        XCTAssertEqual(
+            harness.delegate.writes.map { $0.0 },
+            [.channelOpenFailure(.init(recipientChannel: 7, reasonCode: 3, description: "Unknown channel type", language: ""))]
+        )
+    }
+
     func testAutoReadOnChildChannel() throws {
         let readCounter = ReadCountingHandler()
 

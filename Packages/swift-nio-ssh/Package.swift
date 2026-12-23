@@ -12,7 +12,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: raised the minimum versions of swift-nio, swift-crypto, swift-atomics and swift-docc-plugin and added the CryptoExtras dependency.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: raised the minimum versions of swift-nio, swift-crypto, swift-atomics and swift-docc-plugin and added the CryptoExtras dependency
+// and NIOPosix for the tests.
 
 import PackageDescription
 
@@ -100,7 +101,10 @@ let package = Package(
                 "NIOSSH",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOEmbedded", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
                 .product(name: "NIOFoundationCompat", package: "swift-nio"),
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             swiftSettings: strictConcurrencySettings
         ),

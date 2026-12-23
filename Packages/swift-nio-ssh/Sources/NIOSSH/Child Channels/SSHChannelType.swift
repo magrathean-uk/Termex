@@ -110,7 +110,7 @@ public extension SSHChannelType {
 }
 
 extension SSHChannelType {
-    internal init(_ message: SSHMessage.ChannelOpenMessage) {
+    internal init(_ message: SSHMessage.ChannelOpenMessage) throws {
         switch message.type {
         case .session:
             self = .session
@@ -120,6 +120,8 @@ extension SSHChannelType {
             self = .forwardedTCPIP(.init(listeningHost: message.hostListening, listeningPort: message.portListening, originatorAddress: message.originatorAddress))
         case .authAgent:
             self = .authAgent
+        case .unusable(reasonCode: _, description: let description):
+            throw NIOSSHError.unknownPacketType(diagnostic: description)
         }
     }
 }

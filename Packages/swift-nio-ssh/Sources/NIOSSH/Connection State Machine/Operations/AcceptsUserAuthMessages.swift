@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: passes a user-authentication disconnect message through.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: passes a user-authentication disconnect message through and accepts the answer to a question about a key.
 
 import NIOCore
 
@@ -89,6 +89,17 @@ extension AcceptsUserAuthMessages {
 
     mutating func receiveUserAuthFailure(_ message: SSHMessage.UserAuthFailureMessage) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
         let result = try self.userAuthStateMachine.receiveUserAuthFailure(message)
+
+        if let future = result {
+            return .possibleFutureMessage(future.map(Self.transform(_:)))
+        } else {
+            return .noMessage
+        }
+    }
+
+    /// The server would accept a key that we asked about without a signature.
+    mutating func receiveUserAuthPKOK(_ message: SSHMessage.UserAuthPKOKMessage) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        let result = try self.userAuthStateMachine.receiveUserAuthPKOK(message)
 
         if let future = result {
             return .possibleFutureMessage(future.map(Self.transform(_:)))

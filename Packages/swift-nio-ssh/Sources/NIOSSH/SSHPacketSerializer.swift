@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: can restart the sequence number.
 
 import NIOCore
 
@@ -34,6 +35,11 @@ struct SSHPacketSerializer {
         case .initialized:
             preconditionFailure("Adding encryption in invalid state: \(self.state)")
         }
+    }
+
+    /// Strict key exchange counts the packets from zero again after every newKeys message.
+    mutating func resetSequenceNumber() {
+        self.sequenceNumber = 0
     }
 
     mutating func serialize(

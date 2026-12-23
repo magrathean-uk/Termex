@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: accepts servers that announce version 1.99.
 
 protocol AcceptsVersionMessages {}
 
@@ -59,23 +60,25 @@ extension AcceptsVersionMessages {
             // split by \n
             let lineFeed = UInt8(ascii: "\n")
             for line in banner.utf8.split(separator: lineFeed) {
-                if try self.validateVersion(line) {
+                if try self.validateVersion(line, role: role) {
                     return
                 }
             }
             throw NIOSSHError.protocolViolation(protocolName: "version exchange", violation: "version string not found")
         case .server:
-            guard try self.validateVersion(Substring(banner).utf8) else {
+            guard try self.validateVersion(Substring(banner).utf8, role: role) else {
                 throw NIOSSHError.protocolViolation(protocolName: "version exchange", violation: "version string not found")
             }
         }
     }
 
-    private func validateVersion(_ version: Substring.UTF8View) throws -> Bool {
+    private func validateVersion(_ version: Substring.UTF8View, role: SSHConnectionRole) throws -> Bool {
         if version.count > 7, version.starts(with: "SSH-".utf8) {
-            let start = version.index(version.startIndex, offsetBy: 4)
-            let end = version.index(start, offsetBy: 3)
-            guard version[start ..< end].elementsEqual(Substring("2.0").utf8) else {
+            let protocolVersion = version.dropFirst(4).prefix(while: { $0 != UInt8(ascii: "-") })
+            // RFC 4253 section 5.1: a server that also speaks version 1 announces 1.99, which a client treats as 2.0.
+            let isSupported = protocolVersion.elementsEqual("2.0".utf8)
+                || (role.isClient && protocolVersion.elementsEqual("1.99".utf8))
+            guard isSupported else {
                 throw NIOSSHError.unsupportedVersion(String(decoding: version, as: UTF8.self))
             }
             return true

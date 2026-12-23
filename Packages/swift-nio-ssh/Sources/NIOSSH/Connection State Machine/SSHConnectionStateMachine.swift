@@ -11,7 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added the AES-CTR transport protection schemes and the mustHoldConnectionMessages and canSendDisconnect properties.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added the AES-CTR transport protection schemes and the mustHoldConnectionMessages and canSendDisconnect properties,
+// supports strict key exchange and accepts the answer to a question about a key.
 
 import NIOCore
 
@@ -60,6 +61,10 @@ struct SSHConnectionStateMachine {
 
     class Attributes {
         var username: String? = nil
+
+        /// Whether both sides announced strict key exchange in their first key exchange messages. It then applies to the
+        /// whole connection, including every key re-exchange.
+        var usesStrictKeyExchange = false
     }
     
     /// The state of this state machine.
@@ -194,7 +199,8 @@ struct SSHConnectionStateMachine {
                 self.state = .receivedDisconnect(state.role)
                 return .disconnect
             case .ignore, .debug:
-                // Ignore these
+                // Ignore these, unless the key exchange is strict
+                try state.receiveEmptyMessageDuringFirstKeyExchange()
                 self.state = .keyExchange(state)
                 return .noMessage
             case .unimplemented(let unimplemented):
@@ -246,7 +252,8 @@ struct SSHConnectionStateMachine {
                 self.state = .receivedDisconnect(state.role)
                 return .disconnect
             case .ignore, .debug:
-                // Ignore these
+                // Ignore these, unless the key exchange is strict
+                try state.receiveEmptyMessageDuringFirstKeyExchange()
                 self.state = .sentNewKeys(state)
                 return .noMessage
             case .unimplemented(let unimplemented):
@@ -336,6 +343,11 @@ struct SSHConnectionStateMachine {
 
             case .userAuthFailure(let message):
                 let result = try state.receiveUserAuthFailure(message)
+                self.state = .userAuthentication(state)
+                return result
+
+            case .userAuthPKOK(let message):
+                let result = try state.receiveUserAuthPKOK(message)
                 self.state = .userAuthentication(state)
                 return result
 

@@ -591,6 +591,35 @@ final class SSHConnectionStateMachineTests: XCTestCase {
         }
     }
 
+    /// Lets a peer of the given role read the first line of the other side.
+    private func receiveVersion(_ line: String, role: SSHConnectionRole) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult? {
+        let allocator = ByteBufferAllocator()
+        let loop = EmbeddedEventLoop()
+        var machine = SSHConnectionStateMachine(role: role)
+        var buffer = ByteBuffer()
+        try machine.processOutboundMessage(.version(Constants.version), buffer: &buffer, allocator: allocator, loop: loop)
+        var version = ByteBuffer(string: line + "\r\n")
+        machine.bufferInboundData(&version)
+        return try machine.processInboundMessage(allocator: allocator, loop: loop)
+    }
+
+    func testClientAcceptsAServerThatAlsoSpeaksVersionOne() throws {
+        let client = SSHConnectionRole.client(.init(userAuthDelegate: InfinitePasswordDelegate(), serverAuthDelegate: AcceptAllHostKeysDelegate()))
+        guard case .some(.emitMessage(let message)) = try self.receiveVersion("SSH-1.99-Example_1.25", role: client),
+              case .some(.keyExchange) = message.first
+        else {
+            return XCTFail("Expected the key exchange to begin")
+        }
+
+        // Only a server may announce this version, and the number has to match as a whole.
+        let server = SSHConnectionRole.server(.init(hostKeys: [NIOSSHPrivateKey(ed25519Key: .init())], userAuthDelegate: DenyAllServerAuthDelegate()))
+        for (line, role) in [("SSH-1.99-Example_1.25", server), ("SSH-1.9-Example", client), ("SSH-1.999-Example", client), ("SSH-2.01-Example", client)] {
+            XCTAssertThrowsError(try self.receiveVersion(line, role: role), line) { error in
+                XCTAssertEqual((error as? NIOSSHError)?.type, .unsupportedVersion, line)
+            }
+        }
+    }
+
     func testFirstBlockDecodedOnce() throws {
         let allocator = ByteBufferAllocator()
         let loop = EmbeddedEventLoop()

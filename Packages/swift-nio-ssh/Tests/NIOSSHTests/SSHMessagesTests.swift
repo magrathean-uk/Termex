@@ -503,33 +503,91 @@ final class SSHMessagesTests: XCTestCase {
             buffer.writeInteger(secondPort)
         }
 
-        buffer.clear()
-        writeBadMessage(into: &buffer, type: "forwarded-tcpip", firstPort: 65536, secondPort: 80)
-        XCTAssertThrowsError(try buffer.readSSHMessage()) { error in
-            XCTAssertEqual((error as? NIOSSHError)?.type, .unknownPacketType)
+        // The first port says what to open. Without it the request can only be refused, but that must not cost the connection.
+        for type in ["forwarded-tcpip", "direct-tcpip"] {
+            buffer.clear()
+            writeBadMessage(into: &buffer, type: type, firstPort: 65536, secondPort: 80)
+            XCTAssertEqual(
+                try buffer.readSSHMessage(),
+                .channelOpen(.init(type: .unusable(reasonCode: 2, description: "Invalid port"), senderChannel: 1, initialWindowSize: 1, maximumPacketSize: 1))
+            )
+            XCTAssertEqual(buffer.readableBytes, 0)
         }
 
+        // The second port only informs.
+        let unknownPort = try SocketAddress(ipAddress: "::1", port: 0)
         buffer.clear()
         writeBadMessage(into: &buffer, type: "forwarded-tcpip", firstPort: 80, secondPort: 65536)
-        XCTAssertThrowsError(try buffer.readSSHMessage()) { error in
-            XCTAssertEqual((error as? NIOSSHError)?.type, .unknownPacketType)
-        }
-
-        buffer.clear()
-        writeBadMessage(into: &buffer, type: "direct-tcpip", firstPort: 65536, secondPort: 80)
-        XCTAssertThrowsError(try buffer.readSSHMessage()) { error in
-            XCTAssertEqual((error as? NIOSSHError)?.type, .unknownPacketType)
-        }
-
+        XCTAssertEqual(
+            try buffer.readSSHMessage(),
+            .channelOpen(.init(type: .forwardedTCPIP(.init(hostListening: "::1", portListening: 80, originatorAddress: unknownPort)), senderChannel: 1, initialWindowSize: 1, maximumPacketSize: 1))
+        )
         buffer.clear()
         writeBadMessage(into: &buffer, type: "direct-tcpip", firstPort: 80, secondPort: 65536)
-        XCTAssertThrowsError(try buffer.readSSHMessage()) { error in
-            XCTAssertEqual((error as? NIOSSHError)?.type, .unknownPacketType)
-        }
+        XCTAssertEqual(
+            try buffer.readSSHMessage(),
+            .channelOpen(.init(type: .directTCPIP(.init(hostToConnectTo: "::1", portToConnectTo: 80, originatorAddress: unknownPort)), senderChannel: 1, initialWindowSize: 1, maximumPacketSize: 1))
+        )
 
         buffer.clear()
         buffer.writeBytes([SSHMessage.ChannelOpenMessage.id, 0, 0])
         XCTAssertNil(try buffer.readSSHMessage())
+    }
+
+    func testChannelOpenAcceptsAnyOriginatorText() throws {
+        let originators = [
+            ("192.0.2.1", "192.0.2.1"),
+            ("fe80::1%eth0", "fe80::1"),
+            ("client.example.com", "0.0.0.0"),
+            ("", "0.0.0.0"),
+        ]
+        for type in ["forwarded-tcpip", "direct-tcpip"] {
+            for (text, expected) in originators {
+                var buffer = ByteBufferAllocator().buffer(capacity: 100)
+                buffer.writeInteger(SSHMessage.ChannelOpenMessage.id)
+                buffer.writeSSHString(type.utf8)
+                buffer.writeInteger(UInt32(1))
+                buffer.writeInteger(UInt32(2))
+                buffer.writeInteger(UInt32(3))
+                buffer.writeSSHString("localhost".utf8)
+                buffer.writeInteger(UInt32(8080))
+                buffer.writeSSHString(text.utf8)
+                buffer.writeInteger(UInt32(5000))
+
+                guard case .some(.channelOpen(let message)) = try buffer.readSSHMessage() else {
+                    return XCTFail("Expected a channel open message")
+                }
+                XCTAssertEqual(buffer.readableBytes, 0)
+                switch message.type {
+                case .forwardedTCPIP(let details):
+                    XCTAssertEqual(type, "forwarded-tcpip")
+                    XCTAssertEqual(details.originatorAddress, try SocketAddress(ipAddress: expected, port: 5000), text)
+                case .directTCPIP(let details):
+                    XCTAssertEqual(type, "direct-tcpip")
+                    XCTAssertEqual(details.originatorAddress, try SocketAddress(ipAddress: expected, port: 5000), text)
+                default:
+                    XCTFail("Unexpected channel type: \(message.type)")
+                }
+            }
+        }
+    }
+
+    func testChannelOpenWithAnUnknownType() throws {
+        var buffer = ByteBufferAllocator().buffer(capacity: 100)
+        buffer.writeInteger(SSHMessage.ChannelOpenMessage.id)
+        buffer.writeSSHString("x11".utf8)
+        buffer.writeInteger(UInt32(1))
+        buffer.writeInteger(UInt32(2))
+        buffer.writeInteger(UInt32(3))
+        buffer.writeSSHString("192.0.2.1".utf8)
+        buffer.writeInteger(UInt32(6000))
+
+        XCTAssertEqual(
+            try buffer.readSSHMessage(),
+            .channelOpen(.init(type: .unusable(reasonCode: 3, description: "Unknown channel type"), senderChannel: 1, initialWindowSize: 2, maximumPacketSize: 3))
+        )
+        // The packet has to be used up, or it counts as malformed.
+        XCTAssertEqual(buffer.readableBytes, 0)
     }
 
     func testChannelOpenConfirmation() throws {

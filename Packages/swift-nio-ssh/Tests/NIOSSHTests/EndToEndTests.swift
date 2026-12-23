@@ -933,11 +933,10 @@ class EndToEndTests: XCTestCase {
             return
         }
 
-        // We use the Secure Enclave keys for everything, just because we can.
+        // As the user's key it signs on another thread, which this event loop doesn't support. ClientUserAuthenticationOffersTests
+        // covers that.
         var harness = TestHarness()
         harness.serverHostKeys = [key]
-        harness.clientAuthDelegate = PrivateKeyClientAuth(key)
-        harness.serverAuthDelegate = ExpectPublicKeyAuth(key.publicKey)
 
         XCTAssertNoThrow(try self.channel.configureWithHarness(harness))
         XCTAssertNoThrow(try self.channel.activate())

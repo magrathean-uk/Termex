@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
-// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a disconnect outcome.
+// Modified by MAGRATHEAN UK LTD for Termex, 2026: added a disconnect outcome, NIOSSHUserAuthenticationProgress and the request that asks about a key without a signature.
 import NIOCore
 
 /// The user authentication modes available at this point in time.
@@ -72,6 +72,41 @@ extension NIOSSHAvailableUserAuthenticationMethods {
 }
 
 extension NIOSSHAvailableUserAuthenticationMethods: Hashable {}
+
+extension NIOSSHAvailableUserAuthenticationMethods: NIOSSHSendable {}
+
+/// Where a client's user authentication stands when the next offer is needed.
+public struct NIOSSHUserAuthenticationProgress: NIOSSHSendable {
+    /// What happened since the last offer was asked for.
+    public enum LastStep: NIOSSHSendable {
+        /// There was no offer yet.
+        case started
+
+        /// The server refused the last offer.
+        case rejected
+
+        /// The server accepted the last offer, but wants a further method. A method that was refused before this can work now.
+        case partialSuccess
+
+        /// The key of the last offer couldn't sign, for instance because the user cancelled. The server has not refused anything.
+        case signingFailed(Error)
+    }
+
+    public var lastStep: LastStep
+
+    /// The methods that the server accepts next, as far as this library knows them. Before the server's first answer, these are all.
+    public var availableMethods: NIOSSHAvailableUserAuthenticationMethods
+
+    /// The names of the methods that the server accepts next, as it sent them. This includes methods that this library doesn't
+    /// have, such as `keyboard-interactive`. It is empty before the server's first answer.
+    public var serverMethodNames: [String]
+
+    public init(lastStep: LastStep, availableMethods: NIOSSHAvailableUserAuthenticationMethods, serverMethodNames: [String]) {
+        self.lastStep = lastStep
+        self.availableMethods = availableMethods
+        self.serverMethodNames = serverMethodNames
+    }
+}
 
 /// A specific request for user authentication. This type is the one observed from the server side. The
 /// associated client side type is `NIOSSHUserAuthenticationOffer`.
@@ -183,6 +218,13 @@ public extension NIOSSHUserAuthenticationOffer.Offer {
 }
 
 extension SSHMessage.UserAuthRequestMessage {
+    /// Asks the server whether it would accept a key, without a signature (RFC 4252 section 7).
+    init(askingAbout publicKey: NIOSSHPublicKey, username: String) {
+        self.username = username
+        self.service = "ssh-connection"
+        self.method = .publicKey(.known(key: publicKey, signature: nil))
+    }
+
     init(request: NIOSSHUserAuthenticationOffer, sessionID: ByteBuffer) throws {
         // We only ever ask for the ssh-connection service.
         self.username = request.username

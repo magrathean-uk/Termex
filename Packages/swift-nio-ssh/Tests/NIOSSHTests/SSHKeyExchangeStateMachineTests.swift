@@ -665,6 +665,12 @@ final class SSHKeyExchangeStateMachineTests: XCTestCase {
     }
 
     func testCipherWithItsOwnAuthenticationIgnoresTheMACNames() throws {
+        // Neither of these is a MAC that the client offers.
+        try self.assertNegotiatesAESGCM(withServerMACs: ["hmac-sha2-256"])
+        try self.assertNegotiatesAESGCM(withServerMACs: ["hmac-sha2-512-etm@openssh.com"])
+    }
+
+    private func assertNegotiatesAESGCM(withServerMACs serverMACs: [Substring]) throws {
         let allocator = ByteBufferAllocator()
         let loop = EmbeddedEventLoop()
 
@@ -689,8 +695,8 @@ final class SSHKeyExchangeStateMachineTests: XCTestCase {
 
         // The server offers AES-GCM together with a MAC that the client doesn't have.
         var serverMessage = server.createKeyExchangeMessage()
-        serverMessage.macAlgorithmsClientToServer = ["hmac-sha2-256"]
-        serverMessage.macAlgorithmsServerToClient = ["hmac-sha2-256"]
+        serverMessage.macAlgorithmsClientToServer = serverMACs
+        serverMessage.macAlgorithmsServerToClient = serverMACs
         let clientMessage = client.createKeyExchangeMessage()
         server.send(keyExchange: serverMessage)
         client.send(keyExchange: clientMessage)

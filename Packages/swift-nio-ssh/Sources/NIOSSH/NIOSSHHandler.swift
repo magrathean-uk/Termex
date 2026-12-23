@@ -289,7 +289,8 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         case .possibleFutureMessage(let future):
             // TODO(cory): This is not right, but for now it's good enough.
             future.whenComplete { result in
-                guard !self.connectionFailed else { return }
+                // An answer can come long after the connection has gone, for instance from a key that waited for the user.
+                guard !self.connectionFailed, self.context != nil else { return }
                 switch result {
                 case .success(.some(let message)):
                     do {
