@@ -6,11 +6,13 @@ struct QuickConnectDraft: Identifiable, Equatable {
     var username: String
     var hostname: String
     var portText: String
+    let droppedPassword: Bool
 
     init(request: QuickConnectRequest) {
         username = request.username ?? ""
         hostname = request.hostname
         portText = request.port.map(String.init) ?? ""
+        droppedPassword = request.droppedPassword
     }
 }
 
@@ -66,6 +68,15 @@ struct QuickConnectConfirmationView: View {
                     TextField("Port (default 22)", text: $draft.portText)
                         .keyboardType(.numberPad)
                         .accessibilityIdentifier("quickConnect.port")
+                }
+
+                if draft.droppedPassword {
+                    Section {
+                        Text("The address contained a password. Termex removed it and does not store it. Enter it when the connection asks for it.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("quickConnect.droppedPassword")
+                    }
                 }
 
                 if let message = validationMessage {

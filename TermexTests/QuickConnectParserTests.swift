@@ -78,6 +78,42 @@ final class QuickConnectParserTests: XCTestCase {
         )
     }
 
+    func testPasswordInTheAddressIsDroppedAndReported() throws {
+        for input in ["ssh://deploy:secret@h:2200", "deploy:secret@h:2200", "deploy:sec@ret@h:2200"] {
+            let parsed = try request(input)
+            XCTAssertEqual(parsed.username, "deploy", input)
+            XCTAssertEqual(parsed.hostname, "h", input)
+            XCTAssertEqual(parsed.port, 2200, input)
+            XCTAssertTrue(parsed.droppedPassword, input)
+            XCTAssertTrue(QuickConnectDraft(request: parsed).droppedPassword, input)
+        }
+        XCTAssertFalse(try request("deploy@h").droppedPassword)
+        XCTAssertFalse(try request("ssh://deploy:@h").droppedPassword)
+        // An encoded colon is part of the user name.
+        let encoded = try request("ssh://deploy%3Aops@h")
+        XCTAssertEqual(encoded.username, "deploy:ops")
+        XCTAssertFalse(encoded.droppedPassword)
+    }
+
+    func testRefusedLinkCanBeShownWithoutItsPassword() {
+        XCTAssertEqual(
+            QuickConnectParser.removingPassword(from: "ssh://deploy:secret@h:70000"),
+            "ssh://deploy@h:70000"
+        )
+        XCTAssertEqual(QuickConnectParser.removingPassword(from: "ssh://deploy:sec/ret@h"), "ssh://deploy@h")
+        XCTAssertEqual(QuickConnectParser.removingPassword(from: "deploy@h:x"), "deploy@h:x")
+        XCTAssertEqual(QuickConnectParser.removingPassword(from: "ssh://[::1]:x"), "ssh://[::1]:x")
+    }
+
+    func testUserNameMayBeAnEmailAddress() throws {
+        let target = try QuickConnectParser.resolve(username: "me@corp.example", hostname: "h", portText: "").get()
+        XCTAssertEqual(target.username, "me@corp.example")
+        XCTAssertEqual(
+            QuickConnectParser.resolve(username: "a b", hostname: "h", portText: ""),
+            .failure(.invalidUser)
+        )
+    }
+
     func testSavedProfileMatchIsCaseInsensitiveOnHostAndExactOnUserAndPort() {
         let target = QuickConnectTarget(username: "deploy", hostname: "Example.COM", port: 22)
         XCTAssertTrue(target.matches(hostname: "example.com", username: "deploy", port: 22))

@@ -59,6 +59,7 @@ enum SSHFPResolverError: LocalizedError, Equatable, Sendable {
     case blockedNetwork(hostname: String, reason: String)
     case timedOut(hostname: String)
     case httpStatus(hostname: String, statusCode: Int)
+    case dnsStatus(hostname: String, status: Int)
     case dnssecNotAuthenticated(hostname: String)
     case malformedResponse(hostname: String)
 
@@ -70,6 +71,8 @@ enum SSHFPResolverError: LocalizedError, Equatable, Sendable {
             return "SSHFP lookup for \(hostname) timed out."
         case let .httpStatus(hostname, statusCode):
             return "SSHFP lookup for \(hostname) returned HTTP \(statusCode)."
+        case let .dnsStatus(hostname, status):
+            return "SSHFP lookup for \(hostname) failed with DNS status \(status)."
         case let .dnssecNotAuthenticated(hostname):
             return "SSHFP records for \(hostname) were not DNSSEC authenticated."
         case let .malformedResponse(hostname):
@@ -87,10 +90,12 @@ struct EmptySSHFPResolver: SSHFPResolving {
 
 struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
     private struct Response: Decodable {
+        let status: Int
         let ad: Bool
         let answer: [Answer]?
 
         enum CodingKeys: String, CodingKey {
+            case status = "Status"
             case ad = "AD"
             case answer = "Answer"
         }
@@ -167,6 +172,12 @@ struct DNSOverHTTPSSSHFPResolver: SSHFPResolving {
             decoded = try JSONDecoder().decode(Response.self, from: data)
         } catch {
             throw SSHFPResolverError.malformedResponse(hostname: hostname)
+        }
+
+        // Only NOERROR (0) and NXDOMAIN (3) can say that there is no record. A validating resolver
+        // reports answers that fail DNSSEC as SERVFAIL, without any answers.
+        guard decoded.status == 0 || decoded.status == 3 else {
+            throw SSHFPResolverError.dnsStatus(hostname: hostname, status: decoded.status)
         }
 
         let answers = decoded.answer ?? []
@@ -263,10 +274,16 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         container: ModelContainer,
         sshfpPolicy: SSHFPPolicy?
     ) async throws {
-        if let sshfpPolicy,
-           try await validateSSHFP(trustRequest, policy: sshfpPolicy) {
-            try await persistDNSVerified(trustRequest, container: container)
-            return
+        var sshfpLookupError: SSHFPResolverError?
+        if let sshfpPolicy {
+            do {
+                if try await validateSSHFP(trustRequest, policy: sshfpPolicy) {
+                    try await persistDNSVerified(trustRequest, container: container)
+                    return
+                }
+            } catch let error as SSHFPResolverError {
+                sshfpLookupError = error
+            }
         }
 
         let context = ModelContext(container)
@@ -290,6 +307,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
             try persistResolvedEndpoint(
                 resolution,
                 keep: existing,
+                fingerprint: trustRequest.fingerprint,
                 keyType: trustRequest.keyType,
                 publicKeyLine: trustRequest.publicKeyLine,
                 action: "save",
@@ -304,6 +322,12 @@ actor KnownHostsStore: KnownHostsTrustValidating {
                 expected: existing.keyFingerprint,
                 received: trustRequest.fingerprint
             )
+        }
+
+        // A failed lookup never blocks a host that is already trusted, but a new host is not
+        // offered for trust as if the check had found no record.
+        if let sshfpLookupError {
+            throw sshfpLookupError
         }
 
         let decision = await KnownHostsPromptCoordinator.shared.requestDecision(for: trustRequest)
@@ -333,6 +357,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
             try persistResolvedEndpoint(
                 refreshedResolution,
                 keep: existing,
+                fingerprint: trustRequest.fingerprint,
                 keyType: trustRequest.keyType,
                 publicKeyLine: trustRequest.publicKeyLine,
                 action: "save",
@@ -399,12 +424,18 @@ actor KnownHostsStore: KnownHostsTrustValidating {
     private func persistResolvedEndpoint(
         _ resolution: EndpointResolution,
         keep record: KnownHostRecord,
+        fingerprint: String,
         keyType: String,
         publicKeyLine: String?,
         action: String,
         context: ModelContext
     ) throws {
         var needsSave = false
+        // The same key in another spelling: a legacy pin without base64 padding gets the padded form.
+        if record.keyFingerprint != fingerprint {
+            record.keyFingerprint = fingerprint
+            needsSave = true
+        }
         if record.keyType != keyType {
             record.keyType = keyType
             needsSave = true
@@ -446,7 +477,8 @@ actor KnownHostsStore: KnownHostsTrustValidating {
         }
 
         let duplicates = sortedRecords.filter { $0.id != canonicalRecord.id }
-        if canonicalRecord.keyFingerprint == receivedFingerprint {
+        if ImportPlan.canonicalFingerprint(canonicalRecord.keyFingerprint)
+            == ImportPlan.canonicalFingerprint(receivedFingerprint) {
             return EndpointResolution(
                 matchedRecord: canonicalRecord,
                 canonicalRecord: canonicalRecord,
@@ -506,6 +538,7 @@ actor KnownHostsStore: KnownHostsTrustValidating {
             try persistResolvedEndpoint(
                 resolution,
                 keep: existing,
+                fingerprint: trustRequest.fingerprint,
                 keyType: trustRequest.keyType,
                 publicKeyLine: trustRequest.publicKeyLine,
                 action: "save",

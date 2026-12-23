@@ -60,22 +60,34 @@ struct ConfigStore {
         let expanded = try withSourceConfigURL(for: url) { sourceURL in
             try SSHConfigLoader().expandedContents(from: sourceURL)
         }
-        let destinationURL = importedConfigURL()
-        let directoryURL = destinationURL.deletingLastPathComponent()
-        let temporaryURL = directoryURL.appendingPathComponent("\(importedFileName).tmp")
-
-        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: temporaryURL)
-        try expanded.write(to: temporaryURL, atomically: true, encoding: .utf8)
-
-        let resolver = try SSHConfigLoader().load(from: temporaryURL)
+        // Every check comes before the write: a rejected file, above all a private key, must not
+        // reach the disk, and the current config must survive it.
+        guard !expanded.contains("PRIVATE KEY-----") else {
+            throw SSHConfigError.invalidConfig("The file contains a private key. Import it in Keys instead. Nothing was saved.")
+        }
+        let resolver = try SSHConfigLoader().load(expandedContents: expanded)
+        guard resolver.hasHostBlocks else {
+            throw SSHConfigError.invalidConfig("The file has no Host entries. Nothing was saved.")
+        }
         let hosts = resolver.resolveAllHosts()
 
-        try? FileManager.default.removeItem(at: destinationURL)
-        try FileManager.default.moveItem(at: temporaryURL, to: destinationURL)
+        let destinationURL = importedConfigURL()
+        try FileManager.default.createDirectory(
+            at: destinationURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try expanded.write(to: destinationURL, atomically: true, encoding: .utf8)
+        removeLeftoverImport()
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
         UserDefaults.standard.set(url.path, forKey: importedDescriptionKey)
         return hosts
+    }
+
+    /// Earlier versions wrote the picked file here before they parsed it, and left it if it was
+    /// not a config.
+    private static func removeLeftoverImport() {
+        let url = importedConfigURL().deletingLastPathComponent().appendingPathComponent("\(importedFileName).tmp")
+        try? FileManager.default.removeItem(at: url)
     }
 
     private static func loadResolver() throws -> SSHConfigResolver {
@@ -86,6 +98,7 @@ struct ConfigStore {
     }
 
     private static func withConfigURL<T>(_ body: (URL) throws -> T) throws -> T {
+        removeLeftoverImport()
         let importedURL = importedConfigURL()
         if FileManager.default.fileExists(atPath: importedURL.path) {
             return try body(importedURL)
