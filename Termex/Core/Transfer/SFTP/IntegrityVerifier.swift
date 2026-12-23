@@ -111,6 +111,19 @@ struct IntegrityVerifier: Sendable {
         return .mismatch(local: expectedLocalHex, remote: remoteHex)
     }
 
+    /// Whether `verify` can work for this path. The server needs a hash tool,
+    /// and its shell has to see the path that SFTP shows.
+    func canVerify(remotePath: String) async throws -> Bool {
+        for tool in ["sha256sum", "shasum -a 256"] {
+            let result = try await commandExecutor.execute(
+                "test -r \(shellEscape(remotePath)) && \(tool) /dev/null",
+                timeout: 5
+            )
+            if result.exitStatus == 0 { return true }
+        }
+        return false
+    }
+
     private func shellEscape(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }

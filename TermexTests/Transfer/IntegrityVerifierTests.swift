@@ -64,6 +64,18 @@ final class IntegrityVerifierTests: XCTestCase {
         XCTAssertEqual(executor.timeouts, [IntegrityVerifier.timeout(forSizeBytes: size)])
     }
 
+    func testCanVerifyNeedsAHashToolAndAVisiblePath() async throws {
+        for (exitStatus, expected) in [(Int32(0), true), (Int32(127), false)] {
+            let executor = MockRemoteCommandExecutor(stdout: Data(), exitStatus: exitStatus)
+
+            let canVerify = try await IntegrityVerifier(commandExecutor: executor).canVerify(remotePath: "/srv/a'b")
+
+            XCTAssertEqual(canVerify, expected)
+            XCTAssertEqual(executor.commands.first, "test -r '/srv/a'\"'\"'b' && sha256sum /dev/null")
+            XCTAssertEqual(executor.commands.count, expected ? 1 : 2, "macOS has shasum only")
+        }
+    }
+
     func testTimeLimitIsBoundedForAnySizeTheServerNames() {
         XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: UInt64.max), 3_600)
     }

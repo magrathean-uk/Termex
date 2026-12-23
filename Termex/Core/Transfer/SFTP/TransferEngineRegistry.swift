@@ -9,6 +9,9 @@ struct OverwritePrompt: Identifiable {
     let id: UUID
     let path: String
     let batchSize: Int
+    /// False when the server cannot check the download: Overwrite then keeps
+    /// the existing file and saves the new one beside it.
+    let canReplace: Bool
     fileprivate let resume: (OverwritePolicy.UIDecision) -> Void
 }
 
@@ -52,9 +55,9 @@ final class TransferEngineRegistry {
             return engine
         }
         let overwritePolicy = OverwritePolicy()
-        overwritePolicy.uiPresenter = { [weak self] path, batchSize in
+        overwritePolicy.uiPresenter = { [weak self] path, batchSize, canReplace in
             guard let self else { return .cancel }
-            return await self.presentOverwritePrompt(path: path, batchSize: batchSize)
+            return await self.presentOverwritePrompt(path: path, batchSize: batchSize, canReplace: canReplace)
         }
         let engine = TransferEngine(
             serverID: id,
@@ -189,11 +192,17 @@ final class TransferEngineRegistry {
     /// Waits for the user to resolve an overwrite conflict. Engines for
     /// different servers can conflict at once, so prompts queue; a cancelled
     /// transfer task resolves its prompt as `.cancel`.
-    func presentOverwritePrompt(path: String, batchSize: Int) async -> OverwritePolicy.UIDecision {
+    func presentOverwritePrompt(
+        path: String,
+        batchSize: Int,
+        canReplace: Bool = true
+    ) async -> OverwritePolicy.UIDecision {
         let promptID = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                let prompt = OverwritePrompt(id: promptID, path: path, batchSize: batchSize) { decision in
+                let prompt = OverwritePrompt(
+                    id: promptID, path: path, batchSize: batchSize, canReplace: canReplace
+                ) { decision in
                     continuation.resume(returning: decision)
                 }
                 guard !Task.isCancelled else {
