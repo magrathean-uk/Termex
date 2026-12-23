@@ -13,11 +13,11 @@ enum RootRouteRestoreCoordinator {
     static func routeMatchesResumeTarget(_ route: PersistedRootRoute, target: ResumeTarget) -> Bool {
         switch route.kind {
         case .server:
-            guard target.serverIDs.count == 1 else { return false }
-            let expectedID = target.primaryServerID ?? target.serverIDs.first
-            return (route.id ?? route.serverIDs.first) == expectedID
+            // The terminal the user was in stays in front of its resumable siblings.
+            guard let serverID = route.id ?? route.serverIDs.first else { return false }
+            return target.serverIDs.contains(serverID)
         case .workspace:
-            return route.serverIDs == target.serverIDs
+            return Set(route.serverIDs) == Set(target.serverIDs)
         case .workplace:
             // A resumed session that belongs to the saved workplace must not displace it.
             guard !route.serverIDs.isEmpty, !target.serverIDs.isEmpty else { return false }
@@ -25,6 +25,14 @@ enum RootRouteRestoreCoordinator {
         case .none:
             return false
         }
+    }
+
+    /// The server in use comes first, because a small screen shows only the first panes.
+    static func workspaceServerIDs(for target: ResumeTarget) -> [UUID] {
+        guard let primaryID = target.primaryServerID, target.serverIDs.contains(primaryID) else {
+            return target.serverIDs
+        }
+        return [primaryID] + target.serverIDs.filter { $0 != primaryID }
     }
 
     static func shouldDelayInitialRouteRestore(

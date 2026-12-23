@@ -119,9 +119,7 @@ public final class MoshCoreSession: @unchecked Sendable {
     }
 
     public func resize(columns: Int, rows: Int) {
-        stateLock.lock()
-        resources.windowSize.pointee = Self.makeWindowSize(columns: columns, rows: rows)
-        stateLock.unlock()
+        resources.resize(to: Self.makeWindowSize(columns: columns, rows: rows))
     }
 
     public func close() {
@@ -198,7 +196,9 @@ public final class MoshCoreSession: @unchecked Sendable {
         predictionMode: String
     ) {
         let invocationResources = resources
-        DispatchQueue.global(qos: .userInitiated).async {
+        // A thread of its own: a dispatch worker can be neither signalled nor ended by the client.
+        let thread = Thread {
+            invocationResources.clientThreadDidStart()
             host.withCString { hostPointer in
                 port.withCString { portPointer in
                     key.withCString { keyPointer in
@@ -221,9 +221,10 @@ public final class MoshCoreSession: @unchecked Sendable {
                     }
                 }
             }
-            fclose(invocationResources.inputFile)
-            fclose(invocationResources.outputFile)
         }
+        thread.name = "com.magrathean.Termex.mosh"
+        thread.qualityOfService = .userInitiated
+        thread.start()
     }
 
     private static func makeWindowSize(columns: Int, rows: Int) -> winsize {
@@ -242,10 +243,23 @@ private let moshStateCallback: @convention(c) (
     Int
 ) -> Void = { _, _, _ in }
 
+/// Its destructor runs on the client's thread however that thread ends. The client
+/// can end it with `pthread_exit`, and then nothing after `mosh_main` runs.
+private let moshClientThreadKey: pthread_key_t = {
+    var key = pthread_key_t()
+    let result = pthread_key_create(&key) { pointer in
+        Unmanaged<MoshInvocationResources>.fromOpaque(pointer).takeRetainedValue().clientThreadWillEnd()
+    }
+    precondition(result == 0, "pthread_key_create failed: \(result)")
+    return key
+}()
+
 private final class MoshInvocationResources: @unchecked Sendable {
     let inputFile: UnsafeMutablePointer<FILE>
     let outputFile: UnsafeMutablePointer<FILE>
     let windowSize: UnsafeMutablePointer<winsize>
+    private let lock = NSLock()
+    private var clientThread: pthread_t?
 
     init(
         inputFile: UnsafeMutablePointer<FILE>,
@@ -255,6 +269,31 @@ private final class MoshInvocationResources: @unchecked Sendable {
         self.inputFile = inputFile
         self.outputFile = outputFile
         self.windowSize = windowSize
+    }
+
+    func clientThreadDidStart() {
+        pthread_setspecific(moshClientThreadKey, Unmanaged.passRetained(self).toOpaque())
+        lock.lock()
+        clientThread = pthread_self()
+        lock.unlock()
+    }
+
+    /// The client reads the size again only when its own thread receives SIGWINCH.
+    func resize(to size: winsize) {
+        lock.lock()
+        defer { lock.unlock() }
+        windowSize.pointee = size
+        if let clientThread {
+            pthread_kill(clientThread, SIGWINCH)
+        }
+    }
+
+    func clientThreadWillEnd() {
+        lock.lock()
+        clientThread = nil
+        lock.unlock()
+        fclose(inputFile)
+        fclose(outputFile)
     }
 
     deinit {

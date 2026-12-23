@@ -27,11 +27,26 @@ final class SessionStore {
     private var resumableServerIDs: [UUID]
     /// Resumes waiting for protected data, keyed so one window's request never replaces another's.
     private var deferredResumes: [String: () -> Void] = [:]
+    /// How often each server's session was ended. A window that still holds the
+    /// ended model compares it, so it neither claims the surface again nor reconnects.
+    private var sessionEndCounts: [UUID: Int] = [:]
+    /// The terminal last shown on its own. It leads a restored workspace.
+    @ObservationIgnored private var lastShownServerID: UUID?
+    private let defaults: DefaultsAdapter
+    private let isProtectedDataAvailable: @MainActor () -> Bool
+    private let makeViewModel: @MainActor (ServerProfile) -> TerminalSessionViewModel
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "SessionStore")
 
-    private init() {
-        resumableServerIDs = SessionResumeStore.load()?.serverIDs ?? []
-        UserDefaults.standard.removeObject(forKey: "retainedSessionServerIDs")
+    init(
+        defaults: DefaultsAdapter = .live,
+        isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
+        makeViewModel: @escaping @MainActor (ServerProfile) -> TerminalSessionViewModel = { TerminalSessionViewModel(server: $0) }
+    ) {
+        self.defaults = defaults
+        self.isProtectedDataAvailable = isProtectedDataAvailable
+        self.makeViewModel = makeViewModel
+        resumableServerIDs = SessionResumeStore.load(defaults: defaults)?.serverIDs ?? []
+        defaults.remove("retainedSessionServerIDs")
 
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -71,10 +86,7 @@ final class SessionStore {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
-                let pending = self.deferredResumes
-                self.deferredResumes = [:]
-                for resume in pending.values { resume() }
+                self?.protectedDataDidBecomeAvailable()
             }
         }
     }
@@ -83,6 +95,8 @@ final class SessionStore {
 
     /// Called by TerminalSessionViewModel when its connection state changes.
     func updateConnectionStatus(for serverID: UUID, connected: Bool) {
+        // The model of an ended session must not bring its server back.
+        if connected, viewModels[serverID] == nil { return }
         if connected {
             connectedServerIDs.insert(serverID)
             LastConnectedStore.shared.record(serverID: serverID)
@@ -114,7 +128,7 @@ final class SessionStore {
             logger.warning("Session limit reached (\(Self.maxSessions)). Refusing new session for \(server.id).")
             return nil
         }
-        let vm = TerminalSessionViewModel(server: server)
+        let vm = makeViewModel(server)
         viewModels[server.id] = vm
         if !serverOrder.contains(server.id) {
             serverOrder.append(server.id)
@@ -124,23 +138,33 @@ final class SessionStore {
 
     /// Disconnects and removes the session for the given server.
     func remove(serverID: UUID) {
-        viewModels[serverID]?.disconnect()
-        viewModels[serverID]?.terminalController.dispose()
-        viewModels.removeValue(forKey: serverID)
-        surfaceOwnership.forget(serverID)
-        connectedServerIDs.remove(serverID)
-        serverOrder.removeAll { $0 == serverID }
+        endSession(serverID)
         resumableServerIDs.removeAll { $0 == serverID }
         // The saved root route (named workplace, workspace) is layout state and is
         // left alone: closing one pane must not forget where the user was.
         persistResumableSessionIDs()
     }
 
+    private func endSession(_ serverID: UUID) {
+        viewModels[serverID]?.disconnect()
+        viewModels[serverID]?.terminalController.dispose()
+        viewModels.removeValue(forKey: serverID)
+        surfaceOwnership.forget(serverID)
+        connectedServerIDs.remove(serverID)
+        serverOrder.removeAll { $0 == serverID }
+        sessionEndCounts[serverID, default: 0] += 1
+    }
+
+    func sessionEndCount(for serverID: UUID) -> Int {
+        sessionEndCounts[serverID, default: 0]
+    }
+
     /// Disconnects and removes all sessions in the store.
     func removeAll() {
-        for viewModel in viewModels.values {
+        for (serverID, viewModel) in viewModels {
             viewModel.disconnect()
             viewModel.terminalController.dispose()
+            sessionEndCounts[serverID, default: 0] += 1
         }
         viewModels.removeAll()
         surfaceOwnership.forgetAll()
@@ -189,13 +213,44 @@ final class SessionStore {
     }
 
     /// The window's request to present a server's terminal. Never takes it from another window.
-    func claimSurface(for serverID: UUID, scene sceneID: String) -> TerminalSurfaceOwnership.Claim {
-        surfaceOwnership.claim(serverID, for: sceneID)
+    func claimSurface(
+        for serverID: UUID,
+        scene sceneID: String,
+        using modelContext: ModelContext
+    ) -> TerminalSurfaceOwnership.Claim {
+        let claim = surfaceOwnership.claim(serverID, for: sceneID)
+        if claim == .granted {
+            resumeSession(for: serverID, presentedBy: sceneID, using: modelContext)
+        }
+        return claim
     }
 
     /// Explicit "Move Here".
-    func moveSurface(for serverID: UUID, to sceneID: String) {
+    func moveSurface(for serverID: UUID, to sceneID: String, using modelContext: ModelContext) {
         surfaceOwnership.move(serverID, to: sceneID)
+        resumeSession(for: serverID, presentedBy: sceneID, using: modelContext)
+    }
+
+    /// The session may have been suspended with the window that showed it before.
+    /// This window is active already, so no activation follows that would resume it.
+    private func resumeSession(for serverID: UUID, presentedBy sceneID: String, using modelContext: ModelContext) {
+        guard surfaceOwnership.activeScenes.contains(sceneID),
+              surfaceOwnership.owner(of: serverID) == sceneID else { return }
+        guard isProtectedDataAvailable() else {
+            deferredResumes["surface:\(serverID)"] = { [weak self] in
+                self?.resumeSession(for: serverID, presentedBy: sceneID, using: modelContext)
+            }
+            logger.notice("Deferring session resume until protected data is available")
+            return
+        }
+        viewModels[serverID]?.applicationDidBecomeActive(using: modelContext)
+    }
+
+    /// Remembers the terminal the user has open on its own, not as one pane of several.
+    func noteShownAlone(_ serverID: UUID) {
+        lastShownServerID = serverID
+        guard resumableServerIDs.contains(serverID) else { return }
+        persistResumableSessionIDs()
     }
 
     /// Called when a window stops showing a terminal. The session keeps running.
@@ -224,7 +279,7 @@ final class SessionStore {
 
     func sceneDidBecomeActive(_ sceneID: String, using modelContext: ModelContext) {
         surfaceOwnership.sceneBecameActive(sceneID)
-        guard protectedDataAvailable else {
+        guard isProtectedDataAvailable() else {
             // Keychain reads fail while the device is locked; resuming now
             // would surface a bogus auth failure instead of reattaching tmux.
             deferredResumes["scene:\(sceneID)"] = { [weak self] in
@@ -239,7 +294,7 @@ final class SessionStore {
     }
 
     func networkDidRestore(using modelContext: ModelContext) {
-        guard protectedDataAvailable else {
+        guard isProtectedDataAvailable() else {
             deferredResumes["network"] = { [weak self] in
                 self?.networkDidRestore(using: modelContext)
             }
@@ -251,8 +306,10 @@ final class SessionStore {
         }
     }
 
-    private var protectedDataAvailable: Bool {
-        UIApplication.shared.isProtectedDataAvailable
+    func protectedDataDidBecomeAvailable() {
+        let pending = deferredResumes
+        deferredResumes = [:]
+        for resume in pending.values { resume() }
     }
 
     func networkPathDidChange() {
@@ -275,43 +332,61 @@ final class SessionStore {
     }
 
     func persistedResumeTarget(validServers: [ServerProfile]) -> ResumeTarget? {
-        guard let target = SessionResumeStore.load() else { return nil }
+        guard let target = SessionResumeStore.load(defaults: defaults) else { return nil }
         let validIDs = Set(validServers.filter(\.usePersistentTmux).map(\.id))
 
         guard let normalized = target.retainingOnlyServers(in: validIDs) else {
             resumableServerIDs = []
-            SessionResumeStore.clear()
+            SessionResumeStore.clear(defaults: defaults)
             return nil
         }
 
         if normalized != target {
-            SessionResumeStore.save(normalized)
+            SessionResumeStore.save(normalized, defaults: defaults)
         }
         resumableServerIDs = normalized.serverIDs
-        return normalized
+        // Only the order for the caller changes; the record keeps the opening order.
+        var restored = normalized
+        restored.serverIDs = RootRouteRestoreCoordinator.workspaceServerIDs(for: normalized)
+        return restored
     }
 
-    /// On memory pressure, disconnect the least recently used idle sessions.
-    private func handleMemoryWarning() {
-        let disconnectedIDs = viewModels.filter { !$0.value.isConnected }.map(\.key)
-        for id in disconnectedIDs {
-            logger.info("Evicting disconnected session \(id) due to memory pressure")
-            viewModels.removeValue(forKey: id)
+    /// On memory pressure, end the sessions that stopped by themselves and that no
+    /// window shows. The saved resume target stays, so a tmux session is not forgotten.
+    func handleMemoryWarning() {
+        for (id, viewModel) in viewModels where surfaceOwnership.owner(of: id) == nil && hasStopped(viewModel) {
+            logger.info("Evicting stopped session \(id) due to memory pressure")
+            endSession(id)
         }
+    }
+
+    /// Only a session that offers Reconnect has nothing left to do. One that is starting,
+    /// suspended, about to reconnect or waiting for an answer from the user does not count.
+    private func hasStopped(_ viewModel: TerminalSessionViewModel) -> Bool {
+        guard !viewModel.isConnected,
+              viewModel.showReconnectPrompt,
+              viewModel.passphrasePrompt == nil,
+              viewModel.pendingTmuxFailure == nil else { return false }
+        return viewModel.lifecycleState == .idle || viewModel.lifecycleState == .failed
     }
 
     private func persistResumableSessionIDs() {
         guard !resumableServerIDs.isEmpty else {
-            SessionResumeStore.clear()
+            SessionResumeStore.clear(defaults: defaults)
             return
         }
 
-        let primaryServerID = resumableServerIDs.last
-        if let existingTarget = SessionResumeStore.load(),
+        let existingTarget = SessionResumeStore.load(defaults: defaults)
+        let primaryServerID = [lastShownServerID, existingTarget?.primaryServerID]
+            .compactMap { $0 }
+            .first { resumableServerIDs.contains($0) } ?? resumableServerIDs.last
+        var lastUpdatedAt = Date()
+        if let existingTarget,
            existingTarget.serverIDs == resumableServerIDs,
-           existingTarget.primaryServerID == primaryServerID,
            existingTarget.expectsPersistentTmux {
-            return
+            if existingTarget.primaryServerID == primaryServerID { return }
+            // A newer date would let the target displace routes that other windows saved.
+            lastUpdatedAt = existingTarget.lastUpdatedAt
         }
 
         SessionResumeStore.save(
@@ -319,8 +394,9 @@ final class SessionStore {
                 serverIDs: resumableServerIDs,
                 primaryServerID: primaryServerID,
                 expectsPersistentTmux: true,
-                lastUpdatedAt: Date()
-            )
+                lastUpdatedAt: lastUpdatedAt
+            ),
+            defaults: defaults
         )
     }
 

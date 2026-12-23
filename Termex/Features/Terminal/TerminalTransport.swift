@@ -440,6 +440,7 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
 enum MoshTransportError: Equatable, LocalizedError {
     case requiresUTF8
     case clientCoreUnavailable
+    case addressNotFound(String)
 
     var errorDescription: String? {
         switch self {
@@ -447,7 +448,53 @@ enum MoshTransportError: Equatable, LocalizedError {
             return "Mosh requires UTF-8. Change this server encoding to UTF-8 before connecting."
         case .clientCoreUnavailable:
             return "Mosh client core is not bundled in this build. Install bundled Mosh support before using Mosh."
+        case .addressNotFound(let host):
+            return "No address was found for \(host). Mosh connects to the server directly, so this device must be able to look up its name."
         }
+    }
+}
+
+/// The Mosh client accepts only a numeric address.
+enum MoshAddressResolver {
+    static func numericAddress(for host: String) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            // getaddrinfo blocks its thread until the name server answers.
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let address = lookUp(host) {
+                    continuation.resume(returning: address)
+                } else {
+                    continuation.resume(throwing: MoshTransportError.addressNotFound(host))
+                }
+            }
+        }
+    }
+
+    /// Prefers IPv4 where the device has it, as the `mosh` command does.
+    private static func lookUp(_ host: String) -> String? {
+        var hints = addrinfo()
+        hints.ai_flags = AI_ADDRCONFIG
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_DGRAM
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &list) == 0, let first = list else { return nil }
+        defer { freeaddrinfo(first) }
+
+        let entries = Array(sequence(first: first, next: { $0.pointee.ai_next }))
+        guard let entry = entries.first(where: { $0.pointee.ai_family == AF_INET }) ?? entries.first else {
+            return nil
+        }
+        var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let status = getnameinfo(
+            entry.pointee.ai_addr,
+            entry.pointee.ai_addrlen,
+            &name,
+            socklen_t(name.count),
+            nil,
+            0,
+            NI_NUMERICHOST
+        )
+        guard status == 0 else { return nil }
+        return String(decoding: name.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
 }
 
@@ -469,6 +516,9 @@ struct MoshTerminalTransportDriver: TerminalTransportDriver {
             agentProvider: plan.agentProvider,
             keepAliveInterval: plan.keepAliveInterval
         )
+    }
+    var addressResolver: @Sendable (String) async throws -> String = { host in
+        try await MoshAddressResolver.numericAddress(for: host)
     }
 
     var clientCoreAvailable: Bool {
@@ -500,18 +550,20 @@ struct MoshTerminalTransportDriver: TerminalTransportDriver {
         }
 
         progress?(.openingShell)
+        // Always a plain login shell: the session engine attaches tmux in it, as it does over SSH.
         let bootstrapPlan = MoshBootstrapPlan.make(
             serverID: context.server.id,
-            usePersistentTmux: context.server.usePersistentTmux,
+            usePersistentTmux: false,
             environment: StartupCommandPlan.environmentDictionary(from: context.server.environmentVariables)
         )
         let commandResult = try await commandExecutorFactory(connectionPlan)
             .execute(bootstrapPlan.command)
+        let serverAddress = try await addressResolver(connectionPlan.host.hostname)
         let connectInfo = try MoshBootstrapParser.parse(
             stdout: commandResult.stdout,
             stderr: commandResult.stderr,
             exitStatus: commandResult.exitStatus,
-            serverAddress: context.server.hostname
+            serverAddress: serverAddress
         )
         return try await clientCoreFactory(connectInfo, context.terminalSize)
     }
