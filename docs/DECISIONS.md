@@ -23,9 +23,9 @@ This file is public. Leave out quotes from private conversations, names of peopl
 - **D30.** Jump hosts never get agent forwarding, because they only carry the connection to the next host.
 - **D60.** A session forwards only an agent that its own caller supplied. Connections are shared only between sessions with the same agent.
 - **D36.** Opening a shell, SFTP or command channel counts as successful only when the server confirms the channel.
-- **D44.** `IdentitiesOnly`, `ForwardAgent` and `IdentityFile` come only from `Host` blocks that match. A configuration that contains a `Match` block resolves `ForwardAgent` to no, because Termex does not evaluate `Match`.
-- **D47.** Known limit: negated host patterns and `IdentityFile` lines from more than one matching block are not supported. A default key name such as `id_ed25519` never takes the place of a key that was selected by hand.
-- **D71.** A saved port is replaced only when a matching `Host` block names a port. The host name comes from the block that really applies.
+- **D44.** Every setting comes only from the `Host` blocks that match, negated patterns included, and `IdentityFile` and forward lines add up over all of them. A block in an included file also needs the `Host` or `Match` line that its `Include` stands under. A configuration that contains a `Match` block resolves `ForwardAgent` to no, because Termex evaluates only `Match all`.
+- **D47.** A default key name such as `id_ed25519` never takes the place of a key that was selected by hand.
+- **D71.** The host name, user and port saved with a server win over an imported `ssh_config`, as command-line values do in OpenSSH. The config supplies only what is left open: the address when the saved host name is itself an alias, the port while the saved port is 22, the jump host when none is chosen, and the other options of the block that matches the server's name or host.
 - **D61.** On a server that answers keepalives but never confirms a channel, waiting channels can pile up. This is accepted, because closing the shared connection would end other sessions.
 
 ## Import, archive and sync

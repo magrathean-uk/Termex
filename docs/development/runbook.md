@@ -184,6 +184,8 @@ The script also normalises the metadata of the embedded Mosh framework before si
 
 The SSH fork is based on Joannis `swift-nio-ssh` 0.3.5 at `791437a67f5394b13060314c778c0f63124803b1`. Its tests in `Tests/NIOSSHTests` come from upstream. Some carry changes for the fork's parser roles, version rules, authentication responses, packet limits and flow-control window. Certificate tests create their signing keys in memory. `AgentForwardingWireTests.swift` covers Termex's own agent request. After a change to the fork, run its tests and `scripts/check_ssh_peer.sh`.
 
+Before every App Store release, read the release notes and security advisories of `apple/swift-nio-ssh` and of the fork since the last check, and port the fixes that concern the client. Write the version that was checked and what was ported into the pull request. The copy stays on the fork because Termex needs its registration of RSA and security-key algorithms and its replaceable key exchange and transport protection, which a move to Apple's library would have to bring along.
+
 ## Files that stay out of Git
 
 Do not commit `/tmp/termex-ui-test-config.plist`, login files of test machines, App Store Connect keys, build output, `artifacts/`, archives or generated screenshots.

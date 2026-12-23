@@ -96,7 +96,7 @@ release metadata, not here.
 - Onboarding steps are grouped forms that run under the status bar and footer with the system scroll edge effect.
 - Icons use Dynamic Type text styles; status dots use the system pulse symbol effect.
 - New App Store screenshots for iPhone 6.9-inch and iPad 13-inch, on demo data only, are in
-  `marketing/app-store/2027.1.0/screenshots/`, with `scripts/capture_asc_screenshots.sh` to regenerate them.
+  `marketing/app-store/screenshots/`, with `scripts/capture_asc_screenshots.sh` to regenerate them.
 - No other feature or behaviour changes. Details, and the custom looks kept with their reasons, are in
   `docs/design-ios27.md`.
 

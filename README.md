@@ -34,11 +34,12 @@ iOS simulator. The command-line build is in [AGENTS.md](AGENTS.md#build-and-test
 
 ## Features
 
-- Native terminal sessions with tmux attach and resume.
+- Native terminal sessions with tmux attach and resume. The server needs tmux 2.2 or later.
 - SFTP file transfer with a remote file browser and text editor.
 - Jump hosts, port forwarding, SOCKS5 proxying and agent forwarding.
+- Login with a password, an SSH key or both. Keyboard-interactive login, for example with one-time codes, is not supported yet.
 - Tailnet import.
-- Known-host trust with explicit prompts for unknown or changed keys.
+- Known-host trust: Termex asks before it trusts a new host key and refuses a changed one until you accept it.
 - Face ID App Lock and system Liquid Glass controls.
 - Unlimited servers, workspaces and snippets.
 

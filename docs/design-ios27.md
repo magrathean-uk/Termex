@@ -59,4 +59,4 @@ while the navigation bar is hidden). On iPhone the terminal shows about two fewe
 Before and after, iPhone 17 Pro Max and iPad Pro 13-inch (M5), iOS 27.2 simulator, from
 `MarketingScreenshotTests`: `~/dev/work/design-ios27/termex/{before,after}/{iPhone17ProMax,iPad13}/`.
 
-App Store set for 2027.1.0 (framed, demo data only): `marketing/app-store/2027.1.0/screenshots/`.
+App Store set for 2027.1.0 (framed, demo data only): `marketing/app-store/screenshots/`.
