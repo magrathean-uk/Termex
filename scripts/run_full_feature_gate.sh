@@ -12,6 +12,8 @@ if [[ ! -f "$build_env_path" ]]; then
   exit 1
 fi
 source "$build_env_path"
+# shellcheck source=scripts/ui_test_common.sh
+source "$ROOT/scripts/ui_test_common.sh"
 : "${XCODE_DERIVED_DATA_PATH:?build-env.sh must define XCODE_DERIVED_DATA_PATH}"
 : "${SWIFTPM_SHARED_CACHE:?build-env.sh must define SWIFTPM_SHARED_CACHE}"
 
@@ -40,6 +42,20 @@ fi
 
 cd "$ROOT"
 mkdir -p "$ARTIFACTS_DIR" "$XCODE_DERIVED_DATA_PATH"
+UI_RETRY_LOG="$ARTIFACTS_DIR/retried-tests.txt"
+: > "$UI_RETRY_LOG"
+LAST_RESULT_BUNDLE=""
+
+# Every UI test that needs no server runs here, so a new one is covered by default.
+ui_check_test_lists "$ROOT"
+NON_LIVE_UI_TESTS=()
+while IFS= read -r test_name; do
+  NON_LIVE_UI_TESTS+=("$test_name")
+done < <(ui_non_live_tests "$ROOT")
+if (( ${#NON_LIVE_UI_TESTS[@]} == 0 )); then
+  echo "Found no UI tests in $ROOT/TermexUITests" >&2
+  exit 1
+fi
 
 simulator_udid() {
   if [[ "$DESTINATION" =~ id=([^,]+) ]]; then
@@ -97,10 +113,13 @@ run_xcodebuild_once() {
 }
 
 run_simulator_xcodebuild() {
+  local label="$1"
+  shift
   local attempts="${TERMEX_SIMULATOR_XCODEBUILD_ATTEMPTS:-3}"
   local attempt=1
   local status=0
   local log_file=""
+  local reason=""
 
   if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
     echo "TERMEX_SIMULATOR_XCODEBUILD_ATTEMPTS must be a positive integer." >&2
@@ -110,15 +129,23 @@ run_simulator_xcodebuild() {
   while (( attempt <= attempts )); do
     log_file="$(mktemp "$ARTIFACTS_DIR/ui-xcodebuild.log.XXXXXX")"
     set +e
-    run_xcodebuild_once "$log_file" "$@"
+    LAST_RESULT_BUNDLE="$log_file.xcresult"
+    run_xcodebuild_once "$log_file" -resultBundlePath "$LAST_RESULT_BUNDLE" "$@"
     status=$?
     set -e
 
     if [[ "$status" -eq 0 ]]; then
+      if (( attempt > 1 )); then
+        ui_record_retry "$label" "$attempt" "$reason"
+      fi
       return 0
     fi
 
-    if ! ([[ "$status" -eq 124 || "$status" -eq 137 ]] || grep -Eq 'TermexUITests\.xctrunner|FBSOpenApplicationServiceErrorDomain|Application info provider .* returned nil|NSMachErrorDomain|Mach error -308|server died|Simulator device failed to launch|test runner hung before establishing connection' "$log_file"); then
+    if [[ "$status" -eq 124 || "$status" -eq 137 ]]; then
+      reason="timed out"
+    elif ui_runner_launch_failed "$log_file"; then
+      reason="the test runner did not start"
+    else
       return "$status"
     fi
 
@@ -151,7 +178,7 @@ reset_simulator_app_if_possible
 
 TERMEX_UI_TESTING=1 TERMEX_UI_TEST_RESET=1 \
   TERMEX_XCODEBUILD_TIMEOUT_SECONDS="${TERMEX_APP_TEST_TIMEOUT_SECONDS:-600}" \
-  run_simulator_xcodebuild \
+  run_simulator_xcodebuild "TermexTests" \
   "${XCODEBUILD_FLAGS[@]}" \
   -project Termex.xcodeproj \
   -scheme "Termex (Dev)" \
@@ -178,22 +205,6 @@ run_package_tests AgentKit
 run_package_tests SSHCore
 run_package_tests swift-nio-ssh
 
-NON_LIVE_UI_TESTS=(
-  "TermexUITests/AppLockUITests/testEnabledLockCoversColdLaunch"
-  "TermexUITests/TermexUITests/testOnboardingImportsKeyInlineAndReachesFinish"
-  "TermexUITests/TermexUITests/testOnboardingImportKeyPresentsDocumentPicker"
-  "TermexUITests/TermexUITests/testAddServerImportKeyPresentsDocumentPicker"
-  "TermexUITests/TermexUITests/testSettingsThemePickerShowsCuratedThemes"
-  "TermexUITests/TermexUITests/testSettingsCoreControlsAndDiagnosticsOpen"
-  "TermexUITests/TermexUITests/testOnboardingDemoModeSeedsFakeDataAndAvoidsLiveSSH"
-  "TermexUITests/TermexUITests/testDemoTerminalTapTogglesKeyboardFocus"
-  "TermexUITests/TermexUITests/testDemoTerminalCtrlModifierAppliesToTypedInput"
-  "TermexUITests/TermexUITests/testTransferBadgeOpensTransfersSheetWhenSeeded"
-  "TermexUITests/TermexUITests/testSnippetsAddEditDuplicateFlow"
-  "TermexUITests/TermexUITests/testExtraKeyFunctionRowScrollAndModifierStates"
-  "TermexUITests/TermexUITests/testPersistentTmuxToggleAppearsOnFinish"
-)
-
 run_non_live_ui() {
   local selectors=()
   local test_name
@@ -205,7 +216,7 @@ run_non_live_ui() {
     prepare_simulator_after_shutdown
   fi
   TERMEX_XCODEBUILD_TIMEOUT_SECONDS="$TERMEX_UI_TEST_TIMEOUT_SECONDS" \
-    run_simulator_xcodebuild \
+    run_simulator_xcodebuild "$*" \
     "${XCODEBUILD_FLAGS[@]}" \
     -project Termex.xcodeproj \
     -scheme "Termex (Dev)" \
@@ -215,6 +226,7 @@ run_non_live_ui() {
     -parallel-testing-enabled NO \
     "${selectors[@]}" \
     test
+  ui_require_passed "$LAST_RESULT_BUNDLE" "$@"
 }
 
 if [[ "${TERMEX_UI_TEST_BATCH:-0}" == "1" ]]; then
@@ -250,9 +262,11 @@ TERMEX_XCODEBUILD_QUIET="${TERMEX_XCODEBUILD_QUIET:-0}" \
 TERMEX_VM_LIST="$VM_LIST" \
 TERMEX_UI_TEST_SET=full \
 TERMEX_VM_UI_ARTIFACTS_DIR="$ARTIFACTS_DIR/vm-ui" \
+TERMEX_UI_RETRY_LOG="$UI_RETRY_LOG" \
 scripts/run_vm_matrix_ui_tests.sh
 
-eval "$(
+# Assigned first, because a failure inside eval's argument does not stop the script.
+sftp_exports="$(
   python3 - "$LOGIN_JSON" $VM_LIST <<'PY'
 import json
 import shlex
@@ -279,6 +293,7 @@ for name, value in values.items():
     print(f"export {name}={shlex.quote(value)}")
 PY
 )"
+eval "$sftp_exports"
 
 echo "==> SFTP live matrix"
 TERMEX_VM_LIST="$VM_LIST" TERMEX_SFTP_MATRIX_REQUIRED="${TERMEX_SFTP_MATRIX_REQUIRED:-1}" \
@@ -289,3 +304,5 @@ echo "==> SFTP throughput summary"
 grep -E "Test Case|SFTP elapsed" "$ARTIFACTS_DIR/sftp-live.log" \
   > "$ARTIFACTS_DIR/sftp-throughput.txt" || true
 echo "SFTP artifacts: $ARTIFACTS_DIR/sftp-live.log"
+
+ui_print_retry_summary

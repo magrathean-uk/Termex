@@ -5,6 +5,10 @@ usage() {
   cat <<'USAGE'
 Prepare Termex live SSH UI test fixtures on one or two Linux VMs.
 
+Use only machines that you own and can throw away. The script creates accounts,
+trusts a certificate authority, and switches on password login and forwarding to
+any destination. Run it again with --remove and the same settings to undo that.
+
 Required:
   TERMEX_TEST_TARGET_HOST          Target VM host/IP
 
@@ -24,12 +28,22 @@ Optional:
 
 Run:
   bash scripts/prepare_live_ssh_ui_fixture.sh
+  bash scripts/prepare_live_ssh_ui_fixture.sh --remove
 USAGE
 }
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   usage
   exit 0
+fi
+
+REMOVE=0
+if [[ "${1:-}" == "--remove" ]]; then
+  REMOVE=1
+elif [[ $# -gt 0 ]]; then
+  echo "unknown argument: $1" >&2
+  usage >&2
+  exit 2
 fi
 
 TARGET_HOST="${TERMEX_TEST_TARGET_HOST:?Set TERMEX_TEST_TARGET_HOST}"
@@ -41,7 +55,7 @@ JUMP_PORT="${TERMEX_TEST_JUMP_SSH_PORT:-22}"
 KEY_USER="${TERMEX_TEST_KEY_USER:-termexkey}"
 PASSWORD_USER="${TERMEX_TEST_PASSWORD_USER:-termexpass}"
 CERT_USER="${TERMEX_TEST_CERT_USER:-termexcert}"
-SUDO_CMD="${TERMEX_TEST_SUDO:-sudo}"
+SUDO_CMD="${TERMEX_TEST_SUDO-sudo}"
 OUTPUT_PLIST="${TERMEX_TEST_OUTPUT_PLIST:-/tmp/termex-ui-test-config.plist}"
 FIXTURE_DIR="${TERMEX_TEST_FIXTURE_DIR:-/tmp/termex-live-ssh-fixture}"
 
@@ -52,6 +66,113 @@ KEY_PATH="$FIXTURE_DIR/test_id_ed25519"
 CA_PATH="$FIXTURE_DIR/termex_ui_user_ca"
 KNOWN_HOSTS="$FIXTURE_DIR/known_hosts"
 PASSWORD_FILE="$FIXTURE_DIR/password.txt"
+
+remote() {
+  local host="$1"
+  local user="$2"
+  local port="$3"
+  shift 3
+  ssh -p "$port" \
+    -o BatchMode=yes \
+    -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    "$user@$host" "$@"
+}
+
+# Sent before each remote script on standard input. In the ssh command, the
+# password would show in the process lists of both machines.
+remote_settings() {
+  printf 'TERMEX_KEY_USER=%q\n' "$KEY_USER"
+  printf 'TERMEX_PASSWORD_USER=%q\n' "$PASSWORD_USER"
+  printf 'TERMEX_CERT_USER=%q\n' "$CERT_USER"
+  printf 'TERMEX_SUDO=%q\n' "$SUDO_CMD"
+  cat <<'REMOTE'
+set -euo pipefail
+
+CONF=/etc/ssh/sshd_config.d/99-termex-ui-test.conf
+CA_FILE=/etc/ssh/termex_ui_test_user_ca.pub
+# What this script added, so that --remove takes away nothing else.
+STATE=/etc/ssh/termex_ui_test_state
+
+run_privileged() {
+  if [[ -n "$TERMEX_SUDO" ]]; then
+    $TERMEX_SUDO "$@"
+  else
+    "$@"
+  fi
+}
+
+recorded() {
+  run_privileged grep -qxF "$1" "$STATE" 2>/dev/null
+}
+
+record() {
+  recorded "$1" || printf '%s\n' "$1" | run_privileged tee -a "$STATE" >/dev/null
+}
+
+restart_sshd() {
+  if command -v systemctl >/dev/null 2>&1; then
+    run_privileged systemctl restart sshd 2>/dev/null || run_privileged systemctl restart ssh 2>/dev/null
+  else
+    run_privileged service ssh restart 2>/dev/null || run_privileged service sshd restart 2>/dev/null
+  fi
+}
+REMOTE
+}
+
+unconfigure_vm() {
+  echo "==> Removing the test setup from $1"
+  { remote_settings; cat <<'REMOTE'; } | remote "$1" "$2" "$3" "bash -s"
+
+# A function is read completely before it runs, so no command can swallow the
+# rest of the script from standard input.
+unconfigure() {
+# Close the logins first, then remove the accounts.
+run_privileged rm -f "$CONF" "$CA_FILE"
+if recorded include; then
+  run_privileged sed -i '\|^Include /etc/ssh/sshd_config\.d/\*\.conf$|d' /etc/ssh/sshd_config
+fi
+if ! restart_sshd; then
+  echo "Could not restart the SSH server. Restart it, then run --remove again." >&2
+  exit 1
+fi
+
+failed=0
+for user in "$TERMEX_KEY_USER" "$TERMEX_PASSWORD_USER" "$TERMEX_CERT_USER"; do
+  id -u "$user" >/dev/null 2>&1 || continue
+  if ! recorded "user $user"; then
+    echo "Left in place: account $user, which this script has no record of creating."
+    continue
+  fi
+  run_privileged pkill -KILL -u "$user" 2>/dev/null || true
+  if run_privileged userdel -r "$user"; then
+    echo "Removed: account $user and its home folder"
+  else
+    echo "Could not remove account $user." >&2
+    failed=1
+  fi
+done
+if [[ "$failed" -ne 0 ]]; then
+  exit 1
+fi
+run_privileged rm -f "$STATE"
+echo "Removed: $CONF, $CA_FILE"
+echo "Left in place: tmux, if it was installed for the tests."
+}
+unconfigure </dev/null
+REMOTE
+}
+
+if [[ "$REMOVE" == "1" ]]; then
+  unconfigure_vm "$TARGET_HOST" "$PROVISION_USER" "$TARGET_PORT"
+  if [[ -n "$JUMP_HOST" ]]; then
+    unconfigure_vm "$JUMP_HOST" "$JUMP_PROVISION_USER" "$JUMP_PORT"
+  fi
+  rm -f "$OUTPUT_PLIST" "$KEY_PATH" "$KEY_PATH.pub" "$KEY_PATH-cert.pub" "$CA_PATH" "$CA_PATH.pub" "$PASSWORD_FILE" "$KNOWN_HOSTS"
+  rmdir "$FIXTURE_DIR" 2>/dev/null || true
+  echo "removed $OUTPUT_PLIST and the local test keys"
+  exit 0
+fi
 
 if [[ ! -f "$KEY_PATH" ]]; then
   ssh-keygen -q -t ed25519 -N "" -C "termex-ui-test" -f "$KEY_PATH"
@@ -88,39 +209,27 @@ PUBLIC_KEY_TEXT="$(cat "$KEY_PATH.pub")"
 CA_PUBLIC_KEY_TEXT="$(cat "$CA_PATH.pub")"
 CERT_TEXT="$(cat "$KEY_PATH-cert.pub")"
 
-remote() {
-  local host="$1"
-  local user="$2"
-  local port="$3"
-  shift 3
-  ssh -p "$port" \
-    -o BatchMode=yes \
-    -o StrictHostKeyChecking=accept-new \
-    -o UserKnownHostsFile="$KNOWN_HOSTS" \
-    "$user@$host" "$@"
-}
-
 configure_vm() {
   local host="$1"
   local user="$2"
   local port="$3"
 
-  remote "$host" "$user" "$port" \
-    "TERMEX_KEY_USER='$KEY_USER' TERMEX_PASSWORD_USER='$PASSWORD_USER' TERMEX_PASSWORD='$PASSWORD_TEXT' TERMEX_CERT_USER='$CERT_USER' TERMEX_PUBLIC_KEY='$PUBLIC_KEY_TEXT' TERMEX_CA_PUBLIC_KEY='$CA_PUBLIC_KEY_TEXT' TERMEX_SUDO='$SUDO_CMD' bash -s" <<'REMOTE'
-set -euo pipefail
+  {
+    remote_settings
+    printf 'TERMEX_PASSWORD=%q\n' "$PASSWORD_TEXT"
+    printf 'TERMEX_PUBLIC_KEY=%q\n' "$PUBLIC_KEY_TEXT"
+    printf 'TERMEX_CA_PUBLIC_KEY=%q\n' "$CA_PUBLIC_KEY_TEXT"
+    cat <<'REMOTE'
 
-SUDO="${TERMEX_SUDO:-sudo}"
-run_privileged() {
-  if [[ -n "$SUDO" ]]; then
-    $SUDO "$@"
-  else
-    "$@"
-  fi
-}
+configure() {
+run_privileged install -d -m 755 /etc/ssh
+run_privileged touch "$STATE"
+run_privileged chmod 600 "$STATE"
 
 ensure_user() {
   local user="$1"
   if ! id -u "$user" >/dev/null 2>&1; then
+    record "user $user"
     run_privileged useradd -m -s /bin/bash "$user"
   fi
 }
@@ -141,16 +250,13 @@ printf '%s\n' "$TERMEX_PUBLIC_KEY" | run_privileged tee "$KEY_HOME/.ssh/authoriz
 run_privileged chown "$TERMEX_KEY_USER:$TERMEX_KEY_USER" "$KEY_HOME/.ssh/authorized_keys"
 run_privileged chmod 600 "$KEY_HOME/.ssh/authorized_keys"
 
-run_privileged install -d -m 755 /etc/ssh
-printf '%s\n' "$TERMEX_CA_PUBLIC_KEY" | run_privileged tee /etc/ssh/termex_ui_test_user_ca.pub >/dev/null
-run_privileged chmod 644 /etc/ssh/termex_ui_test_user_ca.pub
+printf '%s\n' "$TERMEX_CA_PUBLIC_KEY" | run_privileged tee "$CA_FILE" >/dev/null
+run_privileged chmod 644 "$CA_FILE"
 
-if [[ -d /etc/ssh/sshd_config.d ]]; then
-  CONF=/etc/ssh/sshd_config.d/99-termex-ui-test.conf
-else
+if [[ ! -d /etc/ssh/sshd_config.d ]]; then
   run_privileged mkdir -p /etc/ssh/sshd_config.d
-  CONF=/etc/ssh/sshd_config.d/99-termex-ui-test.conf
-  if ! grep -q '^Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config 2>/dev/null; then
+  if ! run_privileged grep -q '^Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config 2>/dev/null; then
+    record include
     printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' | run_privileged tee -a /etc/ssh/sshd_config >/dev/null
   fi
 fi
@@ -177,12 +283,20 @@ if ! command -v tmux >/dev/null 2>&1; then
   fi
 fi
 
-if command -v systemctl >/dev/null 2>&1; then
-  run_privileged systemctl restart sshd 2>/dev/null || run_privileged systemctl restart ssh 2>/dev/null || true
-else
-  run_privileged service ssh restart 2>/dev/null || run_privileged service sshd restart 2>/dev/null || true
-fi
+restart_sshd || true
+
+echo "Changed on this machine: $CONF, $CA_FILE, $STATE"
+for user in "$TERMEX_KEY_USER" "$TERMEX_PASSWORD_USER" "$TERMEX_CERT_USER"; do
+  if recorded "user $user"; then
+    echo "Test account: $user"
+  else
+    echo "Test account: $user (it existed before: its login was changed, and --remove keeps the account)"
+  fi
+done
+}
+configure </dev/null
 REMOTE
+  } | remote "$host" "$user" "$port" "bash -s"
 }
 
 configure_vm "$TARGET_HOST" "$PROVISION_USER" "$TARGET_PORT"
@@ -248,3 +362,4 @@ PY
 
 chmod 600 "$OUTPUT_PLIST"
 echo "wrote $OUTPUT_PLIST"
+echo "The server now accepts password logins. Undo everything with: bash scripts/prepare_live_ssh_ui_fixture.sh --remove"

@@ -1,0 +1,9 @@
+Safer sessions and files, a steadier terminal and many small fixes.
+
+- Restoring a terminal never replaces a tmux session that is still running.
+- The file editor only saves after the file has loaded, and asks before overwriting a file that changed on the server.
+- Interrupted downloads are reported instead of leaving a cut-off file.
+- Returning to a suspended terminal checks the connection first.
+- Workspace panes fit the window, and the pane that takes your typing is highlighted.
+- Smoother terminal drawing, sharper text alignment and consistent selection handles.
+- Clearer transfers, Live Activities, port forwards, settings and server import.

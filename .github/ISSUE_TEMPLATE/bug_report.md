@@ -6,7 +6,7 @@ labels: ""
 assignees: ""
 ---
 
-For suspected vulnerabilities, use the private reporting route in SECURITY.md. Do not post credentials, private hostnames, terminal transcripts, or unredacted diagnostics here.
+For suspected vulnerabilities, use the private reporting route in the [security policy](https://github.com/magrathean-uk/Termex/security/policy). Do not post credentials, private hostnames, terminal transcripts, or unredacted diagnostics here.
 
 ## Problem
 

@@ -74,6 +74,8 @@ for vm in requested_vms:
 
     host = require_field(item, "host", vm)
     port = require_field(item, "port", vm)
+    require_field(item, "name", vm)
+    require_field(item, "guest_ssh_port", vm)
 
     password_logins = item.get("password_logins")
     cert_logins = item.get("cert_logins")

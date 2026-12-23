@@ -25,6 +25,8 @@ it is not a security audit or a statement of data-retention terms.
 
 ## Reporting a vulnerability
 
+Do not open a public issue, discussion or pull request for a suspected vulnerability.
+
 Report vulnerabilities to [contact@magrathean.uk](mailto:contact@magrathean.uk?subject=SECURITY%3A%20Termex).
 Include the affected version or commit, platform, topology, reproduction steps,
 impact, and redacted evidence. Do not include credentials, private keys,

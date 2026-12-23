@@ -2,6 +2,8 @@
 
 Use **Settings > Support > Contact Developer** in the app, or email [contact+termex@magrathean.uk](mailto:contact+termex@magrathean.uk). For suspected vulnerabilities, follow [SECURITY.md](SECURITY.md).
 
+Support is provided on a best-effort basis. A request is not a support contract.
+
 ## What to include
 
 - Termex version (shown under **Settings > Support**), device model, and iOS version.

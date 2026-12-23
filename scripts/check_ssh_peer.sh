@@ -10,6 +10,10 @@ Creates two loopback-only OpenSSH servers and disposable keys under TMPDIR,
 runs the SSHCore client and SFTP peer checks, and removes the fixture. The
 injected shared-transport timeout test is run as a separate lane. --app runs
 the saved-profile resolver and known-host validation on a clean simulator.
+
+The simulator is an iPhone 17 Pro on the newest installed iOS runtime. Set
+TERMEX_PEER_SIM_RUNTIME or TERMEX_PEER_SIM_DEVICE_TYPE to a simctl identifier
+to choose another one.
 USAGE
   exit 0
 fi
@@ -54,6 +58,15 @@ def choose_port():
 
 def interrupt(signum, frame):
     raise KeyboardInterrupt
+
+
+def newest_ios_runtime():
+    listing = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'runtimes', '--json'], text=True))
+    runtimes = [item for item in listing['runtimes']
+                if item.get('isAvailable') and '.SimRuntime.iOS-' in item['identifier']]
+    if not runtimes:
+        raise RuntimeError('No iOS simulator runtime is installed')
+    return max(runtimes, key=lambda item: [int(part) for part in item['version'].split('.')])['identifier']
 
 
 def run_tests(command, expected, env, timeout, marker=None):
@@ -134,10 +147,12 @@ with tempfile.TemporaryDirectory(prefix='termex-openssh-', dir=os.environ['TMPDI
             # Only the installed simulator app needs the disposable key in this mode.
             env.pop('TERMEX_UI_TEST_KEY_TEXT', None)
             run('hostload', 'admit', '--pool', 'sim', '--wait', '1200', timeout=1250)
+            runtime = env.get('TERMEX_PEER_SIM_RUNTIME') or newest_ios_runtime()
+            device_type = (env.get('TERMEX_PEER_SIM_DEVICE_TYPE')
+                           or 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro')
+            print(f'Simulator: {device_type} on {runtime}', flush=True)
             sim = subprocess.check_output([
-                'xcrun', 'simctl', 'create', 'termex-saved-route-peer',
-                'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro',
-                'com.apple.CoreSimulator.SimRuntime.iOS-27-2'
+                'xcrun', 'simctl', 'create', 'termex-saved-route-peer', device_type, runtime
             ], text=True).strip()
             try:
                 derived = env.get('TERMEX_XCODE_DERIVED_DATA_PATH') or str(

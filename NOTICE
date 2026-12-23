@@ -20,13 +20,13 @@ https://github.com/apple/swift-nio-ssh. Each file Magrathean changed carries a
 "Modified by MAGRATHEAN UK LTD" notice; the list of changed files is in
 docs/legal/third-party-notices.md.
 
-SwiftNIO 2.103.0, Swift Crypto 5.0.0 (including the BoringSSL code it compiles into
+SwiftNIO 2.104.0, Swift Crypto 5.0.3 (including the BoringSSL code it compiles into
 CryptoExtras) and SwiftASN1 1.7.3 — Apache License, Version 2.0. Copyright Apple Inc. and
 the SwiftNIO, SwiftCrypto and SwiftASN1 project authors; BoringSSL: The OpenSSL Project
 Authors, The BoringSSL Authors and others. Their NOTICE files are reproduced in
 docs/legal/third-party-notices.md.
 
-Swift Atomics 1.3.1 and Swift Collections 1.7.1 — Apache License, Version 2.0 with Runtime
+Swift Atomics 1.3.1 and Swift Collections 1.7.4 — Apache License, Version 2.0 with Runtime
 Library Exception, Copyright Apple Inc. and the Swift project authors.
 
 SshConfig 1.0.1 — Apache License, Version 2.0, Copyright Artem Labazin.
@@ -40,9 +40,11 @@ bundles a licence or notice file in this checkout:
 
 - `mosh`, from https://github.com/blinksh/mosh-apple (release v1.4.0+blink-18.4.5) —
   GNU General Public License, version 3 (GPL-3.0).
-- `Protobuf_C_`, from https://github.com/blinksh/protobuf-apple (release v3.21.1) — a
-  build of Google's Protocol Buffers C++ runtime 3.21.9 (CocoaPods pod Protobuf-C++),
-  BSD 3-Clause License, Copyright 2008 Google Inc.
+- `Protobuf_C_`, from https://github.com/magrathean-uk/protobuf-apple (release
+  v3.21.1-magrathean.1), a repackaged copy of
+  https://github.com/blinksh/protobuf-apple (release v3.21.1) — a build of Google's
+  Protocol Buffers C++ runtime 3.21.9 (CocoaPods pod Protobuf-C++), BSD 3-Clause
+  License, Copyright 2008 Google Inc.
 
 See docs/legal/third-party-notices.md for further detail. This is a factual record, not a
 statement of Termex's distribution obligations under these licences.

@@ -141,13 +141,13 @@ for required_file in description.txt keywords.txt promotional_text.txt review_no
     exit 1
   }
 done
-TERMEX_METADATA_LOCALES=en-GB "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" --validate-only
+"$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" --validate-only
 
 if [[ $full_check -eq 1 ]]; then
   preflight_dir="$(mktemp -d "${TMPDIR:-/tmp}/termex-release-preflight.XXXXXX")"
   trap 'rm -rf "$preflight_dir"' EXIT
   ipa_path="$preflight_dir/Termex.ipa"
-  "$repo_root/scripts/release_to_asc.sh" --skip-upload --skip-metadata-sync --ipa-path "$ipa_path"
+  "$repo_root/scripts/release_to_asc.sh" --skip-upload --archive-path "$preflight_dir/Termex.xcarchive" --export-path "$preflight_dir/export" --ipa-path "$ipa_path"
   [[ -f "$ipa_path" ]] || {
     echo "full preflight did not create ipa: $ipa_path" >&2
     exit 1

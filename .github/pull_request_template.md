@@ -1,3 +1,5 @@
+Never post vulnerability details here; follow the [security policy](https://github.com/magrathean-uk/Termex/security/policy).
+
 ## Change
 
 Describe the problem and resulting behavior.

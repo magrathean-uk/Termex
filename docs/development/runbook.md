@@ -60,11 +60,15 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination "$TERME
 
 There is no SwiftLint, SwiftFormat or separate type check. The build and the tests are the static check.
 
+After a change to a script in `scripts/`, run the test beside it. They use stand-ins and reach no server or store: `test_ui_test_scripts.py`, `test_vm_fixture_generation.py`, `test_isolated_tmux_fixture.py`, `test_app_store_metadata.py` and `test_release_paths.sh`. The last one needs macOS.
+
 ## Full feature gate
 
 `scripts/run_full_feature_gate.sh` runs the package tests, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.
 
 - `TERMEX_SWIFTPM_BUILD_ROOT` and `TERMEX_SWIFTPM_CACHE_PATH` set the SwiftPM folders. The defaults are next to `SWIFTPM_SHARED_CACHE`. `TERMEX_SWIFTPM_JOBS` sets the number of jobs (4 by default).
+- The gate runs every interface test that is not in a list in `scripts/ui_test_common.sh`, so a new test is covered by default. It stops when a test skips itself without a server and is in no list.
+- A simulator that does not start the test runner, and a run that reaches the time limit, are tried again. On the virtual machines a failed test also gets a second try. The gate ends with a list of everything that needed another try. For a release, set `TERMEX_UI_TEST_STRICT=1`: a failed test is not repeated, and any other repeat fails the gate.
 - `TERMEX_UI_TEST_BATCH=1` runs the interface tests that need no server in one batch, and each machine's live tests in another. `TERMEX_UI_TEST_TIMEOUT_SECONDS` then applies to the whole batch: use 3600 for the full matrix.
 
 ## Free features
@@ -75,7 +79,7 @@ Termex has no in-app purchase, subscription or purchase screen. `TermexTests/Unl
 
 These tests connect to real servers. Use machines that you own and can throw away.
 
-`scripts/check_ssh_peer.sh` tests SSHCore against two local OpenSSH servers, and `--app` tests the saved-server route in the app. Both stop with an error when a server or a named result is missing.
+`scripts/check_ssh_peer.sh` tests SSHCore against two local OpenSSH servers, and `--app` tests the saved-server route in the app. Both stop with an error when a server or a named result is missing. `--app` creates an iPhone 17 Pro on the newest installed iOS runtime; `TERMEX_PEER_SIM_RUNTIME` and `TERMEX_PEER_SIM_DEVICE_TYPE` choose another one by its `simctl` identifier.
 
 Both need the `hostload` command on `PATH`; it is not part of this repository, and the script stops without it. They also need `TERMEX_BUILD_ENV`, because the default is a workstation file outside the checkout, and `CLEAN_DEV_BUILDS`, a folder for build output that the `build-env.sh` above does not set. From the repository root:
 
@@ -94,13 +98,13 @@ scripts/run_isolated_tmux_fixture.py --port debian=2246 --port fedora=2247 -- \
 
 It checks SSH login and tmux on both before it calls your command, and it removes its containers and credentials afterwards. It prints the path of a journal. If the job is killed, run `scripts/run_isolated_tmux_fixture.py --recover JOURNAL` against the same engine. On Colima, mount only the job's temporary folder, read-only and at the same path, and set `DOCKER_HOST` to that profile's socket.
 
-`scripts/prepare_live_ssh_ui_fixture.sh` prepares a server for the live interface tests. It creates users, trusts a certificate authority and switches on password login on the target, and it has no undo. Use it only on a machine you will delete:
+`scripts/prepare_live_ssh_ui_fixture.sh` prepares a server for the live interface tests. It creates users, trusts a certificate authority and switches on password login on the target. Use it only on a machine you can throw away:
 
 ```bash
 TERMEX_TEST_TARGET_HOST=HOST TERMEX_TEST_PROVISION_USER=USER bash scripts/prepare_live_ssh_ui_fixture.sh
 ```
 
-Add `TERMEX_TEST_JUMP_HOST=HOST` to test the jump host path. The script writes `/tmp/termex-ui-test-config.plist`, and the live tests are skipped without that file. Then run one of the two sets:
+Add `TERMEX_TEST_JUMP_HOST=HOST` to test the jump host path. The script writes the login data to `/tmp/termex-ui-test-config.plist`, where the live tests read it. Exported `TERMEX_UI_TEST_...` variables come first. Then run one of the two sets:
 
 ```bash
 TERMEX_UI_TEST_SET=smoke bash scripts/run_live_ui_tests.sh
@@ -113,7 +117,13 @@ TERMEX_UI_TEST_SET=full bash scripts/run_live_ui_tests.sh
 - `smoke` covers key login, password login, a wrong password and the theme picker.
 - `full` adds slow trust, tmux, restoring after a relaunch, certificate login, the jump host and port forwarding.
 
-The script succeeds even when every live test was skipped, so read the result for skipped tests.
+The script stops before the build when a setting is missing, and fails when a requested test was skipped. Without `TERMEX_UI_TEST_JUMP_HOST` it says so and leaves out the jump host test.
+
+To undo the preparation, run it again with the same variables and `--remove`. It deletes the accounts that it created, its certificate authority and its SSH server file, and the local login data:
+
+```bash
+TERMEX_TEST_TARGET_HOST=HOST TERMEX_TEST_PROVISION_USER=USER bash scripts/prepare_live_ssh_ui_fixture.sh --remove
+```
 
 For the virtual machine matrix, name the folder that holds the machines:
 
@@ -128,7 +138,7 @@ The live file transfer tests run as part of the full gate. `swift test --package
 
 ## Screenshots
 
-`scripts/capture_asc_screenshots.sh` makes the App Store screenshots from demo data. `testMarketingScreenshots` in `TermexUITests/MarketingScreenshotTests.swift` makes review pictures of the setup screens. It is skipped unless you name an output folder, and it empties that folder first. Xcode passes a variable to the test only with the `TEST_RUNNER_` prefix:
+`scripts/capture_asc_screenshots.sh` makes the App Store screenshots from demo data. The present set is in `marketing/app-store/screenshots/`; a new one replaces it. Keep new preview videos out of Git, because each version stays in the history for good. `testMarketingScreenshots` in `TermexUITests/MarketingScreenshotTests.swift` makes review pictures of the setup screens. It is skipped unless you name an output folder, and it empties that folder first. Xcode passes a variable to the test only with the `TEST_RUNNER_` prefix:
 
 ```bash
 TEST_RUNNER_TERMEX_SCREENSHOT_DIR=/absolute/path/to/new-folder xcodebuild \
@@ -141,33 +151,32 @@ TEST_RUNNER_TERMEX_SCREENSHOT_DIR=/absolute/path/to/new-folder xcodebuild \
 
 A release needs the owner's approval for the exact version and build. Nothing on this page grants it.
 
-`scripts/release_to_asc.sh` reads the App Store Connect key from the 1Password item named in `TERMEX_ASC_1PASSWORD_ITEM` (`op://vault/item`), or from a local file when `TERMEX_ASC_KEY_PATH`, `TERMEX_ASC_KEY_ID` and `TERMEX_ASC_ISSUER_ID` are all set. It writes a private temporary copy of the key and removes it on exit. Never commit a key.
+`scripts/release_to_asc.sh` reads the App Store Connect key from the 1Password item named in `TERMEX_ASC_1PASSWORD_ITEM` (`op://vault/item`), or from a local file when `TERMEX_ASC_KEY_PATH`, `TERMEX_ASC_KEY_ID` and `TERMEX_ASC_ISSUER_ID` are all set. It has no default item. Use a key that can upload builds and edit the listing, not an account administrator's key. The script writes a private temporary copy of the key and removes it on exit. Never commit a key.
 
-1. Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project, update `CHANGELOG.md`, and commit. The script does not check that the working folder is clean, so check it yourself and note the commit.
-2. Run the package tests, the app tests and the live checks that cover the changes.
-3. Run `scripts/test_release_dispatch.sh`. With `--full` it also archives and exports, without an upload. It expects the store text in `marketing/app-store/v<version>/metadata/`.
-4. Archive and export without touching the store. Name the output files, because the script deletes unnamed ones when it ends, together with the crash symbols:
+1. Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project, update `CHANGELOG.md`, and commit. An upload needs a clean working folder and a commit that is on the remote `main` branch.
+2. Run the package tests, the app tests, the live checks that cover the changes, and `scripts/check_third_party_versions.py`.
+3. Run `scripts/test_release_dispatch.sh`. With `--full` it also archives and exports, without an upload. It expects the store text in `marketing/app-store/v<version>/metadata/`. Compare that text with the live listing first, because the listing can be edited without this repository.
+4. Archive and export without touching the store:
 
    ```bash
-   scripts/release_to_asc.sh --skip-upload --skip-metadata-sync \
-     --archive-path /absolute/path/Termex.xcarchive --export-path /absolute/path/export \
-     --ipa-path /absolute/path/Termex.ipa
+   scripts/release_to_asc.sh --skip-upload
    ```
 
-   `--skip-upload` alone still changes the store listing.
-5. Upload that file, and wait until App Store Connect reports the build as `VALID`:
+   A build that passes the checks stays in a new folder under `~/Library/Developer/Termex/Releases`, or under `TERMEX_RELEASE_DIR`. Keep the archive: it holds the crash symbols. `--archive-path`, `--export-path` and `--ipa-path` choose other places. The file `.ipa.source` next to the build names its commit. Do not upload a build whose record says `state modified`.
+5. Upload that file, and wait until App Store Connect reports the build as `VALID`. `scripts/release_to_asc.sh --upload-ipa "$IPA" --skip-metadata-sync` checks the commit record first; the direct command does not:
 
    ```bash
    asc builds upload --app "$APP_ID" --platform IOS --ipa "$IPA" --version "$VERSION" --build-number "$BUILD" --checksum
    ```
 
+   Without `--skip-metadata-sync`, the script sends the store text after the upload has succeeded, for every locale folder of the version, and it fails when App Store Connect refuses a text.
 6. Create the store version if it does not exist, apply the text with `asc localizations update` and `asc review details-update`, and attach the build with `asc versions attach-build`.
 7. Run `asc validate`. Submit with `asc review submit` only when it reports no blocking problem.
 8. Read the version and the submission back with `asc versions view` and `asc review submissions-get`. After the release, check the public listing.
 
 A faulty submission can be withdrawn with `asc review submissions-cancel` before it is released. After that, the way back is a new build with a higher number.
 
-The script also normalises the metadata of the embedded Mosh framework before signing, uses Apple's `rsync` for the export, and checks the bundle identifier, version and build number of the exported app.
+The script also normalises the metadata of the embedded Mosh framework before signing, uses Apple's `rsync` for the export, and checks the bundle identifier, version and build number of the exported app and its widget.
 
 ## Vendored code
 

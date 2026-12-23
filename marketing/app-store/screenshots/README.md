@@ -1,6 +1,7 @@
-# App Store screenshots, 2027.1.0
+# App Store screenshots
 
-Eight framed screenshots per device, iOS 27 design, demo data only.
+Eight framed screenshots per device, iOS 27 design, demo data only. This is the present set, taken for version
+2027.1.0. A new set replaces these files, so the README and the scripts never need a new path.
 
 - `iPhone17ProMax/`: iPhone 6.9", 1320x2868
 - `iPad13/`: iPad 13", 2064x2752

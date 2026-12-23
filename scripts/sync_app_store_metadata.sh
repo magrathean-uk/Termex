@@ -9,6 +9,9 @@ Creates or updates the App Store version for the given Termex marketing
 version, then syncs metadata from marketing/app-store/v<VERSION>/metadata/
 through asc-cli. --validate-only checks the local metadata without contacting
 App Store Connect.
+
+Every locale folder of the version is sent. Set TERMEX_METADATA_LOCALES to a
+comma-separated list to send only some of them.
 EOF
 }
 
@@ -48,12 +51,12 @@ privacy_policy_url="${TERMEX_PRIVACY_POLICY_URL:-https://magrathean.uk/solutions
 marketing_url="${TERMEX_MARKETING_URL:-https://magrathean.uk/solutions/termex/}"
 support_url="${TERMEX_SUPPORT_URL:-https://magrathean.uk/solutions/termex/#support}"
 review_notes_locale="${TERMEX_REVIEW_NOTES_LOCALE:-en-GB}"
-metadata_locales="${TERMEX_METADATA_LOCALES:-en-GB}"
+metadata_locales="${TERMEX_METADATA_LOCALES:-}"
 
 marketing_version=""
 skip_review_notes=0
 validate_only=0
-app_info_warning_emitted=0
+listing_failed=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -97,10 +100,26 @@ metadata_root="$repo_root/marketing/app-store/v${marketing_version}/metadata"
   exit 1
 }
 
+locale_is_requested() {
+  [[ -z "$metadata_locales" || ",$metadata_locales," == *",$1,"* ]]
+}
+
+# The limits of App Store Connect, in characters.
+check_length() {
+  local file="$1"
+  local limit="$2"
+  local length
+  length="$("$python_bin" -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read().strip()))' "$file")"
+  (( length <= limit )) || {
+    echo "metadata file has $length characters, at most $limit are allowed: $file" >&2
+    exit 1
+  }
+}
+
 validated_locale_count=0
 for locale_dir in "$metadata_root"/*(/N); do
   locale="${locale_dir:t}"
-  [[ ",$metadata_locales," == *",$locale,"* ]] || continue
+  locale_is_requested "$locale" || continue
   validated_locale_count=$((validated_locale_count + 1))
   for required_file in description.txt keywords.txt promotional_text.txt subtitle.txt whats_new.txt; do
     [[ -f "$locale_dir/$required_file" ]] || {
@@ -108,6 +127,11 @@ for locale_dir in "$metadata_root"/*(/N); do
       exit 1
     }
   done
+  check_length "$locale_dir/description.txt" 4000
+  check_length "$locale_dir/keywords.txt" 100
+  check_length "$locale_dir/promotional_text.txt" 170
+  check_length "$locale_dir/subtitle.txt" 30
+  check_length "$locale_dir/whats_new.txt" 4000
   "$rg_bin" -Fqx 'Terms of Use (EULA): https://magrathean.uk/solutions/termex/terms/' "$locale_dir/description.txt" || {
     echo "description is missing the Termex EULA link: $locale_dir/description.txt" >&2
     exit 1
@@ -115,7 +139,7 @@ for locale_dir in "$metadata_root"/*(/N); do
 done
 
 if (( validated_locale_count == 0 )); then
-  echo "no metadata locales matched '$metadata_locales' under $metadata_root" >&2
+  echo "no metadata locales matched '${metadata_locales:-any}' under $metadata_root" >&2
   exit 1
 fi
 
@@ -137,6 +161,9 @@ else
   }
   asc_cmd=(swift run --package-path "$asc_cli_root" asc)
 fi
+
+# How App Store Connect says that a field cannot change in the present state.
+locked_field_pattern="INVALID_STATE|STATE_ERROR|can ?not be (edited|modified)|not acceptable for the current resource state"
 
 run_asc() {
   "${asc_cmd[@]}" "$@"
@@ -201,7 +228,8 @@ app_info_id="$(json_first_id "$app_infos_json")"
 
 for locale_dir in "$metadata_root"/*(/N); do
   locale="${locale_dir:t}"
-  [[ ",$metadata_locales," == *",$locale,"* ]] || continue
+  locale_is_requested "$locale" || continue
+  echo "==> Sending the $locale listing"
   description_file="$locale_dir/description.txt"
   keywords_file="$locale_dir/keywords.txt"
   promotional_text_file="$locale_dir/promotional_text.txt"
@@ -212,23 +240,27 @@ for locale_dir in "$metadata_root"/*(/N); do
 
   app_info_localizations_json="$(run_asc app-info-localizations list --app-info-id "$app_info_id" --output json)"
   app_info_localization_id="$(json_find_id "$app_info_localizations_json" locale "$locale")"
-  if [[ -z "${app_info_localization_id:-}" && $app_info_warning_emitted -eq 0 ]]; then
-    echo "warning: ASC app-level localizations are not being auto-created; skipped privacy/subtitle sync for missing locales" >&2
-    app_info_warning_emitted=1
-  fi
-
-  if [[ -n "${app_info_localization_id:-}" ]]; then
+  if [[ -z "${app_info_localization_id:-}" ]]; then
+    echo "warning: App Store Connect has no app information for $locale, so its subtitle and privacy address were not sent" >&2
+  else
     subtitle_value="$(read_trimmed_file "$subtitle_file")"
-    run_asc app-info-localizations update \
+    # App Store Connect locks these fields while a version is in review or on
+    # sale. Only that answer is harmless; anything else fails the run.
+    app_info_status=0
+    app_info_output="$(run_asc app-info-localizations update \
       --localization-id "$app_info_localization_id" \
       --subtitle "$subtitle_value" \
       --privacy-policy-url "$privacy_policy_url" \
-      >/dev/null 2>&1 || {
-        if [[ $app_info_warning_emitted -eq 0 ]]; then
-          echo "warning: ASC locked app-level privacy/subtitle fields; version-localized metadata still synced" >&2
-          app_info_warning_emitted=1
-        fi
-      }
+      2>&1)" || app_info_status=$?
+    if [[ $app_info_status -ne 0 ]]; then
+      printf '%s\n' "$app_info_output" >&2
+      if printf '%s\n' "$app_info_output" | "$rg_bin" -qi "$locked_field_pattern"; then
+        echo "warning: the subtitle and privacy address for $locale are locked in App Store Connect and were not changed" >&2
+      else
+        echo "failed to update the subtitle and privacy address for $locale" >&2
+        listing_failed=1
+      fi
+    fi
   fi
 
   version_localizations_json="$(run_asc version-localizations list --version-id "$version_id" --output json)"
@@ -256,4 +288,8 @@ for locale_dir in "$metadata_root"/*(/N); do
   fi
 done
 
+if [[ $listing_failed -ne 0 ]]; then
+  echo "App Store metadata for ${marketing_version} is not complete" >&2
+  exit 1
+fi
 echo "synced App Store metadata for ${marketing_version}"

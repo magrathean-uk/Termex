@@ -4,11 +4,20 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: scripts/release_to_asc.sh [--skip-upload] [--skip-metadata-sync] [--archive-path PATH] [--export-path PATH] [--ipa-path PATH]
+       scripts/release_to_asc.sh --upload-ipa PATH [--skip-metadata-sync]
 
 Builds the Termex release archive, exports an App Store package, falls back to
-manual IPA packaging if Xcode's export rsync step fails, syncs the matching
-App Store metadata through asc-cli, and uploads to App Store Connect unless
---skip-upload is passed.
+manual IPA packaging if Xcode's export rsync step fails, and uploads it to App
+Store Connect. After a successful upload it syncs the matching App Store
+metadata through asc-cli. --skip-upload changes nothing in App Store Connect.
+
+Without the three path options, a build that passes the checks is kept, with its
+crash symbols, in a new folder under TERMEX_RELEASE_DIR
+(default: ~/Library/Developer/Termex/Releases).
+
+An upload needs a clean working folder and a commit that is on the remote main
+branch. Next to the IPA, PATH.source records the commit. --upload-ipa sends an IPA
+that this script built earlier, for example after a failed upload.
 EOF
 }
 
@@ -42,7 +51,8 @@ api_key_temp_dir=""
 cleanup_api_key() {
   [[ -z "$api_key_temp_dir" ]] || rm -rf "$api_key_temp_dir"
 }
-trap cleanup_api_key EXIT INT TERM HUP
+trap cleanup_api_key EXIT
+trap 'cleanup_api_key; exit 130' INT TERM HUP
 
 skip_upload=0
 skip_metadata_sync=0
@@ -52,6 +62,7 @@ ipa_path=""
 archive_path_owned=1
 export_path_owned=1
 ipa_path_owned=1
+upload_ipa=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -78,6 +89,10 @@ while [[ $# -gt 0 ]]; do
       ipa_path_owned=0
       shift 2
       ;;
+    --upload-ipa)
+      upload_ipa="${2:?missing value for --upload-ipa}"
+      shift 2
+      ;;
     --help|-h)
       usage
       exit 0
@@ -98,8 +113,68 @@ for output_path in "$archive_path" "$export_path" "$ipa_path"; do
   fi
 done
 
+if [[ -n "$upload_ipa" ]]; then
+  if [[ $skip_upload -eq 1 || -n "$archive_path$export_path$ipa_path" ]]; then
+    echo "--upload-ipa cannot be combined with --skip-upload or an output path" >&2
+    exit 1
+  fi
+  [[ -f "$upload_ipa" ]] || {
+    echo "missing ipa: $upload_ipa" >&2
+    exit 1
+  }
+  ipa_path="$upload_ipa"
+  archive_path_owned=0
+  export_path_owned=0
+  ipa_path_owned=0
+fi
+
+working_folder_state() {
+  if [[ -n "$(git -C "$repo_root" status --porcelain)" ]]; then
+    print modified
+  else
+    print clean
+  fi
+}
+
+require_commit_on_main() {
+  git -C "$repo_root" fetch --quiet origin main
+  git -C "$repo_root" merge-base --is-ancestor "$1" FETCH_HEAD || {
+    echo "commit $1 is not on the remote main branch" >&2
+    return 1
+  }
+}
+
+# An uploaded build must lead back to a published commit.
+if [[ -n "$upload_ipa" ]]; then
+  source_record="$upload_ipa.source"
+  [[ -f "$source_record" ]] || {
+    echo "missing $source_record: only an ipa that this script built can be uploaded" >&2
+    exit 1
+  }
+  source_commit="$(awk '$1 == "commit" {print $2}' "$source_record")"
+  source_state="$(awk '$1 == "state" {print $2}' "$source_record")"
+  recorded_hash="$(awk '$1 == "sha256" {print $2}' "$source_record")"
+  [[ "$recorded_hash" == "$(shasum -a 256 "$upload_ipa" | awk '{print $1}')" ]] || {
+    echo "the ipa has changed since it was built: $upload_ipa" >&2
+    exit 1
+  }
+else
+  source_commit="$(git -C "$repo_root" rev-parse HEAD)"
+  source_state="$(working_folder_state)"
+fi
+if [[ $skip_upload -eq 0 ]]; then
+  if [[ "$source_state" != "clean" ]]; then
+    echo "refusing to upload a build with uncommitted changes" >&2
+    exit 1
+  fi
+  require_commit_on_main "$source_commit"
+elif [[ "$source_state" != "clean" ]]; then
+  echo "warning: the working folder has uncommitted changes, so this build cannot be uploaded" >&2
+fi
+echo "==> Source commit: $source_commit ($source_state)"
+
 if [[ -z "$api_key_path" ]]; then
-  vault_item="${TERMEX_ASC_1PASSWORD_ITEM:-op://Personal/Apple App Store Connect Recovery Admin}"
+  vault_item="${TERMEX_ASC_1PASSWORD_ITEM:?set it to the op://vault/item that holds the App Store Connect key, or set TERMEX_ASC_KEY_PATH}"
   api_key_id="${api_key_id:-$(op read "$vault_item/key_id" --no-newline)}"
   api_issuer_id="${api_issuer_id:-$(op read "$vault_item/issuer_id" --no-newline)}"
   api_key_temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/termex-asc-key.XXXXXX")"
@@ -144,28 +219,37 @@ team_identifier="$(build_setting_value DEVELOPMENT_TEAM)"
   exit 1
 }
 
-base_name="Termex-${marketing_version}-${build_number}"
-archive_path="${archive_path:-/tmp/${base_name}.xcarchive}"
-export_path="${export_path:-/tmp/${base_name}-export}"
-ipa_path="${ipa_path:-/tmp/${base_name}.ipa}"
+# The listing is written last. A missing text has to show before the long build.
+if [[ $skip_upload -eq 0 && $skip_metadata_sync -eq 0 ]]; then
+  "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" --validate-only
+fi
 
-cleanup_owned_outputs() {
+base_name="Termex-${marketing_version}-${build_number}"
+release_folder=""
+outputs_validated=0
+if [[ -z "$upload_ipa" && ( -z "$archive_path" || -z "$export_path" || -z "$ipa_path" ) ]]; then
+  release_dir="${TERMEX_RELEASE_DIR:-$HOME/Library/Developer/Termex/Releases}"
+  mkdir -p "$release_dir"
+  # A new folder for each run, so that no run can overwrite an earlier build.
+  release_folder="$(mktemp -d "$release_dir/$base_name.XXXXXX")"
+  archive_path="${archive_path:-$release_folder/$base_name.xcarchive}"
+  export_path="${export_path:-$release_folder/export}"
+  ipa_path="${ipa_path:-$release_folder/$base_name.ipa}"
+fi
+
+# A build that did not pass the checks is worth nothing. One that did stays,
+# even when the upload fails: it holds the only local crash symbols.
+cleanup_release() {
+  cleanup_api_key
+  if [[ $outputs_validated -eq 1 ]]; then return 0; fi
   if [[ $archive_path_owned -eq 1 ]]; then rm -rf "$archive_path"; fi
   if [[ $export_path_owned -eq 1 ]]; then rm -rf "$export_path"; fi
   if [[ $ipa_path_owned -eq 1 ]]; then rm -rf "$ipa_path"; fi
+  if [[ -n "$release_folder" ]]; then rmdir "$release_folder" 2>/dev/null || true; fi
   return 0
 }
-cleanup_release() {
-  cleanup_api_key
-  cleanup_owned_outputs
-}
-trap cleanup_release EXIT INT TERM HUP
-cleanup_owned_outputs
-
-if [[ $skip_metadata_sync -eq 0 ]]; then
-  echo "==> Syncing App Store metadata for ${marketing_version}"
-  "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version"
-fi
+trap cleanup_release EXIT
+trap 'cleanup_release; exit 130' INT TERM HUP
 
 export_options_path="$(mktemp -t termex-release-export-options)"
 export_log="$(mktemp -t termex-release-export-log)"
@@ -176,7 +260,8 @@ cleanup_temp_artifacts() {
   rm -f "$export_options_path" "$export_log" "$export_marker"
 }
 
-trap cleanup_temp_artifacts EXIT INT TERM HUP
+trap cleanup_temp_artifacts EXIT
+trap 'cleanup_temp_artifacts; exit 130' INT TERM HUP
 
 cat >"$export_options_path" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -194,65 +279,12 @@ cat >"$export_options_path" <<EOF
   <key>stripSwiftSymbols</key>
   <true/>
   <key>teamID</key>
-  <string>NPSQV9WYS5</string>
+  <string>${team_identifier}</string>
   <key>uploadSymbols</key>
   <true/>
 </dict>
 </plist>
 EOF
-
-: >"$export_marker"
-
-echo "==> Patching mosh.xcframework Info.plists (vendored 4-component version + placeholder MinimumOSVersion)"
-mosh_root="$SWIFTPM_SHARED_CACHE/artifacts/moshcore/mosh/mosh.xcframework"
-if [[ -d "$mosh_root" ]]; then
-  for variant in ios-arm64_arm64e ios-arm64_x86_64-simulator; do
-    plist="$mosh_root/$variant/mosh.framework/Info.plist"
-    [[ -f "$plist" ]] || continue
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$plist" 2>/dev/null || true
-    /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$plist" 2>/dev/null || true
-  done
-fi
-
-echo "==> Archiving ${marketing_version} (${build_number})"
-xcodebuild \
-  -project "$project_path" \
-  -scheme "$scheme_name" \
-  -destination 'generic/platform=iOS' \
-  -jobs 4 \
-  -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
-  -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
-  -archivePath "$archive_path" \
-  -authenticationKeyPath "$api_key_path" \
-  -authenticationKeyID "$api_key_id" \
-  -authenticationKeyIssuerID "$api_issuer_id" \
-  -allowProvisioningUpdates \
-  archive
-
-echo "==> Normalizing embedded Mosh metadata before export signing"
-embedded_mosh_plist="$archive_path/Products/Applications/Termex.app/Frameworks/mosh.framework/Info.plist"
-if [[ -f "$embedded_mosh_plist" ]]; then
-  /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$embedded_mosh_plist"
-  /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$embedded_mosh_plist"
-fi
-
-echo "==> Exporting archive"
-set +e
-# Xcode's rsync launches a second rsync from PATH. Keep both on Apple's
-# implementation so Homebrew's incompatible extended-attribute flags cannot
-# break the final package copy.
-PATH=/usr/bin:/bin:/usr/sbin:/sbin xcodebuild \
-  -exportArchive \
-  -archivePath "$archive_path" \
-  -exportPath "$export_path" \
-  -exportOptionsPlist "$export_options_path" \
-  -authenticationKeyPath "$api_key_path" \
-  -authenticationKeyID "$api_key_id" \
-  -authenticationKeyIssuerID "$api_issuer_id" \
-  -allowProvisioningUpdates \
-  2>&1 | tee "$export_log"
-export_status=${pipestatus[1]}
-set -e
 
 bundle_info_matches_expected() {
   local info_plist="$1"
@@ -324,56 +356,54 @@ package_manual_ipa() {
   )
 }
 
+# Checks the app and every extension in it, because App Store Connect refuses an
+# extension whose version differs from the app's.
 validate_ipa_metadata() {
   local ipa_file="$1"
   local expected_bundle_id="$2"
   local expected_version="$3"
   local expected_build="$4"
-  local payload_member=""
-  local temp_plist=""
-  local actual_bundle_id=""
-  local actual_version=""
-  local actual_build=""
+  local unpacked=""
+  local app_plist=""
+  local info_plist=""
+  local bundle=""
+  local actual=""
+  local failed=0
 
-  payload_member="$(/usr/bin/unzip -Z1 "$ipa_file" 'Payload/*.app/Info.plist' | head -n 1)"
-  [[ -n "$payload_member" ]] || {
+  unpacked="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-info.XXXXXX")"
+  /usr/bin/unzip -qq "$ipa_file" 'Payload/*/Info.plist' -d "$unpacked" 2>/dev/null || true
+  app_plist="$(find "$unpacked/Payload" -mindepth 2 -maxdepth 2 -path '*.app/Info.plist' -print -quit 2>/dev/null || true)"
+  [[ -n "$app_plist" ]] || {
     echo "ipa has no app Info.plist: $ipa_file" >&2
+    rm -rf "$unpacked"
     return 1
   }
 
-  temp_plist="$(mktemp -t termex-ipa-info)"
-  /usr/bin/unzip -p "$ipa_file" "$payload_member" >"$temp_plist"
-
-  if ! actual_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$temp_plist" 2>/dev/null)"; then
-    echo "failed to read ipa bundle identifier: $ipa_file" >&2
-    rm -f "$temp_plist"
-    return 1
-  fi
-  if ! actual_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$temp_plist" 2>/dev/null)"; then
-    echo "failed to read ipa marketing version: $ipa_file" >&2
-    rm -f "$temp_plist"
-    return 1
-  fi
-  if ! actual_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$temp_plist" 2>/dev/null)"; then
-    echo "failed to read ipa build number: $ipa_file" >&2
-    rm -f "$temp_plist"
-    return 1
-  fi
-
-  rm -f "$temp_plist"
-
-  [[ "$actual_bundle_id" == "$expected_bundle_id" ]] || {
-    echo "ipa bundle id mismatch: expected $expected_bundle_id, got $actual_bundle_id" >&2
-    return 1
-  }
-  [[ "$actual_version" == "$expected_version" ]] || {
-    echo "ipa marketing version mismatch: expected $expected_version, got $actual_version" >&2
-    return 1
-  }
-  [[ "$actual_build" == "$expected_build" ]] || {
-    echo "ipa build number mismatch: expected $expected_build, got $actual_build" >&2
-    return 1
-  }
+  for info_plist in "$app_plist" "${app_plist:h}"/(PlugIns|Extensions)/*.appex/Info.plist(N); do
+    bundle="${info_plist:h:t}"
+    actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist" 2>/dev/null || true)"
+    if [[ "$info_plist" == "$app_plist" ]]; then
+      [[ "$actual" == "$expected_bundle_id" ]] || {
+        echo "ipa bundle id mismatch in $bundle: expected $expected_bundle_id, got ${actual:-none}" >&2
+        failed=1
+      }
+    elif [[ "$actual" != "$expected_bundle_id".* ]]; then
+      echo "ipa bundle id mismatch in $bundle: expected it to start with $expected_bundle_id., got ${actual:-none}" >&2
+      failed=1
+    fi
+    actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info_plist" 2>/dev/null || true)"
+    [[ "$actual" == "$expected_version" ]] || {
+      echo "ipa marketing version mismatch in $bundle: expected $expected_version, got ${actual:-none}" >&2
+      failed=1
+    }
+    actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info_plist" 2>/dev/null || true)"
+    [[ "$actual" == "$expected_build" ]] || {
+      echo "ipa build number mismatch in $bundle: expected $expected_build, got ${actual:-none}" >&2
+      failed=1
+    }
+  done
+  rm -rf "$unpacked"
+  return $failed
 }
 
 validate_ipa_app_review_hardware_metadata() {
@@ -480,37 +510,111 @@ validate_ipa_signing() {
   rm -rf "$unzip_root"
 }
 
-if [[ $export_status -eq 0 ]]; then
-  exported_ipa="$(find "$export_path" -maxdepth 1 -name '*.ipa' -print -quit)"
-  [[ -n "$exported_ipa" ]] || {
-    echo "xcodebuild export succeeded but no ipa found in $export_path" >&2
-    exit 1
-  }
-  cp "$exported_ipa" "$ipa_path"
-else
-  "$rg_bin" -q "error: exportArchive Copy failed" "$export_log" || exit "$export_status"
-  manual_root="$(find_manual_pipeline_root "$bundle_identifier" "$marketing_version" "$build_number" || true)"
-  [[ -n "$manual_root" ]] || {
-    echo "export failed and manual packaging root was not found" >&2
-    exit "$export_status"
-  }
-  echo "==> Xcode export hit rsync copy bug. Packaging IPA from $manual_root"
-  package_manual_ipa "$manual_root"
+if [[ -z "$upload_ipa" ]]; then
+  : >"$export_marker"
+
+  echo "==> Patching mosh.xcframework Info.plists (vendored 4-component version + placeholder MinimumOSVersion)"
+  mosh_root="$SWIFTPM_SHARED_CACHE/artifacts/moshcore/mosh/mosh.xcframework"
+  if [[ -d "$mosh_root" ]]; then
+    for variant in ios-arm64_arm64e ios-arm64_x86_64-simulator; do
+      plist="$mosh_root/$variant/mosh.framework/Info.plist"
+      [[ -f "$plist" ]] || continue
+      /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$plist" 2>/dev/null || true
+      /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$plist" 2>/dev/null || true
+    done
+  fi
+
+  echo "==> Archiving ${marketing_version} (${build_number})"
+  xcodebuild \
+    -project "$project_path" \
+    -scheme "$scheme_name" \
+    -destination 'generic/platform=iOS' \
+    -jobs 4 \
+    -derivedDataPath "$XCODE_DERIVED_DATA_PATH" \
+    -clonedSourcePackagesDirPath "$SWIFTPM_SHARED_CACHE" \
+    -archivePath "$archive_path" \
+    -authenticationKeyPath "$api_key_path" \
+    -authenticationKeyID "$api_key_id" \
+    -authenticationKeyIssuerID "$api_issuer_id" \
+    -allowProvisioningUpdates \
+    archive
+
+  echo "==> Normalizing embedded Mosh metadata before export signing"
+  embedded_mosh_plist="$archive_path/Products/Applications/Termex.app/Frameworks/mosh.framework/Info.plist"
+  if [[ -f "$embedded_mosh_plist" ]]; then
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$embedded_mosh_plist"
+    /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$embedded_mosh_plist"
+  fi
+
+  echo "==> Exporting archive"
+  set +e
+  # Xcode's rsync launches a second rsync from PATH. Keep both on Apple's
+  # implementation so Homebrew's incompatible extended-attribute flags cannot
+  # break the final package copy.
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin xcodebuild \
+    -exportArchive \
+    -archivePath "$archive_path" \
+    -exportPath "$export_path" \
+    -exportOptionsPlist "$export_options_path" \
+    -authenticationKeyPath "$api_key_path" \
+    -authenticationKeyID "$api_key_id" \
+    -authenticationKeyIssuerID "$api_issuer_id" \
+    -allowProvisioningUpdates \
+    2>&1 | tee "$export_log"
+  export_status=${pipestatus[1]}
+  set -e
+
+  if [[ $export_status -eq 0 ]]; then
+    exported_ipa="$(find "$export_path" -maxdepth 1 -name '*.ipa' -print -quit)"
+    [[ -n "$exported_ipa" ]] || {
+      echo "xcodebuild export succeeded but no ipa found in $export_path" >&2
+      exit 1
+    }
+    cp "$exported_ipa" "$ipa_path"
+  else
+    "$rg_bin" -q "error: exportArchive Copy failed" "$export_log" || exit "$export_status"
+    manual_root="$(find_manual_pipeline_root "$bundle_identifier" "$marketing_version" "$build_number" || true)"
+    [[ -n "$manual_root" ]] || {
+      echo "export failed and manual packaging root was not found" >&2
+      exit "$export_status"
+    }
+    echo "==> Xcode export hit rsync copy bug. Packaging IPA from $manual_root"
+    (package_manual_ipa "$manual_root")
+  fi
 fi
 
-validate_ipa_metadata "$ipa_path" "$bundle_identifier" "$marketing_version" "$build_number"
-validate_ipa_app_review_hardware_metadata "$ipa_path"
-validate_ipa_signing "$ipa_path" "$team_identifier" "$bundle_identifier"
+# In subshells: zsh skips the EXIT trap when a command fails inside a function,
+# and the key and the unchecked build would stay on disk.
+(validate_ipa_metadata "$ipa_path" "$bundle_identifier" "$marketing_version" "$build_number")
+(validate_ipa_app_review_hardware_metadata "$ipa_path")
+(validate_ipa_signing "$ipa_path" "$team_identifier" "$bundle_identifier")
 
-if [[ $ipa_path_owned -eq 1 ]]; then
-  echo "==> Temporary IPA ready (removed on exit): $ipa_path"
-else
-  echo "==> IPA ready: $ipa_path"
+outputs_validated=1
+
+if [[ -z "$upload_ipa" ]]; then
+  # The folder may have changed while the archive was built.
+  if [[ "$(git -C "$repo_root" rev-parse HEAD)" != "$source_commit" || "$(working_folder_state)" != "clean" ]]; then
+    source_state="modified"
+  fi
+  {
+    print "commit $source_commit"
+    print "state $source_state"
+    print "sha256 $(shasum -a 256 "$ipa_path" | awk '{print $1}')"
+  } > "$ipa_path.source"
+fi
+echo "==> IPA ready: $ipa_path"
+echo "==> Source commit: $source_commit ($source_state)"
+if [[ -n "$archive_path" ]]; then
+  echo "==> Archive with crash symbols: $archive_path"
 fi
 
 if [[ $skip_upload -eq 1 ]]; then
-  echo "==> Skipping upload"
+  echo "==> Skipping upload. App Store Connect is unchanged."
   exit 0
+fi
+if [[ "$source_state" != "clean" ]]; then
+  echo "refusing to upload: the working folder changed during the build" >&2
+  exit 1
 fi
 
 export API_PRIVATE_KEYS_DIR="$(dirname "$api_key_path")"
@@ -521,4 +625,16 @@ xcrun altool \
   --api-key "$api_key_id" \
   --api-issuer "$api_issuer_id" \
   --output-format json \
-  --show-progress
+  --show-progress || {
+    echo "The upload failed. The ipa is kept. Try again with: scripts/release_to_asc.sh --upload-ipa $ipa_path" >&2
+    exit 1
+  }
+
+# Last, so that a failed build or upload leaves the store listing as it was.
+if [[ $skip_metadata_sync -eq 0 ]]; then
+  echo "==> Syncing App Store metadata for ${marketing_version}"
+  "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" || {
+    echo "The build is uploaded, but the store text is not complete. Run scripts/sync_app_store_metadata.sh again." >&2
+    exit 1
+  }
+fi

@@ -45,12 +45,12 @@ iOS simulator. The command-line build is in [AGENTS.md](AGENTS.md#build-and-test
 ## Screenshots
 
 <p>
-  <img src="marketing/app-store/2027.1.0/screenshots/iPhone17ProMax/01-ssh-terminal.png" width="200" alt="SSH terminal">
-  <img src="marketing/app-store/2027.1.0/screenshots/iPhone17ProMax/02-sftp-file-transfers.png" width="200" alt="SFTP file transfers">
-  <img src="marketing/app-store/2027.1.0/screenshots/iPhone17ProMax/03-tmux-session-resume.png" width="200" alt="tmux session resume">
+  <img src="marketing/app-store/screenshots/iPhone17ProMax/01-ssh-terminal.png" width="200" alt="SSH terminal">
+  <img src="marketing/app-store/screenshots/iPhone17ProMax/02-sftp-file-transfers.png" width="200" alt="SFTP file transfers">
+  <img src="marketing/app-store/screenshots/iPhone17ProMax/03-tmux-session-resume.png" width="200" alt="tmux session resume">
 </p>
 
-More are in [marketing/app-store](marketing/app-store).
+More are in [marketing/app-store/screenshots](marketing/app-store/screenshots).
 
 ## Security
 
