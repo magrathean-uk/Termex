@@ -17,8 +17,8 @@ JOBS=$(( ${HOSTMAN_JOBS:-8} / 2 ))
 [ "$JOBS" -ge 1 ] || JOBS=1
 TARGETS="${FUZZ_TARGETS:-ssh-packet ssh-message ssh-kex ssh-hybrid-kex openssh-key terminal-utf8 terminal-osc7}"
 
-# --- toolchain: use a Swift 6.x already on PATH (container), else the shared swift.org install ---
-have_swift6() { command -v swiftc >/dev/null 2>&1 && swiftc --version 2>&1 | grep -Eq 'Swift version 6\.[2-9]'; }
+# --- toolchain: use a Swift 6.4 or newer 6.x already on PATH (container), else the shared swift.org install ---
+have_swift6() { command -v swiftc >/dev/null 2>&1 && swiftc --version 2>&1 | grep -Eq 'Swift version 6\.([4-9]|[1-9][0-9])'; }
 if ! have_swift6; then
   FUZZ_SWIFT_ROOT="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}" bash "$HERE/install-toolchain.sh"
   export PATH="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}/current/usr/bin:$PATH"

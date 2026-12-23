@@ -85,7 +85,7 @@ apptainer build termex-fuzz.sif fuzz/apptainer.def          # From: swift:6.4.4-
 apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" termex-fuzz.sif env FZ=/fz HOSTMAN_JOBS=32 bash /src/fuzz/hostman-build.sh
 ```
 
-`hostman-build.sh` uses the `swiftc` already on `PATH` when it is Swift 6.2 or newer (the container), and otherwise installs
+`hostman-build.sh` uses the `swiftc` already on `PATH` when it is Swift 6.4 or newer (the container), and otherwise installs
 the swift.org toolchain for the host architecture (`install-toolchain.sh`, signature-checked) into `/work/fuzz-swift-toolchain`.
 `taskset` comes from util-linux in the image. Build once on a node with internet access; run anywhere the image is.
 
