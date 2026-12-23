@@ -300,6 +300,25 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    func testStartupLeavesOutASnippetThatNeedsAValue() async throws {
+        for persistentTmux in [true, false] {
+            let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: persistentTmux)
+            let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+            server.startupSnippetCommands = ["ping {{target}}", "uptime"]
+            server.startupCommand = "echo {{typed}}"
+            engine.start(using: context)
+            let sent = await eventually { driver.session(attempt: 0)?.sentText.contains("uptime") == true }
+            XCTAssertTrue(sent)
+            driver.session(attempt: 0)?.emit(TmuxAttachResult.created.marker + "\r\n")
+            let reported = await eventually { engine.errorMessage?.contains("target") == true }
+            XCTAssertTrue(reported)
+            let text = try XCTUnwrap(driver.session(attempt: 0)).sentText
+            XCTAssertFalse(text.contains("{{target}}"), text)
+            XCTAssertTrue(text.contains("echo {{typed}}"), "a typed command goes out as written")
+            engine.disconnect()
+        }
+    }
+
     func testRestoreThatFindsNoSessionDoesNotConnectAndOffersStartNew() async throws {
         let (engine, driver, context) = try await connectTmuxEngine()
         driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")

@@ -29,6 +29,8 @@ release metadata, not here.
   preparing them no longer freezes the app.
 - A password that an archive import brings for a changed destination no longer shares its Keychain entry with the old
   one, so another device cannot send the old password to the new host.
+- Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
+  startup snippet that still needs a value is not sent, and the app says which value is missing.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
   when it is used, and 0 means no keepalive.
 

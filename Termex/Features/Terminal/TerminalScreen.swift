@@ -245,6 +245,7 @@ struct TerminalSessionScreen: View {
         .toolbar {
             TerminalSessionToolbar(
                 isConnected: viewModel.isConnected,
+                disconnectStopsCommands: viewModel.disconnectStopsCommands,
                 onClose: { disconnectAndClose() },
                 onBackToLibrary: { backToLibrary() },
                 // The screen's Forwards sheet can open the web preview.

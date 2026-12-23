@@ -50,6 +50,7 @@ struct RootView: View {
     @State private var serverDeletionError: String?
     @State private var rowActionError: String?
     @State private var serverPendingDeletion: ServerProfile?
+    @State private var serverIDPendingDisconnect: UUID?
     @State private var workplacePendingDeletion: Workplace?
     @State private var serverSearch = ""
     @State private var credentialHealth = CredentialHealthStore()
@@ -340,6 +341,7 @@ struct RootView: View {
             } message: { _ in
                 Text("The workplace grouping is removed. Its servers are kept.")
             }
+            .disconnectConfirmation(for: $serverIDPendingDisconnect) { SessionStore.shared.remove(serverID: $0) }
             .alert("Quick Connect", isPresented: $showingQuickConnect) {
                 TextField("user@host:port", text: $quickConnectInput)
                     .textInputAutocapitalization(.never)
@@ -780,10 +782,12 @@ struct RootView: View {
             } label: {
                 Label("Edit Server", systemImage: "pencil")
             }
-            Button {
-                SessionStore.shared.remove(serverID: server.id)
-            } label: {
-                Label("Disconnect Server", systemImage: "xmark")
+            if SessionStore.shared.hasSession(for: server.id) {
+                Button {
+                    disconnect(server.id)
+                } label: {
+                    Label("Disconnect Server", systemImage: "xmark")
+                }
             }
             Button(role: .destructive) {
                 serverPendingDeletion = server
@@ -812,12 +816,14 @@ struct RootView: View {
             } label: {
                 Label("Delete", systemImage: "trash")
             }
-            Button {
-                SessionStore.shared.remove(serverID: server.id)
-            } label: {
-                Label("Disconnect", systemImage: "xmark")
+            if SessionStore.shared.hasSession(for: server.id) {
+                Button {
+                    disconnect(server.id)
+                } label: {
+                    Label("Disconnect", systemImage: "xmark")
+                }
+                .tint(.orange)
             }
-            .tint(.orange)
         }
     }
 
@@ -842,18 +848,26 @@ struct RootView: View {
                 Label("Open", systemImage: "terminal")
             }
             Button {
-                SessionStore.shared.remove(serverID: server.id)
+                disconnect(server.id)
             } label: {
                 Label("Disconnect", systemImage: "xmark")
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button {
-                SessionStore.shared.remove(serverID: server.id)
+                disconnect(server.id)
             } label: {
                 Label("Disconnect", systemImage: "xmark")
             }
             .tint(.orange)
+        }
+    }
+
+    private func disconnect(_ serverID: UUID) {
+        if SessionStore.shared.disconnectStopsCommands(for: serverID) {
+            serverIDPendingDisconnect = serverID
+        } else {
+            SessionStore.shared.remove(serverID: serverID)
         }
     }
 

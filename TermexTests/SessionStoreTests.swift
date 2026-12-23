@@ -42,6 +42,33 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertNil(defaults.resumeTarget)
     }
 
+    func testDisconnectAsksOnlyForAShellThatNothingKeepsRunning() async throws {
+        for persistentTmux in [true, false] {
+            let driver = StubDriver()
+            let store = makeStore(driver: driver)
+            let context = ModelContext(try makeContainer())
+            let server = try makeServer(in: context, persistentTmux: persistentTmux)
+            XCTAssertFalse(store.hasSession(for: server.id))
+            let viewModel = try XCTUnwrap(store.viewModel(for: server))
+            XCTAssertFalse(store.disconnectStopsCommands(for: server.id), "nothing runs before the login")
+
+            viewModel.connect(using: context)
+            if persistentTmux {
+                let attaching = await eventually { driver.sessions.first?.sentText.contains("tmux attach-session") == true }
+                XCTAssertTrue(attaching)
+                driver.sessions.first?.emit(TmuxAttachResult.created.marker + "\r\n")
+            }
+            let connected = await eventually { viewModel.isConnected }
+            XCTAssertTrue(connected)
+            XCTAssertEqual(store.disconnectStopsCommands(for: server.id), !persistentTmux)
+            XCTAssertTrue(store.hasSession(for: server.id))
+
+            store.remove(serverID: server.id)
+            XCTAssertFalse(store.hasSession(for: server.id))
+            XCTAssertFalse(store.disconnectStopsCommands(for: server.id))
+        }
+    }
+
     func testRestoredWorkspaceStartsWithTheTerminalInUse() throws {
         let context = ModelContext(try makeContainer())
         let servers = try (0..<3).map { _ in try makeServer(in: context, persistentTmux: true) }

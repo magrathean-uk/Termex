@@ -33,19 +33,6 @@ extension TerminalSessionViewModel {
     }
 }
 
-private struct DisconnectStopsCommandsKey: EnvironmentKey {
-    /// Ask when nobody has said otherwise.
-    static let defaultValue = true
-}
-
-extension EnvironmentValues {
-    /// Set by `terminalAlerts`, so the session toolbar knows whether to ask before disconnecting.
-    fileprivate var disconnectStopsCommands: Bool {
-        get { self[DisconnectStopsCommandsKey.self] }
-        set { self[DisconnectStopsCommandsKey.self] = newValue }
-    }
-}
-
 struct TerminalSurfaceView: View {
     var viewModel: TerminalSessionViewModel
     @Environment(\.modelContext) private var modelContext
@@ -433,7 +420,6 @@ struct TerminalAlertsModifier: ViewModifier {
             } message: {
                 Text(viewModel.passphrasePrompt?.message ?? "Enter passphrase to unlock key.")
             }
-            .environment(\.disconnectStopsCommands, viewModel.disconnectStopsCommands)
     }
 
     private func handleAutoFix(_ fix: SSHDiagnostic.AutoFix, keyChange: SSHDiagnostic.KeyChange?) {
@@ -500,6 +486,7 @@ extension View {
 /// grouping and sizing; the leading item ends the session.
 struct TerminalSessionToolbar: ToolbarContent {
     let isConnected: Bool
+    let disconnectStopsCommands: Bool
     let onClose: () -> Void
     let onBackToLibrary: () -> Void
     let onForwards: () -> Void
@@ -524,7 +511,12 @@ struct TerminalSessionToolbar: ToolbarContent {
         }
 
         ToolbarItem(placement: .topBarLeading) {
-            TerminalCloseButton(isConnected: isConnected, onClose: onClose)
+            DisconnectButton(stopsCommands: disconnectStopsCommands, action: onClose) {
+                Label(Self.closeTitle(isConnected: isConnected), systemImage: "xmark")
+            }
+            .tint(.red)
+            .accessibilityHint(Self.closeHint(isConnected: isConnected))
+            .accessibilityIdentifier("terminal.disconnect")
         }
 
         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -538,28 +530,42 @@ struct TerminalSessionToolbar: ToolbarContent {
     }
 }
 
-/// The red X. Asks first when disconnecting would end a shell that nothing keeps running on the server.
-private struct TerminalCloseButton: View {
-    let isConnected: Bool
-    let onClose: () -> Void
-    @Environment(\.disconnectStopsCommands) private var disconnectStopsCommands
-    @State private var confirmingDisconnect = false
+/// Ends a session. Asks first when nothing keeps its commands running on the server.
+struct DisconnectButton<Label: View>: View {
+    let stopsCommands: Bool
+    let action: () -> Void
+    @ViewBuilder let label: Label
+    @State private var question: Bool?
 
     var body: some View {
-        Button(TerminalSessionToolbar.closeTitle(isConnected: isConnected), systemImage: "xmark") {
-            if isConnected, disconnectStopsCommands {
-                confirmingDisconnect = true
+        Button {
+            if stopsCommands {
+                question = true
             } else {
-                onClose()
+                action()
             }
+        } label: {
+            label
         }
-        .tint(.red)
-        .accessibilityHint(TerminalSessionToolbar.closeHint(isConnected: isConnected))
-        .accessibilityIdentifier("terminal.disconnect")
-        .confirmationDialog("Disconnect?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive, action: onClose)
+        .disconnectConfirmation(for: $question) { _ in action() }
+    }
+}
+
+extension View {
+    /// Asks while `value` is set, and hands it to `action` when the answer is yes.
+    func disconnectConfirmation<Value>(for value: Binding<Value?>, action: @escaping (Value) -> Void) -> some View {
+        confirmationDialog(
+            "Disconnect?",
+            isPresented: Binding(
+                get: { value.wrappedValue != nil },
+                set: { if !$0 { value.wrappedValue = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: value.wrappedValue
+        ) { value in
+            Button("Disconnect", role: .destructive) { action(value) }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("Running commands will stop.")
         }
     }

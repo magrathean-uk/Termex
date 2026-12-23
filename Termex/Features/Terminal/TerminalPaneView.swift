@@ -55,7 +55,7 @@ struct TerminalPaneView: View {
                     }
                     .accessibilityIdentifier("terminal.pane.display")
                 }
-                Button(action: onClose) {
+                DisconnectButton(stopsCommands: viewModel?.disconnectStopsCommands ?? false, action: onClose) {
                     Label("Disconnect \(server.displayName)", systemImage: "xmark")
                         .labelStyle(.iconOnly)
                         .foregroundStyle(.secondary)

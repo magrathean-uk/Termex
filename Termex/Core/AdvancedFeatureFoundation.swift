@@ -250,15 +250,6 @@ enum StartupCommandPlan {
     }
 }
 
-extension ServerProfile {
-    var startupExecutionScript: String? {
-        StartupCommandPlan.script(
-            environmentVariables: environmentVariables,
-            startupCommands: startupSnippetCommands + [startupCommand].compactMap { $0 }
-        )
-    }
-}
-
 struct SessionLogRetentionSettings: Codable, Equatable, Sendable {
     var maxEntriesPerHost: Int
     var maxAgeDays: Int

@@ -136,6 +136,15 @@ final class SessionStore {
         return vm
     }
 
+    /// Whether disconnecting would end or forget anything for this server.
+    func hasSession(for serverID: UUID) -> Bool {
+        viewModels[serverID] != nil || resumableServerIDs.contains(serverID)
+    }
+
+    func disconnectStopsCommands(for serverID: UUID) -> Bool {
+        viewModels[serverID]?.disconnectStopsCommands ?? false
+    }
+
     /// Disconnects and removes the session for the given server.
     func remove(serverID: UUID) {
         endSession(serverID)
