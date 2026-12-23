@@ -22,20 +22,20 @@ final class StrictKeyExchangeTests: XCTestCase {
         private let allocator = ByteBufferAllocator()
 
         func start() throws -> ByteBuffer {
-            var output = ByteBuffer()
+            var output = ByteBufferAllocator().buffer(capacity: 1024)
             try self.write(self.machine.start(), into: &output)
             return output
         }
 
         func send(_ message: SSHMessage) throws -> ByteBuffer {
-            var output = ByteBuffer()
+            var output = ByteBufferAllocator().buffer(capacity: 1024)
             try self.write(SSHMultiMessage(message), into: &output)
             return output
         }
 
         /// Processes everything in `bytes` and returns what the client answers.
         func receive(_ bytes: ByteBuffer) throws -> ByteBuffer {
-            var output = ByteBuffer()
+            var output = ByteBufferAllocator().buffer(capacity: 1024)
             var bytes = bytes
             self.machine.bufferInboundData(&bytes)
             while let result = try self.machine.processInboundMessage(allocator: self.allocator, loop: self.loop) {
@@ -87,7 +87,7 @@ final class StrictKeyExchangeTests: XCTestCase {
         }
 
         func packets(_ messages: SSHMessage...) throws -> ByteBuffer {
-            var output = ByteBuffer()
+            var output = ByteBufferAllocator().buffer(capacity: 1024)
             for message in messages {
                 try self.serializer.serialize(message: message, to: &output)
             }
