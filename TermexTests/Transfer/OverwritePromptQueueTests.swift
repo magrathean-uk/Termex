@@ -125,6 +125,52 @@ final class OverwritePromptQueueTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "keep")
     }
 
+    func testRemovingTheEngineOfADeletedServerLeavesTheOthersAlone() throws {
+        let container = try ModelContainer(
+            for: TransferRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let directory = FileManager.default.temporaryDirectory
+        let context = container.mainContext
+        let registry = TransferEngineRegistry()
+        registry.downloadRoots = [directory]
+        var engines: [TransferEngine] = []
+        for serverID in ["deleted", "kept"] {
+            let record = TransferRecord(
+                serverID: serverID, kind: .upload, localPath: "/tmp/a.txt", remotePath: "/a.txt", bytesTotal: 1
+            )
+            record.state = .completedVerified
+            context.insert(record)
+            engines.append(registry.engine(
+                forServerID: serverID,
+                host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
+                auth: .password("synthetic"),
+                modelContext: context
+            ))
+        }
+        XCTAssertEqual(engines.map(\.recent.count), [1, 1])
+        // Deleting a server deletes its records before its engine goes.
+        for record in engines[0].recent {
+            context.delete(record)
+        }
+        try context.save()
+
+        registry.removeStoppedEngine(engines[0])
+
+        XCTAssertEqual(registry.engineList.map(ObjectIdentifier.init), [ObjectIdentifier(engines[1])])
+        XCTAssertTrue(engines[0].recent.isEmpty)
+        if case .none = engines[0].auth {} else { XCTFail("The engine still holds its login") }
+        XCTAssertEqual(engines[1].recent.count, 1)
+        if case .password = engines[1].auth {} else { XCTFail("The other engine lost its login") }
+        // Background expiry must still reach the engines that are left.
+        engines[1].enqueueDownload(
+            remotePath: "/home/demo/notes/todo.md", to: directory.appendingPathComponent("\(UUID().uuidString).md")
+        )
+        XCTAssertEqual(engines[1].active.count, 1)
+        registry.livenessGuard.cancelAllActive()
+        XCTAssertTrue(engines[1].active.isEmpty)
+    }
+
     private func waitUntil(
         timeout: TimeInterval = 10,
         _ condition: () -> Bool,

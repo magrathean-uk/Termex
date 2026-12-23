@@ -46,6 +46,24 @@ final class SFTPDecoderHardeningTests: XCTestCase {
         }
     }
 
+    func testImpossibleFileSizeCountsAsUnknown() throws {
+        let largest = UInt64(Int64.max)
+        let cases: [(size: UInt64, expected: UInt64?)] = [(largest, largest), (largest + 1, nil), (UInt64.max, nil)]
+        for (size, expected) in cases {
+            var b = ByteBufferAllocator().buffer(capacity: 32)
+            b.writeInteger(UInt8(105))
+            b.writeInteger(UInt32(7))
+            b.writeInteger(UInt32(0x5)) // size and permissions
+            b.writeInteger(size)
+            b.writeInteger(UInt32(0o100644))
+            guard case .attrs(_, let attrs) = try SFTPPacket.decode(typeAndPayload: &b) else {
+                return XCTFail("Expected ATTRS")
+            }
+            XCTAssertEqual(attrs.size, expected)
+            XCTAssertEqual(attrs.permissions, 0o100644)
+        }
+    }
+
     func testUnknownStatusCodeFailsOnlyTheRequest() throws {
         var b = ByteBufferAllocator().buffer(capacity: 64)
         b.writeInteger(UInt8(101))

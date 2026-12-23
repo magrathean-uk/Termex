@@ -398,7 +398,9 @@ public extension SFTPFileAttributes {
         var attrs = SFTPFileAttributes.empty
         if flags & sizeFlag != 0 {
             guard let size = buffer.readInteger(as: UInt64.self) else { throw SFTPError.invalidPacket }
-            attrs.size = size
+            // No file is larger than Int64.max. Such a size counts as unknown, because it would
+            // trap wherever it is converted to a signed number.
+            attrs.size = size <= UInt64(Int64.max) ? size : nil
         }
         if flags & uidGidFlag != 0 {
             guard let uid = buffer.readInteger(as: UInt32.self),

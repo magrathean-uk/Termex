@@ -612,6 +612,26 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(harness.backend.uploadOverwriteFlags, [true])
     }
 
+    func testUploadOverALinkIsStagedBesideTheFileThatItReplaces() async throws {
+        let harness = try makeHarness()
+        harness.backend.existingRemotePaths = ["/enabled/site"]
+        harness.backend.replacementPaths = ["/enabled/site": "/available/site", "/enabled/new": "/wrong/new"]
+        harness.policy.uiPresenter = { _, _ in .overwrite(applyToAll: false) }
+        let site = try harness.makeLocalFile(named: "site", contents: "1")
+        let new = try harness.makeLocalFile(named: "new", contents: "1")
+
+        harness.engine.enqueueUpload(localFiles: [site, new], to: "/enabled")
+        try await harness.waitForRecentCount(2)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.backend.uploadedPaths, ["/enabled/site", "/enabled/new"])
+        XCTAssertEqual(
+            harness.backend.uploadStagingPaths.map { ($0 as NSString).deletingLastPathComponent },
+            ["/available", "/enabled"],
+            "without consent to replace, the link is not followed"
+        )
+    }
+
     func testUploadRenameDecisionFinalisesWithoutOverwrite() async throws {
         let harness = try makeHarness()
         harness.policy.uiPresenter = { _, _ in .rename(applyToAll: false) }
@@ -2216,6 +2236,9 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var uploadedPaths: [String] = []
     var uploadedFileNames: [String] = []
     var uploadOverwriteFlags: [Bool] = []
+    var uploadStagingPaths: [String] = []
+    /// Where links lead; other paths stand for themselves.
+    var replacementPaths: [String: String] = [:]
     var uploadResumeOffsets: [UInt64] = []
     var verifyCalls = 0
     /// Errors thrown on the first N upload calls (one per element), then the
@@ -2289,6 +2312,10 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         remoteSizes[path]
     }
 
+    func replacementPath(for path: String) async throws -> String {
+        replacementPaths[path] ?? path
+    }
+
     func uploadFile(
         local: URL,
         remoteFinal: String,
@@ -2298,6 +2325,7 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         progress: (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
         uploadOverwriteFlags.append(overwrite)
+        uploadStagingPaths.append(temporaryRemote)
         if !transientUploadErrors.isEmpty {
             throw transientUploadErrors.removeFirst()
         }

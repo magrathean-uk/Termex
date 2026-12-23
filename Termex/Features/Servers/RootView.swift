@@ -1120,7 +1120,7 @@ struct RootView: View {
                     modelID, in: ModelContext(modelContext.container)
                 )
                 if removedLastCopy {
-                    if let engine { transferRegistry.retire(engine) }
+                    if let engine { transferRegistry.removeStoppedEngine(engine) }
                     SessionStore.shared.remove(serverID: serverID)
                 }
             } catch {
@@ -1376,24 +1376,6 @@ extension TransferEngine {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return !isWorkerRunning
-    }
-}
-
-private extension TransferEngineRegistry {
-    /// Drops the records and the login that the engine of a deleted server still holds.
-    func retire(_ engine: TransferEngine) {
-        engine.testTearDown()
-        engine.updateConnection(
-            host: SSHHost(hostname: "", username: ""),
-            auth: .none,
-            proxyHops: [],
-            forwardAgent: false,
-            agentProvider: nil,
-            keepAliveInterval: nil
-        )
-        // The tear-down also cleared the callbacks that all engines share.
-        livenessGuard.cancelAllActive = { [weak self] in self?.cancelAllActive() }
-        livenessGuard.pauseAllActive = { [weak self] in self?.pauseAllActiveForBackgroundExpiration() }
     }
 }
 

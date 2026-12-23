@@ -706,7 +706,10 @@ struct EditServerView: View {
                 focusedField = isBlank(hostname) ? .hostname : isBlank(username) ? .username : .port
                 return
             }
-            if let message = ServerKeepAliveInput.message(keepAliveIntervalOverride) {
+            if let message = ServerKeepAliveInput.message(
+                keepAliveIntervalOverride,
+                stored: server?.keepAliveIntervalOverride
+            ) {
                 errorMessage = message
                 showAdvancedTerminal = true
                 return

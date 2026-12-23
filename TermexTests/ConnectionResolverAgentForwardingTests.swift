@@ -568,6 +568,28 @@ final class ConnectionResolverConfigTests: XCTestCase {
         XCTAssertEqual(plan.report.proxySummary, "ops@bastion.example:22")
     }
 
+    func testJumpHostWithoutAPasswordIsNamedAndAsksForNoneOfTheDestination() async throws {
+        try importConfig("Host target\n  HostName target.example\n  ProxyJump office\n")
+        let bastion = ServerProfile(name: "office", hostname: "bastion.example", username: "ops", passwordKeychainID: nil)
+        bastion.authModeRaw = AuthMode.password.rawValue
+        let context = try makeContext(servers: [bastion])
+        let target = makeServer(mode: .password)
+
+        for jumpHostID in [bastion.id, nil] {
+            target.jumpHostID = jumpHostID
+            do {
+                _ = try await resolve(target, in: context, secrets: ["pw": Data("saved".utf8)], typedPassword: "typed")
+                XCTFail("The jump host has no password")
+            } catch let error as AuthResolutionError {
+                guard case .missingProxyJumpCredentials("office") = error else {
+                    return XCTFail("\(error)")
+                }
+                // A typed password goes to the destination, so asking for one could never help.
+                XCTAssertNil(SSHDiagnostic.from(error).autoFix)
+            }
+        }
+    }
+
     func testLoginTokensInIdentityFileUseTheSavedServer() throws {
         try importConfig("Host target\n  HostName target.example\n  IdentityFile ~/.ssh/%r_%p\n")
         let config = try XCTUnwrap(resolveConfig(for: ServerSnapshot(server: makeServer(mode: .key))))

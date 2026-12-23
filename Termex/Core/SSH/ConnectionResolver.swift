@@ -88,7 +88,7 @@ enum ConnectionResolver {
         var report = buildConnectionReport(
             server: snapshot,
             config: config,
-            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(TimeInterval.init) ?? keepAliveInterval
+            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(ServerKeepAliveInput.interval) ?? keepAliveInterval
         )
         report.effectiveHost = "\(host.username)@\(host.hostname):\(host.port)"
         let readFailures = authOutcome.readFailures + proxyOutcome.readFailures
@@ -106,7 +106,7 @@ enum ConnectionResolver {
             proxyHops: proxyOutcome.hops,
             forwardAgent: forwardAgent,
             agentProvider: agentProvider,
-            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(TimeInterval.init) ?? keepAliveInterval,
+            keepAliveInterval: snapshot.keepAliveIntervalOverride.map(ServerKeepAliveInput.interval) ?? keepAliveInterval,
             report: report,
             unlockFailures: authOutcome.unlockFailures + proxyOutcome.unlockFailures,
             readFailures: readFailures

@@ -46,11 +46,15 @@ protocol TransferBackend: Sendable {
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> String
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome
+    /// Where an upload that replaces `path` really goes: the file behind a
+    /// symbolic link. The unfinished file has to be on the same filesystem.
+    func replacementPath(for path: String) async throws -> String
     func removeRemoteTemporary(_ path: String) async
     func close() async
 }
 
 extension TransferBackend {
+    func replacementPath(for path: String) async throws -> String { path }
     func removeRemoteTemporary(_ path: String) async {}
     func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? { nil }
     func downloadDirectory(
@@ -546,6 +550,22 @@ final class TransferEngine {
 
     func waitUntilStopped() async {
         await stoppingWorker?.value
+        active = []
+        recent = []
+        updateLivenessCount()
+    }
+
+    /// Forgets the login and the records of an engine whose worker has ended.
+    /// It reads no record, because they may be deleted by now. The engine
+    /// cannot be used again.
+    func releaseAfterStop() {
+        isShutDown = true
+        backgroundRetryWorkItem?.cancel()
+        backgroundRetryWorkItem = nil
+        auth = .none
+        proxyHops = []
+        agentProvider = nil
+        runMemory = [:]
         active = []
         recent = []
         updateLivenessCount()
@@ -1097,7 +1117,15 @@ final class TransferEngine {
     ) async throws -> Task<TransferExecutionResult, Error> {
         switch record.kind {
         case .upload:
-            let temporaryRemote = record.temporaryPath ?? stableRemoteTemporaryPath(for: record.remotePath, id: record.id)
+            let temporaryRemote: String
+            if let existing = record.temporaryPath {
+                temporaryRemote = existing
+            } else {
+                let target = try await overwrite
+                    ? backend.replacementPath(for: record.remotePath)
+                    : record.remotePath
+                temporaryRemote = stableRemoteTemporaryPath(for: target, id: record.id)
+            }
             record.temporaryPath = temporaryRemote
             let resumeOffset = try await uploadResumeOffset(
                 for: record,
@@ -1566,6 +1594,10 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
         }
     }
 
+    func replacementPath(for path: String) async throws -> String {
+        try await sftpSession().replacementTarget(for: path).path
+    }
+
     func uploadFile(
         local: URL,
         remoteFinal: String,
@@ -1593,7 +1625,10 @@ private final class LiveTransferBackend: TransferBackend, @unchecked Sendable {
             remotePath: remoteFinal,
             temporaryRemotePath: temporaryRemote,
             resumeOffset: resumeOffset,
-            renameToFinal: false
+            renameToFinal: false,
+            // Only for the mode of the unfinished file: a private file must not
+            // be readable by others while its replacement is on the way.
+            overwrite: overwrite
         ) { update in
             progress(update.bytesTransferred, update.bytesTotal)
         }

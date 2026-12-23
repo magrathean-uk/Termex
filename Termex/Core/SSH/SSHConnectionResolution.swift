@@ -659,6 +659,28 @@ func resolveAuthentication(
     }
 }
 
+/// A password that the user types after a failed login goes to the destination only. So a jump host
+/// without one must not ask for it as the destination does: every retry would fail the same way.
+private func resolveJumpHostAuthentication(
+    server: ServerSnapshot,
+    config: ResolvedHostConfig?,
+    context: ModelContext,
+    keyResolver: KeyMaterialResolver,
+    secureStore: SecureStoreAdapter
+) async throws -> AuthResolutionOutcome {
+    do {
+        return try await resolveAuthentication(
+            server: server,
+            config: config,
+            context: context,
+            keyResolver: keyResolver,
+            secureStore: secureStore
+        )
+    } catch AuthResolutionError.missingPassword {
+        throw AuthResolutionError.missingProxyJumpCredentials(server.displayName)
+    }
+}
+
 /// Where a server is reached: the SSH config's values where it has any, else the saved ones.
 private func resolvedEndpoint(of server: ServerSnapshot, config: ResolvedHostConfig?) -> SSHHost {
     SSHHost(
@@ -799,7 +821,7 @@ func resolveProxyHops(
         hops.append(contentsOf: jumpProxyOutcome.hops)
 
         let jumpHost = resolvedEndpoint(of: jumpSnapshot, config: jumpConfig)
-        let jumpOutcome = try await resolveAuthentication(
+        let jumpOutcome = try await resolveJumpHostAuthentication(
             server: jumpSnapshot,
             config: jumpConfig,
             context: context,
@@ -852,7 +874,7 @@ func resolveProxyHops(
         }
 
         if jumpHost.isSaved {
-            let hopOutcome = try await resolveAuthentication(
+            let hopOutcome = try await resolveJumpHostAuthentication(
                 server: jumpHost.server,
                 config: jumpHost.config,
                 context: context,

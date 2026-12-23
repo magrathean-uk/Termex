@@ -159,6 +159,13 @@ final class TransferEngineRegistry {
         }
     }
 
+    /// Forgets one engine whose transfers have already stopped, for example
+    /// after its server and its records were deleted.
+    func removeStoppedEngine(_ engine: TransferEngine) {
+        engines = engines.filter { $0.value !== engine }
+        engine.releaseAfterStop()
+    }
+
     func pauseAllActiveForBackgroundExpiration() {
         engines.values.forEach { $0.pauseForBackgroundExpiration() }
     }

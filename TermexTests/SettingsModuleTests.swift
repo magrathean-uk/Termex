@@ -273,6 +273,7 @@ final class SettingsModuleTests: XCTestCase {
         try await AppDataWipePolicy.stopTransfers(in: registry)
 
         XCTAssertEqual(paused.state, .cancelled)
+        XCTAssertTrue(registry.engineList.isEmpty)
         XCTAssertTrue(engine.active.isEmpty)
         XCTAssertTrue(engine.recent.isEmpty)
         XCTAssertFalse(engine.isWorkerRunning)

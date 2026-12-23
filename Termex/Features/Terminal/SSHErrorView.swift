@@ -409,7 +409,7 @@ struct SSHDiagnostic {
                 title: "Proxy Jump Not Ready",
                 summary: "The jump host has no usable credentials.",
                 detail: "The connection requires a proxy jump through \(host), but Termex could not resolve saved credentials or matching config identities for that hop.",
-                suggestion: "Save the jump host as a server with credentials, or import the key referenced by its SSH config.",
+                suggestion: "Save the jump host as a server and enter its password there, or import the key referenced by its SSH config.",
                 rawMessage: e.errorDescription ?? String(describing: e),
                 isAuthFailure: true
             )

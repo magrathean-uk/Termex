@@ -158,6 +158,13 @@ final class ServerFormSupportTests: XCTestCase {
         }
     }
 
+    func testOldKeepAliveOutsideTheRangeDoesNotBlockOtherChanges() {
+        XCTAssertNil(ServerKeepAliveInput.message("2", stored: 2))
+        XCTAssertNotNil(ServerKeepAliveInput.message("3", stored: 2))
+        XCTAssertNotNil(ServerKeepAliveInput.message("0", stored: nil))
+        XCTAssertEqual([0, 2, 5, 60, 7200].map(ServerKeepAliveInput.interval), [nil, 5, 5, 60, 3600])
+    }
+
     // MARK: Keys and snippets
 
     func testOnlyTickedKeysAreSavedInAStableOrder() {

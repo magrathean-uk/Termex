@@ -107,24 +107,8 @@ struct AppDataWipePolicy {
             guard ContinuousClock.now < deadline else { throw AppDataWipeError.transferStillStopping }
             try await Task.sleep(for: .milliseconds(50))
         }
-        for engine in engines {
-            engine.testTearDown()
-            engine.updateConnection(
-                host: SSHHost(hostname: "", username: ""),
-                auth: .none,
-                proxyHops: [],
-                forwardAgent: false,
-                agentProvider: nil,
-                keepAliveInterval: nil
-            )
-        }
-        // The tear-down also cleared the callbacks all engines share.
-        registry.livenessGuard.cancelAllActive = { [weak registry] in
-            registry?.cancelAllActive()
-        }
-        registry.livenessGuard.pauseAllActive = { [weak registry] in
-            registry?.pauseAllActiveForBackgroundExpiration()
-        }
+        // Every worker has ended, so this only drops the records and the logins.
+        await registry.stopAndRemoveAllEngines()
     }
 
     /// Removes what Termex keeps on disk outside its stores. Finished downloads

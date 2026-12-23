@@ -1280,7 +1280,7 @@ struct RemoteFileBrowserSheet: View {
         guard let size = entry.attrs.size else {
             return cachedListing ? "File · size unknown (—)" : "File"
         }
-        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        return ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)
     }
 
     private func defaultMode(for entry: SFTPClient.DirectoryEntry) -> String {

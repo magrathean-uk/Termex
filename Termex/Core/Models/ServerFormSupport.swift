@@ -71,11 +71,19 @@ struct ServerAddressInput: Equatable {
 enum ServerKeepAliveInput {
     static let range = 5 ... 3_600
 
-    static func message(_ text: String) -> String? {
+    /// `stored` is the value saved with the server. One from before this check can be outside the
+    /// range. It must not block other changes; `interval(_:)` makes it harmless.
+    static func message(_ text: String, stored: Int? = nil) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, trimmed != stored.map({ String($0) }) else { return nil }
         if let seconds = Int(trimmed), range.contains(seconds) { return nil }
         return "Keepalive must be from 5 to 3600 seconds, or empty for the global setting."
+    }
+
+    /// A saved override as the connection uses it. An old 0 means no keepalive for this server.
+    static func interval(_ stored: Int) -> TimeInterval? {
+        guard stored > 0 else { return nil }
+        return TimeInterval(min(max(stored, range.lowerBound), range.upperBound))
     }
 }
 
