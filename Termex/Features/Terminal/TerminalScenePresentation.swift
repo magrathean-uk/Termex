@@ -104,7 +104,7 @@ struct TerminalSurfaceGate<Content: View>: View {
             if sessionEnded {
                 TerminalSessionEndedView(
                     compact: compact,
-                    onConnect: serverStillExists ? connectAgain : nil,
+                    onConnect: serverStillExists ? { connectAgain() } : nil,
                     onBackToLibrary: onBackToLibrary
                 )
             } else if isRefused {
