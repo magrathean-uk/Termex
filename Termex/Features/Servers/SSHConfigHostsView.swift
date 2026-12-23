@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class SSHConfigHostsViewModel {
     var hosts: [ResolvedHostConfig] = []
+    /// What the config asks for and Termex does not do.
+    var notices: [String] = []
+    /// What the user has to know after an import or after the config was cleared.
+    var changeMessage: String?
     var errorMessage: String?
     var locationDescription: String?
     var isLoading = false
@@ -16,55 +20,78 @@ final class SSHConfigHostsViewModel {
     var hasConfig = false
     /// Bumped by every refresh and by clear(); a late completion from an older one is dropped.
     private var generation = 0
+    /// The import that the rows come from. Another screen can import a config too.
+    private var loadedImportDate: Date?
 
+    /// Coming back from a host must not reload the list, or it loses its place.
+    func refreshIfNeeded() {
+        guard !isLoading, !hasLoaded || loadedImportDate != ConfigStore.lastImportDate() else { return }
+        refresh()
+    }
+
+    /// The rows stay on screen until the new ones are there.
     func refresh() {
         errorMessage = nil
         loadFailure = nil
         isLoading = true
         generation += 1
         let current = generation
+        // Read before the file, so that an import in the meantime still counts as a change.
+        let importDate = ConfigStore.lastImportDate()
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    let resolved = try ConfigStore.resolveHosts()
+                    let overview = try ConfigStore.overview()
                     let location = ConfigStore.locationDescription()
-                    return (resolved, location)
+                    return (overview, location)
                 }.value
 
                 guard current == generation else { return }
-                hosts = result.0
+                hosts = result.0.hosts
+                notices = result.0.notices
                 locationDescription = result.1
                 hasConfig = true
             } catch ConfigStoreError.missingBookmark {
                 guard current == generation else { return }
                 hosts = []
+                notices = []
+                locationDescription = nil
                 hasConfig = false
                 // No config selected yet — expected initial state, not an error
             } catch {
                 guard current == generation else { return }
                 hosts = []
+                notices = []
                 hasConfig = true
                 loadFailure = UserFacingMessage.config(error)
                 locationDescription = ConfigStore.locationDescription()
             }
+            loadedImportDate = importDate
             isLoading = false
             hasLoaded = true
         }
     }
 
-    func saveBookmark(url: URL) {
+    func importConfig(from url: URL, in context: ModelContext) {
         do {
-            try ConfigStore.saveBookmark(for: url)
+            changeMessage = try ConfigStore.importConfig(from: url, in: context)
             refresh()
         } catch {
             errorMessage = UserFacingMessage.config(error)
         }
     }
 
-    func clear() {
+    func clear(in context: ModelContext) {
+        do {
+            changeMessage = try ConfigStore.clearConfig(in: context)
+        } catch {
+            errorMessage = UserFacingMessage.config(error)
+            return
+        }
         generation += 1
-        ConfigStore.clearBookmark()
+        loadedImportDate = nil
         hosts = []
+        notices = []
         locationDescription = nil
         hasConfig = false
         loadFailure = nil
@@ -73,7 +100,7 @@ final class SSHConfigHostsViewModel {
     }
 
     var listState: ImportListState {
-        if isLoading || !hasLoaded { return .loading }
+        if !hasLoaded || (isLoading && hosts.isEmpty) { return .loading }
         if let loadFailure {
             return .unavailable(title: "Config Unavailable", message: loadFailure, recovery: .retry)
         }
@@ -89,6 +116,7 @@ final class SSHConfigHostsViewModel {
 }
 
 struct SSHConfigHostsView: View {
+    @Environment(\.modelContext) private var modelContext
     @State private var viewModel = SSHConfigHostsViewModel()
     @State private var showingImporter = false
     @State private var exportURL: URL?
@@ -117,14 +145,25 @@ struct SSHConfigHostsView: View {
 
                 if viewModel.locationDescription != nil {
                     Button("Clear Config", role: .destructive) {
-                        viewModel.clear()
+                        viewModel.clear(in: modelContext)
+                    }
+                }
+            }
+
+            if !viewModel.notices.isEmpty {
+                Section("Not Used by Termex") {
+                    ForEach(viewModel.notices, id: \.self) { notice in
+                        Text(notice)
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
 
             Section("Hosts") {
                 if viewModel.listState == .loaded {
-                    ForEach(viewModel.hosts) { host in
+                    // By alias: every reading of the file makes new ids, and the list would jump.
+                    ForEach(viewModel.hosts, id: \.hostAlias) { host in
                         NavigationLink {
                             SSHConfigHostDetailView(host: host)
                         } label: {
@@ -143,6 +182,9 @@ struct SSHConfigHostsView: View {
         }
         .navigationTitle("SSH Config")
         .onAppear {
+            viewModel.refreshIfNeeded()
+        }
+        .refreshable {
             viewModel.refresh()
         }
         .alert(
@@ -156,6 +198,17 @@ struct SSHConfigHostsView: View {
         } message: {
             Text(viewModel.errorMessage ?? "Unknown error")
         }
+        .alert(
+            "SSH Config Changed",
+            isPresented: Binding(
+                get: { viewModel.changeMessage != nil },
+                set: { if !$0 { viewModel.changeMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.changeMessage ?? "")
+        }
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: [.folder, .data, .plainText],
@@ -164,7 +217,7 @@ struct SSHConfigHostsView: View {
             switch result {
             case .success(let urls):
                 if let url = urls.first {
-                    viewModel.saveBookmark(url: url)
+                    viewModel.importConfig(from: url, in: modelContext)
                 }
             case .failure(let error):
                 viewModel.errorMessage = UserFacingMessage.config(error)
@@ -232,6 +285,15 @@ struct SSHConfigHostDetailView: View {
                 row("User", host.user ?? "-")
                 row("Port", String(host.port ?? 22))
                 row("ForwardAgent", boolString(host.forwardAgent))
+                if let interval = host.serverAliveInterval {
+                    row("ServerAliveInterval", interval == 0 ? "Off" : "\(interval) s")
+                }
+                if !host.allowsPassword {
+                    row("Password login", "No")
+                }
+                if !host.allowsKeys {
+                    row("Key login", "No")
+                }
             }
 
             Section("Identities") {
@@ -247,15 +309,51 @@ struct SSHConfigHostDetailView: View {
             }
 
             Section("ProxyJump") {
-                if host.proxyJump.isEmpty {
+                if let proxyCommand = host.proxyCommand {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(proxyCommand)
+                        Text("Termex cannot follow this route. Choose a jump host for the server instead.")
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if host.proxyJump.isEmpty {
                     Text("No proxy jump.")
                         .foregroundStyle(.secondary)
                 } else {
                     Text(host.proxyJump.joined(separator: ", "))
                 }
             }
+
+            let forwards = SSHConfigImportSupport.portForwards(from: host)
+            if !forwards.isEmpty {
+                Section("Port Forwards") {
+                    ForEach(forwards, id: \.summary) { forward in
+                        Text(forward.summary)
+                    }
+                }
+            }
+
+            if !host.ignoredDirectives.isEmpty {
+                Section {
+                    ForEach(host.ignoredDirectives, id: \.self) { directive in
+                        Text(directive)
+                    }
+                } header: {
+                    Text("Not Used by Termex")
+                } footer: {
+                    Text(ignoredDirectivesFooter)
+                }
+            }
         }
         .navigationTitle(host.hostAlias)
+    }
+
+    private var ignoredDirectivesFooter: String {
+        let text = "The config sets these for this host, but they have no effect in Termex."
+        guard host.ignoredDirectives.contains(where: { $0.caseInsensitiveCompare("HostKeyAlias") == .orderedSame }) else {
+            return text
+        }
+        return text + " Without HostKeyAlias, servers that share an address and a port also share one trusted host key."
     }
 
     private func row(_ title: String, _ value: String) -> some View {

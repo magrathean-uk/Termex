@@ -78,7 +78,7 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(host.identityFiles.dropFirst().first, "./keys/prod_key")
         XCTAssertEqual(host.identitiesOnly, true)
         XCTAssertEqual(host.serverAliveInterval, 30)
-        XCTAssertEqual(host.serverAliveCountMax, 3)
+        XCTAssertEqual(host.ignoredDirectives, ["ServerAliveCountMax"])
     }
 
     func testUnsetOverridesStayNilInsteadOfLibraryDefaults() throws {
@@ -635,6 +635,327 @@ final class SSHConfigKitTests: XCTestCase {
             XCTAssertEqual(host.proxyJump, [], command)
             XCTAssertEqual(host.proxyCommand, command)
         }
+    }
+
+    // MARK: Which Host blocks apply
+
+    func testNegatedPatternExcludesTheHost() throws {
+        let resolver = try loadConfig("""
+        Host * !untrusted !bastion
+          ForwardAgent yes
+          ProxyJump bastion
+          User deploy
+        Host !lonely
+          Port 2222
+        Host web !web
+          Port 2223
+        """)
+        for host in ["untrusted", "bastion"] {
+            let excluded = try XCTUnwrap(resolver.resolve(host: host))
+            XCTAssertNil(excluded.forwardAgent, host)
+            XCTAssertEqual(excluded.proxyJump, [], host)
+            XCTAssertNil(excluded.user, host)
+        }
+        let web = try XCTUnwrap(resolver.resolve(host: "web"))
+        XCTAssertEqual(web.forwardAgent, true)
+        XCTAssertEqual(web.proxyJump, ["bastion"])
+        // A negated pattern alone matches nothing, and it wins over a positive one.
+        XCTAssertNil(web.port)
+    }
+
+    func testAliasWithHostNameIsNoAliasWhenItsBlockExcludesIt() throws {
+        let resolver = try loadConfig("""
+        Host prod !prod
+          HostName other.example
+        """)
+        XCTAssertEqual(resolver.resolve(host: "prod")?.hostName, "prod")
+        XCTAssertEqual(resolver.resolve(host: "prod")?.isExplicitHostAlias, false)
+        XCTAssertEqual(resolver.resolveAllHosts().map(\.hostAlias), [])
+    }
+
+    func testSettingsBeforeTheFirstHostLineApplyToEveryHost() throws {
+        let resolver = try loadConfig("""
+        User deploy
+        ServerAliveInterval 30
+        Host web # the shop
+          HostName web.example
+          User shop
+        """)
+        XCTAssertEqual(resolver.resolve(host: "web")?.user, "deploy", "The first value wins")
+        XCTAssertEqual(resolver.resolve(host: "other")?.serverAliveInterval, 30)
+        XCTAssertEqual(resolver.resolveAllHosts().map(\.hostAlias), ["web"], "A comment names no host")
+    }
+
+    func testIdentityFilesOfAllMatchingBlocksAddUp() throws {
+        let resolver = try loadConfig("""
+        Host prod
+          IdentityFile /keys/prod
+          IdentityFile /keys/shared
+        Host other
+          IdentityFile /keys/other
+        Host *
+          IdentityFile /keys/shared
+          IdentityFile /keys/fallback
+        """)
+        XCTAssertEqual(resolver.resolve(host: "prod")?.identityFiles, ["/keys/prod", "/keys/shared", "/keys/fallback"])
+    }
+
+    func testFirstValueInABlockWins() throws {
+        let resolver = try loadConfig("""
+        Host prod
+          HostName first.example
+          HostName second.example
+          Port 2201
+          Port 2202
+        """)
+        XCTAssertEqual(resolver.resolve(host: "prod")?.hostName, "first.example")
+        XCTAssertEqual(resolver.resolve(host: "prod")?.port, 2201)
+    }
+
+    // MARK: Include
+
+    func testIncludeInsideAHostBlockAppliesOnlyToThatBlock() throws {
+        let resolver = try loadFiles([
+            "config": """
+            Host *.corp !open.corp
+              Include corp.conf
+              Port 2222
+            Host *
+              User everyone
+            """,
+            "corp.conf": """
+            IdentityFile /keys/corp
+            Host *
+              ProxyJump bastion.corp
+              ForwardAgent yes
+            Host web
+              User web-user
+            """
+        ])
+        let corp = try XCTUnwrap(resolver.resolve(host: "db.corp"))
+        XCTAssertEqual(corp.proxyJump, ["bastion.corp"])
+        XCTAssertEqual(corp.forwardAgent, true)
+        XCTAssertEqual(corp.identityFiles, ["/keys/corp"])
+        XCTAssertEqual(corp.port, 2222, "The lines after the Include still belong to the block")
+        for host in ["web", "open.corp"] {
+            let other = try XCTUnwrap(resolver.resolve(host: host))
+            XCTAssertEqual(other.proxyJump, [], host)
+            XCTAssertNil(other.forwardAgent, host)
+            XCTAssertEqual(other.identityFiles, [], host)
+            XCTAssertNil(other.port, host)
+            XCTAssertEqual(other.user, "everyone", host)
+        }
+        XCTAssertEqual(resolver.resolveAllHosts(), [], "Nothing can match both *.corp and web")
+    }
+
+    func testNestedIncludesKeepEveryCondition() throws {
+        let resolver = try loadFiles([
+            "config": "Host *.corp\n  Include first.conf\n",
+            "first.conf": "Host db.*\n  Include second.conf\n  Port 2222\n",
+            "second.conf": "Host *\n  User nested\n"
+        ])
+        XCTAssertEqual(resolver.resolve(host: "db.corp")?.user, "nested")
+        XCTAssertEqual(resolver.resolve(host: "db.corp")?.port, 2222)
+        for host in ["db.example", "web.corp"] {
+            XCTAssertNil(resolver.resolve(host: host)?.user, host)
+            XCTAssertNil(resolver.resolve(host: host)?.port, host)
+        }
+    }
+
+    func testSettingsAfterATopLevelIncludeApplyToEveryHost() throws {
+        let resolver = try loadFiles([
+            "config": "Include hosts.conf\nUser deploy\nHost own\n  HostName own.example\n",
+            "hosts.conf": "Host included\n  HostName included.example\n"
+        ])
+        for host in ["included", "own", "other"] {
+            XCTAssertEqual(resolver.resolve(host: host)?.user, "deploy", host)
+        }
+    }
+
+    func testIncludeInsideAMatchBlockStaysInactive() throws {
+        let resolver = try loadFiles([
+            "config": """
+            Match host web exec "test -f /tmp/off-site"
+              Include site.conf
+              User match-user
+            Host *
+              User everyone
+            """,
+            "site.conf": "Host web db\n  Port 2222\n  ProxyJump bastion\n"
+        ])
+        let web = try XCTUnwrap(resolver.resolve(host: "web"))
+        XCTAssertNil(web.port)
+        XCTAssertEqual(web.user, "everyone")
+        XCTAssertNotNil(web.proxyCommand, "The route may apply, so the host is not contacted directly")
+        XCTAssertNil(resolver.resolve(host: "db")?.proxyCommand)
+    }
+
+    func testStoredCopyResolvesLikeTheFilesItCameFrom() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "Host *.corp\n  Include corp.conf ~/.other/missing\n  Port 2222\n"
+            .write(to: directory.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try "Host *\n  User corp\n"
+            .write(to: directory.appendingPathComponent("corp.conf"), atomically: true, encoding: .utf8)
+        let expanded = try SSHConfigLoader().expandedContents(from: directory.appendingPathComponent("config"))
+
+        // The app keeps only the expanded text and expands it again at every use.
+        let resolver = try loadFiles(["config": expanded])
+        XCTAssertEqual(resolver.resolve(host: "db.corp")?.user, "corp")
+        XCTAssertEqual(resolver.resolve(host: "db.corp")?.port, 2222)
+        XCTAssertNil(resolver.resolve(host: "db.example")?.user)
+        XCTAssertEqual(resolver.missingIncludes, ["~/.other/missing"])
+    }
+
+    func testIncludePathsMeanThePickedFolder() throws {
+        let resolver = try loadFiles([
+            "config": "Include ~/.ssh/config.d/*.conf nested/first.conf ho[s]ts-[0-9]\nInclude team-*/config\n",
+            "config.d/a.conf": "Host tilde\n  Port 1001\n",
+            "nested/first.conf": "Include shared.conf\n",
+            "shared.conf": "Host relative\n  Port 1002\n",
+            "nested/shared.conf": "Host beside\n  Port 1003\n",
+            "hosts-7": "Host digit\n  Port 1004\n",
+            "hosts-x": "Host letter\n  Port 1005\n",
+            "team-a/config": "Host team\n  Port 1006\n"
+        ])
+        XCTAssertEqual(resolver.resolveAllHosts().map(\.hostAlias), ["digit", "relative", "team", "tilde"])
+        XCTAssertEqual(resolver.missingIncludes, [])
+    }
+
+    func testIncludesThatOpenNothingAreNamed() throws {
+        let resolver = try loadFiles([
+            "config": """
+            Include ~/.other/ssh/config
+            Include missing/* gone.conf # why
+            Include gone.conf
+            Host web
+              User ops
+            """
+        ])
+        XCTAssertEqual(resolver.missingIncludes, ["~/.other/ssh/config", "missing/*", "gone.conf"])
+        XCTAssertEqual(resolver.resolve(host: "web")?.user, "ops")
+    }
+
+    // MARK: Forwards and addresses
+
+    func testForwardsOfAllMatchingBlocksAddUp() throws {
+        let resolver = try loadConfig("""
+        Host web
+          DynamicForward 1080
+          DynamicForward 1081
+          LocalForward 8080 localhost:80
+        Host *
+          DynamicForward 1082
+          DynamicForward 1080
+          LocalForward 8443 localhost:443
+        """)
+        let web = try XCTUnwrap(resolver.resolve(host: "web"))
+        XCTAssertEqual(web.dynamicForwards.map(\.bindPort), [1080, 1081, 1082])
+        XCTAssertEqual(web.dynamicForwards.map(\.bindAddress), ["127.0.0.1", "127.0.0.1", "127.0.0.1"])
+        XCTAssertEqual(web.localForwards.map(\.bindPort), [8080, 8443])
+    }
+
+    func testForwardAddressForms() throws {
+        let resolver = try loadConfig("""
+        Host web
+          LocalForward :8080 [::1]:5432
+          LocalForward *:8081 db.example:5432
+          LocalForward localhost:8082 [2001:db8::1]:80
+          RemoteForward [::]:9090 127.0.0.1:90
+          DynamicForward *:1080
+        """)
+        let web = try XCTUnwrap(resolver.resolve(host: "web"))
+        XCTAssertEqual(web.localForwards.map(\.bindAddress), ["0.0.0.0", "0.0.0.0", "localhost"])
+        XCTAssertEqual(web.localForwards.map(\.targetHost), ["::1", "db.example", "2001:db8::1"])
+        XCTAssertEqual(web.localForwards.map(\.targetPort), [5432, 5432, 80])
+        XCTAssertEqual(web.remoteForwards.map(\.bindAddress), ["::"])
+        XCTAssertEqual(web.dynamicForwards.map(\.bindAddress), ["0.0.0.0"])
+        XCTAssertEqual(web.ignoredDirectives, [])
+    }
+
+    func testForwardsThatCannotBeUnderstoodAreNamed() throws {
+        let lines = [
+            "LocalForward 8080 localhost", "LocalForward /tmp/a.sock localhost:80", "RemoteForward 1080",
+            "LocalForward 8080 ::1:80", "DynamicForward 99999"
+        ]
+        let resolver = try loadConfig("Host web\n  " + lines.joined(separator: "\n  ") + "\n")
+        let web = try XCTUnwrap(resolver.resolve(host: "web"))
+        XCTAssertEqual(web.localForwards + web.remoteForwards + web.dynamicForwards, [])
+        XCTAssertEqual(web.ignoredDirectives, lines)
+    }
+
+    func testAddressWithAndWithoutBracketsAndPort() {
+        let forms: [(text: String, host: String, port: Int?)] = [
+            ("bastion", "bastion", nil),
+            ("bastion:2222", "bastion", 2222),
+            ("[2001:db8::1]:2222", "2001:db8::1", 2222),
+            ("[2001:db8::1]", "2001:db8::1", nil),
+            ("2001:db8::1", "2001:db8::1", nil),
+            (":8080", "", 8080)
+        ]
+        for form in forms {
+            XCTAssertEqual(SSHConfigAddress(form.text)?.host, form.host, form.text)
+            XCTAssertEqual(SSHConfigAddress(form.text)?.port, form.port, form.text)
+        }
+        for text in ["bastion:", "bastion:ssh", "bastion:0", "bastion:65536", "[::1]22"] {
+            XCTAssertNil(SSHConfigAddress(text), text)
+        }
+        XCTAssertEqual(SSHConfigAddress.text(host: "::1", port: 22), "[::1]:22")
+        XCTAssertEqual(SSHConfigAddress.text(host: "web.example", port: 22), "web.example:22")
+    }
+
+    // MARK: Settings that Termex does not follow
+
+    func testUnsupportedDirectivesOfMatchingBlocksAreNamedOnce() throws {
+        let resolver = try loadConfig("""
+        Host web
+          HostKeyAlias web-key
+          StrictHostKeyChecking yes
+          RekeyLimit nonsense
+          AddKeysToAgent yes
+          UseKeychain yes
+        Host other
+          CertificateFile ~/.ssh/other-cert.pub
+        Host *
+          stricthostkeychecking no
+          UserKnownHostsFile ~/.ssh/work_hosts
+        """)
+        XCTAssertEqual(
+            resolver.resolve(host: "web")?.ignoredDirectives,
+            ["HostKeyAlias", "StrictHostKeyChecking", "RekeyLimit", "UserKnownHostsFile"]
+        )
+    }
+
+    func testAuthenticationSettingsRuleOutLoginMethods() throws {
+        let cases: [(lines: String, password: Bool, keys: Bool)] = [
+            ("User ops", true, true),
+            ("PasswordAuthentication no", false, true),
+            ("PasswordAuthentication no\n  PasswordAuthentication yes", false, true),
+            ("PubkeyAuthentication no", true, false),
+            ("PreferredAuthentications publickey", false, true),
+            ("PreferredAuthentications password,publickey", true, true),
+            ("PreferredAuthentications keyboard-interactive", true, false)
+        ]
+        for (lines, password, keys) in cases {
+            let host = try XCTUnwrap(try loadConfig("Host web\n  \(lines)\n").resolve(host: "web"))
+            XCTAssertEqual(host.allowsPassword, password, lines)
+            XCTAssertEqual(host.allowsKeys, keys, lines)
+            XCTAssertEqual(host.ignoredDirectives, [], lines)
+        }
+    }
+
+    /// Writes the files, whose names may contain folders, and loads the one called "config".
+    private func loadFiles(_ files: [String: String]) throws -> SSHConfigResolver {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (name, text) in files {
+            let url = directory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        return try SSHConfigLoader().load(from: directory.appendingPathComponent("config"))
     }
 
     private func loadConfig(_ text: String) throws -> SSHConfigResolver {
