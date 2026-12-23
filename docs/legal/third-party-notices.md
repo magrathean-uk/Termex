@@ -4,7 +4,7 @@ This page lists the third-party material in Termex, with versions, licences and 
 upstream notice texts that [NOTICE](../../NOTICE) refers to.
 
 It follows the release review boundary in [licensing guidance](licensing.md). Versions
-come from the Package.resolved files at repository commit 22a4e17; licences and copyright
+come from the Package.resolved files at repository commit 5e301e9; licences and copyright
 holders come from each component's own licence file, notice file or source headers at the
 resolved revision.
 
@@ -16,15 +16,15 @@ The app target links these components.
 | --- | --- | --- | --- | --- |
 | SwiftTerm (vendored, `Packages/SwiftTerm`) | Modified copy of 1.20.0 (commit `5d14406`) | MIT | Miguel de Icaza; the xterm.js authors; SourceLair Private Company; Christopher Jeffrey | https://github.com/migueldeicaza/SwiftTerm |
 | swift-nio-ssh (vendored, `Packages/swift-nio-ssh`) | Modified copy of 0.3.5 (commit `791437a`) | Apache-2.0 | Apple Inc. and the SwiftNIO project authors | https://github.com/Joannis/swift-nio-ssh, a fork of https://github.com/apple/swift-nio-ssh |
-| SwiftNIO | 2.103.0 (`21de5f0`) | Apache-2.0 | Apple Inc. and the SwiftNIO project authors | https://github.com/apple/swift-nio |
-| Swift Crypto | 5.0.0 (`a9d1d5a`) | Apache-2.0 | Apple Inc. and the SwiftCrypto project authors | https://github.com/apple/swift-crypto |
-| BoringSSL, compiled into Swift Crypto's CryptoExtras | Revision `0226f30` as vendored in Swift Crypto 5.0.0 | Apache-2.0 | The OpenSSL Project Authors; The BoringSSL Authors; Oracle and/or its affiliates (some files); the fiat-crypto authors (`third_party/fiat`) | https://boringssl.googlesource.com/boringssl |
-| SwiftASN1 | 1.7.3 (`3b6410f`) | Apache-2.0 | Apple Inc. and the SwiftASN1 project authors | https://github.com/apple/swift-asn1 |
+| SwiftNIO | 2.106.1 (`ba59188`) | Apache-2.0 | Apple Inc. and the SwiftNIO project authors | https://github.com/apple/swift-nio |
+| Swift Crypto | 5.4.0 (`df01f95`) | Apache-2.0 | Apple Inc. and the SwiftCrypto project authors | https://github.com/apple/swift-crypto |
+| BoringSSL, compiled into Swift Crypto's CryptoExtras | Revision `d6467d0` as vendored in Swift Crypto 5.4.0 | Apache-2.0 | The OpenSSL Project Authors; The BoringSSL Authors; Oracle and/or its affiliates (some files); the fiat-crypto authors (`third_party/fiat`) | https://boringssl.googlesource.com/boringssl |
+| SwiftASN1 | 1.8.1 (`298eca2`) | Apache-2.0 | Apple Inc. and the SwiftASN1 project authors | https://github.com/apple/swift-asn1 |
 | Swift Atomics | 1.3.1 (`0442cb5`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-atomics |
-| Swift Collections | 1.7.1 (`98ef3c9`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-collections |
+| Swift Collections | 1.7.8 (`c423e34`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-collections |
 | SshConfig | 1.0.1 (`7974cd3`) | Apache-2.0 | Artem Labazin | https://github.com/xxlabaza/SshConfig |
 | `mosh` binary target (`Packages/MoshCore`) | Release `v1.4.0+blink-18.4.5` | GPL-3.0 | See the Mosh project | https://github.com/blinksh/mosh-apple |
-| `Protobuf_C_` binary target (`Packages/MoshCore`) | Release `v3.21.1` of the wrapper, repackaged as `v3.21.1-magrathean.1`; Protocol Buffers 3.21.9 | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple (fetched from https://github.com/magrathean-uk/protobuf-apple) |
+| `Protobuf_C_` binary target (vendored, `Packages/MoshCore/Protobuf_C_.xcframework`) | Release `v3.21.1` of the wrapper, iOS and macOS slices; Protocol Buffers 3.21.9 | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple |
 
 Swift Atomics and Swift Collections are used by SwiftNIO and, for Swift Atomics, by
 swift-nio-ssh. SwiftASN1 is used by Swift Crypto's CryptoExtras. `Apache-2.0 WITH
@@ -38,12 +38,15 @@ software developed by Niels Provos. Those notices stay with that source.
 ## Modified SwiftTerm
 
 `Packages/SwiftTerm` is a modified copy of SwiftTerm 1.20.0 (commit `5d14406`,
-https://github.com/migueldeicaza/SwiftTerm). Eight files under `Sources/SwiftTerm` differ
-from that release: `Terminal.swift`, `Apple/AppleTerminalView.swift`,
-`Apple/TerminalViewDelegate.swift`,
+https://github.com/migueldeicaza/SwiftTerm). These files under `Sources/SwiftTerm`
+differ from that release: `Buffer.swift`, `BufferLine.swift`, `EscapeSequenceParser.swift`,
+`KittyGraphics.swift`, `SixelDcsHandler.swift`, `Terminal.swift`, `TerminalOptions.swift`,
+`Apple/AppleTerminalView.swift`, `Apple/TerminalViewDelegate.swift`,
+`Apple/Metal/CoreTextGlyphRasterizer.swift`, `Apple/Metal/GlyphAtlas.swift`,
 `Apple/Metal/MetalBufferingMode.swift`, `Apple/Metal/MetalTerminalRenderer.swift`,
-`Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift` and
-`iOS/iOSTerminalView.swift`. The package manifest, the sample app and the README also
+`Apple/Metal/Shaders.metal`, `Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift`
+and `iOS/iOSTerminalView.swift`. `Apple/SelectionHandleGeometry.swift` is new and was
+written by Magrathean for Termex. The package manifest, the sample app and the README also
 differ, and some upstream development tools are not included. Termex changes to the sources
 are marked `// Termex patch:` where they are made (for example, `AppleTerminalView.swift` makes
 `queuePendingDisplay` public and adds `noteUserInput(sent:)` so Termex's paste keeps SwiftTerm's
@@ -84,28 +87,47 @@ header, which says what changed. Compared with the base, these files differ:
 - `Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift`
 - `Sources/NIOSSH/Child Channels/SSHChannelType.swift`
 - `Sources/NIOSSH/Child Channels/SSHChildChannel.swift`
+- `Sources/NIOSSH/Connection State Machine/Operations/AcceptsKeyExchangeMessages.swift`
 - `Sources/NIOSSH/Connection State Machine/Operations/AcceptsUserAuthMessages.swift`
+- `Sources/NIOSSH/Connection State Machine/Operations/AcceptsVersionMessages.swift`
+- `Sources/NIOSSH/Connection State Machine/Operations/SendsKeyExchangeMessages.swift`
 - `Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift`
 - `Sources/NIOSSH/Connection State Machine/States/SentVersionState.swift`
 - `Sources/NIOSSH/Constants.swift`
 - `Sources/NIOSSH/Docs.docc/index.md` (notice in an HTML comment)
+- `Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift`
 - `Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift`
+- `Sources/NIOSSH/Keys And Signatures/CustomKeys.swift`
+- `Sources/NIOSSH/Keys And Signatures/NIOSSHCertifiedPublicKey.swift`
+- `Sources/NIOSSH/Keys And Signatures/NIOSSHPrivateKey.swift`
+- `Sources/NIOSSH/Keys And Signatures/NIOSSHPublicKey.swift`
 - `Sources/NIOSSH/Keys And Signatures/NIOSSHSignature.swift`
 - `Sources/NIOSSH/NIOSSHHandler.swift`
 - `Sources/NIOSSH/Role.swift`
 - `Sources/NIOSSH/SSHClientConfiguration.swift`
 - `Sources/NIOSSH/SSHMessages.swift`
 - `Sources/NIOSSH/SSHPacketParser.swift`
+- `Sources/NIOSSH/SSHPacketSerializer.swift`
 - `Sources/NIOSSH/SSHServerConfiguration.swift`
+- `Sources/NIOSSH/User Authentication/ClientUserAuthenticationDelegate.swift`
 - `Sources/NIOSSH/User Authentication/UserAuthenticationMethod.swift`
 - `Sources/NIOSSH/User Authentication/UserAuthenticationStateMachine.swift`
 
-Two files are new:
+`Sources/NIOSSH/NIOSSHError.swift` and `Sources/NIOSSHServer/main.swift` differ as well, but do
+not carry that line yet.
+
+Four files are new:
 
 - `Sources/NIOSSH/_NIOSSHSendableMetatype.swift` is copied unchanged from
   apple/swift-nio-ssh 0.12.0 and later; its notice line records that.
 - `Sources/NIOSSH/TransportProtection/AESCTR.swift` was written by Magrathean for Termex
   and says so in its header.
+- `Sources/NIOSSH/Key Exchange/HybridKeyExchange.swift` and
+  `Sources/NIOSSH/User Authentication/ClientUserAuthenticationOffers.swift` were written by
+  Magrathean for Termex.
+
+Some test files under `Tests/NIOSSHTests` are changed as well, and most of them carry the
+same line.
 
 ## Resolved but not shipped
 
@@ -114,7 +136,7 @@ The Package.resolved files also pin these packages. None is linked into the app.
 | Component | Version | Licence (SPDX) | Why it does not ship |
 | --- | --- | --- | --- |
 | swift-argument-parser | 1.8.2 | Apache-2.0 WITH Swift-exception | Used only by SwiftTerm's `termcast` command-line tool, which the app does not link |
-| Swift System | 1.8.1 | Apache-2.0 WITH Swift-exception | Not used by the SwiftNIO, Swift Crypto or swift-nio-ssh products the app links; also a package-benchmark dependency |
+| Swift System | 1.9.1 (1.8.1 in the SwiftTerm package) | Apache-2.0 WITH Swift-exception | Not used by the SwiftNIO, Swift Crypto or swift-nio-ssh products the app links; also a package-benchmark dependency |
 | swift-docc-plugin | 1.5.0 | Apache-2.0 WITH Swift-exception | Documentation build plugin |
 | swift-docc-symbolkit | 1.0.0 | Apache-2.0 WITH Swift-exception | Dependency of swift-docc-plugin |
 | package-benchmark | 1.36.2 | Apache-2.0 | Used only by SwiftTerm's benchmark target |
@@ -131,28 +153,29 @@ and apple/swift-nio-ssh 0.15.0; that sample is not part of Termex.
 
 ## MoshCore binary targets
 
-`Packages/MoshCore/Package.swift` declares two binary targets fetched from GitHub release
-URLs, with no licence or notice text bundled in this checkout:
+`Packages/MoshCore/Package.swift` declares two binary targets, with no licence or notice text
+bundled in this checkout. `mosh` is fetched from a GitHub release URL and `Protobuf_C_` is kept
+in this repository:
 
 | Target | Source | Release | Recorded licence |
 | --- | --- | --- | --- |
 | `mosh` | https://github.com/blinksh/mosh-apple | `v1.4.0+blink-18.4.5` | GPL-3.0 |
-| `Protobuf_C_` | https://github.com/blinksh/protobuf-apple, repackaged at https://github.com/magrathean-uk/protobuf-apple | `v3.21.1`, repackaged as `v3.21.1-magrathean.1` | BSD-3-Clause |
+| `Protobuf_C_` | https://github.com/blinksh/protobuf-apple | `v3.21.1`, iOS and macOS slices | BSD-3-Clause |
 
 The `Protobuf_C_` licence was established from its source. The blinksh/protobuf-apple
 repository at tag `v3.21.1` builds the framework from the CocoaPods pod `Protobuf-C++`,
 version constraint `~> 3.21`, which is Google's Protocol Buffers C++ runtime. That pod
 declares the BSD-3-Clause licence, and the Protocol Buffers licence reads "Copyright 2008
-Google Inc. All rights reserved." The release's published SHA-256 for
-`Protobuf_C_-static.xcframework.zip` matches the checksum in the manifest. The wrapper
-repository has no licence file. The headers inside that archive define
-`GOOGLE_PROTOBUF_VERSION 3021009`, so the binary is Protocol Buffers 3.21.9.
+Google Inc. All rights reserved." The wrapper repository has no licence file. The headers
+inside the framework define `GOOGLE_PROTOBUF_VERSION 3021009`, so the binary is Protocol
+Buffers 3.21.9.
 
-Since 17 December 2026 MoshCore fetches the archive from the magrathean-uk fork's release
-`v3.21.1-magrathean.1` (SHA-256 `92cd8f72...b493`). It is the upstream archive with four
-dangling symlinks removed from the macOS and Mac Catalyst slices (`PrivateHeaders` and
-`Versions/A/Headers/Headers`), which Xcode 27.3 refuses to extract. All 1,093 regular files are
-byte-identical to upstream.
+Since 23 December 2026 the framework is kept at `Packages/MoshCore/Protobuf_C_.xcframework`. It
+holds the iOS device, iOS simulator and macOS slices of the upstream archive
+`Protobuf_C_-static.xcframework.zip` (SHA-256 `a74e2389...377a`), without the debug symbols and
+without two dangling symlinks in the macOS slice (`PrivateHeaders` and
+`Versions/A/Headers/Headers`), which Xcode 27.3 refuses to extract. `Info.plist` lists only these
+slices. The other 404 regular files are byte-identical to upstream.
 
 This is a factual record of what the manifest declares and what the owner has confirmed
 for `mosh`; it does not draw a conclusion about Termex's distribution obligations under
@@ -164,7 +187,7 @@ The Apache-2.0 components below ship a NOTICE file. Each is reproduced verbatim 
 resolved release. swift-nio-ssh, Swift Atomics, Swift Collections, SshConfig and BoringSSL
 have no NOTICE file at the resolved revision.
 
-### SwiftNIO 2.103.0 — NOTICE.txt
+### SwiftNIO 2.106.1 — NOTICE.txt
 
 ```text
 
@@ -275,7 +298,7 @@ This product contains a derivation of "TokenBucket.swift" from Swift Package Man
     * https://github.com/swiftlang/swift-package-manager
 ```
 
-### Swift Crypto 5.0.0 — NOTICE.txt
+### Swift Crypto 5.4.0 — NOTICE.txt
 
 ```text
                             The SwiftCrypto Project
@@ -322,7 +345,7 @@ This product contains a derivation of various files from SwiftNIO.
     * https://github.com/apple/swift-nio
 ```
 
-### SwiftASN1 1.7.3 — NOTICE.txt
+### SwiftASN1 1.8.1 — NOTICE.txt
 
 ```text
 

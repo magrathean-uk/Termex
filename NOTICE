@@ -35,13 +35,12 @@ Packages/SSHCore/Sources/CBcrypt/ (bcrypt and Blowfish, OpenBSD-derived) — thi
 includes software developed by Niels Provos. The original copyright, conditions and
 disclaimer notices are retained in the source.
 
-Packages/MoshCore/ declares two binary targets fetched at build time, neither of which
-bundles a licence or notice file in this checkout:
+Packages/MoshCore/ declares two binary targets, `mosh` fetched at build time and
+`Protobuf_C_` kept in this repository. Neither comes with a licence or notice file:
 
 - `mosh`, from https://github.com/blinksh/mosh-apple (release v1.4.0+blink-18.4.5) —
   GNU General Public License, version 3 (GPL-3.0).
-- `Protobuf_C_`, from https://github.com/magrathean-uk/protobuf-apple (release
-  v3.21.1-magrathean.1), a repackaged copy of
+- `Protobuf_C_`, kept in Packages/MoshCore/Protobuf_C_.xcframework, from
   https://github.com/blinksh/protobuf-apple (release v3.21.1) — a build of Google's
   Protocol Buffers C++ runtime 3.21.9 (CocoaPods pod Protobuf-C++), BSD 3-Clause
   License, Copyright 2008 Google Inc.
