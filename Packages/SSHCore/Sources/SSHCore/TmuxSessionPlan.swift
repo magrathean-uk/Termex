@@ -191,7 +191,7 @@ public enum TmuxSessionPlan {
         let suffixPattern = shellQuoted(sessionNameSuffix(for: config) + "$")
         return """
         if ! tmux has-session -t \(session) 2>/dev/null; then
-            termex_earlier_session=$(tmux list-panes -a -F '#{pane_dead} #{session_activity} #{session_id} #{session_name}' 2>/dev/null | grep -e \(suffixPattern) | sort -k1,1 -k2,2nr | sed -n 1p | cut -d ' ' -f 3)
+            termex_earlier_session=$(tmux list-panes -a -F '#{pane_dead} #{session_activity} #{session_id} #{session_name}' 2>/dev/null | grep -e \(suffixPattern) | sort -k1,1 -k2,2nr | sed -n 1p | cut -d ' ' -f 3) || termex_earlier_session=""
             if [ -n "$termex_earlier_session" ]; then
                 tmux rename-session -t "$termex_earlier_session" \(session) >/dev/null 2>&1 || true
             fi

@@ -1117,14 +1117,19 @@ final class TransferEngine {
     ) async throws -> Task<TransferExecutionResult, Error> {
         switch record.kind {
         case .upload:
-            let temporaryRemote: String
-            if let existing = record.temporaryPath {
-                temporaryRemote = existing
-            } else {
-                let target = try await overwrite
-                    ? backend.replacementPath(for: record.remotePath)
-                    : record.remotePath
-                temporaryRemote = stableRemoteTemporaryPath(for: target, id: record.id)
+            let target = try await overwrite
+                ? backend.replacementPath(for: record.remotePath)
+                : record.remotePath
+            var temporaryRemote = stableRemoteTemporaryPath(for: target, id: record.id)
+            if let earlier = record.temporaryPath {
+                if (earlier as NSString).deletingLastPathComponent
+                    == (temporaryRemote as NSString).deletingLastPathComponent {
+                    temporaryRemote = earlier
+                } else {
+                    // Another choice in the overwrite question moved the target, maybe to another
+                    // filesystem, where the finished file could not be renamed into place.
+                    await backend.removeRemoteTemporary(earlier)
+                }
             }
             record.temporaryPath = temporaryRemote
             let resumeOffset = try await uploadResumeOffset(

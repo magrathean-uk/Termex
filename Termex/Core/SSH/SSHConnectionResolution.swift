@@ -516,7 +516,7 @@ func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
         let config = try resolveSavedConfig(
             name: server.name,
             hostname: server.hostname,
-            lookup: ConfigStore.resolveHost
+            lookup: { try ConfigStore.resolveHost($0, savedPort: server.port) }
         )
         return expandingLoginTokens(in: config, user: server.username, port: server.port)
     } catch ConfigStoreError.missingBookmark {

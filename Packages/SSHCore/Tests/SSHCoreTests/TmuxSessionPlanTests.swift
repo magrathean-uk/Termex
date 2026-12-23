@@ -484,6 +484,15 @@ final class TmuxSessionPlanTests: XCTestCase {
         }
     }
 
+    /// A login shell can stop at the first failed command. Finding no earlier session is not one.
+    func testRealTmuxCreatesSessionInAShellThatStopsOnErrors() throws {
+        let sandbox = try makeSandbox()
+        let script = TmuxSessionPlan.decisionProbeScript(for: decisionConfig(), intent: .initial)
+        let result = sandbox.run("/bin/bash", ["-c", "set -eo pipefail\n" + script])
+        XCTAssertEqual(result.status, 0, result.out)
+        XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
+    }
+
     func testRealTmuxHostEditPicksLatestLiveSessionAndLeavesOthersAlone() throws {
         let sandbox = try makeSandbox()
         let older = TmuxSessionPlan.sessionName(for: decisionConfig(hostname: "older.example.com"))

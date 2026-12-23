@@ -50,9 +50,9 @@ struct ConfigStore {
         return resolver.resolveAllHosts()
     }
 
-    static func resolveHost(_ host: String) throws -> ResolvedHostConfig? {
+    static func resolveHost(_ host: String, savedPort: Int? = nil) throws -> ResolvedHostConfig? {
         let resolver = try loadResolver()
-        return resolver.resolve(host: host)
+        return resolver.resolve(host: host, savedPort: savedPort)
     }
 
     @discardableResult

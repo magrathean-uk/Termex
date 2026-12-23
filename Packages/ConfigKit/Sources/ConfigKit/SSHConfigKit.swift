@@ -151,10 +151,12 @@ public struct SSHConfigResolver {
     /// False when the text held no Host block, so that nothing in it can apply to any host.
     public var hasHostBlocks: Bool { !config.hosts.isEmpty }
 
-    public func resolve(host: String) -> ResolvedHostConfig? {
+    /// `savedPort` is the port of the saved server, which counts where the config sets none. It tells
+    /// a host from a jump host with the same name on another port.
+    public func resolve(host: String, savedPort: Int? = nil) -> ResolvedHostConfig? {
         guard !host.isEmpty else { return nil }
         let properties = config.resolve(for: host)
-        var explicit = explicitOverrides(for: host)
+        var explicit = explicitOverrides(for: host, savedPort: savedPort)
         if containsMatchBlock {
             explicit.forwardAgent = .no
         }
@@ -183,7 +185,7 @@ public struct SSHConfigResolver {
     /// ForwardAgent no, six default IdentityFile paths), so a host that never sets them looks as
     /// if it did. Termex treats these as optional overrides of the server profile and the app
     /// defaults, so read them only from the Host blocks that actually match (#33).
-    private func explicitOverrides(for host: String) -> ExplicitHostOverrides {
+    private func explicitOverrides(for host: String, savedPort: Int?) -> ExplicitHostOverrides {
         var overrides = ExplicitHostOverrides()
         let blocks = matchingBlocks(for: host)
         for (index, candidateProperties) in blocks.enumerated() {
@@ -194,7 +196,9 @@ public struct SSHConfigResolver {
             overrides.port = overrides.port ?? candidateProperties.port
             if overrides.proxyJump == nil, overrides.proxyCommand == nil {
                 if let route = matchRoutes[candidateProperties.proxyCommand ?? ""],
-                   !mayApply(route, to: host, blocks: blocks, blocksAbove: Array(blocks.prefix(index))) {
+                   !mayApply(
+                       route, to: host, savedPort: savedPort, blocks: blocks, blocksAbove: Array(blocks.prefix(index))
+                   ) {
                     continue
                 }
                 overrides.proxyJump = candidateProperties.proxyJump
@@ -221,6 +225,7 @@ public struct SSHConfigResolver {
     private func mayApply(
         _ route: MatchRoute,
         to host: String,
+        savedPort: Int?,
         blocks: [ssh.Properties],
         blocksAbove: [ssh.Properties]
     ) -> Bool {
@@ -253,7 +258,7 @@ public struct SSHConfigResolver {
         let jumpName = resolvedHostName(for: jumpAlias, in: jumpBlocks)
         let jumpPort = jump.port ?? configuredPort(in: jumpBlocks) ?? 22
         let isItself = jumpName.caseInsensitiveCompare(finalName) == .orderedSame
-            && (configuredPort(in: blocks) ?? jumpPort) == jumpPort
+            && (configuredPort(in: blocks) ?? savedPort ?? jumpPort) == jumpPort
         return !isItself
     }
 
@@ -273,6 +278,9 @@ public struct SSHConfigLoader {
     /// Parses text that `expandedContents(from:)` returned, without a file in between.
     public func load(expandedContents: String) throws -> SSHConfigResolver {
         let parsable = parsableContents(expandedContents)
+        if let line = lineWithLoneQuote(in: parsable.text) {
+            throw SSHConfigError.invalidConfig("A quotation mark has no end in the SSH config line \"\(line)\".")
+        }
         let config = try ssh.Config.parse(parsable.text)
         return SSHConfigResolver(
             config: config,
@@ -393,6 +401,19 @@ private func matchesPatternList(_ list: String, value: String) -> Bool {
         isMatch = true
     }
     return isMatch
+}
+
+/// SshConfig traps on a value that is only one quotation mark.
+private func lineWithLoneQuote(in contents: String) -> String? {
+    contents.split(whereSeparator: \.isNewline)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .first { line in
+            var value = line.drop { $0 != " " && $0 != "\t" && $0 != "=" }.drop { $0 == " " || $0 == "\t" }
+            if value.first == "=" {
+                value = value.dropFirst()
+            }
+            return value.trimmingCharacters(in: .whitespaces) == "\""
+        }
 }
 
 /// The lower-case keyword of a config line, nil for an empty line or a comment.

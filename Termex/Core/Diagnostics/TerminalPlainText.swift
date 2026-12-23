@@ -38,6 +38,9 @@ struct TerminalPlainText {
     private static let editableUnits = 4_096
     /// How far left of a correction the name of a secret may start.
     private static let nameUnits = 256
+    /// What all checks for secrets together may read. Output that keeps moving back could otherwise
+    /// make a transcript of a few megabytes take many minutes.
+    private static let maximumCheckedUnits = 8_000_000
     private static let mask = UInt16(UInt8(ascii: "*"))
 
     private var units: [UInt16] = []
@@ -47,10 +50,14 @@ struct TerminalPlainText {
     private var pendingInserts = 0
     /// The cursor moved back and the text there has not been checked for secrets since.
     private var needsSecretCheck = false
+    /// The last check left the rest of a secret right of the cursor, because its name is on the left.
+    private var keptSecret = false
+    private var checkedUnits = 0
 
     private static func isControl(_ c: UInt16) -> Bool { c < 0x20 || (0x7F...0x9F).contains(c) }
 
     private static func letters(_ text: String) -> Set<UInt16> { Set(text.utf16) }
+    private static let wordUnits = letters("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
     /// Final bytes of control sequences that move the cursor to another place.
     private static let cursorMoves = letters("ABEFGHadefru`")
     /// Final bytes of short sequences that move the cursor to another row.
@@ -147,9 +154,8 @@ struct TerminalPlainText {
                 units.removeLast(units.count - cursor)
             }
         case UInt8(ascii: "P"):
-            let end = cursor + min(count, units.count - cursor)
-            maskSecrets(keptFrom: end)
-            units.removeSubrange(cursor..<end)
+            maskSecrets(keptFrom: cursor + min(count, units.count - cursor))
+            units.removeSubrange(cursor..<cursor + min(count, units.count - cursor))
         case UInt8(ascii: "@"):
             pendingInserts = count
         default:
@@ -160,7 +166,8 @@ struct TerminalPlainText {
     // MARK: - Writing
 
     private mutating func put(_ c: UInt16) {
-        maskSecrets(keptFrom: pendingInserts > 0 ? cursor : cursor + 1)
+        // A space or quote ends a value, so what follows it would no longer belong to the name.
+        maskSecrets(keptFrom: pendingInserts > 0 ? cursor : cursor + 1, splitsValue: !Self.wordUnits.contains(c))
         if cursor == units.count {
             units.append(c)
         } else if pendingInserts > 0 {
@@ -200,15 +207,27 @@ struct TerminalPlainText {
 
     /// Masks the secrets right of the cursor, before an edit there that keeps the old text from
     /// `rest` on. Masks to the end of the line, in place, so that later output can still replace it.
-    private mutating func maskSecrets(keptFrom rest: Int) {
-        guard needsSecretCheck, units.dropFirst(rest).contains(where: { $0 > Self.space }) else { return }
+    private mutating func maskSecrets(keptFrom rest: Int, splitsValue: Bool = false) {
+        guard needsSecretCheck || (keptSecret && splitsValue),
+              units.dropFirst(rest).contains(where: { $0 > Self.space }) else { return }
         needsSecretCheck = false
+        keptSecret = false
         let start = max(lineStart, cursor - Self.nameUnits)
+        checkedUnits += units.count - start
+        guard checkedUnits <= Self.maximumCheckedUnits else {
+            // Not checked, so not shown.
+            units.removeLast(units.count - cursor)
+            return
+        }
         let line = secrets(in: start..<units.count)
         guard line.count > 0 else { return }
         // A secret that starts left of the cursor keeps its name, so the redactor still finds it.
-        if line.first < cursor, max(1, secrets(in: start..<cursor).count) >= line.count { return }
-        for i in units.indices.dropFirst(max(cursor, line.first)) where units[i] > Self.space {
+        if !splitsValue, line.first < cursor, max(1, secrets(in: start..<cursor).count) >= line.count {
+            keptSecret = true
+            return
+        }
+        // A split value goes as a whole: the start of a password in a link is only known by its end.
+        for i in units.indices.dropFirst(splitsValue ? line.first : max(cursor, line.first)) where units[i] > Self.space {
             units[i] = Self.mask
         }
     }

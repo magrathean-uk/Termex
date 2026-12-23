@@ -477,6 +477,27 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertNil(routed.proxyCommand)
     }
 
+    func testMatchRouteToTheSameNameOnAnotherPortIsNotTheHostItself() throws {
+        let resolver = try loadConfig("""
+        Match host gateway.example
+          ProxyJump gateway.example:2200
+        """)
+        for (savedPort, isRefused) in [(22, true), (2200, false), (nil, false)] as [(Int?, Bool)] {
+            let resolved = try XCTUnwrap(resolver.resolve(host: "gateway.example", savedPort: savedPort))
+            XCTAssertEqual(resolved.proxyCommand != nil, isRefused, String(describing: savedPort))
+        }
+    }
+
+    func testValueOfOneQuotationMarkIsRefused() throws {
+        for line in ["User \"", "  HostName\t\"  ", "ProxyCommand=\"", "IdentityFile =\"", "Port = \""] {
+            XCTAssertThrowsError(try loadConfig("Host web\n\(line)\nHost other\n  User ops\n"), line) { error in
+                XCTAssertTrue(error is SSHConfigError, "\(error)")
+            }
+        }
+        XCTAssertThrowsError(try loadConfig("Host \"\n  User ops\n"))
+        XCTAssertNoThrow(try loadConfig("Host web\n  User \"\"\n  IdentityFile \"~/a b\"\n"))
+    }
+
     func testMatchConditionsThatCannotBeCheckedMayHold() throws {
         let resolver = try loadConfig("""
         Match host web exec "test -f /tmp/off-site"

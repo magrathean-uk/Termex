@@ -1363,7 +1363,10 @@ enum TermexArchiveTransfer {
                     record.preferredCertificateIDs = server.preferredCertificateIDs
 
                     if let passwordData = server.passwordData {
-                        let passwordKeychainID = record.passwordKeychainID ?? UUID().uuidString
+                        // A new destination needs a new identifier. Another device may still hold the
+                        // old server's password under the old one and would send it there.
+                        let passwordKeychainID = (loginTargetChanged ? nil : record.passwordKeychainID)
+                            ?? UUID().uuidString
                         secureTransaction.stageSave(id: passwordKeychainID, data: passwordData, sensitive: false)
                         record.passwordKeychainID = passwordKeychainID
                     } else if loginTargetChanged, record.passwordKeychainID != nil {

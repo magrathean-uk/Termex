@@ -632,6 +632,29 @@ final class TransferEngineTests: XCTestCase {
         )
     }
 
+    func testRetryWithAnotherChoiceStagesBesideTheNewTarget() async throws {
+        let harness = try makeHarness()
+        harness.backend.existingRemotePaths = ["/enabled/site"]
+        harness.backend.replacementPaths = ["/enabled/site": "/available/site"]
+        harness.backend.uploadError = TestTransferError.boom
+        harness.policy.uiPresenter = { _, _ in .overwrite(applyToAll: false) }
+        let site = try harness.makeLocalFile(named: "site", contents: "1")
+        harness.engine.enqueueUpload(localFiles: [site], to: "/enabled")
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        harness.backend.uploadError = nil
+        harness.policy.uiPresenter = { _, _ in .rename(applyToAll: false) }
+        harness.engine.retry(try XCTUnwrap(harness.engine.recent.first))
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.engine.recent.first?.state, .completedVerified)
+        XCTAssertEqual(
+            harness.backend.uploadStagingPaths.map { ($0 as NSString).deletingLastPathComponent },
+            ["/available", "/enabled"]
+        )
+    }
+
     func testUploadRenameDecisionFinalisesWithoutOverwrite() async throws {
         let harness = try makeHarness()
         harness.policy.uiPresenter = { _, _ in .rename(applyToAll: false) }

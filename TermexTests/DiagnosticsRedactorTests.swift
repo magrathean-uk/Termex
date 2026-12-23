@@ -386,6 +386,22 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertEqual(DiagnosticsRedactor.redact(prompt), prompt)
     }
 
+    func testSpaceTypedIntoASecretDoesNotShowItsEnd() {
+        let r = DiagnosticsRedactor.generic
+        for typed in [" ", "a ", "ab\t", "\u{1B}[@ "] {
+            let output = DiagnosticsRedactor.redact("token: Zq9Xw8Vt7Rk\u{1B}[9D\(typed)")
+            XCTAssertTrue(output.hasPrefix("token: \(r)"), output)
+            XCTAssertFalse(output.contains("8Vt7Rk"), output)
+        }
+    }
+
+    func testEndlessCorrectionsStayBounded() {
+        let output = String(repeating: "a", count: 4_000) + "\u{1B}[3900D" + String(repeating: "\u{08}x", count: 100_000)
+        let started = Date()
+        XCTAssertFalse(DiagnosticsRedactor.redact(output + "\npassword=Hn7tr2 end").contains("Hn7tr2"))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
+    }
+
     func testLongDashRulerStaysLinear() {
         let ruler = String(repeating: "-", count: 60_000) + " end"
         let started = Date()

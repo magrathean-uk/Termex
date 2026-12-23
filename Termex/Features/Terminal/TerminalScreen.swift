@@ -64,6 +64,7 @@ struct TerminalSessionScreen: View {
     @State private var showingShellIntegrationOffer = false
     @State private var uploadCoordinator = UploadPickerCoordinator()
     @State private var exportURL: URL?
+    @State private var isPreparingDiagnostics = false
     @State private var webPreviewRequest: WebPreviewRequest?
     @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
@@ -410,6 +411,7 @@ struct TerminalSessionScreen: View {
                 server: viewModel.server
             )
         }
+        .overlay(alignment: .top) { diagnosticsProgress }
         .sheet(
             isPresented: Binding(
                 get: { exportURL != nil },
@@ -433,6 +435,16 @@ struct TerminalSessionScreen: View {
             }
         }
         .focusedSceneValue(\.terminalCommands, commandActions)
+    }
+
+    @ViewBuilder
+    private var diagnosticsProgress: some View {
+        if isPreparingDiagnostics {
+            ProgressView("Preparing diagnostics…")
+                .padding()
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding()
+        }
     }
 
     /// Any sheet, cover, importer or prompt this screen has up.
@@ -710,17 +722,22 @@ struct TerminalSessionScreen: View {
     }
 
     private func prepareDiagnosticsExport() {
-        do {
-            exportURL = try DiagnosticsArchiveBuilder.buildArchive(
-                for: DiagnosticsArchiveRequest(
-                    scopeName: viewModel.server.displayName,
-                    serverID: viewModel.server.id,
-                    connectionReport: viewModel.connectionReport,
-                    transcript: viewModel.terminalController.exportTranscript()
+        guard !isPreparingDiagnostics else { return }
+        isPreparingDiagnostics = true
+        Task {
+            defer { isPreparingDiagnostics = false }
+            do {
+                exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+                    for: DiagnosticsArchiveRequest(
+                        scopeName: viewModel.server.displayName,
+                        serverID: viewModel.server.id,
+                        connectionReport: viewModel.connectionReport,
+                        transcript: viewModel.terminalController.exportTranscript()
+                    )
                 )
-            )
-        } catch {
-            viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
+            } catch {
+                viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
+            }
         }
     }
 

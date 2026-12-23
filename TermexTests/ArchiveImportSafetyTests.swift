@@ -293,6 +293,34 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertFalse(ServerGraphValidator.createsCycle(serverID: UUID(), selectedJumpHostID: serverID, in: servers))
     }
 
+    func testArchivedPasswordForANewDestinationGetsANewIdentifier() throws {
+        for (hostname, isSameTarget) in [("host.example", true), ("moved.example", false)] {
+            let serverID = UUID()
+            let context = try ArchiveImportFixture.makeContext()
+            context.insert(ServerProfile(
+                id: serverID, name: "Local", hostname: "host.example", username: "deploy",
+                passwordKeychainID: "local-password"
+            ))
+            try context.save()
+            let store = ArchiveImportMemoryStore()
+            store.seed("local-password", "old")
+            let url = try ArchiveImportFixture.writeArchive(servers: [ArchiveImportFixture.server(
+                id: serverID, name: "Local", hostname: hostname, passwordData: Data("new".utf8)
+            )])
+            defer { try? FileManager.default.removeItem(at: url) }
+            _ = try TermexArchiveTransfer.importArchive(
+                from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+            )
+
+            let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+            let passwordID = try XCTUnwrap(server.passwordKeychainID)
+            XCTAssertEqual(store.value(passwordID), "new", hostname)
+            // Another synced device still has the old server's password under the old identifier.
+            XCTAssertEqual(passwordID == "local-password", isSameTarget, hostname)
+            XCTAssertEqual(store.value("local-password"), isSameTarget ? "new" : "old", hostname)
+        }
+    }
+
     // MARK: The duplicate copy that carries the secret wins
 
     func testDuplicateArchiveKeyPrefersTheCopyWithTheSecret() throws {

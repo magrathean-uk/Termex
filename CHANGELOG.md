@@ -25,7 +25,10 @@ release metadata, not here.
 - Wipe All App Data names every device that it reaches, stops transfers first and removes transcripts and temporary
   files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
   with an impossible port and keys that do not match the ones on this device.
-- Nothing connects before App Lock is unlocked, and diagnostics are redacted from the text without its colour codes.
+- Nothing connects before App Lock is unlocked. Diagnostics are redacted from the text without its colour codes, and
+  preparing them no longer freezes the app.
+- A password that an archive import brings for a changed destination no longer shares its Keychain entry with the old
+  one, so another device cannot send the old password to the new host.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
   when it is used, and 0 means no keepalive.
 
