@@ -230,7 +230,7 @@ public final class Buffer {
         attachedImageBytesSinceCount += Buffer.estimatedBytes(of: image)
         if attachedImageBytesSinceCount > Buffer.maximumAttachedImageBytes / 8 {
             attachedImageBytesSinceCount = 0
-            trimAttachedImages()
+            trimAttachedImages(newestLine: index)
         }
     }
 
@@ -238,6 +238,9 @@ public final class Buffer {
     // that it covers, and only an erase or a scroll removes them. This keeps about 18 full screens
     // of an iPhone or 5 of the largest iPad, as counted by `estimatedBytes`.
     static let maximumAttachedImageBytes = 256 * 1024 * 1024
+    /// The view attaches an image row by row, up to this many screens high
+    /// (`TermexImageLimits.maxScreensHigh`, which is not available on every platform).
+    static let maximumImageScreensHigh = 4
     private var attachedImageBytesSinceCount = 0
 
     /// The view reports sizes in points and draws at up to three pixels per point.
@@ -246,8 +249,11 @@ public final class Buffer {
     }
 
     /// Drops the oldest images until the rest fits: first the older ones on lines that hold
-    /// several, then whole lines from the top.
-    private func trimAttachedImages() {
+    /// several, then whole lines from the top. One image of the largest size can be over the limit
+    /// by itself, so the lines that the image ending at `newestLine` can cover keep their newest one.
+    private func trimAttachedImages(newestLine: Int) {
+        // One line more than the screens, as the view rounds the number of rows up.
+        let firstKeptLine = newestLine - rows * Buffer.maximumImageScreensHigh
         var total = 0
         var keep = 0
         for i in 0..<lines.count {
@@ -258,10 +264,11 @@ public final class Buffer {
         while total > Buffer.maximumAttachedImageBytes && keep > 0 {
             keep /= 2
             for i in 0..<lines.count where total > Buffer.maximumAttachedImageBytes {
-                guard let images = lines[i].images, images.count > keep else { continue }
-                let dropped = images.dropLast(keep)
+                let keepOnLine = i >= firstKeptLine && i <= newestLine ? max(keep, 1) : keep
+                guard let images = lines[i].images, images.count > keepOnLine else { continue }
+                let dropped = images.dropLast(keepOnLine)
                 total -= dropped.reduce(0) { $0 + Buffer.estimatedBytes(of: $1) }
-                setImages(Array(images.suffix(keep)), onLineAt: i)
+                setImages(Array(images.suffix(keepOnLine)), onLineAt: i)
             }
         }
     }

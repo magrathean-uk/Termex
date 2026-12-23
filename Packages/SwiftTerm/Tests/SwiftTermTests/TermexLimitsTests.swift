@@ -386,6 +386,39 @@ final class TermexLimitsTests {
         #expect(images.last?.col == 39)
     }
 
+    @Test func imageOfTheLargestDisplaySizeKeepsAllItsRows() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5, scrollback: 100)
+        let buffer = terminal.buffer
+        #expect(Buffer.maximumImageScreensHigh == TermexImageLimits.maxScreensHigh)
+
+        // Two screens wide and four high on a 1024 x 1366 point iPad, attached as the view does it.
+        let rowCount = buffer.rows * TermexImageLimits.maxScreensHigh
+        let rowHeight = 1366 * TermexImageLimits.maxScreensHigh / rowCount
+        func draw(col: Int) {
+            for _ in 0..<rowCount {
+                let stripe = MockTerminalImage(pixelWidth: 2048, pixelHeight: rowHeight, col: col)
+                buffer.attachImage(stripe, toLineAt: buffer.y + buffer.yBase)
+                terminal.cmdLineFeed()
+            }
+        }
+        func rowsWithImage(col: Int) -> Int {
+            (0..<buffer.lines.count).filter { row in
+                (buffer.lines[row].images ?? []).contains { $0.col == col }
+            }.count
+        }
+
+        let stripe = MockTerminalImage(pixelWidth: 2048, pixelHeight: rowHeight, col: 0)
+        #expect(Buffer.estimatedBytes(of: stripe) * rowCount > Buffer.maximumAttachedImageBytes)
+
+        draw(col: 1)
+        #expect(rowsWithImage(col: 1) == rowCount)
+
+        // The next image still pushes the older one out.
+        draw(col: 2)
+        #expect(rowsWithImage(col: 2) == rowCount)
+        #expect(rowsWithImage(col: 1) <= 1)
+    }
+
     @Test func eraseBelowRemovesTheImagesOfErasedRowsButNotKittyPlacements() {
         let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
         terminal.buffer.attachImage(MockTerminalImage(), toLineAt: 0)
