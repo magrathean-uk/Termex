@@ -309,6 +309,9 @@ final class TerminalSessionEngine {
     /// Passwords typed after a refused login, each for the one server that refused it. They serve
     /// the reconnects of this session too, until the user disconnects or the server refuses them.
     private var typedPasswords = TypedPasswords()
+    /// Where the typed password of the destination belongs. An edited server or another SSH config
+    /// can lead elsewhere at the next reconnect.
+    private var typedPasswordLogin: JumpHostLogin?
     /// The jump host that needs the next typed password, or nil for the destination.
     private var passwordRequester: JumpHostLogin?
     /// Set by the switch below the password field.
@@ -443,9 +446,16 @@ final class TerminalSessionEngine {
     /// Retry connection with a user-supplied password (auth failure auto-fix)
     func connectWithPassword(_ password: String, using modelContext: ModelContext) {
         typedPasswords.set(password, for: passwordRequester)
+        if passwordRequester == nil { typedPasswordLogin = destinationLogin }
         passwordToSave = savesTypedPassword && canSaveTypedPassword ? password : nil
         savesTypedPassword = false
         connect(using: modelContext)
+    }
+
+    private var destinationLogin: JumpHostLogin {
+        let snapshot = ServerSnapshot(server: server)
+        let config = (try? resolveConfig(for: snapshot)) ?? nil
+        return JumpHostLogin(resolvedEndpoint(of: snapshot, config: config))
     }
 
     /// False for a jump host, whose login is not that of this server, for a server that is not
@@ -457,6 +467,8 @@ final class TerminalSessionEngine {
     private func saveAcceptedPassword() {
         guard let password = passwordToSave else { return }
         passwordToSave = nil
+        // The server was edited while this connection was being made.
+        guard typedPasswordLogin == destinationLogin else { return }
         let previousID = server.passwordKeychainID
         do {
             try CredentialRepair.savePassword(password, for: server, secureStore: secureStore)
@@ -527,6 +539,10 @@ final class TerminalSessionEngine {
         stallWatchdogTask?.cancel()
         tearDownInputWriter()
         let generation = beginConnectionGeneration()
+        if self.typedPasswords.destination?.isEmpty == false, typedPasswordLogin != destinationLogin {
+            self.typedPasswords.set("", for: nil)
+            passwordToSave = nil
+        }
         let typedPasswords = self.typedPasswords
         passwordRequester = nil
         Log.sessionDebug(

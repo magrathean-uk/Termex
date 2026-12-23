@@ -73,11 +73,9 @@ final class ServerConnectionTestModel {
         tracker.invalidate()
     }
 
-    /// Nil when the user cancelled the prompt.
+    /// Nil when the user cancelled the prompt. Nothing is stored here: the passphrase is kept once it
+    /// has opened the key, so that a mistyped one reaches no terminal that waits for the same key.
     func answerPassphrase(_ passphrase: String?) {
-        if let passphrase, let prompt = passphrasePrompt {
-            KeyUnlockCache.shared.storePassphrase(passphrase, for: prompt.keychainID)
-        }
         if passphrasePrompt != nil {
             hasClosedPrompt = true
         }

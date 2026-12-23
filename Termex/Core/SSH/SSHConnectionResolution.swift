@@ -665,25 +665,35 @@ func resolveSavedConfig(
 /// 22, which is also what a server has whose port nobody entered.
 func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
     do {
-        let lookup = { (host: String) in try ConfigStore.resolveHost(host, savedPort: server.port) }
-        let saved = try resolveSavedConfig(name: server.name, hostname: server.hostname, lookup: lookup)
-        guard var config = expandingLoginTokens(in: saved, user: server.username, port: server.port) else {
-            return nil
-        }
-        if config.hostAlias != server.hostname {
-            // Found by the name of the server, which stands for no address of its own.
-            config.hostName = try lookup(server.hostname)?.hostName ?? server.hostname
-        }
-        if server.port != 22 {
-            config.port = server.port
-        }
-        if !server.username.isEmpty {
-            config.user = server.username
-        }
-        return config
+        return try resolveConfig(
+            name: server.name, hostname: server.hostname, port: server.port, username: server.username
+        ) { try ConfigStore.resolveHost($0, savedPort: server.port) }
     } catch ConfigStoreError.missingBookmark {
         return nil
     }
+}
+
+/// The same with any config, so that an import compares the routes that connections really take.
+func resolveConfig(
+    name: String,
+    hostname: String,
+    port: Int,
+    username: String,
+    lookup: (String) throws -> ResolvedHostConfig?
+) rethrows -> ResolvedHostConfig? {
+    let saved = try resolveSavedConfig(name: name, hostname: hostname, lookup: lookup)
+    guard var config = expandingLoginTokens(in: saved, user: username, port: port) else { return nil }
+    if config.hostAlias != hostname {
+        // Found by the name of the server, which stands for no address of its own.
+        config.hostName = try lookup(hostname)?.hostName ?? hostname
+    }
+    if port != 22 {
+        config.port = port
+    }
+    if !username.isEmpty {
+        config.user = username
+    }
+    return config
 }
 
 private func expandingLoginTokens(in config: ResolvedHostConfig?, user: String, port: Int) -> ResolvedHostConfig? {

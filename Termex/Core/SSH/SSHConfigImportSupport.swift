@@ -122,9 +122,9 @@ enum SSHConfigImportSupport {
 
         while !pending.isEmpty {
             let profile = pending.removeFirst()
-            let config = resolveSavedConfig(name: profile.name, hostname: profile.hostname) {
-                configLookup($0, profile.port)
-            }
+            let config = resolveConfig(
+                name: profile.name, hostname: profile.hostname, port: profile.port, username: profile.username
+            ) { configLookup($0, profile.port) }
             var tokens = config?.proxyJump ?? []
             stops.append(LoginStop(
                 hostname: (config?.hostName ?? profile.hostname).lowercased(),

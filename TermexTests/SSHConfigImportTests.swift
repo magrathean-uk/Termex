@@ -28,9 +28,9 @@ final class SSHConfigImportTests: XCTestCase {
         try context.save()
 
         let message = try importConfig("""
-        Host prod
+        Host prod.example
           HostName elsewhere.example
-        Host office
+        Host office.example
           HostName other-gateway.example
         """, in: context)
 
@@ -54,6 +54,40 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertEqual(server.passwordKeychainID, "prod-password")
     }
 
+    /// The entry with the server's name says the same before and after, but the address comes from
+    /// the entry of the saved host.
+    func testImportThatMovesOnlyTheSavedHostUnlinksThePassword() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = ServerProfile(
+            name: "prod", hostname: "gw", username: "deploy", passwordKeychainID: "prod-password"
+        )
+        context.insert(server)
+        try context.save()
+        func config(gateway: String) -> String {
+            "Host prod\n  HostName 10.0.0.1\nHost gw\n  HostName \(gateway)\n"
+        }
+
+        _ = try importConfig(config(gateway: "10.0.0.5"), in: context)
+        server.passwordKeychainID = "prod-password"
+        try context.save()
+        let message = try importConfig(config(gateway: "elsewhere.example"), in: context)
+
+        XCTAssertNil(server.passwordKeychainID)
+        XCTAssertEqual(message?.contains("prod"), true)
+    }
+
+    func testImportThatTheSavedValuesOverruleKeepsThePassword() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = makeServer("prod")
+        context.insert(server)
+        try context.save()
+
+        for config in ["Host *\n  User admin\n", "Host prod\n  HostName elsewhere.example\n"] {
+            XCTAssertNil(try importConfig(config, in: context), config)
+            XCTAssertEqual(server.passwordKeychainID, "prod-password", config)
+        }
+    }
+
     func testRejectedImportKeepsThePassword() throws {
         let context = try ArchiveImportFixture.makeContext()
         let server = makeServer("prod")
@@ -67,7 +101,7 @@ final class SSHConfigImportTests: XCTestCase {
 
     func testClearingTheConfigUnlinksThePasswordOfARedirectedServer() throws {
         let context = try ArchiveImportFixture.makeContext()
-        _ = try importConfig("Host prod\n  HostName elsewhere.example\n", in: context)
+        _ = try importConfig("Host prod.example\n  HostName elsewhere.example\n", in: context)
         // Saved while the config was in force, so it belongs to elsewhere.example.
         let redirected = makeServer("prod")
         let untouched = makeServer("other")
