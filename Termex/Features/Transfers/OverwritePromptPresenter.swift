@@ -166,7 +166,7 @@ private final class OverwritePromptController: UIHostingController<OverwriteShee
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // Swipe-down, or the sheet underneath going away, ends the prompt as
-        // Cancel so the waiting transfer always resumes. Button choices have
+        // Skip so the waiting transfer always resumes. Button choices have
         // already resolved it, and the registry ignores repeats.
         if presentedViewController == nil {
             onResolve(.cancel)

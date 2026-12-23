@@ -32,13 +32,20 @@ enum TransferUITestFixtures {
         return [record]
     }
 
+    /// A real file, so that the row of the finished download offers what a real one does.
+    private static let finishedDownload: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("verified.log")
+        try? Data(repeating: UInt8(ascii: "."), count: 4096).write(to: url)
+        return url
+    }()
+
     @MainActor
     static var recent: [TransferRecord] {
         guard isEnabled else { return [] }
         let verified = TransferRecord(
             serverID: demoServerID,
             kind: .download,
-            localPath: "/tmp/verified.log",
+            localPath: finishedDownload.path,
             remotePath: "~/verified.log",
             bytesTotal: 4096,
             createdAt: Date().addingTimeInterval(-60)

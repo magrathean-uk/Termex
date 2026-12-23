@@ -1,3 +1,4 @@
+import SSHCore
 import SwiftUI
 
 struct TransferRowView: View {
@@ -22,7 +23,7 @@ struct TransferRowView: View {
                 trailing
             }
 
-            Text(record.remotePath)
+            Text(RemoteNameDisplay.name(record.remotePath))
                 .font(TermexDesign.Typography.metadata.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -30,9 +31,9 @@ struct TransferRowView: View {
                 .environment(\.layoutDirection, .leftToRight)
 
             if let reason = failureExplanation {
-                Text(reason)
+                Text(RemoteNameDisplay.message(reason))
                     .font(TermexDesign.Typography.metadata)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(record.state == .failed ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -73,50 +74,54 @@ struct TransferRowView: View {
                     Button("Remove", role: .destructive, action: onRemove)
                         .buttonStyle(.borderless)
                 }
+            } else if let url = record.downloadedFileURL() {
+                DownloadedFileActions(url: url, onDeleted: onRemove)
             }
         }
         .padding(.vertical, 4)
+        // The list would line the separator up with the status word at the end of the row.
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         .animation(TermexDesign.Motion.standard, value: record.state)
     }
 
     private var fileName: String {
         let path = record.kind == .upload ? record.localPath : record.remotePath
         let name = (path as NSString).lastPathComponent
-        return name.isEmpty ? path : name
+        return RemoteNameDisplay.name(name.isEmpty ? path : name)
     }
 
     @ViewBuilder
     private var trailing: some View {
         switch record.state {
         case .queued:
-            statusChip("queued", tint: .secondary)
+            statusChip("Queued", tint: .secondary)
         case .running:
             statusChip("\(Int(percent * 100))%", tint: .primary)
                 .monospacedDigit()
         case .paused:
-            statusChip("paused", tint: .secondary)
+            statusChip("Paused", tint: .secondary)
         case .resumable:
             HStack(spacing: 8) {
-                statusChip("resumable", tint: .orange)
+                statusChip("Resumable", tint: .orange)
                 trailingAction("Resume", action: onRetry)
             }
         case .retrying:
-            statusChip("retrying", tint: .orange)
+            statusChip("Retrying", tint: .orange)
         case .completedVerified:
-            statusChip("verified", tint: .green, systemImage: "checkmark")
+            statusChip("Verified", tint: .green, systemImage: "checkmark")
         case .completedUnverified:
             HStack(spacing: 8) {
-                statusChip("unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
+                statusChip("Unverified", tint: .yellow, systemImage: "exclamationmark.triangle.fill")
                 if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         case .failed:
             HStack(spacing: 8) {
-                statusChip("failed", tint: .red)
+                statusChip("Failed", tint: .red)
                 if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         case .cancelled:
             HStack(spacing: 8) {
-                statusChip("cancelled", tint: .secondary)
+                statusChip("Cancelled", tint: .secondary)
                 if record.canRetry { trailingAction("Retry", action: onRetry) }
             }
         }
@@ -125,13 +130,14 @@ struct TransferRowView: View {
     /// Failure detail wraps on its own line so a long reason cannot push the
     /// Retry button off-screen.
     private var failureExplanation: String? {
-        guard record.state == .failed else { return nil }
+        // An unverified download can say why it could not be checked.
+        guard record.state == .failed || record.state == .completedUnverified else { return nil }
         let reason = record.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return reason.isEmpty ? nil : Self.failureText(for: reason)
     }
 
     /// The engine stores short codes for its own reasons, and saved records hold them, so they become sentences
-    /// only here. Every other reason is text already.
+    /// only here. Records of earlier versions can also hold the raw form of an error. Every other reason is text already.
     static func failureText(for reason: String) -> String {
         switch reason {
         case "integrityMismatch":
@@ -145,7 +151,30 @@ struct TransferRowView: View {
         case "backgroundExpired":
             return "The transfer stopped while Termex was in the background. Try again."
         default:
-            return reason
+            return storedError(reason)?.localizedDescription ?? reason
+        }
+    }
+
+    /// Reads an error back from its raw form, such as `permissionDenied(path: Optional("/srv"))`.
+    private static func storedError(_ reason: String) -> (any Error)? {
+        let parts = reason.split(separator: "\"", omittingEmptySubsequences: false)
+        let detail = parts.count > 2 ? parts.dropFirst().dropLast().joined(separator: "\"") : nil
+        switch reason.prefix(while: { $0 != "(" }) {
+        case "permissionDenied": return SFTPError.permissionDenied(path: detail)
+        case "noSuchFile": return SFTPError.noSuchFile(path: detail)
+        case "serverFailure": return SFTPError.serverFailure(message: detail ?? "")
+        case "invalidPacket": return SFTPError.invalidPacket
+        case "unexpectedPacket": return SFTPError.unexpectedPacket
+        case "subsystemUnavailable": return SFTPError.subsystemUnavailable
+        case "channelClosed": return SFTPError.channelClosed
+        case "endOfFile": return SFTPError.endOfFile
+        case "badMessage": return SFTPError.badMessage
+        case "noConnection": return SFTPError.noConnection
+        case "connectionLost": return SFTPError.connectionLost
+        case "operationUnsupported": return SFTPError.operationUnsupported
+        case "timeout": return SSHCoreError.timeout
+        case "authenticationFailed": return SSHCoreError.authenticationFailed
+        default: return nil
         }
     }
 

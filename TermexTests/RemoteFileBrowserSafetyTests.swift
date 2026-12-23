@@ -59,6 +59,65 @@ final class RemoteFileBrowserSafetyTests: XCTestCase {
         XCTAssertEqual(TransferRowView.failureText(for: "Permission denied: /srv/a"), "Permission denied: /srv/a")
     }
 
+    @MainActor
+    func testRawErrorsOfEarlierRecordsAreShownAsSentences() {
+        for error in [
+            SFTPError.permissionDenied(path: "/srv/a \"b\""), .noSuchFile(path: nil), .serverFailure(message: "quota"),
+            .connectionLost, .channelClosed,
+        ] {
+            let shown = TransferRowView.failureText(for: String(describing: error))
+            XCTAssertFalse(shown.contains("Optional("), shown)
+            XCTAssertTrue(shown.contains(" ") || shown == "quota", shown)
+        }
+        XCTAssertEqual(
+            TransferRowView.failureText(for: String(describing: SFTPError.permissionDenied(path: "/srv/a"))),
+            "Permission denied: /srv/a"
+        )
+    }
+
+    func testNamesShowTheCharactersThatHideOrReorderText() {
+        XCTAssertEqual(RemoteNameDisplay.name("invoice\u{202E}fdp.exe"), "invoice\\u{202E}fdp.exe")
+        XCTAssertEqual(RemoteNameDisplay.name("a\nb\u{1B}[2Jc\u{200D}"), "a\\u{A}b\\u{1B}[2Jc\\u{200D}")
+        XCTAssertEqual(RemoteNameDisplay.message("one\ntwo\u{2066}"), "one\ntwo\\u{2066}")
+        for name in ["Größe übersicht.txt", "دستور\u{200C}ها.txt", "\u{1F469}\u{200D}\u{1F4BB}.png", "back\\slash"] {
+            XCTAssertEqual(RemoteNameDisplay.name(name), name)
+        }
+    }
+
+    func testModeKeepsTheSpecialBits() {
+        func entry(_ name: String, _ mode: UInt32) -> SFTPClient.DirectoryEntry {
+            .init(filename: name, path: "/srv/\(name)", longname: name, attrs: .init(permissions: mode), kind: .directory)
+        }
+        XCTAssertEqual(RemoteFileBrowserViewModel.modeText(0o042775), "2775")
+        XCTAssertEqual(RemoteFileBrowserViewModel.modeText(0o041777), "1777")
+        XCTAssertEqual(RemoteFileBrowserViewModel.modeText(0o100644), "644")
+        XCTAssertEqual(RemoteFileBrowserViewModel.modeText(0o100040), "040")
+        XCTAssertEqual(RemoteFileBrowserViewModel.commonModeText(of: [entry("a", 0o042775), entry("b", 0o042775)]), "2775")
+        XCTAssertEqual(RemoteFileBrowserViewModel.commonModeText(of: [entry("a", 0o042775), entry("b", 0o040755)]), "")
+    }
+
+    @MainActor
+    func testProgressCountsTheFinishedFilesOfARunningBatch() {
+        let batchID = UUID()
+        func record(_ state: TransferRecord.State, total: Int64, done: Int64 = 0, batch: UUID) -> TransferRecord {
+            let record = TransferRecord(serverID: "s", kind: .download, localPath: "/l", remotePath: "/r", bytesTotal: total)
+            record.state = state
+            record.bytesTransferred = done
+            record.batchID = batch
+            return record
+        }
+        let finished = record(.completedVerified, total: 300, done: 300, batch: batchID)
+        let waiting = record(.queued, total: 100, batch: batchID)
+        let earlier = record(.completedVerified, total: 1000, done: 1000, batch: UUID())
+
+        XCTAssertEqual(TransferProgressSummary.fraction(for: [waiting, finished, earlier]), 0.75)
+        // Without a size the files count the same, instead of the waiting one not at all.
+        waiting.bytesTotal = 0
+        XCTAssertEqual(TransferProgressSummary.fraction(for: [waiting, finished, earlier]), 0.5)
+        waiting.state = .completedVerified
+        XCTAssertNil(TransferProgressSummary.fraction(for: [waiting, finished, earlier]))
+    }
+
     func testWaitingAndPausedTransfersCanBeCancelledLikeRunningOnes() {
         for state: TransferRecord.State in [.queued, .running, .retrying, .paused, .resumable] {
             XCTAssertTrue(TransferClassification.canCancel(state), state.rawValue)

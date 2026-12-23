@@ -3,6 +3,7 @@ import Foundation
 import NIOCore
 @preconcurrency import NIOSSH
 import Observation
+import os
 import SSHCore
 import SwiftUI
 import UIKit
@@ -111,7 +112,7 @@ enum RemoteBrowserPendingDeletion {
 
     var title: String {
         switch self {
-        case .single(let entry): return "Delete \(entry.filename)?"
+        case .single(let entry): return "Delete \(RemoteNameDisplay.name(entry.filename))?"
         case .selection(let paths): return "Delete \(paths.count) selected item(s)?"
         }
     }
@@ -146,6 +147,13 @@ final class RemoteFileBrowserViewModel {
     /// Closed editors whose save failed, waiting to be shown again with the user's text.
     private var unsavedEditors: [RemoteFileEditorViewModel] = []
     private var savesInProgress = 0
+    /// Files stays open until a save whose editor was closed has shown its result.
+    var isSavingAfterClose: Bool { savesInProgress > 0 && editor == nil }
+    private let draftStore: RemoteEditorDraftStore
+    /// Unsaved text from an earlier visit, offered before its file is opened again.
+    var draftOffer: RemoteEditorDraft?
+    /// Editors whose text is in `draftStore`. A draft of another window is left alone.
+    private var editorsWithDraft: Set<UUID> = []
     /// Files in the demo sandbox are simulated; the browser says so.
     var isDemo: Bool { backend is DemoRemoteFileBrowserBackend }
 
@@ -157,6 +165,7 @@ final class RemoteFileBrowserViewModel {
         defaultLocalDir: URL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory,
         offlineCache: OfflineRemoteFileCache = .live,
+        draftStore: RemoteEditorDraftStore = .live,
         serverName: String? = nil,
         uploadCoordinator: UploadPickerCoordinator = UploadPickerCoordinator()
     ) {
@@ -169,6 +178,7 @@ final class RemoteFileBrowserViewModel {
         self.transferEngine = transferEngine
         self.defaultLocalDir = defaultLocalDir
         self.offlineCache = offlineCache
+        self.draftStore = draftStore
     }
 
     /// Reloads the folder on screen, or the one being navigated to so a refresh never undoes navigation.
@@ -204,7 +214,7 @@ final class RemoteFileBrowserViewModel {
                 isDirectory = try await backend.remoteIsDirectory(entry.path)
             } catch {
                 guard generation == loadGeneration else { return }
-                errorMessage = "Can't open \(entry.filename). \(error.localizedDescription)"
+                errorMessage = "Can't open \(RemoteNameDisplay.name(entry.filename)). \(error.localizedDescription)"
                 return
             }
             // The user may have moved on while the server answered.
@@ -212,6 +222,8 @@ final class RemoteFileBrowserViewModel {
         }
         if isDirectory {
             await load(path: entry.path)
+        } else if let draft = draftStore.load(serverID: serverID, remotePath: entry.path) {
+            draftOffer = draft
         } else {
             editor = editorViewModel(for: entry)
         }
@@ -238,7 +250,7 @@ final class RemoteFileBrowserViewModel {
         guard let trimmed = validatedName(name) else { return }
         guard await ensureConfirmedMetadata(action: "Renaming") else { return }
         guard entries.contains(where: { $0.path == entry.path }) else {
-            errorMessage = "\(entry.filename) is no longer in this folder."
+            errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
             return
         }
         do {
@@ -253,7 +265,7 @@ final class RemoteFileBrowserViewModel {
         guard await ensureConfirmedMetadata(action: "Deleting") else { return }
         // Use the refreshed entry so a file replaced by a folder is not removed as a file.
         guard let current = entries.first(where: { $0.path == entry.path }) else {
-            errorMessage = "\(entry.filename) is no longer in this folder."
+            errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
             return
         }
         do {
@@ -316,7 +328,7 @@ final class RemoteFileBrowserViewModel {
                 failedPaths.insert(entry.path)
                 reasons[entry.path] = "This item has changed on the server. Check it, then delete it again."
                 if firstFailure == nil {
-                    firstFailure = "\(entry.filename): This item has changed on the server."
+                    firstFailure = "\(RemoteNameDisplay.name(entry.filename)): This item has changed on the server."
                 }
                 continue
             }
@@ -334,7 +346,7 @@ final class RemoteFileBrowserViewModel {
                 failedPaths.insert(entry.path)
                 reasons[entry.path] = reason
                 if firstFailure == nil {
-                    firstFailure = "\(entry.filename): \(reason)"
+                    firstFailure = "\(RemoteNameDisplay.name(entry.filename)): \(reason)"
                 }
             }
         }
@@ -397,7 +409,7 @@ final class RemoteFileBrowserViewModel {
 
     private func noteUploadQueued(_ plan: UploadPlan) {
         transferNotice = plan.count == 1
-            ? "Uploading \(plan.items[0].url.lastPathComponent). Track it in Transfers."
+            ? "Uploading \(RemoteNameDisplay.name(plan.items[0].url.lastPathComponent)). Track it in Transfers."
             : "Uploading \(plan.count) files. Track them in Transfers."
     }
 
@@ -409,10 +421,43 @@ final class RemoteFileBrowserViewModel {
             errorMessage = eligibility.reason
             return false
         }
-        let destination = defaultLocalDir.appendingPathComponent(entry.filename)
-        transferEngine.enqueueDownload(remotePath: entry.path, to: destination)
-        transferNotice = "Downloading \(entry.filename). Track it in Transfers."
+        queue([entry], in: transferEngine)
         return true
+    }
+
+    /// Downloads the file of an editor that can't show it. A link will do here, because its target was just read as a file.
+    func downloadInsteadOfEditing(_ editor: RemoteFileEditorViewModel) {
+        defer { self.editor = nil }
+        guard let transferEngine = requireTransferEngine(action: "Download") else { return }
+        let path = editor.draft.remotePath
+        let listed = entries.first { $0.path == path && $0.kind == .file }
+        queue([SFTPClient.DirectoryEntry(
+            filename: (path as NSString).lastPathComponent,
+            path: path,
+            longname: "",
+            attrs: listed?.attrs ?? SFTPFileAttributes(),
+            kind: .file
+        )], in: transferEngine)
+    }
+
+    private func queue(_ downloads: [SFTPClient.DirectoryEntry], in transferEngine: TransferEngine) {
+        let batchID = UUID()
+        transferEngine.enqueueDownloads(
+            downloads.map { (remotePath: $0.path, localFinal: defaultLocalDir.appendingPathComponent($0.filename)) },
+            batchID: batchID
+        )
+        // The listing has the sizes already, so that progress counts the files that still wait. The size of a folder
+        // entry says nothing about what is in it.
+        var sizes: [String: Int64] = [:]
+        for entry in downloads where !entry.isDirectory {
+            sizes[entry.path] = entry.attrs.size.map { Int64(clamping: $0) }
+        }
+        for record in transferEngine.active where record.batchID == batchID {
+            record.bytesTotal = sizes[record.remotePath] ?? 0
+        }
+        transferNotice = downloads.count == 1
+            ? "Downloading \(RemoteNameDisplay.name(downloads[0].filename)). Track it in Transfers."
+            : "Downloading \(downloads.count) items. Track them in Transfers."
     }
 
     /// Queues the eligible entries and reports the rest; ineligible entries are never submitted.
@@ -437,16 +482,7 @@ final class RemoteFileBrowserViewModel {
         }
         itemFailures = reasons
         if !eligible.isEmpty {
-            let downloads = eligible.map { entry in
-                (
-                    remotePath: entry.path,
-                    localFinal: defaultLocalDir.appendingPathComponent(entry.filename)
-                )
-            }
-            transferEngine.enqueueDownloads(downloads)
-            transferNotice = downloads.count == 1
-                ? "Downloading \(eligible[0].filename). Track it in Transfers."
-                : "Downloading \(downloads.count) items. Track them in Transfers."
+            queue(eligible, in: transferEngine)
         }
         return RemoteBrowserDownloadResult(
             queuedPaths: Set(eligible.map(\.path)),
@@ -499,6 +535,25 @@ final class RemoteFileBrowserViewModel {
         case .failure(let error):
             errorMessage = "Upload selection failed: \(error.localizedDescription)"
         }
+    }
+
+    /// The mode as `chmod` takes it. Setuid, setgid and sticky are part of it: the mode is sent as a whole, so
+    /// leaving them out would clear them.
+    nonisolated static func modeText(_ permissions: UInt32) -> String {
+        let digits = String(permissions & 0o7777, radix: 8)
+        return String(repeating: "0", count: max(0, 3 - digits.count)) + digits
+    }
+
+    nonisolated static func hasSpecialBits(_ permissions: UInt32) -> Bool {
+        permissions & 0o7000 != 0
+    }
+
+    /// The mode that a batch starts with: the one all entries have, or nothing. One entry's mode must not be
+    /// suggested for others that differ from it.
+    nonisolated static func commonModeText(of entries: [SFTPClient.DirectoryEntry]) -> String {
+        let modes = Set(entries.map { $0.attrs.permissions.map(modeText) })
+        guard modes.count == 1, let mode = modes.first ?? nil else { return "" }
+        return mode
     }
 
     func chmod(_ entry: SFTPClient.DirectoryEntry, permissionsText: String) async {
@@ -566,7 +621,7 @@ final class RemoteFileBrowserViewModel {
                 failedPaths.insert(entry.path)
                 reasons[entry.path] = error.localizedDescription
                 if firstFailure == nil {
-                    firstFailure = "\(entry.filename): \(error.localizedDescription)"
+                    firstFailure = "\(RemoteNameDisplay.name(entry.filename)): \(error.localizedDescription)"
                 }
             }
         }
@@ -598,10 +653,14 @@ final class RemoteFileBrowserViewModel {
 
     func editorViewModel(for entry: SFTPClient.DirectoryEntry) -> RemoteFileEditorViewModel? {
         guard !entry.isDirectory else { return nil }
-        return RemoteFileEditorViewModel(
+        return editorViewModel(forPath: entry.path)
+    }
+
+    private func editorViewModel(forPath path: String) -> RemoteFileEditorViewModel {
+        RemoteFileEditorViewModel(
             draft: RemoteEditDraft(
                 serverID: serverID,
-                remotePath: entry.path,
+                remotePath: path,
                 originalHash: nil,
                 contents: Data()
             ),
@@ -619,14 +678,78 @@ final class RemoteFileBrowserViewModel {
         savesInProgress += 1
         let saved = await write()
         savesInProgress -= 1
+        // Removes the draft of what was saved. After a failure Files may be gone too, so the text is kept on the device.
+        if saved || self.editor !== editor { updateDraft(of: editor) }
         if self.editor === editor {
             if saved && closesEditor { self.editor = nil }
         } else if saved {
-            transferNotice = closesEditor ? "Saved \(editor.title)." : editor.copyNotice
+            transferNotice = closesEditor ? "Saved \(RemoteNameDisplay.name(editor.title))." : editor.copyNotice
         } else {
             unsavedEditors.append(editor)
             showUnsavedEditor()
         }
+    }
+
+    /// Called when Termex leaves the foreground, because iOS can end it there without another word.
+    func keepDrafts() {
+        for open in [editor].compactMap({ $0 }) + unsavedEditors {
+            updateDraft(of: open)
+        }
+    }
+
+    /// Stores the text of an editor that has unsaved changes, and removes it once there are none.
+    func updateDraft(of editor: RemoteFileEditorViewModel) {
+        guard editor.hasUnsavedChanges, let originalHash = editor.draft.originalHash else {
+            discardDraft(of: editor)
+            return
+        }
+        do {
+            try draftStore.save(RemoteEditorDraft(
+                serverID: serverID,
+                remotePath: editor.draft.remotePath,
+                originalHash: originalHash,
+                originalContents: editor.draft.contents,
+                text: editor.text,
+                savedAt: Date()
+            ))
+            editorsWithDraft.insert(editor.id)
+        } catch {
+            Log.general.error("Failed to keep an editor draft: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    func discardDraft(of editor: RemoteFileEditorViewModel) {
+        guard editorsWithDraft.remove(editor.id) != nil else { return }
+        draftStore.remove(serverID: serverID, remotePath: editor.draft.remotePath)
+    }
+
+    func removeExpiredDrafts() {
+        draftStore.removeExpired()
+    }
+
+    /// Opens the file with the text of the draft. It counts as an edit of the version it was typed over.
+    func restore(_ draft: RemoteEditorDraft) async {
+        let restored = RemoteFileEditorViewModel(
+            draft: RemoteEditDraft(
+                serverID: serverID,
+                remotePath: draft.remotePath,
+                originalHash: nil,
+                contents: Data()
+            ),
+            backend: RestoredDraftBackend(draft: draft, backend: backend)
+        )
+        await restored.load()
+        guard editor == nil else { return }
+        restored.text = draft.text
+        editorsWithDraft.insert(restored.id)
+        editor = restored
+    }
+
+    /// Drops the draft and opens the file as it is on the server.
+    func discard(_ draft: RemoteEditorDraft) {
+        draftStore.remove(serverID: serverID, remotePath: draft.remotePath)
+        guard editor == nil else { return }
+        editor = editorViewModel(forPath: draft.remotePath)
     }
 
     /// Shows an editor whose save failed after it was closed, once no other editor is open.
@@ -648,8 +771,9 @@ final class RemoteFileBrowserViewModel {
         requestedPath = path
         isLoading = true
         errorMessage = nil
+        var resolvedPath = path
         do {
-            let resolvedPath = path == "~" ? try await backend.homeDirectory() : path
+            if path == "~" { resolvedPath = try await backend.homeDirectory() }
             let listed = try await backend.listDirectory(resolvedPath)
             guard generation == loadGeneration else { return }
             if resolvedPath != currentPath { itemFailures = [:] }
@@ -658,6 +782,7 @@ final class RemoteFileBrowserViewModel {
             requestedPath = resolvedPath
             listingState = .live
             saveOfflineSnapshot(path: resolvedPath, entries: listed)
+            if path == "~" { saveOfflineHome(resolvedPath) }
         } catch {
             guard generation == loadGeneration else { return }
             if error is CancellationError || Task.isCancelled {
@@ -665,7 +790,9 @@ final class RemoteFileBrowserViewModel {
                 return
             }
             let reason = error.localizedDescription
-            if !loadOfflineSnapshot(path: path, reason: reason) {
+            // The server names the home folder, so without it the name from last time is used.
+            let cachedPath = resolvedPath == "~" ? offlineHome() ?? resolvedPath : resolvedPath
+            if !loadOfflineSnapshot(path: cachedPath, reason: reason) {
                 listingState = .unavailable(path: path, reason: reason)
             }
         }
@@ -687,6 +814,18 @@ final class RemoteFileBrowserViewModel {
             }
         )
         try? offlineCache.save(snapshot)
+    }
+
+    /// Notes where "~" leads, as a listing of "~" that holds nothing but the home folder.
+    private func saveOfflineHome(_ path: String) {
+        let home = OfflineRemoteDirectoryEntry(filename: "~", path: path, kindRaw: "directory", size: nil)
+        try? offlineCache.save(OfflineRemoteDirectorySnapshot(
+            serverID: serverID, remotePath: "~", capturedAt: Date(), entries: [home]
+        ))
+    }
+
+    private func offlineHome() -> String? {
+        (try? offlineCache.loadDirectory(serverID: serverID, remotePath: "~"))?.entries.first?.path
     }
 
     private func loadOfflineSnapshot(path: String, reason: String) -> Bool {
@@ -886,6 +1025,7 @@ struct RemoteFileBrowserSheet: View {
     @State private var chmodMode = ""
     @State private var showingBatchChmod = false
     @State private var batchChmodMode = ""
+    @State private var infoEntry: SFTPClient.DirectoryEntry?
     @State private var selectedEntryPaths: Set<String> = []
 
     init(viewModel: RemoteFileBrowserViewModel) {
@@ -914,7 +1054,7 @@ struct RemoteFileBrowserSheet: View {
 
                 if let notice = viewModel.transferNotice {
                     Section {
-                        Label(notice, systemImage: "arrow.up.arrow.down.circle")
+                        Label(RemoteNameDisplay.message(notice), systemImage: "arrow.up.arrow.down.circle")
                             .font(TermexDesign.Typography.helper)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("remoteFiles.transferNotice")
@@ -952,6 +1092,11 @@ struct RemoteFileBrowserSheet: View {
                                     } label: {
                                         Label("Edit", systemImage: "square.and.pencil")
                                     }
+                                }
+                                Button {
+                                    infoEntry = entry
+                                } label: {
+                                    Label("Info", systemImage: "info.circle")
                                 }
                             }
                             .swipeActions {
@@ -999,6 +1144,7 @@ struct RemoteFileBrowserSheet: View {
                     Button("Done") {
                         dismiss()
                     }
+                    .disabled(viewModel.isSavingAfterClose)
                 }
                 ToolbarItem(placement: .bottomBar) {
                     if isEditing {
@@ -1055,6 +1201,7 @@ struct RemoteFileBrowserSheet: View {
             // Outside the toolbar, so that the Edit button, the list and `isEditing` share one value.
             .environment(\.editMode, $editMode)
             .task {
+                viewModel.removeExpiredDrafts()
                 await viewModel.load()
             }
             .confirmationDialog(
@@ -1088,7 +1235,7 @@ struct RemoteFileBrowserSheet: View {
             )) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(viewModel.errorMessage ?? "")
+                Text(RemoteNameDisplay.message(viewModel.errorMessage ?? ""))
             }
             .alert("New Folder", isPresented: $showingNewFolder) {
                 TextField("Name", text: $newFolderName)
@@ -1125,6 +1272,10 @@ struct RemoteFileBrowserSheet: View {
                     Task { await viewModel.chmod(target, permissionsText: mode) }
                 }
                 Button("Cancel", role: .cancel) {}
+            } message: {
+                if let permissions = chmodTarget?.attrs.permissions, RemoteFileBrowserViewModel.hasSpecialBits(permissions) {
+                    Text("The first of the four digits sets the setuid, setgid and sticky bits. A mode without it removes them.")
+                }
             }
             .alert("Batch Mode", isPresented: $showingBatchChmod) {
                 TextField("644", text: $batchChmodMode)
@@ -1141,7 +1292,7 @@ struct RemoteFileBrowserSheet: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Apply one octal mode to all selected files or folders.")
+                Text(batchModeMessage)
             }
             .fileImporter(
                 isPresented: $showingUploadImporter,
@@ -1153,7 +1304,12 @@ struct RemoteFileBrowserSheet: View {
             .sheet(item: $viewModel.editor, onDismiss: { viewModel.showUnsavedEditor() }) { editor in
                 RemoteFileEditorSheet(viewModel: editor, browser: viewModel)
             }
+            .sheet(item: $infoEntry) { entry in
+                RemoteFileInfoSheet(entry: entry)
+            }
+            .modifier(EditorDraftKeeping(viewModel: viewModel))
         }
+        .interactiveDismissDisabled(viewModel.isSavingAfterClose)
         // Covers every way of closing the sheet: Done, a swipe and the keyboard.
         .onDisappear {
             Task { await viewModel.close() }
@@ -1188,10 +1344,11 @@ struct RemoteFileBrowserSheet: View {
                 .foregroundStyle(.tint)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 3) {
-                Text(entry.filename)
+                Text(RemoteNameDisplay.name(entry.filename))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(detail(for: entry))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Text(RemoteNameDisplay.message(detail(for: entry)))
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1205,9 +1362,9 @@ struct RemoteFileBrowserSheet: View {
 
     private var locationSummary: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(viewModel.currentPath)
+            Text(RemoteNameDisplay.name(viewModel.currentPath))
                 .font(TermexDesign.Typography.body)
-                .lineLimit(1)
+                .lineLimit(2)
                 .truncationMode(.head)
                 .accessibilityIdentifier("remoteFiles.currentPath")
             if isEditing {
@@ -1244,7 +1401,7 @@ struct RemoteFileBrowserSheet: View {
                     Image(systemName: "externaldrive.badge.icloud")
                 }
                 .font(TermexDesign.Typography.helper)
-                Text("Names only. Sizes and permissions are unknown until the folder is refreshed. \(reason)")
+                Text("Names only. Sizes and permissions are unknown until the folder is refreshed. \(RemoteNameDisplay.message(reason))")
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
                 Button("Refresh") { Task { await viewModel.retry() } }
@@ -1252,13 +1409,13 @@ struct RemoteFileBrowserSheet: View {
             .accessibilityIdentifier("remoteFiles.cachedBanner")
         case .unavailable(let path, let reason):
             VStack(alignment: .leading, spacing: 4) {
-                Label("Can't open \(path)", systemImage: "exclamationmark.triangle")
+                Label("Can't open \(RemoteNameDisplay.name(path))", systemImage: "exclamationmark.triangle")
                     .font(TermexDesign.Typography.helper)
-                Text(reason)
+                Text(RemoteNameDisplay.message(reason))
                     .font(TermexDesign.Typography.caption)
                     .foregroundStyle(.secondary)
                 if !viewModel.entries.isEmpty {
-                    Text("Showing the previous listing of \(viewModel.currentPath).")
+                    Text("Showing the previous listing of \(RemoteNameDisplay.name(viewModel.currentPath)).")
                         .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1285,19 +1442,116 @@ struct RemoteFileBrowserSheet: View {
 
     private func defaultMode(for entry: SFTPClient.DirectoryEntry) -> String {
         // Unknown permissions stay blank rather than guessed.
-        guard let permissions = entry.attrs.permissions else { return "" }
-        return String(permissions & 0o777, radix: 8)
+        entry.attrs.permissions.map(RemoteFileBrowserViewModel.modeText) ?? ""
     }
 
     private func defaultBatchMode(for paths: Set<String>) -> String {
-        guard let first = viewModel.entries.first(where: { paths.contains($0.path) }) else {
-            return ""
+        RemoteFileBrowserViewModel.commonModeText(of: viewModel.entries.filter { paths.contains($0.path) })
+    }
+
+    private var batchModeMessage: String {
+        let losesBits = viewModel.entries.contains { entry in
+            guard selectedEntryPaths.contains(entry.path), let permissions = entry.attrs.permissions else { return false }
+            return RemoteFileBrowserViewModel.hasSpecialBits(permissions)
         }
-        return defaultMode(for: first)
+        let message = "Apply one octal mode to all selected files or folders."
+        return losesBits
+            ? message + " Some of them have setuid, setgid or sticky bits. A mode of three digits removes those."
+            : message
     }
 
     private var isEditing: Bool {
         editMode.isEditing
+    }
+}
+
+/// Keeps unsaved text of the editor while Termex is in the background, and offers it when its file is opened again.
+private struct EditorDraftKeeping: ViewModifier {
+    let viewModel: RemoteFileBrowserViewModel
+
+    func body(content: Content) -> some View {
+        content
+            // The notification reaches a covered sheet too. It also comes for other windows, which does no harm.
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { _ in
+                viewModel.keepDrafts()
+            }
+            .confirmationDialog(
+                "Restore your unsaved changes?",
+                isPresented: Binding(
+                    get: { viewModel.draftOffer != nil },
+                    set: { if !$0 { viewModel.draftOffer = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: viewModel.draftOffer
+            ) { draft in
+                Button("Restore Changes") { Task { await viewModel.restore(draft) } }
+                Button("Discard Changes", role: .destructive) { viewModel.discard(draft) }
+                Button("Cancel", role: .cancel) {}
+            } message: { draft in
+                Text(message(for: draft))
+            }
+    }
+
+    private func message(for draft: RemoteEditorDraft) -> String {
+        let path = RemoteNameDisplay.name(draft.remotePath)
+        let date = draft.savedAt.formatted(date: .abbreviated, time: .shortened)
+        return "Termex kept changes to \(path) from \(date). They have not been saved on the server."
+    }
+}
+
+/// What a list row has to shorten: the full name and path, with the size, mode and date.
+private struct RemoteFileInfoSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let entry: SFTPClient.DirectoryEntry
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Name") {
+                    Text(RemoteNameDisplay.name(entry.filename))
+                }
+                Section("Path") {
+                    Text(RemoteNameDisplay.name(entry.path))
+                        .accessibilityIdentifier("remoteFiles.info.path")
+                }
+                Section {
+                    LabeledContent("Kind", value: kind)
+                    if !entry.isDirectory {
+                        LabeledContent("Size", value: size)
+                    }
+                    LabeledContent("Mode", value: entry.attrs.permissions.map(RemoteFileBrowserViewModel.modeText) ?? "Unknown")
+                    LabeledContent("Modified", value: modified)
+                }
+            }
+            .textSelection(.enabled)
+            .navigationTitle("Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var kind: String {
+        switch entry.kind {
+        case .file: return "File"
+        case .directory: return "Folder"
+        case .symlink: return "Link"
+        case .unknown: return "Unknown"
+        }
+    }
+
+    private var size: String {
+        entry.attrs.size.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file) } ?? "Unknown"
+    }
+
+    private var modified: String {
+        entry.attrs.mtime.map {
+            Date(timeIntervalSince1970: TimeInterval($0)).formatted(date: .abbreviated, time: .shortened)
+        } ?? "Unknown"
     }
 }
 
@@ -1310,6 +1564,8 @@ private struct RemoteFileEditorSheet: View {
     @State private var confirmingCloseDuringSave = false
     @State private var confirmingReload = false
     @State private var confirmingOverwrite = false
+    /// The user gave the changes up, so closing the editor must not keep them.
+    @State private var discardsChanges = false
 
     init(viewModel: RemoteFileEditorViewModel, browser: RemoteFileBrowserViewModel) {
         _viewModel = State(initialValue: viewModel)
@@ -1320,7 +1576,7 @@ private struct RemoteFileEditorSheet: View {
         @Bindable var viewModel = viewModel
         NavigationStack {
             content(viewModel: viewModel)
-                .navigationTitle(viewModel.title)
+                .navigationTitle(RemoteNameDisplay.name(viewModel.title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -1358,6 +1614,8 @@ private struct RemoteFileEditorSheet: View {
                 .onDisappear {
                     // The browser still needs the result of a running save.
                     if !viewModel.isSaving { viewModel.invalidate() }
+                    // The sheet can also go because its terminal was closed, and nobody was asked then.
+                    if !discardsChanges { browser.updateDraft(of: viewModel) }
                 }
         }
         .interactiveDismissDisabled(viewModel.hasUnsavedChanges)
@@ -1367,20 +1625,25 @@ private struct RemoteFileEditorSheet: View {
             }
             Button("Keep Waiting", role: .cancel) {}
         } message: {
-            Text("\(viewModel.title) is still being saved, and closing the editor does not stop that. Files shows the result.")
+            Text("\(RemoteNameDisplay.name(viewModel.title)) is still being saved, and closing the editor does not stop that. Files shows the result.")
         }
         .onChange(of: viewModel.isSaving) { _, isSaving in
             // The question is out of date now, and would hide the result.
             if !isSaving { confirmingCloseDuringSave = false }
         }
         .confirmationDialog("Discard your changes?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard Changes", role: .destructive) { dismiss() }
+            Button("Discard Changes", role: .destructive) {
+                discardsChanges = true
+                browser.discardDraft(of: viewModel)
+                dismiss()
+            }
             Button("Keep Editing", role: .cancel) {}
         } message: {
-            Text("Your edits to \(viewModel.title) have not been saved.")
+            Text("Your edits to \(RemoteNameDisplay.name(viewModel.title)) have not been saved.")
         }
         .confirmationDialog("Reload and discard your edits?", isPresented: $confirmingReload, titleVisibility: .visible) {
             Button("Reload and Discard Edits", role: .destructive) {
+                browser.discardDraft(of: viewModel)
                 Task { await viewModel.load() }
             }
             Button("Cancel", role: .cancel) {}
@@ -1403,7 +1666,7 @@ private struct RemoteFileEditorSheet: View {
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(viewModel.errorMessage ?? "")
+            Text(RemoteNameDisplay.message(viewModel.errorMessage ?? ""))
         }
         .alert("Copy Saved", isPresented: Binding(
             get: { viewModel.copyNotice != nil },
@@ -1411,7 +1674,7 @@ private struct RemoteFileEditorSheet: View {
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(viewModel.copyNotice ?? "")
+            Text(RemoteNameDisplay.message(viewModel.copyNotice ?? ""))
         }
     }
 
@@ -1428,15 +1691,17 @@ private struct RemoteFileEditorSheet: View {
             } description: {
                 Text(RemoteFileEditorViewModel.EditorError.nonUTF8.localizedDescription)
             } actions: {
-                Button("Retry") { Task { await viewModel.load() } }
+                downloadButton(viewModel: viewModel)
             }
         case .failed(let reason):
             ContentUnavailableView {
                 Label("Could Not Open File", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(reason)
+                Text(RemoteNameDisplay.message(reason))
             } actions: {
                 Button("Retry") { Task { await viewModel.load() } }
+                // A file that is too large to edit fails every time, but it can still be downloaded.
+                downloadButton(viewModel: viewModel)
             }
         case .loaded, .saving, .conflict:
             VStack(spacing: 0) {
@@ -1448,6 +1713,11 @@ private struct RemoteFileEditorSheet: View {
                     .disabled(viewModel.isSaving)
             }
         }
+    }
+
+    private func downloadButton(viewModel: RemoteFileEditorViewModel) -> some View {
+        Button("Download") { browser.downloadInsteadOfEditing(viewModel) }
+            .accessibilityIdentifier("remoteFiles.editor.download")
     }
 
     private func conflictBanner(reason: RemoteFileEditorViewModel.ConflictReason, viewModel: RemoteFileEditorViewModel) -> some View {
