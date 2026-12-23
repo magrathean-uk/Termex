@@ -15,7 +15,9 @@ struct ContentGate: View {
     @State private var pendingOnboardingServer: OnboardingServerDraft?
     @State private var onboardingTerminalServerID: UUID?
     @State private var onboardingSaveError: String?
-    @State private var lastStartupMaintenanceSignature = ""
+    /// The gaps that an alert has already named, kept across launches: on a device that syncs, a
+    /// missing password or key is normal, and only a new gap is worth another alert.
+    @AppStorage("reportedMissingLocalSecrets") private var reportedMissingLocalSecrets = ""
     @State private var startupMaintenanceAlert: StartupMaintenanceAlert?
 
     var body: some View {
@@ -116,20 +118,23 @@ struct ContentGate: View {
             missingLocalSecretsCount = result.missingLocalSecrets.count
             missingLocalSecretsSummary = result.missingLocalSecretsSummary
 
-            let signature = result.missingLocalSecrets.map(\.id).sorted().joined(separator: "|")
-            if result.hasMissingLocalSecrets {
-                if signature != lastStartupMaintenanceSignature {
-                    startupMaintenanceAlert = StartupMaintenanceAlert(
-                        title: "Credentials Need Attention",
-                        message: result.missingLocalSecretsMessage()
-                    )
-                    Log.diagnosticsError(
-                        "Found device-local secret gaps at startup: \(result.missingLocalSecretsSummary)"
-                    )
-                }
-                lastStartupMaintenanceSignature = signature
-            } else {
-                lastStartupMaintenanceSignature = ""
+            let report = MissingLocalSecretsReport(
+                current: result.missingLocalSecrets,
+                reported: reportedMissingLocalSecrets
+            )
+            if !report.newGaps.isEmpty {
+                var newResult = result
+                newResult.missingLocalSecrets = report.newGaps
+                startupMaintenanceAlert = StartupMaintenanceAlert(
+                    title: "Credentials Need Attention",
+                    message: newResult.missingLocalSecretsMessage()
+                )
+                Log.diagnosticsError(
+                    "Found device-local secret gaps at startup: \(result.missingLocalSecretsSummary)"
+                )
+            }
+            if reportedMissingLocalSecrets != report.reported {
+                reportedMissingLocalSecrets = report.reported
             }
         } catch {
             Log.general.error("Failed to repair app data at launch: \(error.localizedDescription, privacy: .private)")
@@ -146,13 +151,19 @@ struct ContentGate: View {
     }
 
     private func finishOnboarding() {
-        let serverID = createPendingOnboardingServerIfNeeded()
+        var serverID: UUID?
+        do {
+            serverID = try createPendingOnboardingServerIfNeeded()
+        } catch {
+            onboardingSaveError = OnboardingCompletionPolicy.saveErrorMessage(for: error)
+        }
         switch OnboardingCompletionPolicy.outcome(
             savedServerID: serverID,
             hasPendingDraft: pendingOnboardingServer != nil
         ) {
         case .stayOnboarding:
-            onboardingSaveError = "Your server details are still here. Try saving again."
+            // The alert above says why; the form keeps what was typed.
+            break
         case .enterRoot(let serverID):
             onboardingTerminalServerID = serverID
             hasCompletedOnboarding = true
@@ -167,7 +178,7 @@ struct ContentGate: View {
         seedDemoData()
     }
 
-    private func createPendingOnboardingServerIfNeeded() -> UUID? {
+    private func createPendingOnboardingServerIfNeeded() throws -> UUID? {
         guard let draft = pendingOnboardingServer else { return nil }
 
         do {
@@ -181,7 +192,7 @@ struct ContentGate: View {
             return serverID
         } catch {
             Log.general.error("Failed to save onboarding server: \(error.localizedDescription, privacy: .private)")
-            return nil
+            throw error
         }
     }
 }
@@ -219,6 +230,19 @@ enum StartupMaintenance {
     }
 }
 
+/// Which missing passwords, keys and passphrases still have to be reported.
+struct MissingLocalSecretsReport {
+    let newGaps: [MissingLocalSecretReference]
+    /// What to remember. A gap that was closed drops out, so losing the secret again is reported.
+    let reported: String
+
+    init(current: [MissingLocalSecretReference], reported: String) {
+        let known = Set(reported.components(separatedBy: "|"))
+        newGaps = current.filter { !known.contains($0.id) }
+        self.reported = current.map(\.id).sorted().joined(separator: "|")
+    }
+}
+
 private struct StartupMaintenanceAlert: Identifiable {
     let id = UUID()
     let title: String
@@ -236,6 +260,10 @@ enum OnboardingCompletionPolicy {
             return .enterRoot(serverID: savedServerID)
         }
         return hasPendingDraft ? .stayOnboarding : .enterRoot(serverID: nil)
+    }
+
+    static func saveErrorMessage(for error: any Error) -> String {
+        "\(error.localizedDescription)\n\nYour server details are still here. Change what is needed and try saving again."
     }
 }
 
