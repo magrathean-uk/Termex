@@ -19,12 +19,15 @@ struct ConnectionPlan {
 }
 
 enum ConnectionResolver {
+    /// `passwordOverride` is for the destination and `jumpHostPasswords` for the jump hosts: what the
+    /// user typed after exactly that login was refused.
     static func resolve(
         snapshot: ServerSnapshot,
         context: ModelContext,
         keyResolver: KeyMaterialResolver,
         secureStore: SecureStoreAdapter = .live,
         passwordOverride: String? = nil,
+        jumpHostPasswords: [JumpHostLogin: String] = [:],
         keepAliveInterval: TimeInterval? = nil,
         agentForwardingDefault: Bool = false
     ) async throws -> ConnectionPlan {
@@ -33,58 +36,54 @@ enum ConnectionResolver {
             .usingSecureStore(secureStore)
             .usingSecurityKeyProvider(securityKeyProvider)
         let config = try resolveConfig(for: snapshot)
-        let authOutcome: AuthResolutionOutcome
-        if snapshot.authMode != .auto,
-           let typedPassword = passwordOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !typedPassword.isEmpty {
-            // Typed after a refused login, so it goes alone: sending the refused keys again would use
-            // up the attempts that the server allows. Auto keeps its keys, because a server can ask
-            // for a key and a password together.
-            authOutcome = AuthResolutionOutcome(auth: .password(typedPassword), unlockFailures: [])
-        } else {
-            authOutcome = try await resolveAuthentication(
-                server: snapshot,
-                config: config,
-                context: context,
-                keyResolver: resolver,
-                passwordOverride: passwordOverride,
-                secureStore: secureStore
-            )
-        }
+        let authOutcome = try await resolveLogin(
+            server: snapshot,
+            config: config,
+            context: context,
+            keyResolver: resolver,
+            typedPassword: passwordOverride,
+            secureStore: secureStore
+        )
         let proxyOutcome = try await resolveProxyHops(
             from: config,
             server: snapshot,
             context: context,
             keyResolver: resolver,
-            secureStore: secureStore
+            secureStore: secureStore,
+            typedPasswords: jumpHostPasswords
         )
         let forwardAgent = snapshot.agentForwardingOverride ?? config?.forwardAgent ?? agentForwardingDefault
-        let agentProvider: AgentIdentityProvider?
+        var agentProvider: AgentIdentityProvider?
+        var agentSummary: String?
         if forwardAgent {
-            var passphraseLookup = await MainActor.run { KeyUnlockCache.shared.allPassphrases() }
-            // A password login unlocks no key, so the saved passphrases may not be in the cache.
-            for record in (try? context.fetch(FetchDescriptor<KeyRecord>())) ?? []
-            where passphraseLookup[record.keychainID] == nil {
-                passphraseLookup[record.keychainID] = loadSecureString(
-                    id: record.passphraseKeychainID,
-                    secureStore: secureStore
-                )
+            let cachedIDs = await MainActor.run { Array(KeyUnlockCache.shared.allPassphrases().keys) }
+            var passphraseLookup: [String: TermexAgentProvider.PassphraseSource] = [:]
+            for id in cachedIDs {
+                passphraseLookup[id] = .unlockCache
             }
-            agentProvider = makeAgentProvider(
-                forwardAgent: forwardAgent,
+            // A saved passphrase has no time limit, and a password login puts none in the cache.
+            for record in (try? context.fetch(FetchDescriptor<KeyRecord>())) ?? [] {
+                if let id = record.passphraseKeychainID, loadSecureString(id: id, secureStore: secureStore) != nil {
+                    passphraseLookup[record.keychainID] = .saved(id)
+                }
+            }
+            let selection = selectAgentKeys(
                 context: context,
                 passphraseLookup: passphraseLookup,
                 secureStore: secureStore,
                 securityKeyProvider: securityKeyProvider
             )
-        } else {
-            agentProvider = nil
+            agentSummary = selection.summary
+            if !selection.entries.isEmpty {
+                agentProvider = TermexAgentProvider(
+                    entries: selection.entries,
+                    secureStore: secureStore,
+                    securityKeyProvider: securityKeyProvider
+                )
+            }
         }
-        let host = SSHHost(
-            hostname: config?.hostName ?? snapshot.hostname,
-            port: config?.port ?? snapshot.port,
-            username: config?.user ?? snapshot.username
-        )
+        let sshfpCheckDefault = await MainActor.run { AppSettings.shared.defaultSSHFPCheck }
+        let host = resolvedEndpoint(of: snapshot, config: config, sshfpCheckDefault: sshfpCheckDefault)
         var report = buildConnectionReport(
             server: snapshot,
             config: config,
@@ -92,7 +91,14 @@ enum ConnectionResolver {
         )
         report.effectiveHost = "\(host.username)@\(host.hostname):\(host.port)"
         let readFailures = authOutcome.readFailures + proxyOutcome.readFailures
-        report.authSummary = ([authSummary(authOutcome.auth)] + readFailures.map(\.message)).joined(separator: "\n")
+        var authLines = [authSummary(authOutcome.auth)]
+        authLines.append(contentsOf: readFailures.map(\.message))
+        authLines.append(contentsOf: authOutcome.notes)
+        authLines.append(contentsOf: proxyOutcome.notes)
+        if let agentSummary {
+            authLines.append(agentSummary)
+        }
+        report.authSummary = authLines.joined(separator: "\n")
         report.proxySummary = proxyOutcome.hops.isEmpty
             ? "Direct"
             : proxyOutcome.hops

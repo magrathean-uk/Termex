@@ -3,14 +3,18 @@ import NIOCore
 import Crypto
 import CryptoExtras
 
-public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendable {
+public final class AgentServerHandler: ChannelDuplexHandler, @unchecked Sendable {
     public typealias InboundIn = ByteBuffer
+    public typealias OutboundIn = ByteBuffer
     public typealias OutboundOut = ByteBuffer
 
     private let provider: AgentIdentityProvider
     // OpenSSH limits agent messages to 256 KiB. Keep the same bound before
     // accumulating an incomplete frame from an agent-forwarding peer.
     private static let maximumFrameLength = 256 * 1024
+    // The server sends requests as fast as it likes, but each one waits in
+    // memory until it is answered. At this many the channel stops reading.
+    static let maximumPendingRequests = 8
     private var buffer = ByteBuffer()
     private var sessionBindings: Set<Data> = []
     private var authBound = false
@@ -22,6 +26,8 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
     private var nextSlot = 0
     private var nextSlotToFlush = 0
     private var readyReplies: [Int: (payload: Data, closeAfter: Bool)] = [:]
+    private var runningTasks: [Int: Task<Void, Never>] = [:]
+    private var isReadHeld = false
 
     public init(provider: AgentIdentityProvider) {
         self.provider = provider
@@ -33,7 +39,50 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
 
     public func handlerRemoved(context: ChannelHandlerContext) {
         channelContext = nil
+        abandonRequests()
+    }
+
+    public func channelInactive(context: ChannelHandlerContext) {
+        abandonRequests()
+        context.fireChannelInactive()
+    }
+
+    /// Nobody can receive the replies any more, so nothing may go on signing for them.
+    private func abandonRequests() {
+        isClosing = true
+        buffer.clear()
         readyReplies.removeAll()
+        runningTasks.values.forEach { $0.cancel() }
+        runningTasks.removeAll()
+    }
+
+    /// Also true while the server does not take the replies, because those wait in memory as well.
+    private var isPaused: Bool {
+        nextSlot - nextSlotToFlush >= Self.maximumPendingRequests
+            || channelContext?.channel.isWritable == false
+    }
+
+    public func read(context: ChannelHandlerContext) {
+        // Without a read the channel does not refill its window, and the server has to wait.
+        if isPaused, !isClosing {
+            isReadHeld = true
+        } else {
+            context.read()
+        }
+    }
+
+    public func channelWritabilityChanged(context: ChannelHandlerContext) {
+        resumeIfPossible()
+        context.fireChannelWritabilityChanged()
+    }
+
+    private func resumeIfPossible() {
+        guard let context = channelContext else { return }
+        processBufferedRequests(context: context)
+        if isReadHeld, !isPaused || isClosing {
+            isReadHeld = false
+            context.read()
+        }
     }
 
     private func reserveSlot() -> Int {
@@ -56,6 +105,12 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
         }
     }
 
+    private func finishTask(slot: Int, payload: Data) {
+        runningTasks[slot] = nil
+        complete(slot: slot, payload: payload)
+        resumeIfPossible()
+    }
+
     private static var failurePayload: Data {
         var writer = AgentWireWriter()
         writer.writeByte(AgentMessageType.failure.rawValue)
@@ -73,8 +128,11 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
         var inbound = unwrapInboundIn(data)
         buffer.discardReadBytes()
         buffer.writeBuffer(&inbound)
+        processBufferedRequests(context: context)
+    }
 
-        while true {
+    private func processBufferedRequests(context: ChannelHandlerContext) {
+        while !isClosing, !isPaused {
             guard let length: UInt32 = buffer.getInteger(at: buffer.readerIndex) else { return }
             let frameLength = Int(length)
             guard frameLength <= Self.maximumFrameLength else {
@@ -188,20 +246,20 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
 
     private func requestIdentitiesAsync(slot: Int, channel: any Channel) {
         let provider = provider
-        Task {
+        runningTasks[slot] = Task {
             let response: Data
             do {
                 response = Self.encodeIdentities(try await provider.listIdentities())
             } catch {
                 response = Self.failurePayload
             }
-            channel.eventLoop.execute { self.complete(slot: slot, payload: response) }
+            channel.eventLoop.execute { self.finishTask(slot: slot, payload: response) }
         }
     }
 
     private func signAsync(slot: Int, keyBlob: Data, data: Data, flags: UInt32, channel: any Channel) {
         let provider = provider
-        Task {
+        runningTasks[slot] = Task {
             let response: Data
             do {
                 let signature = try await provider.sign(publicKey: keyBlob, data: data, flags: flags)
@@ -209,7 +267,7 @@ public final class AgentServerHandler: ChannelInboundHandler, @unchecked Sendabl
             } catch {
                 response = Self.failurePayload
             }
-            channel.eventLoop.execute { self.complete(slot: slot, payload: response) }
+            channel.eventLoop.execute { self.finishTask(slot: slot, payload: response) }
         }
     }
 
