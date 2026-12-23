@@ -31,7 +31,7 @@ enum PortForwardType: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct PortForwardConfig: Codable, Identifiable, Equatable {
+struct PortForwardConfig: Codable, Identifiable, Hashable {
     var id: UUID
     var type: PortForwardType
     var bindAddress: String

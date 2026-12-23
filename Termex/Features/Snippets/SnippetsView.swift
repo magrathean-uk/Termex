@@ -145,6 +145,7 @@ struct SnippetsView: View {
     @State private var showingAddSheet = false
     @State private var editingSnippet: Snippet?
     @State private var searchText = ""
+    @State private var deletionError: String?
 
     private var filteredSnippets: [Snippet] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -184,6 +185,14 @@ struct SnippetsView: View {
             .sheet(item: $editingSnippet) { snippet in
                 SnippetEditorView(snippet: snippet)
             }
+            .alert("Could Not Delete Snippet", isPresented: Binding(
+                get: { deletionError != nil },
+                set: { if !$0 { deletionError = nil } }
+            )) {
+                Button("OK", role: .cancel) { deletionError = nil }
+            } message: {
+                Text(deletionError ?? "Please try again.")
+            }
         }
     }
 
@@ -220,11 +229,14 @@ struct SnippetsView: View {
     }
 
     private func delete(_ snippet: Snippet) {
-        modelContext.delete(snippet)
         do {
+            try StartupSnippetCopies.update(for: snippet, to: nil, in: modelContext)
+            modelContext.delete(snippet)
             try modelContext.save()
         } catch {
+            modelContext.rollback()
             Log.general.error("Failed to delete snippet: \(error.localizedDescription, privacy: .private)")
+            deletionError = error.localizedDescription
         }
     }
 
@@ -319,6 +331,7 @@ struct SnippetEditorView: View {
     @State private var nlPrompt = ""
     @State private var generating = false
     @State private var generationError: String?
+    @State private var saveError: String?
 
     init(snippet: Snippet? = nil) {
         self.snippet = snippet
@@ -380,6 +393,15 @@ struct SnippetEditorView: View {
                     }
                 }
             }
+            .plainPunctuationInCommandFields()
+            .alert("Could Not Save Snippet", isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )) {
+                Button("OK", role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "Please try again.")
+            }
             .navigationTitle(snippet == nil ? "Add Snippet" : "Edit Snippet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -415,25 +437,28 @@ struct SnippetEditorView: View {
     }
 
     private func save() {
-        if let snippet {
-            snippet.name = name
-            snippet.command = command
-            snippet.insertMode = insertMode
-            snippet.sendMode = sendMode
-        } else {
-            let snippet = Snippet(
-                name: name,
-                command: command,
-                sortOrder: nextSortOrder(),
-                insertModeRaw: insertMode.rawValue,
-                sendModeRaw: sendMode.rawValue
-            )
-            modelContext.insert(snippet)
-        }
         do {
+            if let snippet {
+                try StartupSnippetCopies.update(for: snippet, to: command, in: modelContext)
+                snippet.name = name
+                snippet.command = command
+                snippet.insertMode = insertMode
+                snippet.sendMode = sendMode
+            } else {
+                let snippet = Snippet(
+                    name: name,
+                    command: command,
+                    sortOrder: nextSortOrder(),
+                    insertModeRaw: insertMode.rawValue,
+                    sendModeRaw: sendMode.rawValue
+                )
+                modelContext.insert(snippet)
+            }
             try modelContext.save()
         } catch {
+            modelContext.rollback()
             Log.general.error("Failed to save snippet: \(error.localizedDescription, privacy: .private)")
+            saveError = error.localizedDescription
             return
         }
         dismiss()

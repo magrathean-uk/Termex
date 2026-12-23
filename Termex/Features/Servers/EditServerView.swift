@@ -106,6 +106,12 @@ struct EditServerView: View {
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
     @State private var showingConfigImport = false
     @State private var showAdvancedTerminal = false
+    /// Names the environment line that kept the form from being saved.
+    @State private var environmentMessage: String?
+    @State private var connectionTest = ServerConnectionTestModel()
+    /// The form as it was opened, to notice changes that closing it would lose.
+    @State private var startingValues: [AnyHashable]?
+    @State private var isConfirmingDiscard = false
     @FocusState private var focusedField: EditServerFocusedField?
 
     init(server: ServerProfile?, seed: ServerDraftSeed? = nil) {
@@ -122,7 +128,7 @@ struct EditServerView: View {
         _selectedCertificateIDs = State(initialValue: Set(server?.preferredCertificateIDs ?? []))
         _identitiesOnly = State(initialValue: server?.identitiesOnly ?? false)
         _portForwards = State(initialValue: server?.portForwards ?? [])
-        _usePersistentTmux = State(initialValue: server?.usePersistentTmux ?? false)
+        _usePersistentTmux = State(initialValue: server?.usePersistentTmux ?? true)
         _tmuxWorkingDirectory = State(initialValue: server?.tmuxWorkingDirectory ?? "")
         _startupCommand = State(initialValue: server?.startupCommand ?? "")
         _startupSnippetIDs = State(initialValue: Set(server?.startupSnippetIDs ?? []))
@@ -144,82 +150,7 @@ struct EditServerView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if capabilities.showsRemoteEndpoint {
-                    Section("SSH Config") {
-                        if configHosts.isEmpty {
-                            Text(configError ?? "No ssh_config hosts found.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(configHosts) { host in
-                                Button {
-                                    applyConfigHost(host)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(host.hostAlias)
-                                            .font(TermexDesign.Typography.rowTitle)
-                                        Text("\(host.user ?? "?")@\(host.hostName):\(host.port ?? 22)")
-                                            .font(TermexDesign.Typography.body)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-
-                        Button("Refresh Config Hosts") {
-                            loadConfigHosts()
-                        }
-
-                        Button("Import SSH Config") {
-                            showingConfigImport = true
-                        }
-                    }
-                }
-                Section("Server") {
-                    TextField("Name", text: $name)
-                        .textContentType(.none)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
-                        .focused($focusedField, equals: .name)
-                        .submitLabel(.next)
-                        .onSubmit { focusedField = capabilities.showsRemoteEndpoint ? .hostname : nil }
-                        .accessibilityIdentifier("editServer.name")
-
-                    if capabilities.showsRemoteEndpoint {
-                        TextField("Host", text: $hostname)
-                            .textContentType(.none)
-                            .keyboardType(.asciiCapable)  // Critical for avoiding emoji/smart keyboard lag
-                            .autocorrectionDisabled(true)
-                            .textInputAutocapitalization(.never)
-                            .focused($focusedField, equals: .hostname)
-                            .submitLabel(.next)
-                            .onSubmit { focusedField = .port }
-                            .accessibilityIdentifier("editServer.host")
-
-                        TextField("Port", text: $port)
-                            .textContentType(.none)
-                            .keyboardType(.numberPad)
-                            .focused($focusedField, equals: .port)
-                            .submitLabel(.next)
-                            .onSubmit { focusedField = .username }
-                            .onChange(of: port) { _, newValue in
-                                let digits = ServerPortInput.digitsOnly(newValue)
-                                if digits != newValue { port = digits }
-                            }
-                            .accessibilityIdentifier("editServer.port")
-
-                        TextField("Username", text: $username)
-                            .textContentType(.none)
-                            .keyboardType(.asciiCapable)
-                            .autocorrectionDisabled(true)
-                            .textInputAutocapitalization(.never)
-                            .focused($focusedField, equals: .username)
-                            .submitLabel(authMode == .password ? .next : .done)
-                            .onSubmit {
-                                focusedField = authMode == .password ? .password : nil
-                            }
-                            .accessibilityIdentifier("editServer.username")
-                    }
-                }
+                serverSection
 
                 Section("Connection") {
                     Picker("Transport", selection: $connectionTransport) {
@@ -246,109 +177,11 @@ struct EditServerView: View {
                 }
 
                 if capabilities.showsAuthentication {
-                    Section("Authentication") {
-                        Picker("Auth Mode", selection: $authMode) {
-                            Text("Password").tag(AuthMode.password)
-                            Text("Key").tag(AuthMode.key)
-                            Text("Auto").tag(AuthMode.auto)
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("editServer.authMode")
-
-                        if authMode != .key {
-                            SecureField("Password", text: $password)
-                                .textContentType(.oneTimeCode)
-                                .autocorrectionDisabled()
-                                .focused($focusedField, equals: .password)
-                                .submitLabel(.done)
-                                .onSubmit { focusedField = nil }
-                                .accessibilityIdentifier("editServer.password")
-                            if server?.passwordKeychainID != nil {
-                                Text(storedPasswordHint)
-                                    .font(TermexDesign.Typography.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        if authMode != .password {
-                            Toggle("IdentitiesOnly", isOn: $identitiesOnly)
-                            if keys.isEmpty {
-                                Button {
-                                    beginKeyImport()
-                                } label: {
-                                    Text("Import Key")
-                                }
-                                .accessibilityIdentifier("editServer.importKey")
-                            } else {
-                                ForEach(keys) { key in
-                                    Button {
-                                        toggleKeySelection(key.keychainID)
-                                    } label: {
-                                        HStack {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(key.displayName)
-                                                Text(key.keyType)
-                                                    .font(TermexDesign.Typography.caption)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            if selectedKeyIDs.contains(key.keychainID) {
-                                                Image(systemName: "checkmark.square.fill")
-                                            } else {
-                                                Image(systemName: "square")
-                                            }
-                                        }
-                                    }
-                                }
-                                Button {
-                                    beginKeyImport()
-                                } label: {
-                                    Text("Import Key")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .accessibilityIdentifier("editServer.importKey")
-                            }
-                        }
-                    }
-                }
-
-                if capabilities.showsAuthentication, authMode != .password {
+                    authenticationSection
                     if authMode != .password {
-                        Section("Certificates") {
-                            if certificates.isEmpty {
-                                Text("No certificates imported yet.")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(certificates) { cert in
-                                    Button {
-                                        toggleCertificateSelection(cert.id)
-                                    } label: {
-                                        HStack {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(cert.displayName)
-                                                Text(cert.certType)
-                                                    .font(TermexDesign.Typography.caption)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            if selectedCertificateIDs.contains(cert.id) {
-                                                Image(systemName: "checkmark.square.fill")
-                                            } else {
-                                                Image(systemName: "square")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Button {
-                                beginCertificateImport()
-                            } label: {
-                                Text("Import Certificate")
-                                    .foregroundStyle(certificates.isEmpty ? .primary : .secondary)
-                            }
-                            .accessibilityIdentifier("editServer.importCertificate")
-                        }
+                        certificatesSection
                     }
+                    connectionTestSection
                 }
 
                 if capabilities.showsPersistentTmux {
@@ -357,14 +190,16 @@ struct EditServerView: View {
                             .accessibilityIdentifier("editServer.tmux.enabled")
 
                         if usePersistentTmux {
-                            TextField("Start directory (optional)", text: $tmuxWorkingDirectory)
-                                .textContentType(.none)
-                                .autocorrectionDisabled()
-                                .textInputAutocapitalization(.never)
-                                .focused($focusedField, equals: .tmuxWorkingDirectory)
-                                .submitLabel(.done)
-                                .onSubmit { focusedField = nil }
-                            Text("When enabled, Termex creates or reuses one tmux session per server. Leave directory blank to start at your home directory.")
+                            LabeledContent("Directory") {
+                                TextField("Optional", text: $tmuxWorkingDirectory)
+                                    .textContentType(.none)
+                                    .autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never)
+                                    .focused($focusedField, equals: .tmuxWorkingDirectory)
+                                    .submitLabel(.done)
+                                    .onSubmit { focusedField = nil }
+                            }
+                            Text("When enabled, Termex creates or reuses one tmux session per server. Leave directory blank to start at your home directory. If tmux is not installed on the server, Termex offers to connect without it.")
                                 .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -372,14 +207,16 @@ struct EditServerView: View {
                 }
 
                 Section("Terminal Startup Command") {
-                    TextField("Startup command (optional)", text: $startupCommand)
-                        .textContentType(.none)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: .startupCommand)
-                        .submitLabel(.done)
-                        .onSubmit { focusedField = nil }
-                        .accessibilityIdentifier("editServer.startupCommand")
+                    LabeledContent("Command") {
+                        TextField("Optional", text: $startupCommand)
+                            .textContentType(.none)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedField, equals: .startupCommand)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+                            .accessibilityIdentifier("editServer.startupCommand")
+                    }
 
                     if snippets.isEmpty {
                         Text("No startup snippets saved.")
@@ -401,14 +238,22 @@ struct EditServerView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("editServer.environment")
+                        .onChange(of: environmentText) { _, _ in environmentMessage = nil }
+                    if let environmentMessage {
+                        Label(environmentMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
 
                 Section {
                     DisclosureGroup("Advanced terminal options", isExpanded: $showAdvancedTerminal) {
-                        TextField("TERM (default xterm-256color)", text: $terminalTypeOverride)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .accessibilityIdentifier("editServer.terminalType")
+                        LabeledContent("TERM") {
+                            TextField("xterm-256color", text: $terminalTypeOverride)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityIdentifier("editServer.terminalType")
+                        }
 
                         Picker("Encoding", selection: $textEncoding) {
                             Text("Default").tag(nil as TerminalTextEncoding?)
@@ -434,13 +279,15 @@ struct EditServerView: View {
                         }
 
                         if capabilities.showsSSHOnlyTerminalOptions {
-                            TextField("Keepalive seconds (global default)", text: $keepAliveIntervalOverride)
-                                .keyboardType(.numberPad)
-                                .onChange(of: keepAliveIntervalOverride) { _, newValue in
-                                    let digits = ServerPortInput.digitsOnly(newValue)
-                                    if digits != newValue { keepAliveIntervalOverride = digits }
-                                }
-                                .accessibilityIdentifier("editServer.keepAliveInterval")
+                            LabeledContent("Keepalive seconds") {
+                                TextField("Global default", text: $keepAliveIntervalOverride)
+                                    .keyboardType(.numberPad)
+                                    .onChange(of: keepAliveIntervalOverride) { _, newValue in
+                                        let digits = ServerPortInput.digitsOnly(newValue)
+                                        if digits != newValue { keepAliveIntervalOverride = digits }
+                                    }
+                                    .accessibilityIdentifier("editServer.keepAliveInterval")
+                            }
                         }
                     }
                 }
@@ -515,6 +362,11 @@ struct EditServerView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .plainPunctuationInCommandFields()
+            .connectionTestPassphrasePrompt(connectionTest)
+            .onChange(of: testFingerprint) { _, fingerprint in
+                connectionTest.draftChanged(to: fingerprint)
+            }
             .safeAreaInset(edge: .bottom) {
                 if let errorMessage {
                     Text(errorMessage)
@@ -530,7 +382,19 @@ struct EditServerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        dismiss()
+                        if hasUnsavedChanges {
+                            isConfirmingDiscard = true
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .confirmationDialog(
+                        "Discard Changes?",
+                        isPresented: $isConfirmingDiscard,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Discard Changes", role: .destructive) { dismiss() }
+                        Button("Keep Editing", role: .cancel) {}
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -554,6 +418,7 @@ struct EditServerView: View {
                 }
             }
             .onAppear {
+                if startingValues == nil { startingValues = formValues }
                 loadConfigHosts()
                 // Only .missing: a Keychain that cannot answer right now may still hold the password.
                 if let passwordID = server?.passwordKeychainID {
@@ -599,6 +464,221 @@ struct EditServerView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(hasUnsavedChanges)
+        .onDisappear { connectionTest.cancel() }
+    }
+
+    private var serverSection: some View {
+        Section("Server") {
+            LabeledContent("Name") {
+                TextField("Server Name", text: $name)
+                    .textContentType(.none)
+                    .autocorrectionDisabled(true)
+                    .textInputAutocapitalization(.never)
+                    .focused($focusedField, equals: .name)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = capabilities.showsRemoteEndpoint ? .hostname : nil }
+                    .accessibilityIdentifier("editServer.name")
+            }
+
+            if capabilities.showsRemoteEndpoint {
+                LabeledContent("Host") {
+                    TextField("server.example.com", text: $hostname)
+                        .textContentType(.none)
+                        .keyboardType(.asciiCapable)  // Critical for avoiding emoji/smart keyboard lag
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                        .focused($focusedField, equals: .hostname)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .port }
+                        .accessibilityIdentifier("editServer.host")
+                }
+
+                LabeledContent("Port") {
+                    TextField("22", text: $port)
+                        .textContentType(.none)
+                        .keyboardType(.numberPad)
+                        .focused($focusedField, equals: .port)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .username }
+                        .onChange(of: port) { _, newValue in
+                            let digits = ServerPortInput.digitsOnly(newValue)
+                            if digits != newValue { port = digits }
+                        }
+                        .accessibilityIdentifier("editServer.port")
+                }
+
+                LabeledContent("Username") {
+                    TextField("root", text: $username)
+                        .textContentType(.username)
+                        .keyboardType(.asciiCapable)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                        .focused($focusedField, equals: .username)
+                        .submitLabel(authMode == .password ? .next : .done)
+                        .onSubmit {
+                            focusedField = authMode == .password ? .password : nil
+                        }
+                        .accessibilityIdentifier("editServer.username")
+                }
+
+                sshConfigRow
+            }
+        }
+    }
+
+    /// Hidden while no SSH config is imported. One that cannot be read can be imported again here.
+    @ViewBuilder
+    private var sshConfigRow: some View {
+        if !configHosts.isEmpty {
+            NavigationLink("Fill from SSH Config") {
+                SSHConfigHostPicker(hosts: configHosts, onSelect: applyConfigHost)
+            }
+            .accessibilityIdentifier("editServer.sshConfig")
+        } else if let configError {
+            Text(configError)
+                .font(TermexDesign.Typography.caption)
+                .foregroundStyle(.secondary)
+            Button("Import SSH Config") {
+                showingConfigImport = true
+            }
+        }
+    }
+
+    private var authenticationSection: some View {
+        Section("Authentication") {
+            Picker("Auth Mode", selection: Binding(
+                get: { authMode },
+                set: { chooseAuthMode($0) }
+            )) {
+                Text("Password").tag(AuthMode.password)
+                Text("Key").tag(AuthMode.key)
+                Text("Auto").tag(AuthMode.auto)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("editServer.authMode")
+
+            if authMode != .key {
+                LabeledContent("Password") {
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .password)
+                        .submitLabel(.done)
+                        .onSubmit { focusedField = nil }
+                        .accessibilityIdentifier("editServer.password")
+                }
+                if server?.passwordKeychainID != nil {
+                    Text(storedPasswordHint)
+                        .font(TermexDesign.Typography.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if authMode != .password {
+                Toggle("IdentitiesOnly", isOn: $identitiesOnly)
+                ForEach(keys) { key in
+                    selectionToggle(
+                        title: key.displayName,
+                        subtitle: key.keyType,
+                        isOn: selectionBinding(key.keychainID, in: $selectedKeyIDs)
+                    )
+                }
+                Button("Import Key") {
+                    beginKeyImport()
+                }
+                .accessibilityIdentifier("editServer.importKey")
+                GenerateKeyRows(accessibilityIdentifier: "editServer.generateKey") { key in
+                    selectedKeyIDs.insert(key.keychainID)
+                }
+            }
+        }
+    }
+
+    private var certificatesSection: some View {
+        Section("Certificates") {
+            if certificates.isEmpty {
+                Text("No certificates imported yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(certificates) { certificate in
+                    selectionToggle(
+                        title: certificate.displayName,
+                        subtitle: certificate.certType,
+                        isOn: selectionBinding(certificate.id, in: $selectedCertificateIDs)
+                    )
+                }
+            }
+            Button("Import Certificate") {
+                beginCertificateImport()
+            }
+            .accessibilityIdentifier("editServer.importCertificate")
+        }
+    }
+
+    private var connectionTestSection: some View {
+        Section {
+            ServerConnectionTestRows(
+                status: connectionTest.status(for: testFingerprint),
+                accessibilityIdentifier: "editServer.testConnection",
+                onTest: testConnection
+            )
+        } header: {
+            Text("Test")
+        } footer: {
+            Text("Optional. Signs in with the details of this form, without saving them.")
+        }
+    }
+
+    private func selectionToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle)
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func selectionBinding<ID: Hashable>(_ id: ID, in selection: Binding<Set<ID>>) -> Binding<Bool> {
+        Binding(
+            get: { selection.wrappedValue.contains(id) },
+            set: { isSelected in
+                if isSelected {
+                    selection.wrappedValue.insert(id)
+                } else {
+                    selection.wrappedValue.remove(id)
+                }
+            }
+        )
+    }
+
+    private func chooseAuthMode(_ mode: AuthMode) {
+        authMode = mode
+        selectedKeyIDs = ServerKeySelection.preselecting(
+            AppSettings.shared.defaultKeyID,
+            in: selectedKeyIDs,
+            authMode: mode,
+            isNewServer: server == nil,
+            listed: keys.map(\.keychainID)
+        )
+    }
+
+    private var hasUnsavedChanges: Bool {
+        guard let startingValues else { return false }
+        return startingValues != formValues
+    }
+
+    /// Everything that this form can change.
+    private var formValues: [AnyHashable] {
+        var values: [AnyHashable] = [name, hostname, port, username, password, authMode]
+        values += [selectedKeyIDs, selectedCertificateIDs, identitiesOnly, portForwards] as [AnyHashable]
+        values += [usePersistentTmux, tmuxWorkingDirectory, startupCommand, startupSnippetIDs, environmentText] as [AnyHashable]
+        values += [connectionTransport, terminalTypeOverride, AnyHashable(textEncoding), mouseReporting] as [AnyHashable]
+        values += [optionAsMeta, deleteSendsBackspace, forceLineMode, allowClipboardWriting] as [AnyHashable]
+        values += [keepAliveIntervalOverride, sshfpCheck, agentForwarding, AnyHashable(selectedJumpHostID)] as [AnyHashable]
+        return values
     }
 
     private var storedPasswordHint: String {
@@ -667,12 +747,13 @@ struct EditServerView: View {
         return "\(transport.displayName) (Unavailable)"
     }
 
-    private func save() {
+    /// Checks what both saving and testing need. Says what is wrong and returns false otherwise.
+    private func validateFields() -> Bool {
         errorMessage = nil
 
         if let transportUnavailableMessage {
             errorMessage = transportUnavailableMessage
-            return
+            return false
         }
 
         if capabilities.showsRemoteEndpoint {
@@ -684,13 +765,13 @@ struct EditServerView: View {
             if let addressMessage {
                 errorMessage = addressMessage
                 focusedField = .hostname
-                return
+                return false
             }
             if let message = ServerEssentialsValidation.message(hostname: hostname, username: username, port: port) {
                 let isBlank = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 errorMessage = message
                 focusedField = isBlank(hostname) ? .hostname : isBlank(username) ? .username : .port
-                return
+                return false
             }
             if let message = ServerKeepAliveInput.message(
                 keepAliveIntervalOverride,
@@ -698,16 +779,27 @@ struct EditServerView: View {
             ) {
                 errorMessage = message
                 showAdvancedTerminal = true
-                return
+                return false
             }
             if let jumpHostChoiceMessage {
                 errorMessage = jumpHostChoiceMessage
-                return
+                return false
             }
             if let jumpHostValidationMessage {
                 errorMessage = jumpHostValidationMessage
-                return
+                return false
             }
+        }
+
+        return true
+    }
+
+    private func save() {
+        guard validateFields() else { return }
+        if let message = ServerEnvironmentInput.message(environmentText) {
+            environmentMessage = message
+            errorMessage = message
+            return
         }
 
         do {
@@ -745,7 +837,7 @@ struct EditServerView: View {
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
             jumpHost: .existing(selectedJumpHostID),
-            usePersistentTmux: usePersistentTmux,
+            usePersistentTmux: usePersistentTmux && capabilities.showsPersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
             startupCommand: startupCommand,
             startupSnippetIDs: Array(startupSnippetIDs),
@@ -781,6 +873,21 @@ struct EditServerView: View {
         )
     }
 
+    private var testFingerprint: OnboardingProbeFingerprint? {
+        capabilities.showsRemoteEndpoint ? OnboardingProbeFingerprint(serverDraft()) : nil
+    }
+
+    private func testConnection() {
+        guard validateFields() else { return }
+        dismissKeyboard()
+        connectionTest.start(
+            serverDraft(),
+            serverID: server?.id,
+            savedPasswordID: server?.passwordKeychainID,
+            container: modelContext.container
+        )
+    }
+
     private func loadConfigHosts() {
         Task {
             do {
@@ -793,6 +900,9 @@ struct EditServerView: View {
                     configHosts = hosts
                     configError = nil
                 }
+            } catch ConfigStoreError.missingBookmark {
+                configHosts = []
+                configError = nil
             } catch {
                 await MainActor.run {
                     configHosts = []
@@ -839,56 +949,26 @@ struct EditServerView: View {
         jumpHostChoiceMessage = nil
     }
 
-    private func toggleKeySelection(_ id: String) {
-        if selectedKeyIDs.contains(id) {
-            selectedKeyIDs.remove(id)
-        } else {
-            selectedKeyIDs.insert(id)
-        }
-    }
-
-    private func toggleCertificateSelection(_ id: UUID) {
-        if selectedCertificateIDs.contains(id) {
-            selectedCertificateIDs.remove(id)
-        } else {
-            selectedCertificateIDs.insert(id)
-        }
-    }
-
     /// Startup cannot ask for `{{placeholder}}` values, so a snippet that needs them cannot be chosen.
     /// One chosen earlier can still be cleared.
     private func startupSnippetRow(_ snippet: Snippet) -> some View {
         let isSelected = startupSnippetIDs.contains(snippet.id)
         let placeholders = SnippetPlaceholders.names(in: snippet.command)
-        return Button {
-            toggleStartupSnippet(snippet.id)
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(snippet.displayName)
-                    Text(snippet.command)
+        return Toggle(isOn: selectionBinding(snippet.id, in: $startupSnippetIDs)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(snippet.displayName)
+                Text(snippet.command)
+                    .font(TermexDesign.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if !placeholders.isEmpty {
+                    Text("Not sent at startup: needs values for \(placeholders.joined(separator: ", ")). Enter the finished command above instead.")
                         .font(TermexDesign.Typography.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if !placeholders.isEmpty {
-                        Text("Not sent at startup: needs values for \(placeholders.joined(separator: ", ")). Enter the finished command above instead.")
-                            .font(TermexDesign.Typography.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
-                Spacer()
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
             }
         }
         .disabled(!placeholders.isEmpty && !isSelected)
-    }
-
-    private func toggleStartupSnippet(_ id: UUID) {
-        if startupSnippetIDs.contains(id) {
-            startupSnippetIDs.remove(id)
-        } else {
-            startupSnippetIDs.insert(id)
-        }
     }
 
     private var startupSnippetSelection: StartupSnippetSelection {
@@ -1040,28 +1120,12 @@ struct PortForwardRow: View {
             }
             .pickerStyle(.segmented)
 
-            HStack {
-                TextField("Bind Address", text: $forward.bindAddress)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .textContentType(.none)
-                TextField("Port", value: $forward.bindPort, format: .number.grouping(.never))
-                    .keyboardType(.numberPad)
-                    .textContentType(.none)
-                    .frame(width: 80)
-            }
+            addressRow("Bind Address", text: $forward.bindAddress)
+            portRow("Bind Port", value: $forward.bindPort)
 
             if forward.type != .dynamic {
-                HStack {
-                    TextField("Target Address", text: $forward.targetAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textContentType(.none)
-                    TextField("Port", value: $forward.targetPort, format: .number.grouping(.never))
-                        .keyboardType(.numberPad)
-                        .textContentType(.none)
-                        .frame(width: 80)
-                }
+                addressRow("Target Address", text: $forward.targetAddress)
+                portRow("Target Port", value: $forward.targetPort)
             }
 
             Text(forward.summary)
@@ -1069,5 +1133,24 @@ struct PortForwardRow: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
+    }
+
+    private func addressRow(_ title: String, text: Binding<String>) -> some View {
+        LabeledContent(title) {
+            TextField("127.0.0.1", text: text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textContentType(.none)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func portRow(_ title: String, value: Binding<Int>) -> some View {
+        LabeledContent(title) {
+            TextField("Port", value: value, format: .number.grouping(.never))
+                .keyboardType(.numberPad)
+                .textContentType(.none)
+                .multilineTextAlignment(.trailing)
+        }
     }
 }

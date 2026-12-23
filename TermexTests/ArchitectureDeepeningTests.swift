@@ -561,6 +561,102 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(store.savedPayloads.count, 2)
     }
 
+    func testTypedLoginOfASavedJumpHostIsNeverDropped() throws {
+        let context = ModelContext(try makeContainer())
+        let store = RecordingSecureStore()
+        store.seed(id: "jump-password", value: "old-secret")
+        let jump = ServerProfile(
+            name: "Bastion",
+            hostname: "Jump.example.com",
+            username: "ops",
+            passwordKeychainID: "jump-password"
+        )
+        context.insert(jump)
+        try context.save()
+
+        func draft(jumpPassword: String) -> OnboardingServerDraft {
+            OnboardingServerDraft(
+                name: "Prod",
+                hostname: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                password: "main-secret",
+                authMode: .password,
+                preferredKeyIDs: [],
+                preferredCertificateIDs: [],
+                identitiesOnly: false,
+                portForwards: [],
+                jumpHostID: nil,
+                customJumpHost: OnboardingJumpHostDraft(
+                    name: "",
+                    hostname: "jump.example.com",
+                    port: 22,
+                    username: "ops",
+                    password: jumpPassword,
+                    authMode: .password,
+                    preferredKeyIDs: [],
+                    preferredCertificateIDs: [],
+                    identitiesOnly: false
+                )
+            )
+        }
+
+        XCTAssertThrowsError(
+            try ServerProfileWriter.save(
+                draft(jumpPassword: "new-secret"), mode: .insert, context: context, secureStore: store.adapter
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? ServerProfileWriterError,
+                .jumpHostSavedWithOtherLogin(name: "Bastion", address: "ops@jump.example.com:22")
+            )
+        }
+        XCTAssertEqual(store.savedPayloads, ["jump-password": Data("old-secret".utf8)])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<ServerProfile>()).count, 1)
+
+        let serverID = try ServerProfileWriter.save(
+            draft(jumpPassword: "old-secret"), mode: .insert, context: context, secureStore: store.adapter
+        )
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers.first { $0.id == serverID }?.jumpHostID, jump.id)
+    }
+
+    func testChangedOrDeletedSnippetReachesTheServersThatRunIt() throws {
+        let context = ModelContext(try makeContainer())
+        let first = Snippet(name: "First", command: "cd /srv", sortOrder: 0)
+        let second = Snippet(name: "Second", command: "uptime", sortOrder: 1)
+        let unsyncedID = UUID()
+        let server = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        server.startupSnippetIDs = [second.id, unsyncedID, first.id]
+        server.startupSnippetCommands = ["make status", "cd /srv", "uptime"]
+        // A copy that an earlier edit left behind.
+        let stale = ServerProfile(name: "Stale", hostname: "stale.example.com", username: "deploy")
+        stale.startupSnippetIDs = [first.id]
+        stale.startupSnippetCommands = ["cd /old"]
+        let unrelated = ServerProfile(name: "Other", hostname: "other.example.com", username: "deploy")
+        unrelated.startupSnippetIDs = [second.id]
+        unrelated.startupSnippetCommands = ["uptime"]
+        for server in [server, stale, unrelated] { context.insert(server) }
+        context.insert(first)
+        context.insert(second)
+        try context.save()
+
+        try StartupSnippetCopies.update(for: first, to: "cd /new", in: context)
+        first.command = "cd /new"
+        XCTAssertEqual(server.startupSnippetCommands, ["make status", "cd /new", "uptime"])
+        XCTAssertEqual(stale.startupSnippetCommands, ["cd /new"])
+        XCTAssertEqual(unrelated.startupSnippetCommands, ["uptime"])
+
+        try StartupSnippetCopies.update(for: first, to: nil, in: context)
+        context.delete(first)
+        try context.save()
+        XCTAssertEqual(server.startupSnippetIDs, [second.id, unsyncedID])
+        XCTAssertEqual(server.startupSnippetCommands, ["make status", "uptime"])
+        XCTAssertEqual(stale.startupSnippetIDs, [])
+        XCTAssertEqual(stale.startupSnippetCommands, [])
+    }
+
     func testServerProfileWriterReplacesEditedPasswordUnderTheSameIdentifier() throws {
         let container = try makeContainer()
         let context = ModelContext(container)
