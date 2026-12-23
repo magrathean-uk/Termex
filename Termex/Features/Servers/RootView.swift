@@ -1,4 +1,3 @@
-import AppIntents
 import os
 import SSHCore
 import SwiftData
@@ -131,9 +130,9 @@ struct RootView: View {
                     }
                 }
                 .navigationTitle("Termex")
-                .toolbarTitleDisplayMode(.inlineLarge)
+                .screenTitleStyle()
                 .listStyle(.insetGrouped)
-                .searchable(text: $serverSearch, prompt: "Search servers and workplaces")
+                .searchable(text: $serverSearch, prompt: "Search servers and workspaces")
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .toolbar {
@@ -174,7 +173,7 @@ struct RootView: View {
                             Button {
                                 showingAddWorkplace = true
                             } label: {
-                                Label("Add Workplace", systemImage: "folder")
+                                Label("Add Workspace", systemImage: "folder")
                             }
                             Divider()
                             otherWaysToAddItems(idPrefix: "root")
@@ -215,9 +214,9 @@ struct RootView: View {
                             )
                         } else {
                             ContentUnavailableView(
-                                "Workplace Not Found",
+                                "Workspace Not Found",
                                 systemImage: "exclamationmark.triangle",
-                                description: Text("The workplace could not be loaded.")
+                                description: Text("The workspace could not be loaded.")
                             )
                         }
                     case let .workspace(ids):
@@ -332,7 +331,7 @@ struct RootView: View {
                 Text(deletionMessage(for: server))
             }
             .confirmationDialog(
-                "Delete \(workplacePendingDeletion?.name ?? "workplace")?",
+                "Delete \(workplacePendingDeletion?.name ?? "workspace")?",
                 isPresented: Binding(
                     get: { workplacePendingDeletion != nil },
                     set: { if !$0 { workplacePendingDeletion = nil } }
@@ -340,13 +339,13 @@ struct RootView: View {
                 titleVisibility: .visible,
                 presenting: workplacePendingDeletion
             ) { workplace in
-                Button("Delete Workplace", role: .destructive) {
+                Button("Delete Workspace", role: .destructive) {
                     workplacePendingDeletion = nil
                     deleteWorkplace(workplace)
                 }
                 Button("Cancel", role: .cancel) { workplacePendingDeletion = nil }
             } message: { _ in
-                Text("The workplace grouping is removed. Its servers are kept.")
+                Text("The workspace is removed. Its servers are kept.")
             }
             .disconnectConfirmation(for: $serverIDPendingDisconnect) { SessionStore.shared.remove(serverID: $0) }
             .alert("Quick Connect", isPresented: $showingQuickConnect) {
@@ -385,6 +384,8 @@ struct RootView: View {
                 sessionStore.registerScene(id: sceneID, sessionIdentifier: identifier)
             }
         }
+        .background { LiveActivityUpdater(activeSessions: activeSessionCount) }
+        .background { ShortcutParameterUpdater() }
         .animation(TermexDesign.Motion.standard, value: appLock.isLocked)
         .animation(TermexDesign.Motion.standard, value: scenePhase)
         .onAppear {
@@ -417,10 +418,6 @@ struct RootView: View {
             if !sensitiveContentIsBlocked {
                 consumeShortcutRequestIfNeeded()
             }
-            Task {
-                await TermexLiveActivityController.shared.adoptOrEndOrphans()
-            }
-            scheduleLiveActivityUpdate()
             // An extra window opens at the library; it must not reopen what another window shows.
             if isNewScene, sessionStore.hasOtherScene(than: sceneID) {
                 didRestoreLastRoute = true
@@ -455,8 +452,6 @@ struct RootView: View {
         .onChange(of: servers.map(\.id)) { _, _ in
             restoreLastRouteIfNeeded()
             schedulePendingAutoOpen()
-            // Keep Siri's recognized server names current after adds/removes.
-            TermexShortcuts.updateAppShortcutParameters()
         }
         .onChange(of: path.isEmpty) { _, isEmpty in
             // Only an open route needs the cache; kept longer, it would hold one-off profiles
@@ -508,18 +503,9 @@ struct RootView: View {
             guard scenePhase == .active, !appLock.isLocked else { return }
             sessionStore.networkPathDidChange()
         }
-        .onChange(of: liveActivitySnapshot.updateKey) { _, _ in
-            scheduleLiveActivityUpdate()
-        }
-        .task {
-            // Re-assert fresh evidence well inside the 120 s stale window
-            // while the app is alive; if the app is suspended this stops and
-            // the activity goes stale instead of claiming live state.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                if Task.isCancelled { break }
-                scheduleLiveActivityUpdate()
-            }
+        .onOpenURL { url in
+            // Tells the router which window received the link.
+            incomingURLRouter.handle(url, sceneID: sceneID)
         }
         .onChange(of: incomingURLRouter.pendingSSHInput) { _, value in
             guard value != nil else { return }
@@ -606,7 +592,7 @@ struct RootView: View {
             }
         } else {
             if !matchingWorkplaces.isEmpty {
-                Section("Workplaces") {
+                Section("Workspaces") {
                     ForEach(matchingWorkplaces) { workplace in
                         workplaceRow(workplace)
                     }
@@ -654,7 +640,7 @@ struct RootView: View {
         }
 
         if !workplaces.isEmpty {
-            Section("Workplaces") {
+            Section("Workspaces") {
                 ForEach(workplaces) { workplace in
                     workplaceRow(workplace)
                 }
@@ -737,7 +723,7 @@ struct RootView: View {
             #endif
             // By value, so that `path` knows when the workspace is left.
             NavigationLink(value: Route.multiTerminal) {
-                Label("Multi-Terminal", systemImage: "rectangle.split.2x2")
+                Label("Workspace", systemImage: "rectangle.split.2x2")
             }
             NavigationLink {
                 SnippetsView()
@@ -806,12 +792,17 @@ struct RootView: View {
                 toggleFavorite(server)
             } label: {
                 Label(server.isFavorite ? "Unpin" : "Pin",
-                      systemImage: server.isFavorite ? "star.slash" : "star")
+                      systemImage: server.isFavorite ? "pin.slash" : "pin")
             }
             Button {
                 serverIDToEdit = server.id
             } label: {
                 Label("Edit Server", systemImage: "pencil")
+            }
+            Button {
+                duplicateServer(server)
+            } label: {
+                Label("Duplicate Server", systemImage: "plus.square.on.square")
             }
             if SessionStore.shared.hasSession(for: server.id) {
                 Button {
@@ -831,7 +822,7 @@ struct RootView: View {
                 toggleFavorite(server)
             } label: {
                 Label(server.isFavorite ? "Unpin" : "Pin",
-                      systemImage: server.isFavorite ? "star.slash" : "star")
+                      systemImage: server.isFavorite ? "pin.slash" : "pin")
             }
             .tint(.yellow)
             Button {
@@ -915,11 +906,14 @@ struct RootView: View {
     }
 
     private var filteredServers: [ServerProfile] {
-        ServerListOrdering.ordered(
+        let sort = ServerListSortKey(rawValue: serverSortRaw) ?? .name
+        // Read once: every single look-up converts the whole saved list.
+        let dates = sort == .recent ? LastConnectedStore.shared.allDates() : [:]
+        return ServerListOrdering.ordered(
             servers,
-            sort: ServerListSortKey(rawValue: serverSortRaw) ?? .name,
+            sort: sort,
             search: serverSearch,
-            lastConnected: { LastConnectedStore.shared.date(for: $0.id) }
+            lastConnected: { dates[$0.id] }
         )
     }
 
@@ -933,6 +927,16 @@ struct RootView: View {
             server.isFavorite = previous
             Log.general.error("Failed to update favourite: \(error.localizedDescription, privacy: .private)")
             rowActionError = "\(server.displayName) could not be \(previous ? "unpinned" : "pinned"): \(error.localizedDescription)"
+        }
+    }
+
+    /// Saves the copy first and then opens it in the form, so that leaving the form loses nothing.
+    private func duplicateServer(_ server: ServerProfile) {
+        do {
+            serverIDToEdit = try ServerDuplicate.save(of: server, among: servers, context: modelContext).id
+        } catch {
+            Log.general.error("Failed to duplicate server: \(error.localizedDescription, privacy: .private)")
+            rowActionError = "\(server.displayName) could not be duplicated: \(error.localizedDescription)"
         }
     }
 
@@ -978,33 +982,6 @@ struct RootView: View {
             + TransferClassification.inProgress(TransferUITestFixtures.active).count
     }
 
-    private var liveActivitySnapshot: TermexActivitySnapshot {
-        let transfers: [TermexActivityTransfer] = (transferRegistry.activeAcrossAllServers + TransferUITestFixtures.active)
-            .compactMap { record in
-                let phase: TermexActivityTransfer.Phase
-                switch record.state {
-                case .running: phase = .running
-                case .retrying: phase = .retrying
-                default: return nil
-                }
-                return TermexActivityTransfer(
-                    id: record.id.uuidString,
-                    phase: phase,
-                    isUpload: record.kind == .upload,
-                    bytesTransferred: record.bytesTransferred,
-                    bytesTotal: record.bytesTotal
-                )
-            }
-        return TermexActivitySnapshot(activeSessions: activeSessionCount, transfers: transfers)
-    }
-
-    private func scheduleLiveActivityUpdate() {
-        let snapshot = liveActivitySnapshot
-        Task {
-            await TermexLiveActivityController.shared.update(snapshot: snapshot)
-        }
-    }
-
     private var credentialIssueCount: Int {
         credentialHealth.issueCount
     }
@@ -1027,6 +1004,7 @@ struct RootView: View {
             quickConnectInput = ""
             quickConnectDraft = QuickConnectDraft(request: request)
         case let .failure(error):
+            quickConnectInput = QuickConnectParser.removingPassword(from: quickConnectInput)
             quickConnectError = error.errorDescription
             showingQuickConnect = true
         }
@@ -1116,8 +1094,9 @@ struct RootView: View {
     }
 
     private func consumeIncomingURLIfNeeded() {
-        guard !sensitiveContentIsBlocked else { return }
-        guard let input = incomingURLRouter.consumePendingSSHInput() else { return }
+        // Every window sees the link; one in the background must not take it.
+        guard scenePhase == .active, !sensitiveContentIsBlocked else { return }
+        guard let input = incomingURLRouter.consumePendingSSHInput(sceneID: sceneID) else { return }
         quickConnectError = nil
         // Incoming URLs go through the same checks as typed input.
         switch QuickConnectParser.evaluate(input) {
@@ -1126,7 +1105,7 @@ struct RootView: View {
             showingQuickConnect = false
             quickConnectDraft = QuickConnectDraft(request: request)
         case let .failure(error):
-            quickConnectInput = input
+            quickConnectInput = QuickConnectParser.removingPassword(from: input)
             quickConnectError = error.errorDescription
             quickConnectDraft = nil
             showingQuickConnect = true
@@ -1143,8 +1122,10 @@ struct RootView: View {
 
     private func deletionMessage(for server: ServerProfile) -> String {
         let hasTransfers = transferEngineEnding(with: server)?.active.isEmpty == false
+        let routeWarning = ServerGraphValidator.deletionWarning(for: server, in: servers).map { " \($0)" } ?? ""
         return "The saved server and its settings will be removed from Termex."
             + (hasTransfers ? " Its unfinished transfers will be cancelled." : "")
+            + routeWarning
             + " This cannot be undone."
     }
 
@@ -1189,7 +1170,7 @@ struct RootView: View {
             Log.general.error("Failed to delete workplace: \(error.localizedDescription, privacy: .private)")
             // Undo the pending delete so the row comes back.
             modelContext.rollback()
-            rowActionError = "The workplace could not be deleted: \(error.localizedDescription)"
+            rowActionError = "The workspace could not be deleted: \(error.localizedDescription)"
         }
     }
 

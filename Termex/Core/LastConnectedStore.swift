@@ -26,6 +26,15 @@ struct LastConnectedStore: @unchecked Sendable {
         return Date(timeIntervalSince1970: ts)
     }
 
+    /// All dates in one read, for sorting a whole list.
+    func allDates() -> [UUID: Date] {
+        var dates: [UUID: Date] = [:]
+        for (key, seconds) in storedMap() {
+            if let id = UUID(uuidString: key) { dates[id] = Date(timeIntervalSince1970: seconds) }
+        }
+        return dates
+    }
+
     private func storedMap() -> [String: Double] {
         (defaults.dictionary(forKey: key) as? [String: Double]) ?? [:]
     }

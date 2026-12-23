@@ -7,40 +7,48 @@ struct TermexServerEntity: AppEntity {
 
     let id: UUID
     let name: String
-    let host: String
+    /// User, host and port, or nil while App Lock is on.
+    let host: String?
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(
-            title: "\(name)",
-            subtitle: "\(host)"
+        if let host {
+            return DisplayRepresentation(title: "\(name)", subtitle: "\(host)")
+        }
+        return DisplayRepresentation(title: "\(name)")
+    }
+}
+
+extension TermexServerEntity {
+    /// Shortcuts and Siri show entities without passing App Lock. With the lock on they carry the
+    /// name only, and a server without one does not fall back to its host name.
+    init(_ server: ServerProfile, hidesDetails: Bool) {
+        self.init(
+            id: server.id,
+            name: hidesDetails && server.name.isEmpty ? "Unnamed Server" : server.displayName,
+            host: hidesDetails ? nil : "\(server.username)@\(server.hostname):\(server.port)"
         )
     }
 }
 
 struct TermexServerQuery: EntityQuery {
     func entities(for identifiers: [UUID]) async throws -> [TermexServerEntity] {
-        let servers = try loadServers()
+        let servers = try await loadServers()
         let ids = Set(identifiers)
         return servers.filter { ids.contains($0.id) }
     }
 
     func suggestedEntities() async throws -> [TermexServerEntity] {
-        try loadServers()
+        try await loadServers()
     }
 
-    private func loadServers() throws -> [TermexServerEntity] {
+    private func loadServers() async throws -> [TermexServerEntity] {
+        let hidesDetails = await AppLockCoordinator.shared.isEnabled
         let container = try TermexModelContainerFactory.sharedContainer()
         let context = ModelContext(container)
         let descriptor = FetchDescriptor<ServerProfile>(
             sortBy: [SortDescriptor(\.name)]
         )
-        return try context.fetch(descriptor).map {
-            TermexServerEntity(
-                id: $0.id,
-                name: $0.displayName,
-                host: "\($0.username)@\($0.hostname):\($0.port)"
-            )
-        }
+        return try context.fetch(descriptor).map { TermexServerEntity($0, hidesDetails: hidesDetails) }
     }
 }
 
@@ -66,30 +74,36 @@ struct TermexSnippetEntity: AppEntity {
     }
 }
 
+extension TermexSnippetEntity {
+    /// A snippet without a name is listed by the start of its command, which stays behind App Lock.
+    init(_ snippet: Snippet, hidesDetails: Bool) {
+        self.init(
+            id: snippet.id,
+            name: hidesDetails && snippet.name.isEmpty ? "Unnamed Snippet" : snippet.displayName,
+            destinationName: nil
+        )
+    }
+}
+
 struct TermexSnippetQuery: EntityQuery {
     func entities(for identifiers: [UUID]) async throws -> [TermexSnippetEntity] {
-        let snippets = try loadSnippets()
+        let snippets = try await loadSnippets()
         let ids = Set(identifiers)
         return snippets.filter { ids.contains($0.id) }
     }
 
     func suggestedEntities() async throws -> [TermexSnippetEntity] {
-        try loadSnippets()
+        try await loadSnippets()
     }
 
-    private func loadSnippets() throws -> [TermexSnippetEntity] {
+    private func loadSnippets() async throws -> [TermexSnippetEntity] {
+        let hidesDetails = await AppLockCoordinator.shared.isEnabled
         let container = try TermexModelContainerFactory.sharedContainer()
         let context = ModelContext(container)
         let descriptor = FetchDescriptor<Snippet>(
             sortBy: [SortDescriptor(\.sortOrderValue), SortDescriptor(\.createdAt, order: .reverse)]
         )
-        return try context.fetch(descriptor).map {
-            TermexSnippetEntity(
-                id: $0.id,
-                name: $0.displayName,
-                destinationName: nil
-            )
-        }
+        return try context.fetch(descriptor).map { TermexSnippetEntity($0, hidesDetails: hidesDetails) }
     }
 }
 

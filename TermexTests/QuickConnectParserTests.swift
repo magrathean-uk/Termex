@@ -61,7 +61,6 @@ final class QuickConnectParserTests: XCTestCase {
     }
 
     func testUserAndHostValidation() throws {
-        XCTAssertEqual(error("a@b@c"), .multipleAtSigns)
         XCTAssertEqual(error(""), .empty)
         XCTAssertEqual(error("u@"), .missingHost)
         XCTAssertEqual(error("u@:22"), .missingHost)
@@ -103,6 +102,19 @@ final class QuickConnectParserTests: XCTestCase {
         XCTAssertEqual(QuickConnectParser.removingPassword(from: "ssh://deploy:sec/ret@h"), "ssh://deploy@h")
         XCTAssertEqual(QuickConnectParser.removingPassword(from: "deploy@h:x"), "deploy@h:x")
         XCTAssertEqual(QuickConnectParser.removingPassword(from: "ssh://[::1]:x"), "ssh://[::1]:x")
+    }
+
+    func testTheLastAtSignEndsTheUserName() throws {
+        for input in ["me@corp.example@h:2200", "ssh://me@corp.example@h:2200"] {
+            let parsed = try request(input)
+            XCTAssertEqual(parsed.username, "me@corp.example", input)
+            XCTAssertEqual(parsed.hostname, "h", input)
+            XCTAssertEqual(parsed.port, 2200, input)
+            XCTAssertFalse(parsed.droppedPassword, input)
+        }
+        let withPassword = try request("me@corp.example:secret@h")
+        XCTAssertEqual(withPassword.username, "me@corp.example")
+        XCTAssertTrue(withPassword.droppedPassword)
     }
 
     func testUserNameMayBeAnEmailAddress() throws {

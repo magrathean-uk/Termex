@@ -21,7 +21,7 @@ struct SharedServersView: View {
             discovery.refresh()
         }
         .navigationTitle("Shared Servers")
-        .navigationBarTitleDisplayMode(.inline)
+        .screenTitleStyle()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Refresh", systemImage: "arrow.clockwise") {
@@ -118,7 +118,9 @@ struct SharedServersView: View {
         case .ready:
             return discovery.services.contains(where: \.canSave)
                 ? "Resolved servers are ready to save into Termex."
-                : "Found servers are still resolving."
+                : discovery.services.allSatisfy(\.lookupFailed)
+                    ? "No address was found for the servers below."
+                    : "Found servers are still resolving."
         }
     }
 
@@ -154,6 +156,14 @@ struct SharedServersView: View {
                 .font(TermexDesign.Typography.chromeTitle)
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("sharedServers.save.\(service.serviceName)")
+            } else if service.lookupFailed {
+                Button("Retry") {
+                    discovery.retryLookup(for: service.id)
+                }
+                .font(TermexDesign.Typography.chromeTitle)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Retry \(service.serviceName)")
+                .accessibilityIdentifier("sharedServers.retry.\(service.serviceName)")
             } else {
                 ProgressView()
                     .controlSize(.small)

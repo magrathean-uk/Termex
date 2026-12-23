@@ -7,12 +7,27 @@ struct DiscoveredSSHService: Identifiable, Hashable {
     var serviceName: String
     var hostName: String?
     var port: Int?
+    var type = "_ssh._tcp"
+    var domain = "local."
+    /// The last lookup ended without an address. Another one can be started.
+    var lookupFailed = false
 
     var endpointDescription: String {
         if let hostName, let port {
             return "\(hostName):\(port)"
         }
-        return "Resolving"
+        return lookupFailed ? "Address not found" : "Resolving"
+    }
+
+    /// Takes the answer of a finished lookup. Without both a host and a port it found nothing usable.
+    mutating func finishLookup(hostName: String?, port: Int?) {
+        guard let hostName, !hostName.isEmpty, let port else {
+            lookupFailed = !canSave
+            return
+        }
+        self.hostName = hostName
+        self.port = port
+        lookupFailed = false
     }
 
     var canSave: Bool {
@@ -47,7 +62,21 @@ final class SharedServerDiscovery {
     /// searching", never "found nothing".
     private var hasDeliveredResults = false
     private var servicesByID: [String: DiscoveredSSHService] = [:]
-    private var resolvers: [String: SharedServerResolver] = [:]
+    private var lookups: [String: Lookup] = [:]
+    private let isDemoMode: () -> Bool
+
+    /// One attempt. The number tells its answer from that of an earlier attempt for the same service.
+    private struct Lookup {
+        let number: UUID
+        let resolver: SharedServerResolver
+    }
+
+    init(isDemoMode: @escaping () -> Bool = { AppModeManager.isDemoModeEnabled() }) {
+        self.isDemoMode = isDemoMode
+    }
+
+    /// Whether a search of the real network is running.
+    var isBrowsing: Bool { browser != nil }
 
     /// The state once the browser is ready: empty only after a result set has really arrived.
     static func readyState(hasServices: Bool, hasDeliveredResults: Bool) -> State {
@@ -60,8 +89,9 @@ final class SharedServerDiscovery {
         browserIsReady = false
         hasDeliveredResults = false
 
-        if ProcessInfo.processInfo.arguments.contains(Self.fakeSharedServersArgument) {
-            seedFakeServices()
+        // Demo mode must not search the network, which would also ask for the local network permission.
+        if isDemoMode() || Self.usesSampleForUITest {
+            showSampleServices()
             return
         }
 
@@ -94,10 +124,10 @@ final class SharedServerDiscovery {
         hasDeliveredResults = false
         state = .idle
 
-        for resolver in resolvers.values {
-            resolver.stop()
+        for lookup in lookups.values {
+            lookup.resolver.stop()
         }
-        resolvers.removeAll()
+        lookups.removeAll()
     }
 
     func refresh() {
@@ -107,7 +137,15 @@ final class SharedServerDiscovery {
         start()
     }
 
-    private func seedFakeServices() {
+    private static var usesSampleForUITest: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains(fakeSharedServersArgument)
+        #else
+        false
+        #endif
+    }
+
+    private func showSampleServices() {
         let service = DiscoveredSSHService(
             id: "demo.termex.shared|_ssh._tcp|local.",
             serviceName: "Demo Bastion",
@@ -156,32 +194,54 @@ final class SharedServerDiscovery {
                     id: id,
                     serviceName: name,
                     hostName: nil,
-                    port: nil
+                    port: nil,
+                    type: type,
+                    domain: domain
                 )
             }
 
-            if resolvers[id] == nil {
-                let resolver = SharedServerResolver(name: name, type: type, domain: domain) { [weak self] hostName, port in
-                    Task { @MainActor [weak self] in
-                        guard var service = self?.servicesByID[id] else { return }
-                        service.hostName = hostName
-                        service.port = port
-                        self?.servicesByID[id] = service
-                        self?.publishServices()
-                    }
-                }
-                resolvers[id] = resolver
-                resolver.start()
-            }
+            startLookup(for: id)
         }
 
         let staleIDs = servicesByID.keys.filter { !seenIDs.contains($0) }
         for id in staleIDs {
             servicesByID.removeValue(forKey: id)
-            resolvers[id]?.stop()
-            resolvers.removeValue(forKey: id)
+            lookups.removeValue(forKey: id)?.resolver.stop()
         }
 
+        publishServices()
+    }
+
+    /// Looks up a service again after its address was not found.
+    func retryLookup(for id: DiscoveredSSHService.ID) {
+        startLookup(for: id)
+        publishServices()
+    }
+
+    private func startLookup(for id: String) {
+        guard lookups[id] == nil, let service = servicesByID[id] else { return }
+        servicesByID[id]?.lookupFailed = false
+        let number = UUID()
+        // Network framework would give the address of the moment. The host name still works after
+        // the server gets another address, and only this interface reports it.
+        let resolver = SharedServerResolver(
+            name: service.serviceName, type: service.type, domain: service.domain
+        ) { [weak self] hostName, port in
+            Task { @MainActor [weak self] in
+                self?.finishLookup(for: id, number: number, hostName: hostName, port: port)
+            }
+        }
+        lookups[id] = Lookup(number: number, resolver: resolver)
+        resolver.start()
+    }
+
+    private func finishLookup(for id: String, number: UUID, hostName: String?, port: Int?) {
+        guard lookups[id]?.number == number else { return }
+        servicesByID[id]?.finishLookup(hostName: hostName, port: port)
+        if servicesByID[id]?.canSave != true {
+            // Without this, neither Retry nor a new announcement could start another lookup.
+            lookups.removeValue(forKey: id)?.resolver.stop()
+        }
         publishServices()
     }
 

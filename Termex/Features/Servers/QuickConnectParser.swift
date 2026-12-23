@@ -15,7 +15,6 @@ enum QuickConnectInputError: Error, Equatable, LocalizedError {
     case invalidHost
     case missingUser
     case invalidUser
-    case multipleAtSigns
     case unclosedBracket
     case unexpectedTextAfterBracket
     case emptyPort
@@ -36,8 +35,6 @@ enum QuickConnectInputError: Error, Equatable, LocalizedError {
             return "Enter a user name."
         case .invalidUser:
             return "The user name must not contain spaces."
-        case .multipleAtSigns:
-            return "Use a single @ between the user and the host."
         case .unclosedBracket:
             return "The IPv6 address is missing its closing bracket."
         case .unexpectedTextAfterBracket:
@@ -101,10 +98,10 @@ enum QuickConnectParser {
         var userPart: String?
         var hostAndPort = input
         var droppedPassword = false
+        // The last "@", as in OpenSSH, because directory accounts have one in the user name.
         if let at = input.lastIndex(of: "@") {
             // Before percent-decoding, because an encoded colon belongs to the user name.
             let userInfo = input[..<at].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard !userInfo[0].contains("@") else { return .failure(.multipleAtSigns) }
             userPart = String(userInfo[0])
             droppedPassword = userInfo.count > 1 && !userInfo[1].isEmpty
             hostAndPort = String(input[input.index(after: at)...])
