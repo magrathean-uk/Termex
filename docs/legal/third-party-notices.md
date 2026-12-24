@@ -34,7 +34,8 @@ stated at the end of each of those licence files.
 `Packages/SSHCore/Sources/CBcrypt` contains bcrypt and Blowfish code from OpenBSD, in
 the form in which the Citadel project (https://github.com/orlandos-nl/Citadel)
 distributes it. The OpenBSD files keep their own copyright, conditions and disclaimer
-notices: Niels Provos (blf.c, blf.h, bcrypt.c) and Ted Unangst (bcrypt-kdf.c). This
+notices: Niels Provos (blf.c, blf.h and bcrypt.c) and
+Ted Unangst (bcrypt.c and bcrypt-kdf.c). This
 product includes software developed by Niels Provos.
 
 bcrypt-kdf.c:
