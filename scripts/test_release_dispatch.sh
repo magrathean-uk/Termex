@@ -91,6 +91,16 @@ for forbidden_entitlement in \
   fi
 done
 
+# iCloud sync needs both to receive changes from other devices while the app runs.
+/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$repo_root/Termex/Resources/Termex.entitlements" 2>/dev/null | "$rg_bin" -qx 'development' || {
+  echo "Termex.entitlements must declare aps-environment = development; the App Store export turns it into production" >&2
+  exit 1
+}
+/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$repo_root/Termex/Resources/Termex-Info.plist" 2>/dev/null | "$rg_bin" -qx '\s*remote-notification' || {
+  echo "release Info.plist must declare the remote-notification background mode" >&2
+  exit 1
+}
+
 [[ "$configuration" == "Release" ]] || {
   echo "release config is not Release: $configuration" >&2
   exit 1

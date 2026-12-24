@@ -478,6 +478,13 @@ validate_app_signing() {
     rm -f "$entitlements_file"
     return 1
   }
+  # iCloud sync learns of changes on other devices through push. The source says
+  # development; the export for the App Store must have replaced it.
+  /usr/libexec/PlistBuddy -c "Print :aps-environment" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "production" || {
+    echo "signed app does not have aps-environment = production: $app_path" >&2
+    rm -f "$entitlements_file"
+    return 1
+  }
   rm -f "$entitlements_file"
 }
 
