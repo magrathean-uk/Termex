@@ -62,6 +62,10 @@ There is no SwiftLint, SwiftFormat or separate type check. The build and the tes
 
 After a change to a script in `scripts/`, run the test beside it. They use stand-ins and reach no server or store: `test_ui_test_scripts.py`, `test_vm_fixture_generation.py`, `test_isolated_tmux_fixture.py`, `test_app_store_metadata.py` and `test_release_paths.sh`. The last one needs macOS.
 
+## Code scanning
+
+`.github/workflows/codeql.yml` scans every pull request, `main` and once a week. The Swift part runs on GitHub's `xcode-27` machines and builds the app with the Xcode that `DEVELOPER_DIR` names there; raise that path when the project needs a newer one. It builds without `sandbox-exec` and leaves out the Metal shaders, because the scanner can start neither the sandbox nor the Metal compiler. GitHub's own setup of the code scanning stays switched off in the repository settings: it runs an older Xcode, and GitHub refuses the results of this file while it is on.
+
 ## Full feature gate
 
 `scripts/run_full_feature_gate.sh` runs the package tests, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.

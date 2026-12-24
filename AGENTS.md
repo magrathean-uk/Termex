@@ -48,7 +48,7 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' \
 
 To run all of `TermexTests`, use `-only-testing:TermexTests -skip-testing:TermexTests/SavedSSHOpenSSHPeerTests`, because that class needs two OpenSSH servers on your own machine. Do not run `test` without a filter: it also starts the live and screenshot tests.
 
-There is no linter or formatter. The compiler, with strict concurrency on, is the static check. Hosted CI is switched off, so nothing checks a change unless you run it.
+There is no linter or formatter. The compiler, with strict concurrency on, is the static check. Hosted CI is switched off except for the code scanning, so nothing else checks a change unless you run it.
 
 ## What must stay true
 
