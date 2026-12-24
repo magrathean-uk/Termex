@@ -43,8 +43,8 @@ cat > "$test_root/bin/codesign" <<'MOCK'
 if [[ " $* " == *' -dvv '* ]]; then
   printf 'Authority=Apple Distribution\nTeamIdentifier=TESTTEAM\n' >&2
 else
-  cat <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>application-identifier</key><string>TESTTEAM.test.termex</string><key>com.apple.developer.team-identifier</key><string>TESTTEAM</string><key>get-task-allow</key><false/></dict></plist>
+  cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>aps-environment</key><string>${TEST_APS_ENVIRONMENT:-production}</string><key>application-identifier</key><string>TESTTEAM.test.termex</string><key>com.apple.developer.team-identifier</key><string>TESTTEAM</string><key>get-task-allow</key><false/></dict></plist>
 PLIST
 fi
 MOCK
@@ -147,6 +147,10 @@ if TEST_FIXTURE_IPA=old-widget.ipa "$release" --skip-upload > "$test_root/output
   echo "a widget with another build number was accepted" >&2; exit 1
 fi
 grep -q 'build number mismatch in TermexWidgets.appex' "$test_root/output" || { echo "release failed for a reason other than the widget" >&2; exit 1; }
+if TEST_APS_ENVIRONMENT=development "$release" --skip-upload > "$test_root/output" 2>&1; then
+  echo "a build with the development push environment was accepted" >&2; exit 1
+fi
+grep -q 'does not have aps-environment = production' "$test_root/output" || { echo "release failed for a reason other than the push environment" >&2; exit 1; }
 [[ -z "$(print "$test_root"/releases/*(N))" ]] || { echo "failed build was not cleaned" >&2; exit 1; }
 fi
 if [[ "$case_name" == all || "$case_name" == source ]]; then
