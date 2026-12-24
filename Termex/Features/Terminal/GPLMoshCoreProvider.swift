@@ -3,6 +3,20 @@ import Foundation
 import MoshCoreBridge
 #endif
 
+/// The licence note for Mosh and the place where its source is published. The tag carries the release that
+/// `Packages/MoshCore/Package.swift` links; `scripts/check_third_party_versions.py` compares the two.
+enum MoshLicence {
+    static let sourceURL = URL(string: "https://github.com/magrathean-uk/Termex/releases/tag/mosh-source-1.4.0+blink-18.4.5")!
+
+    static var notice: AttributedString {
+        var address = AttributedString(sourceURL.absoluteString)
+        address.link = sourceURL
+        return AttributedString(
+            "Mosh is free software under the GNU General Public License, version 3. Read the licence and get the source at "
+        ) + address + AttributedString(".")
+    }
+}
+
 enum MoshClientCoreProviderFactory {
     static var isBundled: Bool {
         #if canImport(MoshCoreBridge)

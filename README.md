@@ -59,7 +59,12 @@ Report vulnerabilities privately; see [SECURITY.md](.github/SECURITY.md).
 
 ## Licence
 
-[MIT](LICENSE). Third-party licences are listed in [NOTICE](NOTICE). Connect only to
+Termex's own code is licensed under the [MIT licence](LICENSE). The App Store build also
+contains Mosh, which is licensed under the GNU General Public License, version 3. The
+complete corresponding source of the Mosh library in each release, including the changes
+made by Blink, is available at
+[https://github.com/magrathean-uk/Termex/releases/tag/mosh-source-1.4.0+blink-18.4.5](https://github.com/magrathean-uk/Termex/releases/tag/mosh-source-1.4.0+blink-18.4.5).
+Third-party licences are listed in [NOTICE](NOTICE). Connect only to
 systems you own or are authorised to access; see the
 [terms of use](https://magrathean.uk/solutions/termex/terms/).
 

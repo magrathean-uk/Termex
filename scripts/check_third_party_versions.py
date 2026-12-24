@@ -2,7 +2,8 @@
 """Compare NOTICE and docs/legal/third-party-notices.md with the resolved packages.
 
 Also checks that the list of changed swift-nio-ssh files names every file that
-carries the "Modified by MAGRATHEAN UK LTD" line. Changes nothing.
+carries the "Modified by MAGRATHEAN UK LTD" line, and that the published address of the
+Mosh source belongs to the linked Mosh library. Changes nothing.
 """
 import json
 import re
@@ -21,6 +22,13 @@ SHIPPED = {
 }
 NOT_SHIPPED = {"swift-argument-parser": "swift-argument-parser", "swift-system": "Swift System"}
 FORK = ROOT / "Packages/swift-nio-ssh"
+MOSH = ROOT / "Packages/MoshCore"
+# Every file that tells people where the source of the linked Mosh library is.
+MOSH_SOURCE_PAGES = [
+    "README.md",
+    "Packages/MoshCore/source/README.md",
+    "Termex/Features/Terminal/GPLMoshCoreProvider.swift",
+]
 
 
 def main():
@@ -57,6 +65,20 @@ def main():
               if b"Modified by MAGRATHEAN UK LTD" in path.read_bytes()}
     problems.extend(f"third-party-notices.md: changed file is not listed: {name}" for name in sorted(marked - listed))
     problems.extend(f"third-party-notices.md: listed file has no change notice: {name}" for name in sorted(listed - marked))
+
+    linked = re.findall(r"blinksh/mosh-apple/releases/download/v([^/\"]+)/", (MOSH / "Package.swift").read_text(encoding="utf-8"))
+    if len(linked) != 1:
+        problems.append("Packages/MoshCore/Package.swift: the linked mosh-apple release was not found")
+    else:
+        for page in MOSH_SOURCE_PAGES:
+            text = (ROOT / page).read_text(encoding="utf-8")
+            named = re.findall(r"Termex/releases/tag/mosh-source-([^\s)\]\"]+)", text)
+            if not named:
+                problems.append(f"{page}: the address of the Mosh source is missing")
+            problems.extend(f"{page}: Mosh source {other}, linked is {linked[0]}"
+                            for other in sorted(set(named)) if other != linked[0])
+        if not re.search(rf"^mosh-apple\s.*\sv{re.escape(linked[0])}\s", (MOSH / "source/sources.txt").read_text(encoding="utf-8"), re.MULTILINE):
+            problems.append(f"Packages/MoshCore/source/sources.txt: mosh-apple is not v{linked[0]}")
 
     for problem in problems:
         print(problem, file=sys.stderr)

@@ -26,6 +26,7 @@ release metadata, not here.
   with an impossible port and keys that do not match the ones on this device.
 - Nothing connects before App Lock is unlocked. Diagnostics are redacted from the text without its colour codes, and
   preparing them no longer freezes the app.
+- The licence of Mosh and the address of its published source stand below the transport choice when Mosh is selected.
 - A password that an archive import brings for a changed destination no longer shares its Keychain entry with the old
   one, so another device cannot send the old password to the new host.
 - Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
