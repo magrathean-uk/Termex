@@ -142,7 +142,11 @@ The live file transfer tests run as part of the full gate. `swift test --package
 
 ## Screenshots
 
-`scripts/capture_asc_screenshots.sh` makes the App Store screenshots from demo data. The present set is in `marketing/app-store/screenshots/`; a new one replaces it. Keep new preview videos out of Git, because each version stays in the history for good. `testMarketingScreenshots` in `TermexUITests/MarketingScreenshotTests.swift` makes review pictures of the setup screens. It is skipped unless you name an output folder, and it empties that folder first. Xcode passes a variable to the test only with the `TEST_RUNNER_` prefix:
+`scripts/capture_asc_screenshots.sh` makes the App Store screenshots from demo data. The present set is in `marketing/app-store/screenshots/`; a new one replaces it. Keep new preview videos out of Git, because each version stays in the history for good.
+
+Before the next store update, take the iPad pictures again. In the set taken for 2027.1.0, `marketing/app-store/screenshots/iPad13/03-tmux-session-resume.png` shows a "UI Testing" heading in the list behind the Edit Server sheet. The capture tests hide that section now. Run `scripts/capture_asc_screenshots.sh --device <iPad simulator UDID> --out <raw dir>`, frame the set as [the screenshot notes](../../marketing/app-store/screenshots/README.md) describe, and check all iPad pictures in the store listing after the upload.
+
+`testMarketingScreenshots` in `TermexUITests/MarketingScreenshotTests.swift` makes review pictures of the setup screens. It is skipped unless you name an output folder, and it empties that folder first. Xcode passes a variable to the test only with the `TEST_RUNNER_` prefix:
 
 ```bash
 TEST_RUNNER_TERMEX_SCREENSHOT_DIR=/absolute/path/to/new-folder xcodebuild \
@@ -157,9 +161,11 @@ A release needs the owner's approval for the exact version and build. Nothing on
 
 `scripts/release_to_asc.sh` reads the App Store Connect key from the 1Password item named in `TERMEX_ASC_1PASSWORD_ITEM` (`op://vault/item`), or from a local file when `TERMEX_ASC_KEY_PATH`, `TERMEX_ASC_KEY_ID` and `TERMEX_ASC_ISSUER_ID` are all set. It has no default item. Use a key that can upload builds and edit the listing, not an account administrator's key. The script writes a private temporary copy of the key and removes it on exit. Never commit a key.
 
+If releases are still made with an administrator's key, create that smaller key in App Store Connect before the next release, put it in the item that `TERMEX_ASC_1PASSWORD_ITEM` names, and use it from then on.
+
 1. Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project, update `CHANGELOG.md`, and commit. An upload needs a clean working folder and a commit that is on the remote `main` branch.
 2. Run the package tests, the app tests, the live checks that cover the changes, and `scripts/check_third_party_versions.py`. If a synced SwiftData model has changed since the last release, the production schema in CloudKit needs the same change, or the new fields never sync. Run a development build with sync on so that the development schema has them. Then, with the owner's approval, use Deploy Schema Changes in the CloudKit Console and check that development and production match.
-3. Run `scripts/test_release_dispatch.sh`. With `--full` it also archives and exports, without an upload. It expects the store text in `marketing/app-store/v<version>/metadata/`. Compare that text with the live listing first, because the listing can be edited without this repository.
+3. Run `scripts/test_release_dispatch.sh`. With `--full` it also archives and exports, without an upload. It expects the store text in `marketing/app-store/v<version>/metadata/`. Compare that text with the live listing first, because the listing can be edited without this repository. The text in `marketing/app-store/v2027.1.1/metadata` has not been compared or approved yet: the owner approves the text of the version after this comparison and before it is sent.
 4. Archive and export without touching the store:
 
    ```bash
@@ -175,6 +181,17 @@ A release needs the owner's approval for the exact version and build. Nothing on
 
    Without `--skip-metadata-sync`, the script sends the store text after the upload has succeeded, for every locale folder of the version, and it fails when App Store Connect refuses a text.
 6. Create the store version if it does not exist, apply the text with `asc localizations update` and `asc review details-update`, and attach the build with `asc versions attach-build`.
+
+   Before step 4, settle the export classification if `docs/legal` does not hold it yet, because the archive carries the setting with it. `ITSAppUsesNonExemptEncryption` in `Termex/Resources/Termex-Info.plist` is false and the repository gives no reason. Have the classification checked, record the answer and its reason in `docs/legal`, and change the setting only if the answer is not "exempt". A build that was archived before such a change has to be archived and uploaded again. Use this record:
+
+   > Export classification of Termex
+   >
+   > Termex sets ITSAppUsesNonExemptEncryption to false. Besides the system libraries it contains these components with their own cryptography: Swift Crypto with CryptoExtras (BoringSSL), swift-nio-ssh, CBcrypt, SSHHybridKEX and the prebuilt Mosh client. They serve SSH and Mosh connections, key files and encrypted server archives.
+   >
+   > Assessment: [exempt / not exempt], because [reason and rule].
+   > Available in France: [yes / no], [consequence].
+   > Checked by [name or role] on [date]. Check again when one of these components changes.
+
 7. Run `asc validate`. Submit with `asc review submit` only when it reports no blocking problem.
 8. Read the version and the submission back with `asc versions view` and `asc review submissions-get`. After the release, check the public listing.
 
