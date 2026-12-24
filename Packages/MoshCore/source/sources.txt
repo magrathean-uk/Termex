@@ -1,0 +1,8 @@
+# Projects whose source belongs to the Mosh library that Termex ships.
+# Columns: folder in the archive, public repository, commit, tag or branch at that commit, licence.
+# The commits decide; the names are there to read.
+mosh            https://github.com/blinksh/mosh.git                  3640d36678dc415ba24f03d7f6fb20a0dac1fa6b  mosh+blink   GPL-3.0-or-later
+mosh-apple      https://github.com/blinksh/mosh-apple.git            eefe690651d68aab15df9960a143b7951f3c4121  v1.4.0+blink-18.4.5  none-stated
+FMake           https://github.com/blinksh/FMake.git                 cc6197349b5df3cf6a724617e309e4e2fa08a934  v0.0.18      none-stated
+protobuf        https://github.com/protocolbuffers/protobuf.git      90b73ac3f0b10320315c2ca0d03a5a9b095d2f66  v3.21.9      BSD-3-Clause
+protobuf-apple  https://github.com/blinksh/protobuf-apple.git        a0015af8411bc46951c58b6a1defc6b07e51f315  v3.21.1      none-stated

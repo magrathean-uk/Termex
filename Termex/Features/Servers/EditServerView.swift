@@ -170,6 +170,12 @@ struct EditServerView: View {
                             .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     }
+                    if connectionTransport == .mosh {
+                        Text(MoshLicence.notice)
+                            .font(TermexDesign.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("editServer.moshLicence")
+                    }
                     if !capabilities.showsRemoteEndpoint {
                         Text("Local runs on this device. It has no host, login, jump host, port forwarding or tmux.")
                             .font(TermexDesign.Typography.caption)

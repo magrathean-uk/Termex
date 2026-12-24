@@ -190,6 +190,18 @@ The SSH fork is based on Joannis `swift-nio-ssh` 0.3.5 at `791437a67f5394b130603
 
 Before every App Store release, read the release notes and security advisories of `apple/swift-nio-ssh` and of the fork since the last check, and port the fixes that concern the client. Write the version that was checked and what was ported into the pull request. The copy stays on the fork because Termex needs its registration of RSA and security-key algorithms and its replaceable key exchange and transport protection, which a move to Apple's library would have to bring along.
 
+## Mosh source
+
+`Packages/MoshCore/Package.swift` links a prebuilt Mosh library. Its complete source is published as a GitHub release of this repository, and the README and the app name the address. [Packages/MoshCore/source](../../Packages/MoshCore/source/README.md) says which commits belong to the library and how to build it.
+
+When the linked library changes, do this before the change is merged:
+
+1. Correct the commits in `Packages/MoshCore/source/sources.txt` and the versions in `Packages/MoshCore/source/README.md`, `README.md` and `MoshLicence.sourceURL`. `scripts/check_third_party_versions.py` reports an address that does not fit the linked library.
+2. Run `Packages/MoshCore/source/make-archive.sh "$OUTPUT"`. It takes the version from `Package.swift` and stops when the wrapper builds another Mosh commit than the one listed.
+3. Create the release `mosh-source-<version>` with the three files from that folder. Publishing needs the owner's approval.
+
+Do not delete the releases of earlier libraries. App versions that contain them name their address.
+
 ## Files that stay out of Git
 
 Do not commit `/tmp/termex-ui-test-config.plist`, login files of test machines, App Store Connect keys, build output, `artifacts/`, archives or generated screenshots.

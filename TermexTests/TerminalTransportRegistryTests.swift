@@ -11,6 +11,18 @@ final class TerminalTransportRegistryTests: XCTestCase {
         XCTAssertEqual(registry.transport(for: server).kind, .ssh)
     }
 
+    func testMoshLicenceNoticeNamesAndLinksThePublishedSource() {
+        let notice = MoshLicence.notice
+
+        XCTAssertEqual(
+            String(notice.characters),
+            "Mosh is free software under the GNU General Public License, version 3. Read the licence and get the source at \(MoshLicence.sourceURL.absoluteString)."
+        )
+        XCTAssertEqual(notice.runs.compactMap(\.link), [MoshLicence.sourceURL])
+        XCTAssertEqual(MoshLicence.sourceURL.host(), "github.com")
+        XCTAssertTrue(MoshLicence.sourceURL.lastPathComponent.hasPrefix("mosh-source-"))
+    }
+
     func testLocalTransportSessionStreamsPromptAndCommandOutput() async throws {
         let session = LocalTerminalTransportSession(rootURL: try makeRoot(), username: "tester")
         var iterator = session.output.makeAsyncIterator()
