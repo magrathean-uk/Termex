@@ -9,7 +9,7 @@ This file is public. Leave out quotes from private conversations, names of peopl
 - **D78.** Termex is free and MIT-licensed. It has no purchase, trial, restore or entitlement path, and every feature is available to everyone. Demo mode stays.
 - **D80.** Anonymous usage data is always on, with no setting. The only switch is Magrathean's remote one: without its permission nothing is sent, and an answer is reused for 24 hours at most. The rules on scrubbing, noise and identifiers do not change. Debug builds send nothing.
 - **D11.** Versions are tagged in Git. There are no GitHub releases.
-- **D7.** Hosted CI is switched off. Checks run on the developer's machine.
+- **D7.** Hosted CI is switched off, except the code scanning in `.github/workflows/codeql.yml`. Checks run on the developer's machine.
 - **D81.** A server that is added in the form or in the first-run setup keeps a persistent tmux session. Saved, synced and imported servers keep their value, and the default in the data model stays off.
 - **D82.** Downloads go to Documents/Downloads, which the Files app shows. Nothing else may be saved in Documents.
 - **D83.** While demo mode is on, the store opens without iCloud, and demo transfers never run against a real server.
