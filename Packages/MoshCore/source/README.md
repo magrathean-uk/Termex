@@ -70,6 +70,6 @@ The files are not identical byte for byte, because Mosh was built with Xcode 16.
 
 ## Make the archive
 
-`make-archive.sh OUTPUT_FOLDER` fetches the commits in `sources.txt` from GitHub and writes the archive, the licence text and their checksums. It needs `git` and a network connection. The same commits and the same version of these scripts give the same archive on the same system.
+The archive itself is made in a checkout of [Termex](https://github.com/magrathean-uk/Termex), not from the archive: `Packages/MoshCore/source/make-archive.sh OUTPUT_FOLDER` fetches the commits in `sources.txt` from GitHub and writes the archive, the licence text and their checksums. It needs `git` and a network connection. The same commits and the same version of these scripts give the same archive on the same system.
 
 The source is published as a release and not kept in this repository, because it consists of about 2,500 files with 39 MB, most of them from Protocol Buffers.
