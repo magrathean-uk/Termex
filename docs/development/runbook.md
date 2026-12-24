@@ -64,7 +64,7 @@ After a change to a script in `scripts/`, run the test beside it. They use stand
 
 ## Code scanning
 
-`.github/workflows/codeql.yml` scans every pull request, `main` and once a week. The Swift part runs on GitHub's `xcode-27` machines and builds the app with the Xcode that `DEVELOPER_DIR` names there; raise that path when the project needs a newer one. It fetches the Metal compiler first and builds without `sandbox-exec`, which the scanner cannot start. GitHub's own setup of the code scanning stays switched off in the repository settings: it runs an older Xcode, and GitHub refuses the results of this file while it is on.
+`.github/workflows/codeql.yml` scans every pull request, `main` and once a week. The Swift part runs on GitHub's `xcode-27` machines and builds the app with the Xcode that `DEVELOPER_DIR` names there; raise that path when the project needs a newer one. It builds without `sandbox-exec` and leaves out the Metal shaders, because the scanner can start neither the sandbox nor the Metal compiler. GitHub's own setup of the code scanning stays switched off in the repository settings: it runs an older Xcode, and GitHub refuses the results of this file while it is on.
 
 ## Full feature gate
 
