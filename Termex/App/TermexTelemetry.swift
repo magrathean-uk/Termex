@@ -20,17 +20,24 @@ enum TermexTelemetry {
         #endif
     }
 
-    /// Call when the app comes to the foreground: counts the day's `active` and sends a due batch.
+    /// Call each time the app comes to the foreground, the first time after launch included: counts the day's `active`
+    /// and sends a due batch. `start` does neither.
     @MainActor
     static func sceneBecameActive() {
         UsageTelemetry.shared?.sceneBecameActive()
     }
 
     // MARK: Usage events (catalogue: stats-collector/catalogue.yaml)
+    // The package drops a text value that is not one short token (`A-Z a-z 0-9 < > + _ -`, at most 32 characters)
+    // without a word, so every value is built here, where TermexTelemetryTests checks it.
 
     /// The setup once a day: how many servers (bucketed) and the auth mix. Never names, hosts, users or keys.
     @MainActor
     static func recordSetup(authModes: [String]) {
+        UsageTelemetry.daily("servers", setupData(authModes: authModes))
+    }
+
+    static func setupData(authModes: [String]) -> [String: UsageValue] {
         let modes = Set(authModes.compactMap { mode -> String? in
             switch mode {
             case "password": "password"
@@ -40,30 +47,52 @@ enum TermexTelemetry {
         })
         var data: [String: UsageValue] = ["count": .string(UsageReporter.sizeBucket(authModes.count))]
         if modes.count == 1, let only = modes.first { data["auth"] = .string(only) } else if modes.count > 1 { data["auth"] = "mixed" }
-        UsageTelemetry.daily("servers", data)
+        return data
     }
 
-    /// `sftp`, `tmux`, `port_forward` or `snippets`.
+    enum Feature: String, CaseIterable {
+        case sftp, tmux, snippets
+        case portForward = "port_forward"
+
+        var data: [String: UsageValue] { ["name": .string(rawValue)] }
+    }
+
     @MainActor
-    static func feature(_ name: String) {
+    static func feature(_ feature: Feature) {
         guard !AppModeManager.isDemoModeEnabled() else { return }
-        UsageTelemetry.event("feature", ["name": .string(name)])
+        UsageTelemetry.event("feature", feature.data)
     }
 
     @MainActor
     static func connection(ok: Bool) {
-        UsageTelemetry.event("connection", ["result": ok ? "ok" : "failed"])
+        UsageTelemetry.event("connection", connectionData(ok: ok))
+    }
+
+    static func connectionData(ok: Bool) -> [String: UsageValue] {
+        ["result": ok ? "ok" : "failed"]
+    }
+
+    static let connectionFailed = "connection_failed"
+
+    /// One failed connection, counted per day.
+    @MainActor
+    static func connectionError() {
+        UsageTelemetry.count(.error, connectionFailed)
     }
 
     /// Session length, bucketed.
     @MainActor
     static func session(lasted seconds: TimeInterval) {
+        UsageTelemetry.event("session", sessionData(lasted: seconds))
+    }
+
+    static func sessionData(lasted seconds: TimeInterval) -> [String: UsageValue] {
         let length = switch seconds {
         case ..<60: "<1m"
         case ..<600: "1-10m"
         case ..<3600: "10-60m"
         default: ">1h"
         }
-        UsageTelemetry.event("session", ["length": .string(length)])
+        return ["length": .string(length)]
     }
 }

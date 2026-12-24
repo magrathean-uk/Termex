@@ -159,7 +159,7 @@ struct TerminalSessionScreen: View {
     /// Single entry point for running a snippet. One that needs values, or whose lines would run although it
     /// is only typed, is shown first; everything else is sent immediately.
     private func runSnippet(_ snippet: Snippet) {
-        TermexTelemetry.feature("snippets")
+        TermexTelemetry.feature(.snippets)
         if snippetAsksFirst(snippet, in: viewModel) {
             snippetToFill = snippet
         } else {
@@ -356,7 +356,7 @@ struct TerminalSessionScreen: View {
         .sheet(isPresented: $showingRemoteFiles) {
             if let browserViewModel = remoteFileBrowserViewModel() {
                 RemoteFileBrowserSheet(viewModel: browserViewModel)
-                    .onAppear { TermexTelemetry.feature("sftp") }
+                    .onAppear { TermexTelemetry.feature(.sftp) }
             } else {
                 NavigationStack {
                     ContentUnavailableView(

@@ -623,7 +623,7 @@ struct TerminalWorkspaceView: View {
     private func beginPendingSnippet() {
         guard let snippet = pendingSnippet else { return }
         pendingSnippet = nil
-        TermexTelemetry.feature("snippets")
+        TermexTelemetry.feature(.snippets)
         // Only panes this window shows: a snippet must not run in a session the user cannot see here.
         let shown = visibleServers
         let reachable = Set(reachableServers.map(\.id))
@@ -651,7 +651,7 @@ struct TerminalWorkspaceView: View {
 
     /// Runs a snippet that Shortcuts or Siri sent to one of the panes. It goes to that pane only.
     private func runShortcutSnippet(_ snippet: Snippet, on server: ServerProfile) {
-        TermexTelemetry.feature("snippets")
+        TermexTelemetry.feature(.snippets)
         // The user should see where the text goes.
         if switcherIsNeeded { bringToFront(server.id) }
         let asksFirst = existingViewModel(for: server.id).map { snippetAsksFirst(snippet, in: $0) } ?? true
