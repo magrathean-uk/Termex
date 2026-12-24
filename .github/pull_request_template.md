@@ -15,3 +15,4 @@ Explain any remaining risk or user-visible limitation.
 - [ ] Relevant docs are updated.
 - [ ] The diff preserves unrelated changes and third-party licence text.
 - [ ] No credentials, local environment files, fixtures, diagnostic archives, or generated build output are included.
+- [ ] Every commit is signed off (`git commit -s`).

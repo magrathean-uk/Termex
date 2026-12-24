@@ -148,6 +148,7 @@ release metadata, not here.
 - Wipe All App Data shows its result, and says so when a password or key could not be removed.
 - Settings shows when iCloud last synced or why it does not, and names everything that is copied. Demo Mode can be started
   from Settings, no longer uses your network and never sends its samples to your other devices.
+- With iCloud sync on, changes from your other devices also arrive while Termex is open.
 - Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
 

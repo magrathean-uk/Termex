@@ -2,6 +2,8 @@
 
 Termex source is available under the [MIT License](../LICENSE). See the [licensing notes](../docs/legal/licensing.md) for third-party components. For contribution or licensing questions, use the existing contact at [contact@magrathean.uk](mailto:contact@magrathean.uk).
 
+By contributing you license your contribution under this repository's MIT licence and confirm that you have the right to do so. Sign off every commit (`git commit -s`). See the [legal notice](https://github.com/magrathean-uk/.github/blob/main/LEGAL.md).
+
 ## Prepare a focused change
 
 Work from the current checkout and preserve unrelated edits. Describe the problem, expected behavior, and affected feature. Keep changes small; avoid unrelated refactors, dependency upgrades, and generated output. Treat vendored SwiftTerm and swift-nio-ssh code as maintained local dependencies, and change it only when needed for the task.

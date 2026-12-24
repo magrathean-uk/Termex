@@ -176,7 +176,7 @@ A release needs the owner's approval for the exact version and build. Nothing on
 
 A faulty submission can be withdrawn with `asc review submissions-cancel` before it is released. After that, the way back is a new build with a higher number.
 
-The script also normalises the metadata of the embedded Mosh framework before signing, uses Apple's `rsync` for the export, and checks the bundle identifier, version and build number of the exported app and its widget.
+The script also normalises the metadata of the embedded Mosh framework before signing, uses Apple's `rsync` for the export, and checks the bundle identifier, version and build number of the exported app and its widget. It also checks that the signed app has `aps-environment` set to `production`. The App ID needs the Push Notifications capability for this. Without it, signing a device build or the archive fails, unless Xcode is allowed to add the capability itself, because the provisioning profile does not cover the entitlement. A simulator build does not need it.
 
 ## Vendored code
 
