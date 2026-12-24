@@ -55,6 +55,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The scanner starts Apple's own programs in their Intel form.
+      - name: Install Rosetta
+        run: softwareupdate --install-rosetta --agree-to-license
       - name: Fetch the packages
         run: >
           xcodebuild -resolvePackageDependencies -project Termex.xcodeproj -scheme "Termex (Dev)"
@@ -73,3 +76,8 @@ jobs:
         with:
           category: /language:swift
           upload: never
+      - name: Count what was scanned
+        run: |
+          seen=$(jq '[.runs[].invocations[].toolExecutionNotifications[]? | select(.descriptor.id == "swift/diagnostics/successfully-extracted-files") | .locations[]?.physicalLocation.artifactLocation.uri | select(endswith(".swift"))] | unique | length' "$RUNNER_WORKSPACE/results/swift.sarif")
+          echo "$seen of $(git ls-files '*.swift' | wc -l) Swift files"
+          test "$seen" -ge 100
