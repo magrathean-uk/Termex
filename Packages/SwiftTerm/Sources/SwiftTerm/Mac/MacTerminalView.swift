@@ -3288,6 +3288,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     }
     
     func scale (image: NSImage, size: CGSize) -> NSImage {
+        // Termex patch: nothing can be scaled from or to an empty or endless size.
+        guard image.size.termexIsDrawable, size.termexIsDrawable else {
+            return image
+        }
         
         let scaledImg = TTImage (size: CGSize (width: size.width, height: size.height))
         let srcRatio = image.size.height/image.size.width
@@ -3310,6 +3314,12 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     }
     
     func drawImageInStripe (image: TTImage, srcY: CGFloat, width: CGFloat, srcHeight: CGFloat, dstHeight: CGFloat, size: CGSize) -> TTImage? {
+        // Termex patch: `Int` traps on an endless size, and an empty one cannot be drawn.
+        guard image.size.termexIsDrawable, size.termexIsDrawable,
+              CGSize(width: width, height: srcHeight).termexIsDrawable,
+              CGSize(width: width, height: dstHeight).termexIsDrawable else {
+            return nil
+        }
         guard let bitmapImage = NSBitmapImageRep (
                 bitmapDataPlanes: nil,
                 pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
@@ -3488,8 +3498,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             return nil
         case .sendToBack:
             return nil
-        case .resizeTo(_):
-            return nil
         case .resizeTerminal:
             return nil
         case .restoreMaximizedWindow:
@@ -3520,6 +3528,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         case .reportWindowTitle:
             return nil
         case .reportTerminalWindowPixelDimension:
+            return nil
+        // Termex patch: two cases are named `resizeTo` and a pattern matches only one of them, so the
+        // other one trapped. `default` covers both.
+        default:
             return nil
         }
     }

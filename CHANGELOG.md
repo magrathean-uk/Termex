@@ -18,6 +18,7 @@ release metadata, not here.
   keys act at once and repeat while held.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
+  Narrowing the window after certain output no longer reads outside a line, and only common picture formats are drawn.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
   readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
   connection no longer fails the queue, and waiting or paused transfers can be cancelled.

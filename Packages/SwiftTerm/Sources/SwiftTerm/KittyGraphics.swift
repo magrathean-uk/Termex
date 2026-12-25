@@ -165,6 +165,38 @@ extension Terminal {
     // Placement records kept at once, and every one is checked whenever the screen scrolls.
     static let kittyMaxPlacements = 4096
 
+    #if canImport(ImageIO)
+    // Termex patch: the only formats that are drawn. ImageIO reads many more, which the host must not reach.
+    private static let termexImageTypes: Set<String> = [
+        "public.png", "public.jpeg", "com.compuserve.gif", "public.tiff", "com.microsoft.bmp",
+        "org.webmproject.webp", "public.heic", "public.heif", "public.avif", "public.jpeg-xl",
+        "public.jpeg-2000", "com.microsoft.ico", "com.apple.icns"
+    ]
+
+    // Termex patch: size of the first image and the bytes per pixel it decodes to, read from the header.
+    // Nil for a format that is not drawn or a size that cannot be read.
+    static func termexImageSize(of source: CGImageSource) -> (width: Int, height: Int, bytesPerPixel: Int)? {
+        guard let type = CGImageSourceGetType(source), termexImageTypes.contains(type as String) else {
+            return nil
+        }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else {
+            return nil
+        }
+        let depth = props[kCGImagePropertyDepth] as? Int ?? 8
+        guard depth > 0, depth <= 64 else {
+            return nil
+        }
+        var bytesPerChannel = max(1, (depth + 7) / 8)
+        if props[kCGImagePropertyIsFloat] as? Bool == true {
+            bytesPerChannel = max(4, bytesPerChannel)
+        }
+        return (width, height, bytesPerChannel * 4)
+    }
+    #endif
+
     func handleKittyGraphics(_ data: ArraySlice<UInt8>) {
         guard let (control, payload) = parseKittyGraphicsControl(data) else {
             return
@@ -555,7 +587,10 @@ extension Terminal {
 
     private func decodePngToRgba(_ data: Data) -> (bytes: [UInt8], width: Int, height: Int)? {
         #if canImport(ImageIO) && canImport(CoreGraphics)
+        // Termex patch: check the format and the decoded size before anything is decoded.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let size = Terminal.termexImageSize(of: source),
+              validateKittyRawDimensions(width: size.width, height: size.height, bytesPerPixel: size.bytesPerPixel),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
@@ -585,13 +620,12 @@ extension Terminal {
 
     private func kittyPngPixelSize(data: Data) -> (width: Int, height: Int)? {
         #if canImport(ImageIO)
+        // Termex patch: only the formats that are drawn.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? Int,
-              let height = props[kCGImagePropertyPixelHeight] as? Int else {
+              let size = Terminal.termexImageSize(of: source) else {
             return nil
         }
-        return (width, height)
+        return (size.width, size.height)
         #else
         return nil
         #endif
@@ -787,13 +821,12 @@ extension Terminal {
 
     private func validateKittyPngDimensions(data: Data) -> Bool {
         #if canImport(ImageIO)
+        // Termex patch: only the formats that are drawn, and deep colour counts towards the byte limit.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? Int,
-              let height = props[kCGImagePropertyPixelHeight] as? Int else {
+              let size = Terminal.termexImageSize(of: source) else {
             return false
         }
-        return validateKittyDimensions(width: width, height: height)
+        return validateKittyRawDimensions(width: size.width, height: size.height, bytesPerPixel: size.bytesPerPixel)
         #else
         return true
         #endif

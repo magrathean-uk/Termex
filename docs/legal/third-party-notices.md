@@ -92,7 +92,9 @@ differ from that release: `Buffer.swift`, `BufferLine.swift`, `EscapeSequencePar
 `Apple/Metal/MetalBufferingMode.swift`, `Apple/Metal/MetalTerminalRenderer.swift`,
 `Apple/Metal/Shaders.metal`, `Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift`
 and `iOS/iOSTerminalView.swift`. `Apple/SelectionHandleGeometry.swift` is new and was
-written by Magrathean for Termex. The package manifest, the sample app and the README also
+written by Magrathean for Termex. The copy also contains the security fixes of SwiftTerm 1.21.0 for
+GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw, GHSA-ggcc-64xw-85x4 and GHSA-4fp8-c22g-v2h2, partly taken
+over and partly in Termex's own form. The package manifest, the sample app and the README also
 differ, and some upstream development tools are not included. Termex changes to the sources
 are marked `// Termex patch:` where they are made (for example, `AppleTerminalView.swift` makes
 `queuePendingDisplay` public and adds `noteUserInput(sent:)` so Termex's paste keeps SwiftTerm's

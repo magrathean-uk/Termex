@@ -87,6 +87,28 @@ final class TermexLimitsTests {
         #expect(terminal.kittyGraphicsState.imagesById[2] != nil)
     }
 
+    @Test func onlyAFullResetDropsAPendingKittyTransfer() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        sendKitty(terminal, "a=t,f=24,s=1,v=1,i=1,m=1")
+        terminal.feed(text: "\(esc)[2J")
+        #expect(terminal.kittyGraphicsState.pending != nil)
+
+        terminal.feed(text: "\(esc)c")
+        #expect(terminal.kittyGraphicsState.pending == nil)
+        sendKitty(terminal, "a=t,f=24,s=1,v=1,i=2")
+        #expect(terminal.kittyGraphicsState.imagesById[2] != nil)
+    }
+
+    @Test func fullResetStopsDiscardingTheChunksOfARefusedKittyTransfer() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,U=1,r=1,c=\(Terminal.kittyMaxPlacementCells + 1),m=1")
+        #expect(terminal.kittyGraphicsState.discardsChunks)
+
+        terminal.feed(text: "\(esc)c")
+        sendKitty(terminal, "a=t,f=24,s=1,v=1,i=2")
+        #expect(terminal.kittyGraphicsState.imagesById[2] != nil)
+    }
+
     @Test func kittyParentChainHasALimitedDepth() {
         func reply(chainLength: Int) -> String {
             let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
@@ -358,6 +380,18 @@ final class TermexLimitsTests {
         terminal.resize(cols: 3, rows: 3)
         terminal.resize(cols: 8, rows: 3)
         #expect(screen(terminal).first == "abc")
+    }
+
+    @Test func wideCharacterWithoutRoomForItsSecondHalfIsDropped() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        terminal.feed(text: "\(esc)[?69h")
+        // Output cannot make a region of one column any more, so the test sets it directly.
+        terminal.buffer.marginLeft = 9
+        terminal.buffer.marginRight = 9
+        terminal.feed(text: "\(esc)[1;10H\u{1F600}")
+        for row in 0..<5 {
+            #expect(terminal.buffer.lines[terminal.buffer.yBase + row][9].width != 2)
+        }
     }
 
     @Test func rectangleCopyBlanksAWideCharacterThatItCuts() {

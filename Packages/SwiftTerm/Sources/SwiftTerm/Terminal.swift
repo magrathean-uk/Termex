@@ -4107,12 +4107,15 @@ open class Terminal {
     {
         guard collect.isEmpty else { return }
 
-        var left = min (cols-1, max (0, (pars.count > 0 ? pars[0] : 1) - 1))
-        let right = min (cols-1, max (0, (pars.count > 1 ? pars [1] : cols) - 1))
-        
-        left = min (left, right)
-        buffer.marginLeft = left
-        buffer.marginRight = right
+        // Termex patch: as xterm and Ghostty, ignore a region of fewer than two columns (after the right
+        // margin is limited to the screen). One column cannot hold a wide character.
+        let left = max (1, pars.count > 0 ? pars [0] : 1)
+        let rightParameter = pars.count > 1 ? pars [1] : 0
+        let right = min (cols, rightParameter == 0 ? cols : rightParameter)
+        guard left < right else { return }
+
+        buffer.marginLeft = left - 1
+        buffer.marginRight = right - 1
     }
     
     //
@@ -6442,6 +6445,9 @@ open class Terminal {
         let savedCursorHidden = cursorHidden
         setup (isReset: true)
         clearAllKittyImages()
+        // Termex patch: a full reset also ends a chunked Kitty transfer.
+        kittyGraphicsState.pending = nil
+        kittyGraphicsState.discardsChunks = false
         cursorHidden = savedCursorHidden
         refresh (startRow: 0, endRow: rows-1)
         syncScrollArea ()
