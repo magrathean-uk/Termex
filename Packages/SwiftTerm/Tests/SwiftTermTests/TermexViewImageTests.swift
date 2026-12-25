@@ -179,6 +179,25 @@ import Testing
         #expect(terminal.buffer.y == 0)
     }
 
+    @Test func largestPictureInAFileCountsTowardsTheLimit() throws {
+        func image(side: Int) throws -> CGImage {
+            let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try #require(context.makeImage())
+        }
+        let file = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(file as CFMutableData,
+                                                                        "public.tiff" as CFString, 2, nil))
+        CGImageDestinationAddImage(destination, try image(side: 8), nil)
+        CGImageDestinationAddImage(destination, try image(side: 64), nil)
+        try #require(CGImageDestinationFinalize(destination))
+
+        // The system chooses which one it draws, so a small first picture must not hide a large one.
+        #expect(!TermexImageLimits.canDecode(file as Data, limit: 63 * 64))
+        #expect(TermexImageLimits.canDecode(file as Data, limit: 64 * 64))
+    }
+
     @Test func deepColourCountsTowardsTheDecodedByteLimit() throws {
         // A small limit keeps the test small in memory: 64 x 64 pixels of 8-bit colour.
         let limit = 64 * 64

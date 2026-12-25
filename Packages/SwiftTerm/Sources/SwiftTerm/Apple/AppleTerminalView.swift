@@ -99,20 +99,7 @@ enum TermexImageLimits {
             return nil
         }
         if canDecode(width: size.width, height: size.height, bytesPerPixel: size.bytesPerPixel) {
-            #if os(iOS) || os(visionOS)
-            guard let decoded = TTImage(data: data) else {
-                return nil
-            }
-            // Termex: UIKit may choose another image of the file than the first one, which was checked above.
-            if let chosen = decoded.cgImage,
-               !canDecode(width: chosen.width, height: chosen.height,
-                          bytesPerPixel: max(size.bytesPerPixel, chosen.bitsPerPixel / 8)) {
-                return nil
-            }
-            return decoded
-            #else
             return TTImage(data: data)
-            #endif
         }
         guard canDecode(width: size.width, height: size.height, limit: maxSourcePixels,
                         bytesPerPixel: size.bytesPerPixel) else {

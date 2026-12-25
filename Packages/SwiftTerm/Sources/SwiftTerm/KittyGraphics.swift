@@ -173,14 +173,42 @@ extension Terminal {
         "public.jpeg-2000", "com.microsoft.ico", "com.apple.icns"
     ]
 
-    // Termex patch: size of the first image and the bytes per pixel it decodes to, read from the header.
+    // Termex patch: formats whose file can hold pictures of different sizes. The system may draw any of
+    // them, so the largest one counts. The frames of an animation all have the size of the first.
+    private static let termexMultiSizeTypes: Set<String> = [
+        "public.tiff", "public.heic", "public.heif", "public.avif", "public.jpeg-xl",
+        "com.microsoft.ico", "com.apple.icns"
+    ]
+    private static let termexMaxImagesInFile = 64
+
+    // Termex patch: size of the picture and the bytes per pixel it decodes to, read from the header.
     // Nil for a format that is not drawn or a size that cannot be read.
     static func termexImageSize(of source: CGImageSource) -> (width: Int, height: Int, bytesPerPixel: Int)? {
-        guard let type = CGImageSourceGetType(source), termexImageTypes.contains(type as String) else {
+        guard let type = CGImageSourceGetType(source) as String?, termexImageTypes.contains(type) else {
             return nil
         }
+        let count = termexMultiSizeTypes.contains(type) ? CGImageSourceGetCount(source) : 1
+        guard count > 0, count <= termexMaxImagesInFile else {
+            return nil
+        }
+        var largest: (width: Int, height: Int, bytesPerPixel: Int)?
+        var largestBytes = 0.0
+        for index in 0..<count {
+            guard let size = termexImageSize(of: source, at: index) else {
+                return nil
+            }
+            let bytes = Double(size.width) * Double(size.height) * Double(size.bytesPerPixel)
+            if largest == nil || bytes > largestBytes {
+                largest = size
+                largestBytes = bytes
+            }
+        }
+        return largest
+    }
+
+    private static func termexImageSize(of source: CGImageSource, at index: Int) -> (width: Int, height: Int, bytesPerPixel: Int)? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, options) as? [CFString: Any],
               let width = props[kCGImagePropertyPixelWidth] as? Int,
               let height = props[kCGImagePropertyPixelHeight] as? Int else {
             return nil
