@@ -119,7 +119,7 @@ import Testing
     }
 
     /// The inputs from the SwiftTerm advisories GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw and
-    /// GHSA-ggcc-64xw-85x4 that end the process or hang it in an unmodified 1.20.0.
+    /// GHSA-ggcc-64xw-85x4. Most of them end the process or hang it in an unmodified 1.20.0.
     @Test(arguments: [
         "\u{1b}Pq#0~~\u{1b}\\",
         "\u{1b}Pq#99999999999999999999~\u{1b}\\",
