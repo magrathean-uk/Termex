@@ -100,8 +100,6 @@ enum TermexImageLimits {
         }
         if canDecode(width: size.width, height: size.height, bytesPerPixel: size.bytesPerPixel) {
             #if os(iOS) || os(visionOS)
-            // Termex: decode once. Every row is cropped from the image, and each crop of an undecoded
-            // image may decode the whole file again on the main thread.
             guard let decoded = TTImage(data: data) else {
                 return nil
             }
@@ -110,9 +108,6 @@ enum TermexImageLimits {
                !canDecode(width: chosen.width, height: chosen.height,
                           bytesPerPixel: max(size.bytesPerPixel, chosen.bitsPerPixel / 8)) {
                 return nil
-            }
-            if #available(iOS 15.0, *), let prepared = decoded.preparingForDisplay(), prepared.cgImage != nil {
-                return prepared
             }
             return decoded
             #else

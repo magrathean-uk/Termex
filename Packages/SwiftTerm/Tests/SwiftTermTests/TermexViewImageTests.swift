@@ -99,27 +99,52 @@ import Testing
         #expect(terminal.buffer.hasAnyImages)
     }
 
-    private func pdf() throws -> Data {
-        let data = NSMutableData()
-        var box = CGRect(x: 0, y: 0, width: 10, height: 10)
-        let consumer = try #require(CGDataConsumer(data: data as CFMutableData))
-        let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
-        context.beginPDFPage(nil)
-        context.fill(box)
-        context.endPDFPage()
-        context.closePDF()
-        return data as Data
-    }
+    @Test func onlyCommonPictureFormatsAreDrawn() throws {
+        let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        for type in ["public.png", "public.jpeg", "com.compuserve.gif", "public.tiff"] {
+            #expect(TermexImageLimits.canDecode(try encoded(context, as: type)), "\(type)")
+        }
 
-    @Test func pdfIsNotDrawnAsAnImage() throws {
-        let document = try pdf()
-        #expect(!TermexImageLimits.canDecode(document))
-        #expect(TermexImageLimits.image(from: document) == nil)
+        // ImageIO can read a Photoshop file, but no terminal program sends one.
+        let photoshop = try encoded(context, as: "com.adobe.photoshop-image")
+        #expect(!TermexImageLimits.canDecode(photoshop))
+        #expect(TermexImageLimits.image(from: photoshop) == nil)
 
         let view = makeView()
         let terminal: Terminal = view.terminal
-        terminal.feed(text: "\u{1b}]1337;File=inline=1:\(document.base64EncodedString())\u{07}")
+        terminal.feed(text: "\u{1b}]1337;File=inline=1:\(photoshop.base64EncodedString())\u{07}")
         #expect(!terminal.buffer.hasAnyImages)
+    }
+
+    /// The inputs from the SwiftTerm advisories GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw and
+    /// GHSA-ggcc-64xw-85x4 that end the process or hang it in an unmodified 1.20.0.
+    @Test(arguments: [
+        "\u{1b}Pq#0~~\u{1b}\\",
+        "\u{1b}Pq#99999999999999999999~\u{1b}\\",
+        "\u{1b}Pq#1!99999999999999999999~\u{1b}\\",
+        "\u{1b}Pq#1!999999999~-\u{1b}\\",
+        "\u{1b}_Ga=T,f=32,s=1,v=1,o=z;AAAA\u{1b}\\",
+        "\u{1b}[5;5H\u{1b}_Ga=T,f=32,s=1,v=1,c=999999999999999999;AAD//w==\u{1b}\\",
+        "\u{1b}_Ga=T,f=32,s=1,v=1,c=9223372036854775807,r=9223372036854775807;AAD//w==\u{1b}\\",
+        "\u{1b}_Ga=d,d=r,x=1,y=4294967296\u{1b}\\",
+        "\u{1b}_Ga=T,f=32,s=1,v=1,i=1,p=1;AAD//w==\u{1b}\\\u{1b}_Ga=p,i=1,p=2,P=1,Q=1,V=9223372036854775807\u{1b}\\",
+        "\u{1b}_Ga=T,f=32,s=1,v=1,r=999999999;AAD//w==\u{1b}\\",
+        "\u{1b}_Ga=T,f=32,s=1,v=1,c=999999999;AAD//w==\u{1b}\\",
+        "\u{1b}]1337;File=inline=1;width=5:R0lGODlhAQABAAAAADs=\u{07}",
+        "\u{1b}[8;24;80t",
+        "\u{1b}]104;-1\u{07}",
+        "\u{1b}[?69h\u{1b}[670s\u{1b}[F\u{1F600}\n"
+    ])
+    func outputFromTheAdvisoriesLeavesTheTerminalWorking(output: String) {
+        let view = makeView()
+        let terminal: Terminal = view.terminal
+        view.feed(text: output)
+        terminal.resize(cols: 10, rows: 5)
+        view.feed(text: "\u{1b}c" + "OK")
+        #expect(terminal.buffer.x == 2)
+        #expect(terminal.buffer.y == 0)
     }
 
     @Test func deepColourCountsTowardsTheDecodedByteLimit() throws {
