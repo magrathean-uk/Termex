@@ -252,6 +252,19 @@ final class TermexLimitsTests {
         #expect(printed == 2)
     }
 
+    @Test func unfinishedStatusRequestIsNotCollected() throws {
+        let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        terminal.feed(text: "\(esc)P$q")
+        for _ in 0..<16 {
+            terminal.feed(byteArray: [UInt8](repeating: UInt8(ascii: "r"), count: 4096))
+        }
+        let handler = try #require(terminal.parser.activeDcsHandler as? Terminal.DECRQSS)
+        #expect(handler.data.count <= 16)
+
+        terminal.feed(text: "\(esc)\\")
+        #expect(replies(delegate) == "\(esc)P0$r\(esc)\\")
+    }
+
     @Test func combiningMarksPerCellAreLimited() {
         let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
         terminal.feed(text: "e" + String(repeating: "\u{301}", count: 100) + "x")

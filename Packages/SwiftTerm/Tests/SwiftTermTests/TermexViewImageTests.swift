@@ -99,6 +99,38 @@ import Testing
         #expect(terminal.buffer.hasAnyImages)
     }
 
+    /// A black PNG with one bit per pixel. The file takes about 12 KB for 10,000 x 10,000 pixels.
+    private func blackPng(side: Int) throws -> Data {
+        func bytes(_ value: UInt32) -> [UInt8] { withUnsafeBytes(of: value.bigEndian) { Array($0) } }
+        func chunk(_ type: String, _ content: [UInt8]) -> [UInt8] {
+            let body = Array(type.utf8) + content
+            var crc = UInt32.max
+            for byte in body {
+                crc ^= UInt32(byte)
+                for _ in 0..<8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+            }
+            return bytes(UInt32(content.count)) + body + bytes(~crc)
+        }
+        // Every row is a filter byte and the pixels, all zero, so the checksum follows from the length.
+        let length = side * (1 + (side + 7) / 8)
+        let deflated = try NSData(data: Data(count: length)).compressed(using: .zlib) as Data
+        let pixels = [0x78, 0x9c] + Array(deflated) + bytes(UInt32(length % 65_521) << 16 | 1)
+        let size = bytes(UInt32(side)) + bytes(UInt32(side))
+        return Data([137, 80, 78, 71, 13, 10, 26, 10]
+            + chunk("IHDR", size + [1, 0, 0, 0, 0]) + chunk("IDAT", pixels) + chunk("IEND", []))
+    }
+
+    @Test func smallFileWithAHugePictureIsNotDrawn() throws {
+        for (side, isDrawn) in [(100, true), (10_000, false)] {
+            let view = makeView()
+            let terminal: Terminal = view.terminal
+            let file = try blackPng(side: side)
+            #expect(file.count < 100_000)
+            view.feed(text: "\u{1b}]1337;File=inline=1:\(file.base64EncodedString())\u{07}")
+            #expect(terminal.buffer.hasAnyImages == isDrawn)
+        }
+    }
+
     @Test func onlyCommonPictureFormatsAreDrawn() throws {
         let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(),
