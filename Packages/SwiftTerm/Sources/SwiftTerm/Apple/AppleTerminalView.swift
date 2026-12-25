@@ -3225,10 +3225,6 @@ extension TerminalView {
     // to the buffer.
     func insertImage (_ image: TTImage, width widthRequest: ImageSizeRequest, height heightRequest: ImageSizeRequest, preserveAspectRatio: Bool)
     {
-        // Termex: a corrupt image can have no size; return before any arithmetic with it.
-        guard image.size.termexIsDrawable, cellDimension.termexIsDrawable else {
-            return
-        }
         let buffer = terminal.buffer
         var img = image
         let displayScale = getImageScale ()
@@ -3310,7 +3306,8 @@ extension TerminalView {
                 img = scale (image: img, size: CGSize (width: width, height: height))
             }
         }
-        // Termex: the aspect ratio can give a size that `Int` cannot hold.
+        // Termex: an image without a size, as in a corrupt file, or of an extreme shape gives a result
+        // that is not a number or has no end.
         guard CGSize (width: width, height: height).termexIsDrawable else {
             return
         }

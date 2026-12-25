@@ -227,7 +227,26 @@ import Testing
         }
     }
 
+    // insertImage checks the size first. These two are the second barrier, so the test calls them.
+    @Test func scalingAndCuttingRefuseASizeThatCannotBeDrawn() throws {
+        let view = makeView()
+        let picture = try #require(TTImage(data: try png(width: 4, height: 4)))
+        #expect(view.scale(image: picture, size: .zero) === picture)
+        #expect(view.drawImageInStripe(image: picture, srcY: 0, width: 4, srcHeight: 1, dstHeight: 1,
+                                       size: CGSize(width: CGFloat.infinity, height: 1)) == nil)
+        #expect(view.drawImageInStripe(image: picture, srcY: 0, width: 4, srcHeight: 1, dstHeight: 1,
+                                       size: CGSize(width: 4, height: 1)) != nil)
+    }
+
 #if os(macOS)
+    @Test func imageWhoseShapeGivesAnEndlessWidthIsNotAttached() {
+        let view = makeView()
+        let terminal: Terminal = view.terminal
+        let image = TTImage(size: CGSize(width: 1e300, height: 1e-300))
+        view.insertImage(image, width: .auto, height: .cells(3), preserveAspectRatio: true)
+        #expect(!terminal.buffer.hasAnyImages)
+    }
+
     @Test func requestsToResizeTheTextAreaAreIgnored() {
         let view = makeView()
         let terminal: Terminal = view.terminal

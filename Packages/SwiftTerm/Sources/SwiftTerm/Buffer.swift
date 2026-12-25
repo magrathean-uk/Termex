@@ -1485,11 +1485,8 @@ public final class Buffer {
 
             var srcLineIndex = wrappedLines.count - linesToAdd - 1
             var srcCol = lastLineLength
-            // Termex patch: the lengths come from the line contents. Keep each copy inside both lines,
-            // and stop when there is no destination line.
+            // Termex patch: stop when there is no destination line. copyFrom keeps each copy inside both lines.
             while srcLineIndex >= 0 && destLineIndex >= 0 {
-                srcCol = min (srcCol, wrappedLines [srcLineIndex].count)
-                destCol = min (destCol, wrappedLines [destLineIndex].count)
                 let cellsToCopy = min (srcCol, destCol)
                 wrappedLines [destLineIndex].copyFrom (wrappedLines [srcLineIndex], srcCol: srcCol - cellsToCopy, dstCol: destCol - cellsToCopy, len: cellsToCopy)
                 destCol -= cellsToCopy
@@ -1509,9 +1506,8 @@ public final class Buffer {
             }
 
             // Null out the end of the line ends if a wide character wrapped to the following line
-            // Termex patch: there can be fewer lengths than lines, and a line can be shorter than its length.
-            for i in 0..<min (wrappedLines.count, destLineLengths.count) {
-                if destLineLengths [i] < newCols && destLineLengths [i] < wrappedLines [i].count {
+            for i in 0..<wrappedLines.count {
+                if destLineLengths [i] < newCols {
                     wrappedLines [i] [destLineLengths [i]] = CharData.Null
                 }
             }
@@ -1711,6 +1707,12 @@ public final class Buffer {
         //   -->  maybe forbid cols<xy at higher level as it would
         //        introduce a bad runtime penalty here
         if _x + chWidth - 1 > right {
+            // Termex patch: narrowing the screen can leave a margin region of one column. A wide
+            // character never fits there, so drop it before the wrap, which would leave a blank row.
+            // Its head alone makes the line seem longer than it is, and reflow then reads past it.
+            if chWidth > 1 && (marginMode ? _marginLeft : 0) + chWidth - 1 > right {
+                return
+            }
             // autowrap - DECAWM
             // automatically wraps to the beginning of the next line
             if wraparound {
@@ -1736,11 +1738,6 @@ public final class Buffer {
                 // FIXME: Do we have to set buffer.x to cols - 1, if not wrapping?
                 _x = right
             }
-        }
-        // Termex patch: drop a wide character that has no cell for its tail, also after the wrap. A head
-        // alone makes the line seem one cell longer than it is, and reflow then reads past the line.
-        if chWidth > 1 && _x + chWidth > _cols {
-            return
         }
         let bufferRow = _lines[_y+_yBase]
 

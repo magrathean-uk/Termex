@@ -395,15 +395,44 @@ final class TermexLimitsTests {
         #expect(screen(terminal).first == "abc")
     }
 
-    @Test func wideCharacterWithoutRoomForItsSecondHalfIsDropped() {
-        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
-        terminal.feed(text: "\(esc)[?69h")
-        // Output cannot make a region of one column any more, so the test sets it directly.
-        terminal.buffer.marginLeft = 9
-        terminal.buffer.marginRight = 9
-        terminal.feed(text: "\(esc)[1;10H\u{1F600}")
-        for row in 0..<5 {
-            #expect(terminal.buffer.lines[terminal.buffer.yBase + row][9].width != 2)
+    @Test(arguments: [2, 5])
+    func wideCharacterIsDroppedWithoutAWrapWhenTheRegionHasOneColumn(row: Int) {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 30, rows: 5, scrollback: 10)
+        terminal.feed(text: "\(esc)[?69h\(esc)[6;21s")
+        // Only the first column of the region is left.
+        terminal.resize(cols: 6, rows: 5)
+        #expect(terminal.buffer.marginLeft == 5)
+        #expect(terminal.buffer.marginRight == 5)
+        let top = terminal.buffer.yBase
+
+        // On the last row a wrap would scroll the screen.
+        terminal.feed(text: "\(esc)[\(row);6H\u{1F600}")
+
+        #expect(terminal.buffer.x == 5)
+        #expect(terminal.buffer.y == row - 1)
+        #expect(terminal.buffer.yBase == top)
+        #expect(terminal.buffer.lines[top + row - 1][5].width != 2)
+    }
+
+    /// Rows always have the width of the screen, so terminal output cannot reach this. The test makes
+    /// shorter rows by hand to show that reflow does not index past them.
+    @Test(arguments: [[80, 30], [80, 40, 80]])
+    func narrowingStaysInsideRowsThatAreTooShort(widths: [Int]) {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 80, rows: 24)
+        terminal.feed(text: "\(esc)[20;1H")
+        let buffer = terminal.buffer
+        let letter = CharData(attribute: CharData.defaultAttr, scalar: "x", size: 1)
+        for (row, width) in widths.enumerated() {
+            let line = buffer.lines[buffer.yBase + row]
+            line.resize(cols: width, fillData: CharData.Null)
+            line.fill(with: letter, atCol: 0, len: width)
+            line.isWrapped = row > 0
+        }
+
+        terminal.resize(cols: 60, rows: 24)
+
+        for row in 0..<buffer.lines.count {
+            #expect(buffer.lines[row].count == 60)
         }
     }
 
