@@ -11,7 +11,7 @@ let platformExcludes: [String] = []
 
 let isGitHubActions = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
 let benchmarkDependencies: [Package.Dependency] = isGitHubActions ? [] : [
-    .package(url: "https://github.com/ordo-one/package-benchmark", .upToNextMajor(from: "1.36.2"))
+    .package(url: "https://github.com/ordo-one/package-benchmark", .upToNextMajor(from: "1.47.0"))
 ]
 
 let buildInfoTargets: [Target] = [
