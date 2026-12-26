@@ -1879,7 +1879,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
     
     func scale (image: UIImage, size: CGSize) -> UIImage {
+        // Termex: nothing can be scaled from or to an empty or endless size.
+        guard image.size.termexIsDrawable, size.termexIsDrawable else {
+            return image
+        }
         UIGraphicsBeginImageContext(size)
+        defer { UIGraphicsEndImageContext() }
         
         let srcRatio = image.size.height/image.size.width
         let scaledRatio = size.width/size.height
@@ -1895,12 +1900,16 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         }
         image.draw (in: dstRect)
         
-        let ret = UIGraphicsGetImageFromCurrentImageContext() ?? image
-        UIGraphicsEndImageContext()
-        return ret
+        return UIGraphicsGetImageFromCurrentImageContext() ?? image
     }
     
     func drawImageInStripe (image: TTImage, srcY: CGFloat, width: CGFloat, srcHeight: CGFloat, dstHeight: CGFloat, size: CGSize) -> TTImage? {
+        // Termex: UIKit traps on an empty or endless context.
+        guard image.size.termexIsDrawable, size.termexIsDrawable,
+              CGSize(width: width, height: srcHeight).termexIsDrawable,
+              CGSize(width: width, height: dstHeight).termexIsDrawable else {
+            return nil
+        }
         let srcRect = CGRect(x: 0, y: CGFloat(srcY), width: image.size.width, height: srcHeight)
         guard let cropCG = image.cgImage?.cropping(to: srcRect) else {
             return nil
@@ -1910,6 +1919,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         let destRect = CGRect(x: 0, y: 0, width: width, height: dstHeight)
         
         UIGraphicsBeginImageContextWithOptions(size, false, 0.0)
+        defer { UIGraphicsEndImageContext() } // Termex: also on the early return.
         guard let ctx = UIGraphicsGetCurrentContext() else {
             return nil
         }
@@ -1918,9 +1928,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
         uicrop.draw(in: destRect)
         
-        let stripe = UIGraphicsGetImageFromCurrentImageContext()
-        UIGraphicsEndImageContext()
-        return stripe
+        return UIGraphicsGetImageFromCurrentImageContext()
     }
 
     open func scrolled(source terminal: Terminal, yDisp: Int) {

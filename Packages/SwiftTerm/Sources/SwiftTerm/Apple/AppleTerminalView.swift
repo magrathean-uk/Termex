@@ -72,40 +72,48 @@ enum TermexImageLimits {
     static let maxScreensWide = 2
     static let maxScreensHigh = 4
 
-    static func canDecode(width: Int, height: Int, limit: Int = maxPixels) -> Bool {
-        guard width > 0, height > 0 else {
+    // Termex: `limit` is in pixels of 8-bit RGBA, so a deeper image may have fewer pixels.
+    static func canDecode(width: Int, height: Int, limit: Int = maxPixels, bytesPerPixel: Int = 4) -> Bool {
+        guard width > 0, height > 0, bytesPerPixel > 0 else {
             return false
         }
-        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
-        return !overflow && pixels <= limit
+        let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+        let (bytes, byteOverflow) = pixels.multipliedReportingOverflow(by: bytesPerPixel)
+        let (mostBytes, limitOverflow) = limit.multipliedReportingOverflow(by: 4)
+        return !pixelOverflow && !byteOverflow && !limitOverflow && bytes <= mostBytes
     }
 
     /// Reads the size from the file header, without decoding the image.
-    static func canDecode(_ data: Data) -> Bool {
+    static func canDecode(_ data: Data, limit: Int = maxPixels) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let size = pixelSize(of: source) else {
+              let size = Terminal.termexImageSize(of: source) else { // Termex: allowed formats only.
             return false
         }
-        return canDecode(width: size.width, height: size.height)
+        return canDecode(width: size.width, height: size.height, limit: limit, bytesPerPixel: size.bytesPerPixel)
     }
 
     /// The image to draw. One that is too large to decode comes back as a smaller copy.
     static func image(from data: Data) -> TTImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let size = pixelSize(of: source) else {
+              let size = Terminal.termexImageSize(of: source) else { // Termex: allowed formats only.
             return nil
         }
-        if canDecode(width: size.width, height: size.height) {
+        if canDecode(width: size.width, height: size.height, bytesPerPixel: size.bytesPerPixel) {
             return TTImage(data: data)
         }
-        guard canDecode(width: size.width, height: size.height, limit: maxSourcePixels) else {
+        guard canDecode(width: size.width, height: size.height, limit: maxSourcePixels,
+                        bytesPerPixel: size.bytesPerPixel) else {
             return nil
         }
+        // Termex: the copy can keep the deep colour of its source, so it gets a shorter side.
+        let side = size.bytesPerPixel > 4
+            ? Int(Double(maxReducedSide) * (4 / Double(size.bytesPerPixel)).squareRoot())
+            : maxReducedSide
         let options: [CFString: Any] = [
             // The thumbnail inside a photo is far too small.
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxReducedSide
+            kCGImageSourceThumbnailMaxPixelSize: side
         ]
         guard let copy = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return nil
@@ -116,14 +124,12 @@ enum TermexImageLimits {
         return TTImage(cgImage: copy)
         #endif
     }
+}
 
-    private static func pixelSize(of source: CGImageSource) -> (width: Int, height: Int)? {
-        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? Int,
-              let height = props[kCGImagePropertyPixelHeight] as? Int else {
-            return nil
-        }
-        return (width, height)
+extension CGSize {
+    // Termex: image and cell sizes can be zero, NaN or infinite, and drawing then traps.
+    var termexIsDrawable: Bool {
+        width.isFinite && height.isFinite && width > 0 && height > 0
     }
 }
 
@@ -3300,6 +3306,14 @@ extension TerminalView {
                 img = scale (image: img, size: CGSize (width: width, height: height))
             }
         }
+        // Termex: an image without a size, as in a corrupt file, or of an extreme shape gives a result
+        // that is not a number or has no end.
+        guard CGSize (width: width, height: height).termexIsDrawable else {
+            return
+        }
+        // Termex: a very narrow image can end up thinner than one pixel, which UIKit cannot draw.
+        width = max (1, width)
+        height = max (1, height)
         if width > maxWidth || height > maxHeight {
             let shrink = preserveAspectRatio ? min (maxWidth / width, maxHeight / height) : 1
             width = max (1, min (width * shrink, maxWidth))

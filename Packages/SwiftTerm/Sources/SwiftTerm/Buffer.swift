@@ -1152,7 +1152,12 @@ public final class Buffer {
     {
         // If this is the last row in the wrapped line, get the actual trimmed length
         if nextLine == nil {
-            return line.getTrimmedLength ()
+            return min (line.getTrimmedLength (), line.count)
+        }
+        // Termex patch: a line can be shorter than the old width, so do not count cells that are not there.
+        let cols = min (cols, line.count)
+        if cols <= 0 {
+            return 0
         }
 
         // Detect whether the following line starts with a wide character and the end of the current line
@@ -1480,7 +1485,8 @@ public final class Buffer {
 
             var srcLineIndex = wrappedLines.count - linesToAdd - 1
             var srcCol = lastLineLength
-            while srcLineIndex >= 0 {
+            // Termex patch: stop when there is no destination line. copyFrom keeps each copy inside both lines.
+            while srcLineIndex >= 0 && destLineIndex >= 0 {
                 let cellsToCopy = min (srcCol, destCol)
                 wrappedLines [destLineIndex].copyFrom (wrappedLines [srcLineIndex], srcCol: srcCol - cellsToCopy, dstCol: destCol - cellsToCopy, len: cellsToCopy)
                 destCol -= cellsToCopy
@@ -1701,6 +1707,12 @@ public final class Buffer {
         //   -->  maybe forbid cols<xy at higher level as it would
         //        introduce a bad runtime penalty here
         if _x + chWidth - 1 > right {
+            // Termex patch: narrowing the screen can leave a margin region of one column. A wide
+            // character never fits there, so drop it before the wrap, which would leave a blank row.
+            // Its head alone makes the line seem longer than it is, and reflow then reads past it.
+            if chWidth > 1 && (marginMode ? _marginLeft : 0) + chWidth - 1 > right {
+                return
+            }
             // autowrap - DECAWM
             // automatically wraps to the beginning of the next line
             if wraparound {

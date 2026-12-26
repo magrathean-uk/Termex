@@ -87,6 +87,28 @@ final class TermexLimitsTests {
         #expect(terminal.kittyGraphicsState.imagesById[2] != nil)
     }
 
+    @Test func onlyAFullResetDropsAPendingKittyTransfer() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        sendKitty(terminal, "a=t,f=24,s=1,v=1,i=1,m=1")
+        terminal.feed(text: "\(esc)[2J")
+        #expect(terminal.kittyGraphicsState.pending != nil)
+
+        terminal.feed(text: "\(esc)c")
+        #expect(terminal.kittyGraphicsState.pending == nil)
+        sendKitty(terminal, "a=t,f=24,s=1,v=1,i=2")
+        #expect(terminal.kittyGraphicsState.imagesById[2] != nil)
+    }
+
+    @Test func fullResetStopsDiscardingTheChunksOfARefusedKittyTransfer() {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,U=1,r=1,c=\(Terminal.kittyMaxPlacementCells + 1),m=1")
+        #expect(terminal.kittyGraphicsState.discardsChunks)
+
+        terminal.feed(text: "\(esc)c")
+        sendKitty(terminal, "a=t,f=24,s=1,v=1,i=2")
+        #expect(terminal.kittyGraphicsState.imagesById[2] != nil)
+    }
+
     @Test func kittyParentChainHasALimitedDepth() {
         func reply(chainLength: Int) -> String {
             let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
@@ -230,6 +252,19 @@ final class TermexLimitsTests {
         #expect(printed == 2)
     }
 
+    @Test func unfinishedStatusRequestIsNotCollected() throws {
+        let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        terminal.feed(text: "\(esc)P$q")
+        for _ in 0..<16 {
+            terminal.feed(byteArray: [UInt8](repeating: UInt8(ascii: "r"), count: 4096))
+        }
+        let handler = try #require(terminal.parser.activeDcsHandler as? Terminal.DECRQSS)
+        #expect(handler.data.count <= 16)
+
+        terminal.feed(text: "\(esc)\\")
+        #expect(replies(delegate) == "\(esc)P0$r\(esc)\\")
+    }
+
     @Test func combiningMarksPerCellAreLimited() {
         let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
         terminal.feed(text: "e" + String(repeating: "\u{301}", count: 100) + "x")
@@ -358,6 +393,47 @@ final class TermexLimitsTests {
         terminal.resize(cols: 3, rows: 3)
         terminal.resize(cols: 8, rows: 3)
         #expect(screen(terminal).first == "abc")
+    }
+
+    @Test(arguments: [2, 5])
+    func wideCharacterIsDroppedWithoutAWrapWhenTheRegionHasOneColumn(row: Int) {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 30, rows: 5, scrollback: 10)
+        terminal.feed(text: "\(esc)[?69h\(esc)[6;21s")
+        // Only the first column of the region is left.
+        terminal.resize(cols: 6, rows: 5)
+        #expect(terminal.buffer.marginLeft == 5)
+        #expect(terminal.buffer.marginRight == 5)
+        let top = terminal.buffer.yBase
+
+        // On the last row a wrap would scroll the screen.
+        terminal.feed(text: "\(esc)[\(row);6H\u{1F600}")
+
+        #expect(terminal.buffer.x == 5)
+        #expect(terminal.buffer.y == row - 1)
+        #expect(terminal.buffer.yBase == top)
+        #expect(terminal.buffer.lines[top + row - 1][5].width != 2)
+    }
+
+    /// Rows always have the width of the screen, so terminal output cannot reach this. The test makes
+    /// shorter rows by hand to show that reflow does not index past them.
+    @Test(arguments: [[80, 30], [80, 40, 80]])
+    func narrowingStaysInsideRowsThatAreTooShort(widths: [Int]) {
+        let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 80, rows: 24)
+        terminal.feed(text: "\(esc)[20;1H")
+        let buffer = terminal.buffer
+        let letter = CharData(attribute: CharData.defaultAttr, scalar: "x", size: 1)
+        for (row, width) in widths.enumerated() {
+            let line = buffer.lines[buffer.yBase + row]
+            line.resize(cols: width, fillData: CharData.Null)
+            line.fill(with: letter, atCol: 0, len: width)
+            line.isWrapped = row > 0
+        }
+
+        terminal.resize(cols: 60, rows: 24)
+
+        for row in 0..<buffer.lines.count {
+            #expect(buffer.lines[row].count == 60)
+        }
     }
 
     @Test func rectangleCopyBlanksAWideCharacterThatItCuts() {
