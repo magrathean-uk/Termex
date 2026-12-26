@@ -304,6 +304,47 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(resolver.resolve(host: "staging")?.forwardAgent, false)
     }
 
+    /// The expected values are those that `ssh -G` of OpenSSH 10.6 gives, except that Termex forwards
+    /// nothing for a word that names no socket, and for a line that OpenSSH refuses.
+    func testYesAndNoInAnyLetterCase() throws {
+        let off = ["no", "No", "NO", "false", "False", "\"No\"", "No # comment", "no\t#", "\"no\" # comment"]
+        let on = ["yes", "Yes", "YES", "true", "True", "\"Yes\"", "yes # comment"]
+        for (values, expected) in [(off, false), (on, true)] {
+            for value in values {
+                for separator in [" ", "=", " = ", "\t"] {
+                    let resolver = try loadConfig("""
+                    Host web
+                      ForwardAgent\(separator)\(value)
+                      IdentitiesOnly\(separator)\(value)
+                      PasswordAuthentication\(separator)\(value)
+                      PubkeyAuthentication\(separator)\(value)
+                    Host *
+                      ForwardAgent \(expected ? "no" : "yes")
+                    """)
+                    let host = try XCTUnwrap(resolver.resolve(host: "web"))
+                    let line = separator + value
+                    XCTAssertEqual(host.forwardAgent, expected, line)
+                    XCTAssertEqual(host.identitiesOnly, expected, line)
+                    XCTAssertEqual(host.allowsPassword, expected, line)
+                    XCTAssertEqual(host.allowsKeys, expected, line)
+                }
+            }
+        }
+    }
+
+    func testForwardAgentIsOnOnlyForYesOrASocket() throws {
+        let cases = [
+            "/tmp/agent.sock": true, "~/agent.sock": true, "$SSH_AUTH_SOCK": true,
+            "none": false, "ask": false, "0": false, "no way": false, "yes no": false, "# comment": false
+        ]
+        for (value, expected) in cases {
+            let resolver = try loadConfig("Host web\n  ForwardAgent \(value)\n")
+            XCTAssertEqual(resolver.resolve(host: "web")?.forwardAgent, expected, value)
+        }
+        let resolver = try loadConfig("Host web\n  ForwardAgent\u{A0}No\n")
+        XCTAssertEqual(resolver.resolve(host: "web")?.forwardAgent, false)
+    }
+
     // #33 check finding 2: SshConfig cannot parse Match, so ForwardAgent is refused, not guessed.
     func testMatchBlockResolvesForwardAgentNoForEveryHost() throws {
         let resolver = try loadConfig("""

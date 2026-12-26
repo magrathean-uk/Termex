@@ -11,6 +11,9 @@ release metadata, not here.
 - A server's own login method, keys and jump hosts win over the imported `ssh_config`. A `ProxyCommand` or a jump
   host in a `Match` block that Termex cannot follow is refused instead of ignored. Revoked host
   keys are not imported.
+- `ForwardAgent No` and `ForwardAgent false` in an imported `ssh_config` now keep agent forwarding off. Before, only
+  `no` in small letters did. Yes and no are read in any letter case for `IdentitiesOnly`, `PasswordAuthentication` and
+  `PubkeyAuthentication` too.
 - SSH and Mosh attach the same tmux session. The session is still found after the host or user name of its server
   changes. A lost session keeps retrying while the app is in front, and a memory warning ends only sessions that had
   already stopped.

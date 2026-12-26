@@ -446,7 +446,21 @@ private struct ConfigBlock {
             default:
                 return false
             }
-        }.map(\.line)
+        }.map { directive in
+            // SshConfig knows only `yes` and `no` here, in small letters and without a comment.
+            guard directive.keyword == "identitiesonly", directive.arguments.count == 1,
+                  let isOn = yesOrNo(directive.arguments[0]) else { return directive.line }
+            return "\(directive.name) \(isOn ? "yes" : "no")"
+        }
+    }
+}
+
+/// OpenSSH takes these words in any letter case. Nil for any other word.
+private func yesOrNo(_ word: String) -> Bool? {
+    switch word.lowercased() {
+    case "yes", "true": return true
+    case "no", "false": return false
+    default: return nil
     }
 }
 
@@ -558,8 +572,13 @@ private func resolvedHostConfig(
 ) -> ResolvedHostConfig {
     let forwardAgent: Bool? = {
         switch explicit.forwardAgent {
-        case .yes?, .socket?, .environmentVariable?:
+        case .yes?, .environmentVariable?:
             return true
+        case .socket(let value)?:
+            // SshConfig takes every other value for a socket path, also `No` and `no # comment`.
+            let words = configTokens(in: value)
+            guard words.count == 1 else { return false }
+            return yesOrNo(words[0]) ?? words[0].contains("/")
         case .no?:
             return false
         default:
@@ -657,9 +676,9 @@ private func directiveSettings(_ directives: [ConfigDirective]) -> DirectiveSett
     }
 
     let preferred = firstValues["preferredauthentications"]?.split(separator: ",").map(String.init)
-    settings.allowsPassword = firstValues["passwordauthentication"] != "no"
+    settings.allowsPassword = firstValues["passwordauthentication"].flatMap(yesOrNo) != false
         && (preferred.map { $0.contains("password") || $0.contains("keyboard-interactive") } ?? true)
-    settings.allowsKeys = firstValues["pubkeyauthentication"] != "no"
+    settings.allowsKeys = firstValues["pubkeyauthentication"].flatMap(yesOrNo) != false
         && (preferred.map { $0.contains("publickey") } ?? true)
     return settings
 }
