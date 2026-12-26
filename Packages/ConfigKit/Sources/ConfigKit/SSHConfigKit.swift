@@ -448,9 +448,17 @@ private struct ConfigBlock {
             }
         }.map { directive in
             // SshConfig knows only `yes` and `no` here, in small letters and without a comment.
-            guard directive.keyword == "identitiesonly", directive.arguments.count == 1,
-                  let isOn = yesOrNo(directive.arguments[0]) else { return directive.line }
-            return "\(directive.name) \(isOn ? "yes" : "no")"
+            let word = directive.arguments.count == 1 ? directive.arguments[0] : ""
+            switch directive.keyword {
+            case "identitiesonly":
+                return yesOrNo(word).map { "IdentitiesOnly \($0 ? "yes" : "no")" } ?? directive.line
+            case "forwardagent":
+                // The path of an agent socket, or a variable that holds it, means yes. Any other word means no.
+                let isOn = yesOrNo(word) ?? (word.contains("/") || word.hasPrefix("$"))
+                return "ForwardAgent \(isOn ? "yes" : "no")"
+            default:
+                return directive.line
+            }
         }
     }
 }
@@ -572,14 +580,10 @@ private func resolvedHostConfig(
 ) -> ResolvedHostConfig {
     let forwardAgent: Bool? = {
         switch explicit.forwardAgent {
-        case .yes?, .environmentVariable?:
+        case .yes?:
             return true
-        case .socket(let value)?:
-            // SshConfig takes every other value for a socket path, also `No` and `no # comment`.
-            let words = configTokens(in: value)
-            guard words.count == 1 else { return false }
-            return yesOrNo(words[0]) ?? words[0].contains("/")
-        case .no?:
+        case .no?, .socket?, .environmentVariable?:
+            // `libraryLines` turns a socket into yes. What is left has unusual spacing after the keyword.
             return false
         default:
             return nil

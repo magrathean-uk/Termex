@@ -335,7 +335,9 @@ final class SSHConfigKitTests: XCTestCase {
     func testForwardAgentIsOnOnlyForYesOrASocket() throws {
         let cases = [
             "/tmp/agent.sock": true, "~/agent.sock": true, "$SSH_AUTH_SOCK": true,
-            "none": false, "ask": false, "0": false, "no way": false, "yes no": false, "# comment": false
+            "\"~/Library/Group Containers/agent.sock\"": true, "/tmp/agent.sock # note": true,
+            "none": false, "ask": false, "0": false, "no way": false, "yes no": false, "# comment": false,
+            "# yes": false, "#/tmp/agent.sock": false
         ]
         for (value, expected) in cases {
             let resolver = try loadConfig("Host web\n  ForwardAgent \(value)\n")
