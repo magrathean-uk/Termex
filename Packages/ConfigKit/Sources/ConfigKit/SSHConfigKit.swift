@@ -446,7 +446,29 @@ private struct ConfigBlock {
             default:
                 return false
             }
-        }.map(\.line)
+        }.map { directive in
+            // SshConfig knows only `yes` and `no` here, in small letters and without a comment.
+            let word = directive.arguments.count == 1 ? directive.arguments[0] : ""
+            switch directive.keyword {
+            case "identitiesonly":
+                return yesOrNo(word).map { "IdentitiesOnly \($0 ? "yes" : "no")" } ?? directive.line
+            case "forwardagent":
+                // The path of an agent socket, or a variable that holds it, means yes. Any other word means no.
+                let isOn = yesOrNo(word) ?? (word.contains("/") || word.hasPrefix("$"))
+                return "ForwardAgent \(isOn ? "yes" : "no")"
+            default:
+                return directive.line
+            }
+        }
+    }
+}
+
+/// OpenSSH takes these words in any letter case. Nil for any other word.
+private func yesOrNo(_ word: String) -> Bool? {
+    switch word.lowercased() {
+    case "yes", "true": return true
+    case "no", "false": return false
+    default: return nil
     }
 }
 
@@ -558,9 +580,10 @@ private func resolvedHostConfig(
 ) -> ResolvedHostConfig {
     let forwardAgent: Bool? = {
         switch explicit.forwardAgent {
-        case .yes?, .socket?, .environmentVariable?:
+        case .yes?:
             return true
-        case .no?:
+        case .no?, .socket?, .environmentVariable?:
+            // `libraryLines` turns a socket into yes. What is left has unusual spacing after the keyword.
             return false
         default:
             return nil
@@ -657,9 +680,9 @@ private func directiveSettings(_ directives: [ConfigDirective]) -> DirectiveSett
     }
 
     let preferred = firstValues["preferredauthentications"]?.split(separator: ",").map(String.init)
-    settings.allowsPassword = firstValues["passwordauthentication"] != "no"
+    settings.allowsPassword = firstValues["passwordauthentication"].flatMap(yesOrNo) != false
         && (preferred.map { $0.contains("password") || $0.contains("keyboard-interactive") } ?? true)
-    settings.allowsKeys = firstValues["pubkeyauthentication"] != "no"
+    settings.allowsKeys = firstValues["pubkeyauthentication"].flatMap(yesOrNo) != false
         && (preferred.map { $0.contains("publickey") } ?? true)
     return settings
 }
