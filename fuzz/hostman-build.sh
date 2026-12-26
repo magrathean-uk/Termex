@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds every Termex fuzz target with -sanitize=fuzzer,address and copies the binaries to $FZ/bin/<target>.
 # Run from anywhere inside the source tree: on a Linux x86_64 machine, or inside the
-# swift:6.4-noble container on AIRR (aarch64; see fuzz/Containerfile and fuzz/README.md). Idempotent.
+# swift:6.4.4-resolute container on AIRR (aarch64; see fuzz/Containerfile and fuzz/README.md). Idempotent.
 #
 #   FZ                 output root        (default /work/fuzz-termex)
 #   FUZZ_SWIFT_ROOT    toolchain install  (default /work/fuzz-swift-toolchain, shared with the nodex campaign)

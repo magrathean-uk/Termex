@@ -17,7 +17,7 @@ from typing import List, Optional
 DEFAULT_ROOT = Path(os.environ.get("DEVDRIVE") or "/Volumes/4TB/dev") / "lab" / "termex-vms"
 DEFAULT_VM_LIST = "debian fedora alma opensuse"
 ISOLATED_IMAGES = {
-    "debian": "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75",
+    "debian": "debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c",
     "fedora": "fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c",
 }
 
@@ -33,7 +33,7 @@ class VMSpec:
 VM_SPECS = {
     "debian": VMSpec(
         name="debian",
-        image="debian:12",
+        image="debian:13",
         port=2222,
         install_command=(
             "apt-get update && "
@@ -53,16 +53,16 @@ VM_SPECS = {
     ),
     "alma": VMSpec(
         name="alma",
-        image="almalinux:9",
+        image="almalinux:10",
         port=2224,
         install_command=(
-            "dnf install -y bash openssh-server sudo tmux passwd shadow-utils "
+            "dnf install -y bash openssh-server sudo tmux shadow-utils "
             "ca-certificates && dnf clean all"
         ),
     ),
     "opensuse": VMSpec(
         name="opensuse",
-        image="opensuse/leap:15.6",
+        image="opensuse/leap:16.1",
         port=2225,
         install_command=(
             "zypper --non-interactive refresh && "

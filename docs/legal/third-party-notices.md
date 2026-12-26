@@ -184,20 +184,20 @@ The Package.resolved files also pin these packages. None is linked into the app.
 | Component | Version | Licence (SPDX) | Why it does not ship |
 | --- | --- | --- | --- |
 | swift-argument-parser | 1.8.2 | Apache-2.0 WITH Swift-exception | Used only by SwiftTerm's `termcast` command-line tool, which the app does not link |
-| Swift System | 1.9.1 (1.8.1 in the SwiftTerm package) | Apache-2.0 WITH Swift-exception | Not used by the SwiftNIO, Swift Crypto or swift-nio-ssh products the app links; also a package-benchmark dependency |
+| Swift System | 1.9.1 | Apache-2.0 WITH Swift-exception | Not used by the SwiftNIO, Swift Crypto or swift-nio-ssh products the app links; also a package-benchmark dependency |
 | swift-docc-plugin | 1.5.0 | Apache-2.0 WITH Swift-exception | Documentation build plugin |
 | swift-docc-symbolkit | 1.0.0 | Apache-2.0 WITH Swift-exception | Dependency of swift-docc-plugin |
-| package-benchmark | 1.36.2 | Apache-2.0 | Used only by SwiftTerm's benchmark target |
+| package-benchmark | 1.47.0 | Apache-2.0 | Used only by SwiftTerm's benchmark target |
 | hdrhistogram-swift | 0.2.0 | Apache-2.0 | package-benchmark dependency |
-| malloc-interposer | 1.4.0 | Apache-2.0 | package-benchmark dependency; it has its own NOTICE file |
+| malloc-interposer | 1.6.2 | Apache-2.0 | package-benchmark dependency; it has its own NOTICE file |
 | swift-numerics | 1.1.1 | Apache-2.0 WITH Swift-exception | hdrhistogram-swift dependency |
 | TextTable | 0.0.2 | MIT (Copyright (c) 2016 Cristian Filipov) | package-benchmark dependency |
 
 The package-benchmark group appears only in `Packages/SwiftTerm/Package.resolved` and the
 SwiftTerm sample project's Package.resolved. SwiftTerm's manifest adds it only for the
 `SwiftTermBenchmarks` target, and the app's own Package.resolved does not include it. The
-SwiftTerm sample project under `Packages/SwiftTerm/TerminalApp` also pins Swift Crypto 4.5.2
-and apple/swift-nio-ssh 0.15.0; that sample is not part of Termex.
+SwiftTerm sample project under `Packages/SwiftTerm/TerminalApp` also pins apple/swift-nio-ssh
+0.15.5; that sample is not part of Termex.
 
 ## MoshCore binary targets
 

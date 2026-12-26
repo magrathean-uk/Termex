@@ -43,7 +43,7 @@ class VMFixtureGenerationTests(unittest.TestCase):
                 runtime = json.loads((root / "runtime.json").read_text())
                 matrix = json.loads((root / "login.json").read_text())
                 self.assertEqual((root / "docker" / "debian" / "Dockerfile").read_text().splitlines()[0],
-                                 "FROM debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75")
+                                 "FROM debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c")
                 self.assertEqual((root / "docker" / "fedora" / "Dockerfile").read_text().splitlines()[0],
                                  "FROM fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c")
                 self.assertEqual(stat.S_IMODE((root / "login.json").stat().st_mode), 0o600)
@@ -210,7 +210,7 @@ class VMFixtureGenerationTests(unittest.TestCase):
 
                 self.assertTrue((root / "docker" / vm / "Dockerfile").is_file())
 
-            self.assertEqual((root / "docker" / "debian" / "Dockerfile").read_text().splitlines()[0], "FROM debian:12")
+            self.assertEqual((root / "docker" / "debian" / "Dockerfile").read_text().splitlines()[0], "FROM debian:13")
             self.assertEqual((root / "docker" / "fedora" / "Dockerfile").read_text().splitlines()[0], "FROM fedora:latest")
             for vm in ("debian", "fedora", "alma", "opensuse"):
                 dockerfile = (root / "docker" / vm / "Dockerfile").read_text()

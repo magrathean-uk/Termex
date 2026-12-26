@@ -1,5 +1,5 @@
 Bootstrap: docker
-From: swift@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+From: swift@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
 
 # Apptainer twin of fuzz/Containerfile (build on an AIRR login node: apptainer build termex-fuzz.sif fuzz/apptainer.def).
 %post
@@ -14,7 +14,7 @@ From: swift@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998
 
 %labels
     Project termex-fuzz
-    Toolchain swift-6.4.4-noble
+    Toolchain swift-6.4.4-resolute
 
 %runscript
     exec "$@"
