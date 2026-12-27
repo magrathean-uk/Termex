@@ -1,5 +1,4 @@
 import Foundation
-import Crypto
 
 public struct AgentIdentity: Sendable, Hashable {
     public var publicKey: Data
@@ -103,10 +102,5 @@ struct AgentWireWriter {
     mutating func writeString(_ value: Data) {
         writeUInt32(UInt32(value.count))
         data.append(value)
-    }
-
-    mutating func writeString<S: Collection>(_ bytes: S) where S.Element == UInt8 {
-        writeUInt32(UInt32(bytes.count))
-        data.append(contentsOf: bytes)
     }
 }
