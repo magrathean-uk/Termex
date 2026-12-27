@@ -6,6 +6,8 @@ enum ConfigStoreError: Error, LocalizedError {
     case missingBookmark
     case accessDenied
     case configFileMissing
+    /// The imported config is still there and still used.
+    case removalFailed
 
     var errorDescription: String? {
         switch self {
@@ -15,6 +17,8 @@ enum ConfigStoreError: Error, LocalizedError {
             return "Unable to access the selected SSH config location."
         case .configFileMissing:
             return "SSH config file not found."
+        case .removalFailed:
+            return "The imported SSH config could not be removed."
         }
     }
 }
@@ -29,7 +33,8 @@ struct SSHConfigOverview: Sendable {
 struct ConfigStore {
     private static let bookmarkKey = "settings.sshConfigBookmark"
     private static let importedDescriptionKey = "settings.sshConfigImportedDescription"
-    private static let importedDirectoryName = "SSHConfig"
+    /// In Application Support.
+    static let importedDirectoryName = "SSHConfig"
     private static let importedFileName = "config"
 
     /// Without a look at the saved servers. A screen uses `importConfig(from:in:)`.
@@ -50,26 +55,42 @@ struct ConfigStore {
     }
 
     /// Removes the config and returns what the user has to know about it, nil when there is nothing.
+    /// When it throws, the config is still in use and everything is as before.
     @MainActor
     static func clearConfig(in context: ModelContext) throws -> String? {
         let redirected = try changingConfig(to: nil, in: context) {
-            clearBookmark()
+            try removeConfig()
         }
         return redirectNotice(redirected).first
     }
 
+    /// `clearConfig(in:)` without a look at the saved servers, for a wipe.
     static func clearBookmark() {
+        try? removeConfig()
+    }
+
+    /// The file goes first, because it is what connections read. While it is there, its description stays too.
+    private static func removeConfig() throws {
+        let url = importedConfigURL()
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+            // Nothing is imported, or only the bookmark of an earlier version is left.
+        } catch {
+            let details = error as NSError
+            Log.diagnosticsError("Could not remove the imported SSH config: \(details.domain) \(details.code)")
+            throw ConfigStoreError.removalFailed
+        }
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
         UserDefaults.standard.removeObject(forKey: importedDescriptionKey)
-        if let directory = try? importedConfigDirectory() {
-            try? FileManager.default.removeItem(at: directory)
-        }
+        // Nothing reads what else is in the folder.
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
     static func locationDescription() -> String? {
-        if let description = UserDefaults.standard.string(forKey: importedDescriptionKey),
-           FileManager.default.fileExists(atPath: importedConfigURL().path) {
-            return description
+        if FileManager.default.fileExists(atPath: importedConfigURL().path) {
+            // Earlier versions could lose the description while the file stayed in use.
+            return UserDefaults.standard.string(forKey: importedDescriptionKey) ?? "Imported SSH config"
         }
         guard let url = resolveBookmarkURL() else { return nil }
         return url.path

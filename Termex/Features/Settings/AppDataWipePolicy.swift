@@ -143,6 +143,8 @@ struct AppDataWipePolicy {
             applicationSupport.appendingPathComponent(RemoteEditorDraftStore.folderName),
             applicationSupport.appendingPathComponent("TermexServerArchives"),
             applicationSupport.appendingPathComponent("TermexDemoServer"),
+            // Gone already, unless the config could not be removed.
+            applicationSupport.appendingPathComponent(ConfigStore.importedDirectoryName),
             caches.appendingPathComponent("RemoteFileCache"),
             caches.appendingPathComponent("TermexServerArchives"),
             caches.appendingPathComponent("TermexExports"),

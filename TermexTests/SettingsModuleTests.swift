@@ -309,6 +309,7 @@ final class SettingsModuleTests: XCTestCase {
             "support/UploadStaging/server/upload/report.txt",
             "support/DownloadStaging/.termex-tmp-\(UUID().uuidString)",
             "support/RemoteEditorDrafts/server/draft.json",
+            "support/SSHConfig/config",
             "support/default.store",
             "support/default.store-wal",
             "support/TermexServerArchives/backup.termexarchive",

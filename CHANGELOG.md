@@ -37,6 +37,8 @@ release metadata, not here.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
   readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
   connection no longer fails the queue, and waiting or paused transfers can be cancelled.
+- An imported SSH config that cannot be removed stays listed, and Termex says so. Before, it could stay in use after the
+  screen showed none.
 - Wipe All App Data names every device that it reaches, stops transfers first and removes transcripts and temporary
   files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
   with an impossible port and keys that do not match the ones on this device.
