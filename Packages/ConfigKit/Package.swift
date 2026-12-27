@@ -10,15 +10,9 @@ let package = Package(
     products: [
         .library(name: "ConfigKit", targets: ["ConfigKit"])
     ],
-    dependencies: [
-        .package(url: "https://github.com/xxlabaza/SshConfig.git", from: "1.0.1")
-    ],
     targets: [
         .target(
-            name: "ConfigKit",
-            dependencies: [
-                .product(name: "SshConfig", package: "SshConfig")
-            ]
+            name: "ConfigKit"
         ),
         .testTarget(
             name: "ConfigKitTests",

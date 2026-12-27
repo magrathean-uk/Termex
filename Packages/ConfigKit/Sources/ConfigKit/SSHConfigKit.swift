@@ -1,5 +1,4 @@
 import Foundation
-import SshConfig
 
 // MARK: - Public API
 
@@ -194,7 +193,7 @@ public struct SSHConfigResolver {
         let blocks = matchingBlocks(for: host)
         var explicit = explicitOverrides(for: host, savedPort: savedPort, blocks: blocks)
         if containsMatchBlock {
-            explicit.forwardAgent = .no
+            explicit.forwardAgent = false
         }
         return resolvedHostConfig(
             host: host,
@@ -206,7 +205,7 @@ public struct SSHConfigResolver {
 
     /// Whether the HostName that counts comes from a block that names the host itself.
     private func isConcreteAlias(_ host: String, in blocks: [ConfigBlock]) -> Bool {
-        guard let block = blocks.first(where: { $0.properties.hostname != nil }) else { return false }
+        guard let block = blocks.first(where: { $0.values.hostName != nil }) else { return false }
         return block.patterns.joined().contains {
             isConcreteHostAlias($0) && $0.caseInsensitiveCompare(host) == .orderedSame
         }
@@ -230,15 +229,15 @@ public struct SSHConfigResolver {
                 }
                 continue
             }
-            let properties = block.properties
-            for path in properties.identityFile ?? [] where !overrides.identityFiles.contains(path) {
+            let values = block.values
+            for path in values.identityFiles where !overrides.identityFiles.contains(path) {
                 overrides.identityFiles.append(path)
             }
-            overrides.identitiesOnly = overrides.identitiesOnly ?? properties.identitiesOnly
-            overrides.forwardAgent = overrides.forwardAgent ?? properties.forwardAgent
+            overrides.identitiesOnly = overrides.identitiesOnly ?? values.identitiesOnly
+            overrides.forwardAgent = overrides.forwardAgent ?? values.forwardAgent
             if !hasProxy {
-                overrides.proxyJump = properties.proxyJump
-                overrides.proxyCommand = properties.proxyCommand
+                overrides.proxyJump = values.proxyJump
+                overrides.proxyCommand = values.proxyCommand
             }
         }
         return overrides
@@ -321,7 +320,7 @@ public struct SSHConfigLoader {
     /// Parses text that `expandedContents(from:)` returned, without a file in between.
     public func load(expandedContents: String) throws -> SSHConfigResolver {
         var parsed = try parsedConfig(expandedContents)
-        try readProperties(of: &parsed.blocks)
+        try readValues(of: &parsed.blocks)
         return SSHConfigResolver(
             blocks: parsed.blocks,
             containsMatchBlock: parsed.containsMatchBlock,
@@ -348,10 +347,6 @@ public struct SSHConfigLoader {
 
 // MARK: - Private Helpers
 
-/// SshConfig rejects a Host block without a directive, which OpenSSH allows. It keeps an unknown
-/// keyword without using it.
-private let hostBlockFiller = "  TermexHostBlock yes"
-
 // Expanding the Include lines writes these into the text. The first two say that a block came from a
 // file whose Include stands inside a Host or Match block: that block must match as well.
 private let includedForHostKeyword = "TermexIncludedForHost"
@@ -375,26 +370,48 @@ private let commandLineKeywords: Set<String> = [
 
 private struct ConfigDirective {
     var name: String
-    /// Everything after the keyword and an optional `=`.
+    /// Everything after the keyword and an optional `=`. Empty when only a comment follows.
     var value: String
     var line: String
 
     /// Nil for an empty line or a comment.
     init?(_ line: String) {
-        let text = line.drop(while: { $0 == " " || $0 == "\t" })
-        let name = text.prefix(while: { $0 != " " && $0 != "\t" && $0 != "=" })
+        // Any kind of space counts, also the non-breaking one that text copied from a web page has.
+        let text = line.drop(while: isSpace)
+        let name = text.prefix(while: { !isSpace($0) && $0 != "=" })
         guard !name.isEmpty, !name.hasPrefix("#") else { return nil }
         var value = text.dropFirst(name.count).trimmingCharacters(in: .whitespaces)
         if value.hasPrefix("=") {
             value = value.dropFirst().trimmingCharacters(in: .whitespaces)
         }
         self.name = String(name)
-        self.value = value
+        self.value = value.hasPrefix("#") ? "" : value
         self.line = line
     }
 
     var keyword: String { name.lowercased() }
     var arguments: [String] { configTokens(in: value) }
+
+    /// The whole value as one text, without a pair of quotation marks around it. `parsedConfig` has
+    /// refused a value that is one single mark.
+    var unquotedValue: String {
+        guard value.count > 1, value.hasPrefix("\""), value.hasSuffix("\"") else { return value }
+        return String(value.dropFirst().dropLast())
+    }
+
+    /// The value as one word. Nil for none, for several and for one with an open quotation mark.
+    var word: String? {
+        let words = arguments
+        return words.count == 1 && value.filter { $0 == "\"" }.count.isMultiple(of: 2) ? words[0] : nil
+    }
+
+    var hasPlainKeyword: Bool {
+        name.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) }
+    }
+}
+
+private func isSpace(_ character: Character) -> Bool {
+    character.unicodeScalars.allSatisfy { CharacterSet.whitespaces.contains($0) }
 }
 
 /// The lines under one Host or Match line, or those before the first.
@@ -407,7 +424,7 @@ private struct ConfigBlock {
     var matchConditions: [[String]] = []
     var hasHeader = true
     var directives: [ConfigDirective] = []
-    var properties = ssh.Properties.create()
+    var values = HostValues()
 
     var isEvaluated: Bool { matchConditions.isEmpty }
 
@@ -424,42 +441,6 @@ private struct ConfigBlock {
         return MatchRoute(
             line: "\(directive.name) \(directive.value)", conditions: matchConditions, firstJump: firstJump
         )
-    }
-
-    /// The lines whose values SshConfig checks and reads. It takes the last value of a block where
-    /// OpenSSH takes the first, and it loses the order of ProxyJump and ProxyCommand, of which only
-    /// the first counts.
-    var libraryLines: [String] {
-        var seen: Set<String> = []
-        return directives.filter { directive in
-            let keyword = directive.keyword
-            // No directive at all: SshConfig refuses the file.
-            guard keyword.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return true }
-            guard !directive.value.isEmpty else { return false }
-            switch keyword {
-            case "identityfile":
-                return true
-            case "proxyjump", "proxycommand":
-                return seen.insert("proxy").inserted
-            case "hostname", "user", "port", "identitiesonly", "forwardagent":
-                return seen.insert(keyword).inserted
-            default:
-                return false
-            }
-        }.map { directive in
-            // SshConfig knows only `yes` and `no` here, in small letters and without a comment.
-            let word = directive.arguments.count == 1 ? directive.arguments[0] : ""
-            switch directive.keyword {
-            case "identitiesonly":
-                return yesOrNo(word).map { "IdentitiesOnly \($0 ? "yes" : "no")" } ?? directive.line
-            case "forwardagent":
-                // The path of an agent socket, or a variable that holds it, means yes. Any other word means no.
-                let isOn = yesOrNo(word) ?? (word.contains("/") || word.hasPrefix("$"))
-                return "ForwardAgent \(isOn ? "yes" : "no")"
-            default:
-                return directive.line
-            }
-        }
     }
 }
 
@@ -482,10 +463,8 @@ private func parsedConfig(
     for line in contents.split(whereSeparator: \.isNewline) {
         guard let directive = ConfigDirective(String(line)) else { continue }
         let arguments = directive.arguments
-        // SshConfig traps on a value that is only one quotation mark.
         if directive.value == "\"", directive.keyword == "host" || blocks[blocks.count - 1].isEvaluated {
-            let shown = directive.line.trimmingCharacters(in: .whitespaces)
-            throw SSHConfigError.invalidConfig("A quotation mark has no end in the SSH config line \"\(shown)\".")
+            throw refusal("A quotation mark has no end in", directive)
         }
         switch directive.keyword {
         case "host":
@@ -509,21 +488,88 @@ private func parsedConfig(
     return (blocks, containsMatchBlock, missingIncludes)
 }
 
-/// SshConfig checks and decodes the values. Which block matches is decided here, because it knows no
-/// negated pattern and no Include condition.
-private func readProperties(of blocks: inout [ConfigBlock]) throws {
-    let evaluated = blocks.indices.filter { blocks[$0].isEvaluated }
-    let text = evaluated
-        .flatMap { ["Host block", hostBlockFiller] + blocks[$0].libraryLines }
-        .joined(separator: "\n")
-    guard !evaluated.isEmpty else { return }
-    let hosts = try ssh.Config.parse(text).hosts
-    guard hosts.count == evaluated.count else {
-        throw SSHConfigError.invalidConfig("The SSH config has a line that Termex cannot read.")
+/// What one block sets for the settings whose values are read here.
+private struct HostValues {
+    var hostName: String?
+    var user: String?
+    var port: Int?
+    var identityFiles: [String] = []
+    var identitiesOnly: Bool?
+    var forwardAgent: Bool?
+    var proxyJump: [String]?
+    var proxyCommand: String?
+}
+
+private func readValues(of blocks: inout [ConfigBlock]) throws {
+    for index in blocks.indices where blocks[index].isEvaluated {
+        blocks[index].values = try hostValues(in: blocks[index].directives)
     }
-    for (index, host) in zip(evaluated, hosts) {
-        blocks[index].properties = host.properties
+}
+
+/// The first value of each setting counts, and of ProxyJump and ProxyCommand together. IdentityFile
+/// adds up. A setting that Termex does not read is not checked.
+private func hostValues(in directives: [ConfigDirective]) throws -> HostValues {
+    var values = HostValues()
+    var seen: Set<String> = []
+    for directive in directives {
+        guard directive.hasPlainKeyword else {
+            // Such a line can be anything, also a pasted password or key.
+            throw SSHConfigError.invalidConfig(
+                "The SSH config has a line that Termex cannot read. It is not shown, as it may hold a password or a key."
+            )
+        }
+        // Without a value nothing is set. Only ForwardAgent is then off, so that a later block cannot
+        // turn it on.
+        guard !directive.value.isEmpty || directive.keyword == "forwardagent" else { continue }
+        switch directive.keyword {
+        case "identityfile":
+            values.identityFiles.append(directive.unquotedValue)
+        case "hostname" where seen.insert("hostname").inserted:
+            values.hostName = directive.unquotedValue
+        case "user" where seen.insert("user").inserted:
+            values.user = directive.unquotedValue
+        case "port" where seen.insert("port").inserted:
+            guard let port = directive.word.flatMap(configPort) else {
+                throw refusal("The port is not valid in", directive)
+            }
+            values.port = Int(port)
+        case "identitiesonly" where seen.insert("identitiesonly").inserted:
+            guard let isOn = directive.word.flatMap(yesOrNo) else {
+                throw refusal("Only yes or no can stand in", directive)
+            }
+            values.identitiesOnly = isOn
+        case "forwardagent" where seen.insert("forwardagent").inserted:
+            // The path of an agent socket, or a variable that holds it, means yes. Any other word means no.
+            let word = directive.word ?? "no"
+            values.forwardAgent = yesOrNo(word) ?? (word.contains("/") || word.hasPrefix("$"))
+        case "proxyjump" where seen.insert("proxy").inserted:
+            let jumps = directive.unquotedValue.components(separatedBy: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            values.proxyJump = jumps.isEmpty ? nil : jumps
+        case "proxycommand" where seen.insert("proxy").inserted:
+            values.proxyCommand = directive.unquotedValue
+        default:
+            break
+        }
     }
+    return values
+}
+
+/// Decimal, `0x` for hexadecimal, and any other leading zero for octal. So `022` is 18, and the
+/// `0b` and `0o` forms are no numbers.
+private func configPort(_ text: String) -> UInt16? {
+    if text.hasPrefix("0x") { return UInt16(text.dropFirst(2), radix: 16) }
+    if text.hasPrefix("0"), text.count > 1 { return UInt16(text.dropFirst(), radix: 8) }
+    return UInt16(text, radix: 10)
+}
+
+/// Shows the line without a comment, which may hold anything.
+private func refusal(_ reason: String, _ directive: ConfigDirective) -> SSHConfigError {
+    let value = directive.value
+    let comment = value.indices.first { value[$0] == "#" && ($0 == value.startIndex || isSpace(value[value.index(before: $0)])) }
+    let shown = value[..<(comment ?? value.endIndex)].trimmingCharacters(in: .whitespaces)
+    return .invalidConfig("\(reason) the SSH config line \"\(directive.name) \(shown)\".")
 }
 
 /// A ProxyJump or ProxyCommand in a Match block other than `Match all`.
@@ -537,12 +583,12 @@ private struct MatchRoute {
 
 /// The HostName that the first of the blocks sets, else the host itself.
 private func resolvedHostName(for host: String, in blocks: [ConfigBlock]) -> String {
-    let hostName = blocks.compactMap { $0.properties.hostname }.first
+    let hostName = blocks.compactMap { $0.values.hostName }.first
     return hostName.map { expandTokens(in: $0, ["%": "%", "h": host]) } ?? host
 }
 
 private func configuredPort(in blocks: [ConfigBlock]) -> Int? {
-    blocks.compactMap { $0.properties.port }.first.map { Int($0) }
+    blocks.compactMap { $0.values.port }.first
 }
 
 /// A comma-separated pattern list as in OpenSSH.
@@ -566,8 +612,8 @@ private func matchesPatterns(_ patterns: [String], value: String) -> Bool {
 
 private struct ExplicitHostOverrides {
     var identityFiles: [String] = []
-    var identitiesOnly: ssh.YesNo?
-    var forwardAgent: ssh.ForwardAgent?
+    var identitiesOnly: Bool?
+    var forwardAgent: Bool?
     var proxyJump: [String]?
     var proxyCommand: String?
 }
@@ -578,20 +624,8 @@ private func resolvedHostConfig(
     explicit: ExplicitHostOverrides,
     isExplicitHostAlias: Bool
 ) -> ResolvedHostConfig {
-    let forwardAgent: Bool? = {
-        switch explicit.forwardAgent {
-        case .yes?:
-            return true
-        case .no?, .socket?, .environmentVariable?:
-            // `libraryLines` turns a socket into yes. What is left has unusual spacing after the keyword.
-            return false
-        default:
-            return nil
-        }
-    }()
-
     let settings = directiveSettings(blocks.filter { $0.isEvaluated }.flatMap { $0.directives })
-    let user = blocks.compactMap { $0.properties.user }.first
+    let user = blocks.compactMap { $0.values.user }.first
     let port = configuredPort(in: blocks)
     let hostName = resolvedHostName(for: host, in: blocks)
     // %r and %p stay when the config sets no User or Port; the saved server may. An escaped percent
@@ -611,8 +645,8 @@ private func resolvedHostConfig(
         user: user,
         port: port,
         identityFiles: explicit.identityFiles.map { expandTilde(expandTokens(in: $0, identityFileTokens)) },
-        identitiesOnly: explicit.identitiesOnly.map { $0 == .yes },
-        forwardAgent: forwardAgent,
+        identitiesOnly: explicit.identitiesOnly,
+        forwardAgent: explicit.forwardAgent,
         proxyJump: proxy.jump,
         proxyCommand: proxy.command,
         localForwards: settings.forwards.filter { $0.kind == .local },
@@ -633,7 +667,7 @@ private struct DirectiveSettings {
     var ignored: [String] = []
 }
 
-/// Reads what SshConfig keeps only in part or not at all. `directives` are those of all matching
+/// Reads the settings that `HostValues` does not hold. `directives` are those of all matching
 /// blocks in file order: forwards add up, and of anything else the first value counts.
 private func directiveSettings(_ directives: [ConfigDirective]) -> DirectiveSettings {
     var settings = DirectiveSettings()
@@ -900,7 +934,7 @@ private func expandIncludes(
     return (expandedLines.joined(separator: "\n"), leavesScope)
 }
 
-/// Splits a config line into arguments on spaces and tabs. Double quotes group a token (and are
+/// Splits a config line into arguments on spaces of any kind. Double quotes group a token (and are
 /// removed); a `#` at the start of a token begins a comment, any other is data (#47).
 private func configTokens(in line: String) -> [String] {
     var tokens: [String] = []
@@ -915,7 +949,7 @@ private func configTokens(in line: String) -> [String] {
             hasToken = true
         } else if character == "#" && !hasToken {
             break
-        } else if character == " " || character == "\t" || character == "\r" {
+        } else if character == "\r" || isSpace(character) {
             if hasToken { tokens.append(current) }
             current = ""
             hasToken = false

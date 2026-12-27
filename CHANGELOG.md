@@ -5,6 +5,9 @@ release metadata, not here.
 
 ## Unreleased
 
+- A setting in an `ssh_config` that has only a comment after it is read as not set. Before, the comment or the next line
+  could become its value. Lines with non-breaking spaces are read like others, and a comment after `Port` is allowed.
+  A port or a yes with an open quotation mark is refused, and `ForwardAgent` without a value means no.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
   stopped answering no longer delays closing the route.

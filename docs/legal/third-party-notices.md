@@ -22,7 +22,6 @@ The app target links these components.
 | SwiftASN1 | 1.8.1 (`298eca2`) | Apache-2.0 | Apple Inc. and the SwiftASN1 project authors | https://github.com/apple/swift-asn1 |
 | Swift Atomics | 1.3.1 (`0442cb5`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-atomics |
 | Swift Collections | 1.7.8 (`c423e34`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-collections |
-| SshConfig | 1.0.1 (`7974cd3`) | Apache-2.0 | Artem Labazin | https://github.com/xxlabaza/SshConfig |
 | `mosh` binary target (`Packages/MoshCore`) | Release `v1.4.0+blink-18.4.5` | GPL-3.0 | See the Mosh project | https://github.com/blinksh/mosh-apple |
 | `Protobuf_C_` binary target (vendored, `Packages/MoshCore/Protobuf_C_.xcframework`) | Release `v3.21.1` of the wrapper, iOS and macOS slices; Protocol Buffers 3.21.9 | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple |
 
@@ -218,7 +217,7 @@ these licences. That review is separate, owner-led work.
 ## Upstream NOTICE files
 
 The Apache-2.0 components below ship a NOTICE file. Each is reproduced verbatim from the
-resolved release. swift-nio-ssh, Swift Atomics, Swift Collections, SshConfig and BoringSSL
+resolved release. swift-nio-ssh, Swift Atomics, Swift Collections and BoringSSL
 have no NOTICE file at the resolved revision.
 
 ### SwiftNIO 2.106.1 — NOTICE.txt

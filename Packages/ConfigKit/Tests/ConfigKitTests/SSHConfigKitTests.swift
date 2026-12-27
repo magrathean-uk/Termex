@@ -347,7 +347,7 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(resolver.resolve(host: "web")?.forwardAgent, false)
     }
 
-    // #33 check finding 2: SshConfig cannot parse Match, so ForwardAgent is refused, not guessed.
+    // #33 check finding 2: Termex does not evaluate Match, so ForwardAgent is refused, not guessed.
     func testMatchBlockResolvesForwardAgentNoForEveryHost() throws {
         let resolver = try loadConfig("""
         Host first
@@ -995,6 +995,150 @@ final class SSHConfigKitTests: XCTestCase {
             XCTAssertEqual(host.allowsPassword, password, lines)
             XCTAssertEqual(host.allowsKeys, keys, lines)
             XCTAssertEqual(host.ignoredDirectives, [], lines)
+        }
+    }
+
+    // MARK: Values
+
+    func testEveryValueKindIsRead() throws {
+        let host = try resolveWeb("""
+        HostName web.example
+        User ops
+        Port 2200
+        IdentityFile /keys/a
+        IdentityFile /keys/b
+        IdentitiesOnly yes
+        ForwardAgent no
+        ProxyJump one, two,,three
+        """)
+        XCTAssertEqual(host.hostName, "web.example")
+        XCTAssertEqual(host.user, "ops")
+        XCTAssertEqual(host.port, 2200)
+        XCTAssertEqual(host.identityFiles, ["/keys/a", "/keys/b"])
+        XCTAssertEqual(host.identitiesOnly, true)
+        XCTAssertEqual(host.forwardAgent, false)
+        XCTAssertEqual(host.proxyJump, ["one", "two", "three"])
+        XCTAssertNil(host.proxyCommand)
+    }
+
+    func testOnePairOfQuotationMarksIsTakenOff() throws {
+        let cases = [
+            "\"ops\"": "ops", "\"\"ops\"\"": "\"ops\"", "\"ops": "\"ops", "ops\"": "ops\"",
+            "\"a\" \"b\"": "a\" \"b", "\" ops \"": " ops ", "ops # note": "ops # note"
+        ]
+        for (written, read) in cases {
+            XCTAssertEqual(try resolveWeb("User \(written)").user, read, written)
+        }
+        XCTAssertEqual(try resolveWeb("Port \"2200\"").port, 2200)
+        XCTAssertEqual(try resolveWeb("IdentitiesOnly \"no\"").identitiesOnly, false)
+    }
+
+    func testEqualsSignBeforeAValue() throws {
+        let cases = [
+            "User=ops": "ops", "User = ops": "ops", "User\t=\t\"ops\"": "ops", "User==ops": "=ops",
+            "\u{A0}User ops": "ops", "User\u{A0}ops": "ops"
+        ]
+        for (line, user) in cases {
+            XCTAssertEqual(try resolveWeb(line).user, user, line)
+        }
+    }
+
+    func testASettingWithOnlyACommentSetsNothing() throws {
+        for comment in ["#", "##", "# ops", "#ops", "= # ops", "\t#"] {
+            let host = try resolveWeb("""
+              User \(comment)
+              HostName \(comment)
+              IdentityFile \(comment)
+              IdentitiesOnly \(comment)
+              ProxyJump \(comment)
+              Port \(comment)
+              Port 2200
+            """)
+            XCTAssertNil(host.user, comment)
+            XCTAssertEqual(host.hostName, "web", comment)
+            XCTAssertEqual(host.identityFiles, [], comment)
+            XCTAssertNil(host.identitiesOnly, comment)
+            XCTAssertEqual(host.proxyJump, [], comment)
+            XCTAssertEqual(host.port, 2200, comment)
+        }
+    }
+
+    func testPortForms() throws {
+        let valid = ["22": 22, "0x16": 22, "026": 22, "00": 0, "0": 0, "+22": 22, "65535": 65_535, "22 # ssh": 22, "0xFFFF": 65_535]
+        for (written, port) in valid {
+            XCTAssertEqual(try resolveWeb("Port \(written)").port, port, written)
+        }
+        let invalid = ["65536", "0x10000", "-1", "0b101", "0o26", "0X16", "08", "0x", "ssh", "2 2", "\"22", "22\""]
+        for written in invalid {
+            assertRefused("Port \(written)", "The port is not valid in the SSH config line \"Port \(written)\".")
+        }
+        for space in [" ", "\t", "\u{A0}"] {
+            assertRefused("Port ssh\(space)# a secret", "The port is not valid in the SSH config line \"Port ssh\".")
+        }
+    }
+
+    func testIdentitiesOnlyRefusesOtherWords() {
+        for written in ["1", "yes no", "none", "\"\"", "\"yes"] {
+            assertRefused(
+                "IdentitiesOnly \(written)",
+                "Only yes or no can stand in the SSH config line \"IdentitiesOnly \(written)\"."
+            )
+        }
+    }
+
+    func testSingleQuotationMarkIsRefused() {
+        for line in ["User \"", "\u{A0}User \"", "User\u{A0}\""] {
+            XCTAssertThrowsError(try resolveWeb(line), line) { error in
+                XCTAssertTrue(error.localizedDescription.hasPrefix("A quotation mark has no end"), "\(error)")
+            }
+        }
+    }
+
+    func testEmptyValues() throws {
+        XCTAssertEqual(try resolveWeb("User \"\"").user, "")
+        XCTAssertEqual(try resolveWeb("HostName \"\"").hostName, "")
+        XCTAssertEqual(try resolveWeb("IdentityFile \"\"").identityFiles, [""])
+        XCTAssertEqual(try resolveWeb("ProxyJump ,\nHost *\nProxyJump later").proxyJump, ["later"])
+        XCTAssertNil(try resolveWeb("User=").user)
+        XCTAssertNil(try resolveWeb("Port =").port)
+        assertRefused("Port \"\"", "The port is not valid in the SSH config line \"Port \"\"\".")
+    }
+
+    func testErrorDoesNotShowALineWithoutAKnownKeyword() {
+        let hidden = "The SSH config has a line that Termex cannot read. It is not shown, as it may hold a password or a key."
+        for line in ["pass-word hunter2", "-----BEGIN KEY-----", "ab+cd/ef==", "User-x ops"] {
+            assertRefused(line, hidden)
+        }
+    }
+
+    /// Text copied from a web page often has non-breaking spaces.
+    func testLinesWithNonBreakingSpacesAreReadLikeOthers() throws {
+        let resolver = try loadConfig("""
+        \u{A0}Host\u{A0}web\u{A0}db
+        \u{A0}\u{A0}User first
+        \u{A0}User\u{A0}second
+        \u{A0}Compression maybe
+        \u{A0}# a comment
+        Host\u{A0}other
+          User third
+          PasswordAuthentication\u{A0}no\u{A0}# note
+        """)
+        XCTAssertEqual(resolver.resolve(host: "db")?.user, "first")
+        XCTAssertEqual(resolver.resolve(host: "other")?.allowsPassword, false)
+        XCTAssertEqual(resolver.resolve(host: "web")?.user, "first")
+        XCTAssertEqual(resolver.resolve(host: "other")?.user, "third")
+        XCTAssertEqual(resolver.resolve(host: "web")?.ignoredDirectives, ["Compression"])
+    }
+
+    private func resolveWeb(_ lines: String) throws -> ResolvedHostConfig {
+        // Outside XCTUnwrap, which on Linux counts an expected error as a failure.
+        let host = try loadConfig("Host web\n\(lines)\n").resolve(host: "web")
+        return try XCTUnwrap(host)
+    }
+
+    private func assertRefused(_ lines: String, _ message: String) {
+        XCTAssertThrowsError(try resolveWeb(lines), lines) { error in
+            XCTAssertEqual(error.localizedDescription, message, lines)
         }
     }
 

@@ -18,7 +18,6 @@ SHIPPED = {
     "swift-asn1": "SwiftASN1",
     "swift-atomics": "Swift Atomics",
     "swift-collections": "Swift Collections",
-    "sshconfig": "SshConfig",
 }
 NOT_SHIPPED = {"swift-system": "Swift System"}
 FORK = ROOT / "Packages/swift-nio-ssh"
