@@ -374,6 +374,10 @@ struct RootView: View {
                 )
             }
         }
+        .modifier(RemovedMoshNoticeAlert(
+            serverCount: RemovedMoshNotice.serverCount(storedTransports: servers.map(\.connectionTransportRaw)),
+            isOnMainScreen: path.isEmpty
+        ))
         .environment(\.termexSceneID, sceneID)
         .background {
             SceneSessionReader { identifier in

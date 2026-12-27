@@ -95,7 +95,7 @@ final class ArchiveRoundTripTests: XCTestCase {
             name: "Full", hostname: "host.example", port: 2222, username: "deploy",
             passwordKeychainID: "source-password", authModeRaw: AuthMode.auto.rawValue, identitiesOnly: true,
             jumpHostID: UUID(), usePersistentTmux: true, tmuxWorkingDirectory: "/srv", startupCommand: "uptime",
-            connectionTransportRaw: ConnectionTransport.mosh.rawValue, terminalTypeOverride: "vt220",
+            connectionTransportRaw: ConnectionTransport.removedMoshRawValue, terminalTypeOverride: "vt220",
             textEncodingRaw: TerminalTextEncoding.isoLatin1.rawValue, mouseReportingOverride: false,
             optionAsMetaOverride: true, deleteSendsBackspaceOverride: false, forceLineModeOverride: true,
             allowClipboardWritingOverride: false, closeOnDisconnectOverride: true, keepAliveIntervalOverride: 45,
@@ -124,13 +124,32 @@ final class ArchiveRoundTripTests: XCTestCase {
         )
     }
 
+    func testAServerSavedWithMoshKeepsItsStoredValueThroughArchivesAndConnectsBySSH() throws {
+        var context = try ArchiveImportFixture.makeContext()
+        var store = ArchiveImportMemoryStore()
+        context.insert(ServerProfile(
+            name: "Old", hostname: "host.example", username: "deploy",
+            connectionTransportRaw: ConnectionTransport.removedMoshRawValue
+        ))
+        try context.save()
+
+        // Twice: an imported server must export the value again.
+        for _ in 0..<2 {
+            (context, store, _) = try transfer(context, store: store)
+            let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
+            XCTAssertEqual(server.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
+            XCTAssertEqual(server.connectionTransport, .ssh)
+            XCTAssertEqual(TerminalTransportRegistry(sshTransport: .live).transport(for: server).kind, .ssh)
+        }
+    }
+
     func testOnlyAnArchiveThatKnowsTheSettingsChangesThem() throws {
         let serverID = UUID()
         for knowsSettings in [true, false] {
             let context = try ArchiveImportFixture.makeContext()
             context.insert(ServerProfile(
                 id: serverID, name: "Local", hostname: "host.example", username: "deploy",
-                connectionTransportRaw: ConnectionTransport.mosh.rawValue, mouseReportingOverride: true, isFavorite: true
+                connectionTransportRaw: ConnectionTransport.removedMoshRawValue, mouseReportingOverride: true, isFavorite: true
             ))
             try context.save()
             // Absent inside the settings means "not set"; absent settings mean "not known".
@@ -146,7 +165,7 @@ final class ArchiveRoundTripTests: XCTestCase {
 
             let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
             XCTAssertEqual(server.name, "From archive")
-            XCTAssertEqual(server.connectionTransport, knowsSettings ? .ssh : .mosh)
+            XCTAssertEqual(server.connectionTransportRaw, knowsSettings ? nil : ConnectionTransport.removedMoshRawValue)
             XCTAssertEqual(server.mouseReportingOverride, !knowsSettings)
             XCTAssertEqual(server.isFavorite, !knowsSettings)
             XCTAssertEqual(

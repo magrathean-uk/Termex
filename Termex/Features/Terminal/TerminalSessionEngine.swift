@@ -34,9 +34,6 @@ func isTransientConnectionFailure(_ error: Error) -> Bool {
     if let error = error as? NIOSSHError {
         return error.type == .tcpShutdown
     }
-    if case MoshTransportError.addressNotFound(_) = error {
-        return true
-    }
     return error is ChannelError || error is NIOConnectionError || error is IOError
 }
 
@@ -1630,7 +1627,7 @@ final class TerminalSessionEngine {
                 // Without a probe, output is the only sign of life there is.
                 if self.receivedOutputDuringCheck { self.clearQueuedReconnect() }
                 self.confirmConnection(evidence: "This transport has no probe of its own; relying on its own state.")
-                await self.probeConnectionsAndRestoreForwards()
+                await self.transport.probeConnections()
             case .some(false):
                 self.failConnectionCheck(session: checkedSession, container: container)
             }
@@ -1708,25 +1705,8 @@ final class TerminalSessionEngine {
         // A BSD socket can't migrate interfaces. Probe immediately: a dead
         // path closes the channel within seconds, and the existing
         // disconnect → auto-resume → tmux-reattach machinery takes over.
-        Task { @MainActor [weak self] in
-            await self?.probeConnectionsAndRestoreForwards()
-        }
-    }
-
-    /// A Mosh terminal goes on when the SSH connection under its forwards is lost, so nothing else
-    /// restores them. The forwards of an SSH terminal end with it, and its reconnect starts them again.
-    private func probeConnectionsAndRestoreForwards() async {
-        let running = activeForwards.filter { $0.status == .active }
-        let generation = connectionGeneration
-        let epoch = forwardEpoch
-        await transport.probeConnections()
-        for row in running {
-            guard isConnected, activeConnectionTransport == .mosh, !isDemoModeEnabled, !userInitiatedDisconnect,
-                  connectionGeneration == generation, forwardEpoch == epoch, let host = cachedHost else { return }
-            guard await !transport.checkForward(host, row.handle),
-                  activeForwards.contains(where: { $0.id == row.id }),
-                  ForwardingCoordinator.recoveryDecision(for: row.forward, serverID: server.id).action == .restore else { continue }
-            await retryForward(row)
+        Task { [transport] in
+            await transport.probeConnections()
         }
     }
 
@@ -2288,14 +2268,12 @@ final class TerminalSessionEngine {
 
     /// The message for a session that ended because the user left it, or nil when the
     /// connection was lost. Any exit status counts, because a shell passes on the status of its
-    /// last command. Mosh reports none, but its client stops only when the remote command has.
+    /// last command.
     private func normalEndMessage(of endedSession: any TerminalTransportSession) -> String? {
         guard let kind = establishedSessionKind else { return nil }
         if !closedAfterTmuxClientEnd {
             switch endedSession.end {
             case .exited:
-                break
-            case nil where activeConnectionTransport == .mosh:
                 break
             case .signalled, .connectionLost, .closedLocally, nil:
                 return nil

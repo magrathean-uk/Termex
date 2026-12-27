@@ -520,17 +520,6 @@ validate_ipa_signing() {
 if [[ -z "$upload_ipa" ]]; then
   : >"$export_marker"
 
-  echo "==> Patching mosh.xcframework Info.plists (vendored 4-component version + placeholder MinimumOSVersion)"
-  mosh_root="$SWIFTPM_SHARED_CACHE/artifacts/moshcore/mosh/mosh.xcframework"
-  if [[ -d "$mosh_root" ]]; then
-    for variant in ios-arm64_arm64e ios-arm64_x86_64-simulator; do
-      plist="$mosh_root/$variant/mosh.framework/Info.plist"
-      [[ -f "$plist" ]] || continue
-      /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$plist" 2>/dev/null || true
-      /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$plist" 2>/dev/null || true
-    done
-  fi
-
   echo "==> Archiving ${marketing_version} (${build_number})"
   xcodebuild \
     -project "$project_path" \
@@ -545,13 +534,6 @@ if [[ -z "$upload_ipa" ]]; then
     -authenticationKeyIssuerID "$api_issuer_id" \
     -allowProvisioningUpdates \
     archive
-
-  echo "==> Normalizing embedded Mosh metadata before export signing"
-  embedded_mosh_plist="$archive_path/Products/Applications/Termex.app/Frameworks/mosh.framework/Info.plist"
-  if [[ -f "$embedded_mosh_plist" ]]; then
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.4.0' "$embedded_mosh_plist"
-    /usr/libexec/PlistBuddy -c 'Set :MinimumOSVersion 14.0' "$embedded_mosh_plist"
-  fi
 
   echo "==> Exporting archive"
   set +e

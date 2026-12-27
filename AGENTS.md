@@ -9,7 +9,7 @@ Termex is a free, MIT-licensed SSH client for iPhone and iPad, written in Swift 
   - `SSHCore`: connections, authentication, host keys, SFTP, forwarding.
   - `SSHHybridKEX`: the post-quantum key exchange.
   - `TerminalKit`: terminal input and output without the app.
-  - `ConfigKit`: `ssh_config` parsing. `AgentKit`: SSH agent. `MoshCore`: the wrapper around the prebuilt Mosh binary.
+  - `ConfigKit`: `ssh_config` parsing. `AgentKit`: SSH agent.
   - `SwiftTerm` and `swift-nio-ssh`: vendored forks with Termex changes. `magrathean-stats`: a vendored copy whose source of truth is another repository.
 - `TermexTests/` holds unit and integration tests, `TermexUITests/` the interface and screenshot tests, `TermexWidgets/` the Live Activity and widgets.
 - `fuzz/` holds parser fuzzing for Linux, `scripts/` the live-test, gate and release scripts, `marketing/app-store/` the store text and images.

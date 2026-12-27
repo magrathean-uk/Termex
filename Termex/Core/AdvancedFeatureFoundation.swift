@@ -4,170 +4,6 @@ import Observation
 import SSHCore
 import SwiftData
 
-enum MoshReadiness {
-    enum Blocker: Equatable, Sendable {
-        case requiresUTF8
-        case clientCoreUnavailable
-    }
-
-    enum Result: Equatable, Sendable {
-        case ready
-        case blocked(Blocker)
-    }
-
-    static func evaluate(
-        textEncoding: TerminalTextEncoding,
-        clientCoreAvailable: Bool
-    ) -> Result {
-        guard textEncoding == .utf8 else {
-            return .blocked(.requiresUTF8)
-        }
-        guard clientCoreAvailable else {
-            return .blocked(.clientCoreUnavailable)
-        }
-        return .ready
-    }
-
-    /// Mosh sends UDP straight from this device to the server, and an SSH jump host cannot carry
-    /// that. Without this check the start on the server succeeds and the terminal stays empty.
-    static func requireDirectRoute(jumpHostCount: Int) throws {
-        if jumpHostCount > 0 {
-            throw MoshBootstrapError.behindJumpHost
-        }
-    }
-}
-
-struct MoshConnectInfo: Equatable, Sendable {
-    var serverAddress: String
-    var udpPort: Int
-    var sessionKey: String
-}
-
-enum MoshBootstrapError: Equatable, LocalizedError {
-    case missingMoshServer
-    case nonUTF8Locale
-    case behindJumpHost
-    case invalidPort(String)
-    case unexpectedOutput(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .missingMoshServer:
-            return "mosh-server was not found on the remote host."
-        case .nonUTF8Locale:
-            return "mosh-server needs a UTF-8 locale on the remote host."
-        case .behindJumpHost:
-            return "Mosh cannot go through a jump host, because it connects to the server directly over UDP. Set the transport of this server to SSH."
-        case .invalidPort(let value):
-            return "mosh-server returned an invalid UDP port: \(value)."
-        case .unexpectedOutput(let value):
-            return "mosh-server returned unexpected output: \(value)."
-        }
-    }
-}
-
-struct MoshBootstrapPlan: Equatable, Sendable {
-    /// Without a limit, mosh-server waits for its client for ever. The app starts a new server for
-    /// each connection, so one whose client was lost would stay with its UDP port. A day is enough
-    /// for a client that iOS suspended overnight.
-    private static let networkTimeoutSeconds = 86_400
-
-    var command: String
-
-    /// Carries no environment values: the arguments of mosh-server are visible to every account of
-    /// the server while the session lasts. The session engine sets the values in the session.
-    static func make(
-        terminalColors: Int = 256,
-        udpPortRange: ClosedRange<Int> = 60000...61000
-    ) -> MoshBootstrapPlan {
-        // `env` sets the variable in every login shell; csh and older fish do not take `NAME=value command`.
-        let parts = [
-            "env",
-            "MOSH_SERVER_NETWORK_TMOUT=\(networkTimeoutSeconds)",
-            "mosh-server",
-            "new",
-            "-s",
-            "-c",
-            "\(terminalColors)",
-            "-p",
-            "\(udpPortRange.lowerBound):\(udpPortRange.upperBound)",
-            "-l",
-            "LANG=en_US.UTF-8",
-            "-l",
-            "LC_CTYPE=en_US.UTF-8",
-        ]
-        return MoshBootstrapPlan(command: parts.joined(separator: " "))
-    }
-}
-
-enum MoshBootstrapParser {
-    static func parse(
-        stdout: Data,
-        stderr: Data,
-        exitStatus: Int32,
-        serverAddress: String
-    ) throws -> MoshConnectInfo {
-        let output = [
-            String(data: stdout, encoding: .utf8),
-            String(data: stderr, encoding: .utf8),
-        ]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let match = connectLine(in: output) {
-            guard let port = Int(match.port), (1...65535).contains(port) else {
-                throw MoshBootstrapError.invalidPort(match.port)
-            }
-            return MoshConnectInfo(serverAddress: serverAddress, udpPort: port, sessionKey: match.key)
-        }
-
-        if isMissingMoshServer(output: output, exitStatus: exitStatus) {
-            throw MoshBootstrapError.missingMoshServer
-        }
-        if isNonUTF8Locale(output: output) {
-            throw MoshBootstrapError.nonUTF8Locale
-        }
-
-        throw MoshBootstrapError.unexpectedOutput(truncated(output.isEmpty ? "No output." : output))
-    }
-
-    private static func connectLine(in output: String) -> (port: String, key: String)? {
-        let pattern = #"(?m)^MOSH CONNECT ([0-9]+) ([A-Za-z0-9+/=]+)\s*$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let nsRange = NSRange(output.startIndex..<output.endIndex, in: output)
-        guard let match = regex.firstMatch(in: output, range: nsRange),
-              match.numberOfRanges == 3,
-              let portRange = Range(match.range(at: 1), in: output),
-              let keyRange = Range(match.range(at: 2), in: output)
-        else {
-            return nil
-        }
-        return (String(output[portRange]), String(output[keyRange]))
-    }
-
-    private static func isMissingMoshServer(output: String, exitStatus: Int32) -> Bool {
-        if exitStatus == 127 { return true }
-        let lower = output.lowercased()
-        return lower.contains("mosh-server: command not found")
-            || lower.contains("mosh-server: not found")
-            || lower.contains("command not found")
-            || lower.contains("no such file or directory")
-    }
-
-    private static func isNonUTF8Locale(output: String) -> Bool {
-        let lower = output.lowercased()
-        return lower.contains("locale") && (lower.contains("utf-8") || lower.contains("utf8"))
-    }
-
-    private static func truncated(_ value: String, limit: Int = 200) -> String {
-        guard value.count > limit else { return value }
-        let end = value.index(value.startIndex, offsetBy: limit)
-        return String(value[..<end])
-    }
-}
-
 enum StartupCommandPlan {
     static func script(
         environmentVariables: [ServerEnvironmentVariable],
@@ -779,13 +615,11 @@ enum SecurityKeyImportPolicy {
 }
 
 struct NativeCoreAvailability: Equatable, Sendable {
-    var moshClientCoreAvailable: Bool
     var fidoCTAPAvailable: Bool
     var secureEnclaveAvailable: Bool
 
     static var current: NativeCoreAvailability {
         NativeCoreAvailability(
-            moshClientCoreAvailable: MoshClientCoreProviderFactory.isBundled,
             fidoCTAPAvailable: SecurityKeySignProviderFactory.isCTAPAvailable,
             secureEnclaveAvailable: SecureEnclave.isAvailable
         )
@@ -797,13 +631,9 @@ extension ConnectionTransport {
         switch self {
         case .ssh, .local:
             return nil
-        case .mosh:
-            return availability.moshClientCoreAvailable
-                ? nil
-                : "This version of Termex does not include Mosh. Choose SSH for this server."
         case .eternalTerminal:
             // Never built. The case stays so that a server saved with it can still be read.
-            return "Termex does not support Eternal Terminal. Choose SSH or Mosh for this server."
+            return "Termex does not support Eternal Terminal. Choose SSH for this server."
         }
     }
 
@@ -823,7 +653,6 @@ extension ConnectionTransport {
 
 struct AdvancedCapabilityStatus: Equatable, Identifiable, Sendable {
     enum Capability: String, CaseIterable, Sendable {
-        case mosh
         case remoteFiles
         case tailnetImport
         case remoteEditor
@@ -869,14 +698,6 @@ enum AdvancedCapabilityCatalog {
         availability: NativeCoreAvailability = .current
     ) -> [AdvancedCapabilityStatus] {
         var statuses = [
-            AdvancedCapabilityStatus(
-                capability: .mosh,
-                title: "Mosh",
-                availability: availability.moshClientCoreAvailable ? .ready : .partial,
-                detail: availability.moshClientCoreAvailable
-                    ? "Keeps a terminal responsive on slow or changing networks. Needs mosh-server on the server."
-                    : "This version of Termex does not include Mosh."
-            ),
             AdvancedCapabilityStatus(
                 capability: .remoteFiles,
                 title: "Remote Files",

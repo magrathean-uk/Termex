@@ -170,12 +170,6 @@ struct EditServerView: View {
                             .font(TermexDesign.Typography.caption)
                             .foregroundStyle(.secondary)
                     }
-                    if connectionTransport == .mosh {
-                        Text(MoshLicence.notice)
-                            .font(TermexDesign.Typography.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("editServer.moshLicence")
-                    }
                     if !capabilities.showsRemoteEndpoint {
                         Text("Local runs on this device. It has no host, login, jump host, port forwarding or tmux.")
                             .font(TermexDesign.Typography.caption)
@@ -368,12 +362,6 @@ struct EditServerView: View {
                             ForEach(availableJumpHosts) { host in
                                 Text(host.displayName).tag(host.id as UUID?)
                             }
-                        }
-
-                        if connectionTransport == .mosh, selectedJumpHostID != nil {
-                            Text("Mosh cannot go through a jump host. Set the transport to SSH to use one.")
-                                .font(TermexDesign.Typography.caption)
-                                .foregroundStyle(.secondary)
                         }
 
                         if let choiceMessage = jumpHostChoiceMessage {

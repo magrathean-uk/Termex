@@ -186,7 +186,7 @@ If releases are still made with an administrator's key, create that smaller key 
 
    > Export classification of Termex
    >
-   > Termex sets ITSAppUsesNonExemptEncryption to false. Besides the system libraries it contains these components with their own cryptography: Swift Crypto with CryptoExtras (BoringSSL), swift-nio-ssh, CBcrypt, SSHHybridKEX and the prebuilt Mosh client. They serve SSH and Mosh connections, key files and encrypted server archives.
+   > Termex sets ITSAppUsesNonExemptEncryption to false. Besides the system libraries it contains these components with their own cryptography: Swift Crypto with CryptoExtras (BoringSSL), swift-nio-ssh, CBcrypt and SSHHybridKEX. They serve SSH connections, key files and encrypted server archives.
    >
    > Assessment: [exempt / not exempt], because [reason and rule].
    > Available in France: [yes / no], [consequence].
@@ -197,7 +197,7 @@ If releases are still made with an administrator's key, create that smaller key 
 
 A faulty submission can be withdrawn with `asc review submissions-cancel` before it is released. After that, the way back is a new build with a higher number.
 
-The script also normalises the metadata of the embedded Mosh framework before signing, uses Apple's `rsync` for the export, and checks the bundle identifier, version and build number of the exported app and its widget. It also checks that the signed app has `aps-environment` set to `production`. The App ID needs the Push Notifications capability for this. Without it, signing a device build or the archive fails, unless Xcode is allowed to add the capability itself, because the provisioning profile does not cover the entitlement. A simulator build does not need it.
+The script uses Apple's `rsync` for the export, and checks the bundle identifier, version and build number of the exported app and its widget. It also checks that the signed app has `aps-environment` set to `production`. The App ID needs the Push Notifications capability for this. Without it, signing a device build or the archive fails, unless Xcode is allowed to add the capability itself, because the provisioning profile does not cover the entitlement. A simulator build does not need it.
 
 ## Vendored code
 
@@ -206,18 +206,6 @@ The script also normalises the metadata of the embedded Mosh framework before si
 The SSH fork is based on Joannis `swift-nio-ssh` 0.3.5 at `791437a67f5394b13060314c778c0f63124803b1`. Its tests in `Tests/NIOSSHTests` come from upstream. Some carry changes for the fork's parser roles, version rules, authentication responses, packet limits and flow-control window. Certificate tests create their signing keys in memory. `AgentForwardingWireTests.swift` covers Termex's own agent request. After a change to the fork, run its tests and `scripts/check_ssh_peer.sh`.
 
 Before every App Store release, read the release notes and security advisories of `apple/swift-nio-ssh` and of the fork since the last check, and port the fixes that concern the client. Write the version that was checked and what was ported into the pull request. The copy stays on the fork because Termex needs its registration of RSA and security-key algorithms and its replaceable key exchange and transport protection, which a move to Apple's library would have to bring along.
-
-## Mosh source
-
-`Packages/MoshCore/Package.swift` links a prebuilt Mosh library. Its complete source is published as a GitHub release of this repository, and the README and the app name the address. [Packages/MoshCore/source](../../Packages/MoshCore/source/README.md) says which commits belong to the library and how to build it.
-
-When the linked library changes, do this before the change is merged:
-
-1. Correct the commits in `Packages/MoshCore/source/sources.txt` and the versions in `Packages/MoshCore/source/README.md`, `README.md` and `MoshLicence.sourceURL`. `scripts/check_third_party_versions.py` reports an address that does not fit the linked library.
-2. Run `Packages/MoshCore/source/make-archive.sh "$OUTPUT"`. It takes the version from `Package.swift` and stops when the wrapper builds another Mosh commit than the one listed.
-3. Create the release `mosh-source-<version>` with the three files from that folder. Publishing needs the owner's approval.
-
-Do not delete the releases of earlier libraries. App versions that contain them name their address.
 
 ## Files that stay out of Git
 

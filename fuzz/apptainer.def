@@ -4,8 +4,7 @@ From: swift@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89
 # Apptainer twin of fuzz/Containerfile (build on an AIRR login node: apptainer build termex-fuzz.sif fuzz/apptainer.def).
 %post
     apt-get update
-    apt-get install -y --no-install-recommends python3 openssh-client git ca-certificates curl util-linux \
-        protobuf-compiler libprotobuf-dev zlib1g-dev libncurses-dev
+    apt-get install -y --no-install-recommends python3 openssh-client git ca-certificates curl util-linux
     rm -rf /var/lib/apt/lists/*
 
 %environment

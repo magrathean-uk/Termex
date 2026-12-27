@@ -12,72 +12,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
-    func testMoshReadinessRequiresUTF8AndBundledCore() {
-        XCTAssertEqual(
-            MoshReadiness.evaluate(textEncoding: .isoLatin1, clientCoreAvailable: true),
-            .blocked(.requiresUTF8)
-        )
-        XCTAssertEqual(
-            MoshReadiness.evaluate(textEncoding: .utf8, clientCoreAvailable: false),
-            .blocked(.clientCoreUnavailable)
-        )
-        XCTAssertEqual(
-            MoshReadiness.evaluate(textEncoding: .utf8, clientCoreAvailable: true),
-            .ready
-        )
-    }
-
-    /// The arguments of mosh-server are visible to every account of the server, and without the
-    /// variable the process waits for a lost client for ever.
-    func testMoshBootstrapPlanEndsLostServersAndCarriesNoUserValues() {
-        XCTAssertEqual(
-            MoshBootstrapPlan.make(udpPortRange: 60010...60020).command,
-            "env MOSH_SERVER_NETWORK_TMOUT=86400 mosh-server new -s -c 256 -p 60010:60020 -l LANG=en_US.UTF-8 -l LC_CTYPE=en_US.UTF-8"
-        )
-    }
-
-    func testMoshRefusesAJumpHost() {
-        XCTAssertNoThrow(try MoshReadiness.requireDirectRoute(jumpHostCount: 0))
-        XCTAssertThrowsError(try MoshReadiness.requireDirectRoute(jumpHostCount: 1)) { error in
-            XCTAssertEqual(error as? MoshBootstrapError, .behindJumpHost)
-        }
-    }
-
-    func testMoshBootstrapParserExtractsConnectInfo() throws {
-        let info = try MoshBootstrapParser.parse(
-            stdout: Data("banner\nMOSH CONNECT 60001 abcDEF+/=\n".utf8),
-            stderr: Data(),
-            exitStatus: 0,
-            serverAddress: "host.example"
-        )
-
-        XCTAssertEqual(info, MoshConnectInfo(serverAddress: "host.example", udpPort: 60001, sessionKey: "abcDEF+/="))
-    }
-
-    func testMoshBootstrapParserReportsRemoteSetupFailures() {
-        XCTAssertThrowsError(
-            try MoshBootstrapParser.parse(
-                stdout: Data(),
-                stderr: Data("mosh-server: command not found".utf8),
-                exitStatus: 127,
-                serverAddress: "host"
-            )
-        ) { error in
-            XCTAssertEqual(error as? MoshBootstrapError, .missingMoshServer)
-        }
-
-        XCTAssertThrowsError(
-            try MoshBootstrapParser.parse(
-                stdout: Data(),
-                stderr: Data("mosh-server needs a UTF-8 locale".utf8),
-                exitStatus: 1,
-                serverAddress: "host"
-            )
-        ) { error in
-            XCTAssertEqual(error as? MoshBootstrapError, .nonUTF8Locale)
-        }
-    }
-
     func testSecurityKeySSHSupportDetectsOpenSSHSkAlgorithms() {
         XCTAssertEqual(
             SecurityKeySSHSupport.detectKeyType("sk-ecdsa-sha2-nistp256@openssh.com"),
@@ -117,12 +51,10 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
     func testSecurityKeyImportPolicyFollowsCTAPAvailability() {
         let unavailable = NativeCoreAvailability(
-            moshClientCoreAvailable: false,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
         let available = NativeCoreAvailability(
-            moshClientCoreAvailable: false,
             fidoCTAPAvailable: true,
             secureEnclaveAvailable: true
         )
@@ -253,16 +185,15 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
     func testAdvancedCapabilityCatalogListsOnlyWhatTheBuildHas() {
         var availability = NativeCoreAvailability(
-            moshClientCoreAvailable: true,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
         let statuses = AdvancedCapabilityCatalog.statuses(availability: availability)
 
-        XCTAssertEqual(statuses.first(where: { $0.capability == .mosh })?.availability, .ready)
+        XCTAssertEqual(statuses.first(where: { $0.capability == .remoteFiles })?.availability, .ready)
         XCTAssertFalse(statuses.contains { $0.capability == .securityKeySSH })
         XCTAssertEqual(statuses.first(where: { $0.capability == .secureEnclaveKeys })?.availability, .ready)
-        XCTAssertEqual(AdvancedCapabilityCatalog.summary(statuses: statuses), "7 ready, 1 need configuration")
+        XCTAssertEqual(AdvancedCapabilityCatalog.summary(statuses: statuses), "6 ready, 1 need configuration")
 
         availability.fidoCTAPAvailable = true
         XCTAssertTrue(AdvancedCapabilityCatalog.statuses(availability: availability).contains { $0.capability == .securityKeySSH })
@@ -270,37 +201,32 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
     func testConnectionTransportSelectableReflectsNativeCoreAvailability() {
         let unavailable = NativeCoreAvailability(
-            moshClientCoreAvailable: false,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
         XCTAssertTrue(ConnectionTransport.ssh.isSelectable(in: unavailable))
         XCTAssertTrue(ConnectionTransport.local.isSelectable(in: unavailable))
-        XCTAssertFalse(ConnectionTransport.mosh.isSelectable(in: unavailable))
         XCTAssertFalse(ConnectionTransport.eternalTerminal.isSelectable(in: unavailable))
 
         let available = NativeCoreAvailability(
-            moshClientCoreAvailable: true,
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
         )
-        XCTAssertTrue(ConnectionTransport.mosh.isSelectable(in: available))
         XCTAssertFalse(ConnectionTransport.eternalTerminal.isSelectable(in: available))
 
-        XCTAssertEqual(ConnectionTransport.offered(savedTransport: nil, in: available), [.ssh, .mosh, .local])
+        XCTAssertEqual(ConnectionTransport.offered(savedTransport: nil, in: available), [.ssh, .local])
         XCTAssertEqual(ConnectionTransport.offered(savedTransport: .ssh, in: unavailable), [.ssh, .local])
         XCTAssertEqual(
             ConnectionTransport.offered(savedTransport: .eternalTerminal, in: available),
-            [.ssh, .mosh, .eternalTerminal, .local]
+            [.ssh, .eternalTerminal, .local]
         )
     }
 
-    func testNativeAvailabilityDetectsBundledMoshWithoutFIDOCTAP() {
-        XCTAssertTrue(NativeCoreAvailability.current.moshClientCoreAvailable)
+    func testNativeAvailabilityHasNoFIDOCTAP() {
         XCTAssertFalse(NativeCoreAvailability.current.fidoCTAPAvailable)
 
         let statuses = AdvancedCapabilityCatalog.statuses(availability: .current)
-        XCTAssertEqual(statuses.first(where: { $0.capability == .mosh })?.availability, .ready)
+        XCTAssertEqual(statuses.first(where: { $0.capability == .remoteFiles })?.availability, .ready)
         XCTAssertFalse(statuses.contains { $0.capability == .securityKeySSH })
     }
 

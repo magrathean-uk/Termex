@@ -1745,48 +1745,34 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
-    // MARK: - Mosh
+    // MARK: - Servers saved with Mosh
 
-    func testMoshShellGetsTheSameTmuxAttachAsSSH() async throws {
-        let shells = LifecycleDriverState()
-        let bootstrap = MoshBootstrapStub()
-        let mosh = MoshTerminalTransportDriver(
-            clientCoreFactory: { connectInfo, _ in
-                await bootstrap.noteClient(address: connectInfo.serverAddress)
-                return shells.makeNextSession(command: TmuxSessionPlan.loaderCommand)
-            },
-            commandExecutorFactory: { _ in bootstrap },
-            addressResolver: { _ in "192.0.2.10" }
+    func testAServerSavedWithMoshAttachesItsTmuxSessionOverSSH() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(
+            persistentTmux: true, storedTransport: ConnectionTransport.removedMoshRawValue
         )
-        let (engine, _, _, context) = try makeSSHEngine(persistentTmux: true, moshDriver: AnyTerminalTransportDriver(mosh))
+        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
 
         engine.start(using: context)
-        let attaching = await eventually { shells.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
-        XCTAssertTrue(attaching, "the Mosh shell never got the attach script")
-        let command = await bootstrap.command ?? ""
-        XCTAssertTrue(command.contains("mosh-server new"))
-        XCTAssertTrue(command.hasSuffix(" -- " + TmuxSessionPlan.loaderCommand))
-        XCTAssertFalse(command.contains("tmux"), "a second tmux session would hide the one SSH uses")
-        let address = await bootstrap.clientAddress
-        XCTAssertEqual(address, "192.0.2.10", "the Mosh client only takes a numeric address")
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(attaching, "the SSH shell never got the attach script")
+        XCTAssertEqual(driver.session(attempt: 0)?.command, TmuxSessionPlan.loaderCommand)
+        // The script still looks for the name that a Mosh connection gave its session.
+        let compactID = server.id.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        XCTAssertEqual(driver.session(attempt: 0)?.sentText.contains("termex_\(compactID.prefix(12))$"), true)
 
-        shells.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker + "\r\n")
         let connected = await eventually { engine.isConnected }
         XCTAssertTrue(connected)
         XCTAssertEqual(engine.establishedSessionKind, .persistentTmux)
+        XCTAssertEqual(server.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
 
-        // Mosh reports no exit status, but its client stops only when the command has.
-        shells.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
-        shells.session(attempt: 0)?.endOutput()
+        driver.session(attempt: 0)?.emit(TmuxClientEnd.detached.marker)
+        driver.session(attempt: 0)?.endOutput(.exited(status: 0))
         let detached = await eventually { !engine.isConnected && engine.showReconnectPrompt }
         XCTAssertTrue(detached)
         XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
         engine.disconnect()
-    }
-
-    func testMoshAddressResolverReturnsNumericAddress() async throws {
-        let address = try await MoshAddressResolver.numericAddress(for: "127.0.0.1")
-        XCTAssertEqual(address, "127.0.0.1")
     }
 
     func testIdleDisconnectMessageExplainsCause() {
@@ -1860,14 +1846,14 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         portForwards: [PortForwardConfig] = [],
         persistentTmux: Bool = false,
         savedTmuxSession: Bool = false,
-        moshDriver: AnyTerminalTransportDriver? = nil
+        storedTransport: String? = nil
     ) throws -> (TerminalSessionEngine, ForwardCheckTransport, LifecycleDriverState, ModelContext) {
         let context = ModelContext(try makeContainer())
         let passwordID = "lifecycle-\(UUID().uuidString)"
         let server = ServerProfile(name: "Lifecycle", hostname: "example.com", username: "deploy", passwordKeychainID: passwordID)
         server.portForwards = portForwards
         server.usePersistentTmux = persistentTmux
-        if moshDriver != nil { server.connectionTransport = .mosh }
+        server.connectionTransportRaw = storedTransport
         context.insert(server)
         try context.save()
 
@@ -1877,8 +1863,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let transport = ForwardCheckTransport()
         let driver = LifecycleDriverState()
         let registry = TerminalTransportRegistry(
-            sshDriver: AnyTerminalTransportDriver(LifecycleSSHDriver(state: driver)),
-            moshDriver: moshDriver
+            sshDriver: AnyTerminalTransportDriver(LifecycleSSHDriver(state: driver))
         )
         let engine = TerminalSessionEngine(
             server: server,
@@ -2224,18 +2209,6 @@ private final class LifecycleSession: TerminalTransportSession, @unchecked Senda
         continuation.finish()
         lock.withLock { closed = true }
     }
-}
-
-private actor MoshBootstrapStub: RemoteCommandExecuting {
-    private(set) var command: String?
-    private(set) var clientAddress: String?
-
-    func execute(_ command: String) async throws -> RemoteCommandResult {
-        self.command = command
-        return RemoteCommandResult(stdout: Data("MOSH CONNECT 60012 abcDEF+/=\n".utf8), stderr: Data(), exitStatus: 0)
-    }
-
-    func noteClient(address: String) { clientAddress = address }
 }
 
 private final class LifecycleSecureStore: @unchecked Sendable {

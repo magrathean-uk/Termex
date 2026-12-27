@@ -1,0 +1,99 @@
+import SwiftUI
+import UIKit
+
+/// Tells the person once that the servers which used Mosh now connect over SSH.
+struct RemovedMoshNotice {
+    static let title = "Mosh is no longer available"
+    static let dismissedKey = "removedMoshNoticeDismissed"
+
+    var defaults: DefaultsAdapter = .live
+
+    static func serverCount(storedTransports: [String?]) -> Int {
+        storedTransports.filter { $0 == ConnectionTransport.removedMoshRawValue }.count
+    }
+
+    /// nil when there is nothing to tell, or it was told on this device before.
+    func message(serverCount: Int) -> String? {
+        guard serverCount > 0, !defaults.bool(Self.dismissedKey) else { return nil }
+        let subject = serverCount == 1
+            ? "1 server that used Mosh now connects over SSH. Nothing else about it has changed."
+            : "\(serverCount) servers that used Mosh now connect over SSH. Nothing else about them has changed."
+        return "\(subject) Sessions in tmux go on when the connection drops."
+    }
+
+    func noteDismissed() {
+        defaults.setBool(true, Self.dismissedKey)
+    }
+}
+
+/// Shows the notice on the main screen once nothing else is in front of it. Every window looks only
+/// while it is in front itself, so a window that nobody sees never holds the notice.
+@MainActor
+struct RemovedMoshNoticeAlert: ViewModifier {
+    let serverCount: Int
+    let isOnMainScreen: Bool
+
+    private let notice = RemovedMoshNotice()
+    @State private var message: String?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct Occasion: Equatable {
+        var serverCount: Int
+        var isInFront: Bool
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // Also runs when iCloud or a restored backup brings the first such server.
+            .task(id: Occasion(serverCount: serverCount, isInFront: scenePhase == .active && isOnMainScreen)) {
+                await show()
+            }
+            .alert(
+                RemovedMoshNotice.title,
+                isPresented: Binding(
+                    get: { message != nil },
+                    set: { if !$0 { message = nil } }
+                ),
+                presenting: message
+            ) { _ in
+                Button("OK") {
+                    notice.noteDismissed()
+                }
+            } message: { text in
+                Text(text)
+            }
+    }
+
+    private func show() async {
+        guard !UITestBootstrap.isEnabled, scenePhase == .active, isOnMainScreen, message == nil else { return }
+        var clearChecks = 0
+        while notice.message(serverCount: serverCount) != nil {
+            do {
+                try await Task.sleep(for: .seconds(1))
+            } catch {
+                return
+            }
+            // Two in a row, so that an alert which is about to appear goes first.
+            clearChecks = canShow ? clearChecks + 1 : 0
+            guard clearChecks >= 2 else { continue }
+            message = notice.message(serverCount: serverCount)
+            return
+        }
+    }
+
+    private var canShow: Bool {
+        let appLock = AppLockCoordinator.shared
+        guard !(appLock.isEnabled && appLock.isLocked),
+              !AppModeManager.isDemoModeEnabled(),
+              !EarlierDataOffer.isLooking
+        else {
+            return false
+        }
+        // Another alert, a sheet or a full screen cover.
+        return !UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .contains { $0.rootViewController?.presentedViewController != nil }
+    }
+}

@@ -167,6 +167,7 @@ final class StoreUpgradeTests: XCTestCase {
         XCTAssertEqual(server.startupSnippetCommandsData, data("commands"))
         XCTAssertEqual(server.environmentVariablesData, data("environment"))
         XCTAssertEqual(server.connectionTransportRaw, "mosh")
+        XCTAssertEqual(server.connectionTransport, .ssh)
         XCTAssertEqual(server.terminalTypeOverride, "xterm")
         XCTAssertEqual(server.textEncodingRaw, "isoLatin1")
         XCTAssertEqual(server.mouseReportingOverride, true)

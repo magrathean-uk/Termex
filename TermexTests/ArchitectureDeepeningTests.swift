@@ -493,7 +493,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         ) { error in
             XCTAssertEqual(
                 error as? ServerProfileWriterError,
-                .unavailableTransport("Termex does not support Eternal Terminal. Choose SSH or Mosh for this server.")
+                .unavailableTransport("Termex does not support Eternal Terminal. Choose SSH for this server.")
             )
         }
         XCTAssertTrue(store.savedIDs.isEmpty)

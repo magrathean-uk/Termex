@@ -9,7 +9,6 @@ For a release, record the exact commit and resolved package revisions, collect t
 required third-party licence and notice texts, and inspect the distributed artefact.
 Package names or manifest URLs are not proof of a component's licence or notice
 obligations. Escalate a missing, conflicting, or unknown component licence before
-distribution — including the `Packages/MoshCore/` binary targets, whose licence review is
-separate, owner-led work.
+distribution.
 
 Termex is licensed under MIT. Vendored components retain their own licences and notices.

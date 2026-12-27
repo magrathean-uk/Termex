@@ -22,8 +22,6 @@ The app target links these components.
 | SwiftASN1 | 1.8.1 (`298eca2`) | Apache-2.0 | Apple Inc. and the SwiftASN1 project authors | https://github.com/apple/swift-asn1 |
 | Swift Atomics | 1.3.1 (`0442cb5`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-atomics |
 | Swift Collections | 1.7.8 (`c423e34`) | Apache-2.0 WITH Swift-exception | Apple Inc. and the Swift project authors | https://github.com/apple/swift-collections |
-| `mosh` binary target (`Packages/MoshCore`) | Release `v1.4.0+blink-18.4.5` | GPL-3.0 | See the Mosh project | https://github.com/blinksh/mosh-apple |
-| `Protobuf_C_` binary target (vendored, `Packages/MoshCore/Protobuf_C_.xcframework`) | Release `v3.21.1` of the wrapper, iOS and macOS slices; Protocol Buffers 3.21.9 | BSD-3-Clause | Google Inc. | https://github.com/blinksh/protobuf-apple |
 
 Swift Atomics and Swift Collections are used by SwiftNIO and, for Swift Atomics, by
 swift-nio-ssh. SwiftASN1 is used by Swift Crypto's CryptoExtras. `Apache-2.0 WITH
@@ -183,36 +181,6 @@ The Package.resolved files also pin this package. It is not linked into the app.
 | Component | Version | Licence (SPDX) | Why it does not ship |
 | --- | --- | --- | --- |
 | Swift System | 1.9.1 | Apache-2.0 WITH Swift-exception | Not used by the SwiftNIO, Swift Crypto or swift-nio-ssh products the app links |
-
-## MoshCore binary targets
-
-`Packages/MoshCore/Package.swift` declares two binary targets, with no licence or notice text
-bundled in this checkout. `mosh` is fetched from a GitHub release URL and `Protobuf_C_` is kept
-in this repository:
-
-| Target | Source | Release | Recorded licence |
-| --- | --- | --- | --- |
-| `mosh` | https://github.com/blinksh/mosh-apple | `v1.4.0+blink-18.4.5` | GPL-3.0 |
-| `Protobuf_C_` | https://github.com/blinksh/protobuf-apple | `v3.21.1`, iOS and macOS slices | BSD-3-Clause |
-
-The `Protobuf_C_` licence was established from its source. The blinksh/protobuf-apple
-repository at tag `v3.21.1` builds the framework from the CocoaPods pod `Protobuf-C++`,
-version constraint `~> 3.21`, which is Google's Protocol Buffers C++ runtime. That pod
-declares the BSD-3-Clause licence, and the Protocol Buffers licence reads "Copyright 2008
-Google Inc. All rights reserved." The wrapper repository has no licence file. The headers
-inside the framework define `GOOGLE_PROTOBUF_VERSION 3021009`, so the binary is Protocol
-Buffers 3.21.9.
-
-Since 23 December 2026 the framework is kept at `Packages/MoshCore/Protobuf_C_.xcframework`. It
-holds the iOS device, iOS simulator and macOS slices of the upstream archive
-`Protobuf_C_-static.xcframework.zip` (SHA-256 `a74e2389...377a`), without the debug symbols and
-without two dangling symlinks in the macOS slice (`PrivateHeaders` and
-`Versions/A/Headers/Headers`), which Xcode 27.3 refuses to extract. `Info.plist` lists only these
-slices. The other 404 regular files are byte-identical to upstream.
-
-This is a factual record of what the manifest declares and what the owner has confirmed
-for `mosh`; it does not draw a conclusion about Termex's distribution obligations under
-these licences. That review is separate, owner-led work.
 
 ## Upstream NOTICE files
 

@@ -3,7 +3,7 @@
 ## Scope
 
 Termex is an iOS SSH client with terminal sessions, SFTP transfer, tmux resume,
-port forwarding, SOCKS5 proxying, agent forwarding, and optional Mosh support.
+port forwarding, SOCKS5 proxying and agent forwarding.
 The main security boundaries are remote-server identity, authentication
 material, local application data, archive import, and network routing.
 

@@ -44,6 +44,24 @@ final class ServerDuplicateTests: XCTestCase {
         XCTAssertEqual(secrets.adapter.read(copiedID), Data("secret".utf8))
     }
 
+    func testCopyOfAServerSavedWithMoshKeepsTheStoredValue() throws {
+        let context = try makeContext()
+        let server = ServerProfile(
+            name: "Web", hostname: "web.example.com", username: "deploy",
+            connectionTransportRaw: ConnectionTransport.removedMoshRawValue
+        )
+        context.insert(server)
+        try context.save()
+
+        let copy = try ServerDuplicate.save(
+            of: server, among: [server], context: context, secureStore: SecretBox([:]).adapter
+        )
+
+        XCTAssertEqual(copy.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
+        XCTAssertEqual(copy.connectionTransport, .ssh)
+        XCTAssertEqual(server.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
+    }
+
     func testAFailedSaveLeavesNoRecordAndNoPassword() throws {
         let context = try makeContext()
         let secrets = SecretBox(["original": Data("secret".utf8)])
