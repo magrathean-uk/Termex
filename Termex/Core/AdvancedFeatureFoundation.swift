@@ -886,6 +886,7 @@ final class RemoteFileEditorViewModel: Identifiable {
     var hasUnsavedChanges: Bool {
         guard isEditable else { return false }
         if let copiedText, copiedText == text { return false }
+        guard text.utf8.count == draft.contents.count else { return true }
         return Data(text.utf8) != draft.contents
     }
 

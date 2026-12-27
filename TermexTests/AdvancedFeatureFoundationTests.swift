@@ -1310,6 +1310,19 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteFileEditorChecksOriginalUTF8Bytes() async {
+        let editor = makeEditor(RecordingRemoteEditorBackend(contents: Data("é".utf8)))
+        await editor.load()
+        XCTAssertFalse(editor.hasUnsavedChanges)
+        editor.text = "e\u{301}"
+        XCTAssertTrue(editor.hasUnsavedChanges)
+        editor.text = "ab"
+        XCTAssertTrue(editor.canSave)
+        editor.text = "é"
+        XCTAssertFalse(editor.canSave)
+    }
+
+    @MainActor
     func testRemoteFileEditorWarnsOnSaveConflict() async {
         let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
         let viewModel = RemoteFileEditorViewModel(
