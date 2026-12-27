@@ -27,32 +27,19 @@ struct QuickConnectConfirmationView: View {
 
     @State private var saveError: String?
 
-    private var resolution: Result<QuickConnectTarget, QuickConnectInputError> {
-        QuickConnectParser.resolve(
+    var body: some View {
+        let resolution = QuickConnectParser.resolve(
             username: draft.username,
             hostname: draft.hostname,
             portText: draft.portText
         )
-    }
-
-    private var target: QuickConnectTarget? {
-        if case let .success(target) = resolution { return target }
-        return nil
-    }
-
-    private var validationMessage: String? {
-        if case let .failure(error) = resolution { return error.errorDescription }
-        return nil
-    }
-
-    private var matchingServer: ServerProfile? {
-        guard let target else { return nil }
-        return servers.first {
-            target.matches(hostname: $0.hostname, username: $0.username, port: $0.port)
+        let target = try? resolution.get()
+        let matchingServer = target.flatMap { target in
+            servers.first {
+                target.matches(hostname: $0.hostname, username: $0.username, port: $0.port)
+            }
         }
-    }
 
-    var body: some View {
         NavigationStack {
             Form {
                 Section("Destination") {
@@ -79,7 +66,7 @@ struct QuickConnectConfirmationView: View {
                     }
                 }
 
-                if let message = validationMessage {
+                if case let .failure(error) = resolution, let message = error.errorDescription {
                     Section {
                         Label(message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
