@@ -2,6 +2,7 @@ import Foundation
 
 /// A line of the retained transcript that contains the query.
 public struct TranscriptSearchMatch: Identifiable, Hashable, Sendable {
+    /// The line, or the part around its first hit when it is long. "…" marks each end that was cut off.
     public let preview: String
     /// Absolute byte offset of the start of the line in everything ever recorded. It does not change
     /// when older output is trimmed or new output arrives, so it identifies the match across refreshes.
@@ -225,8 +226,36 @@ struct TranscriptSearchIndex: Sendable {
     }
 
     private func match(in text: String, offset: Int) -> TranscriptSearchMatch? {
-        guard Self.fold(text).contains(needle) else { return nil }
-        return TranscriptSearchMatch(preview: String(text.prefix(Self.maxPreviewCharacters)), offset: offset)
+        let folded = Self.fold(text)
+        guard let hit = folded.range(of: needle) else { return nil }
+        return TranscriptSearchMatch(preview: excerpt(of: text, folded: folded, hit: hit), offset: offset)
+    }
+
+    /// At most `maxPreviewCharacters` of the line, with the same amount of text on both sides of the hit where
+    /// there is enough. A hit that is longer than that is shown from its start.
+    private func excerpt(of text: String, folded: String, hit: Range<String.Index>) -> String {
+        let limit = Self.maxPreviewCharacters
+        guard text.utf8.count > limit, case let count = text.count, count > limit else { return text }
+        let hitLength = folded.distance(from: hit.lowerBound, to: hit.upperBound)
+        let hitStart = Self.position(in: text, count: count, folded: folded, index: hit.lowerBound)
+        let start = min(max(0, hitStart - max(0, limit - hitLength) / 2), count - limit)
+        let part = text.dropFirst(start).prefix(limit)
+        return (start > 0 ? "…" : "") + part + (start + limit < count ? "…" : "")
+    }
+
+    /// The character of `text` that `index` in its folded copy came from. Folding can change the number of
+    /// characters: it makes two out of some ligatures, for example.
+    private static func position(in text: String, count: Int, folded: String, index: String.Index) -> Int {
+        let target = folded.distance(from: folded.startIndex, to: index)
+        guard folded.count != count else { return target }
+        // The longest start of the text that folds to no more than what is before the hit.
+        var low = 0
+        var high = count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fold(String(text.prefix(middle))).count <= target { low = middle } else { high = middle - 1 }
+        }
+        return low
     }
 }
 

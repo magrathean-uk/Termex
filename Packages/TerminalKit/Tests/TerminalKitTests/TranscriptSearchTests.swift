@@ -87,6 +87,89 @@ final class TranscriptSearchTests: XCTestCase {
         XCTAssertEqual(try search(snapshot(text), "needle").count, 1)
     }
 
+    func testExcerptOfALongLineShowsTheHit() throws {
+        let limit = TranscriptSearchIndex.maxPreviewCharacters
+        let needle = "Needle"
+        // Before, across and after the old cut, at both ends, and a line that just fits.
+        for (before, after) in [(0, 0), (0, 1500), (limit - needle.count, 0), (limit - 3, 0), (limit - 3, 1500),
+                                (limit + 20, 0), (1500, 3), (1500, 1500)] {
+            for filler in ["a", "e\u{301}", "👩‍👩‍👧"] {
+                let line = String(repeating: filler, count: before) + needle + String(repeating: filler, count: after)
+                let message = "\(before) \(filler) before, \(after) after"
+                let matches = try search(snapshot("first\n" + line + "\n"), "nEEDLE")
+                XCTAssertEqual(matches.count, 1, message)
+                XCTAssertEqual(matches.first?.offset, 6, message)
+                let preview = try XCTUnwrap(matches.first?.preview)
+                let kept = preview.filter { $0 != "…" }
+                XCTAssertTrue(preview.contains(needle), message)
+                XCTAssertTrue(line.contains(kept), message)
+                XCTAssertEqual(kept.count, min(line.count, limit), message)
+                XCTAssertEqual(preview.hasPrefix("…"), !line.hasPrefix(kept), message)
+                XCTAssertEqual(preview.hasSuffix("…"), !line.hasSuffix(kept), message)
+                // As much of the line on both sides as there is room for.
+                let parts = kept.components(separatedBy: needle)
+                guard parts.count == 2 else { continue }
+                XCTAssertGreaterThanOrEqual(parts[0].count, min(before, (limit - needle.count) / 2), message)
+                XCTAssertGreaterThanOrEqual(parts[1].count, min(after, (limit - needle.count) / 2), message)
+            }
+        }
+    }
+
+    func testExcerptShowsTheHitWhenFoldingChangesTheLength() throws {
+        // Whatever folding makes of these, the hit after them must be in the excerpt.
+        for filler in ["ß", "ﬁ", "İ", "ŉ", "e\u{301}\u{323}", "Å"] {
+            let line = String(repeating: filler, count: 1000) + "needle" + String(repeating: filler, count: 1000)
+            let preview = try XCTUnwrap(search(snapshot(line), "needle").first?.preview)
+            XCTAssertTrue(preview.contains("needle"), filler)
+        }
+    }
+
+    func testExcerptOfAQueryThatIsTooLongIsMarkedAsCut() throws {
+        let limit = TranscriptSearchIndex.maxPreviewCharacters
+        let query = String((0..<(limit + 50)).map { Character(String($0 % 10)) })
+        let preview = try XCTUnwrap(search(snapshot("x" + query + "y"), query).first?.preview)
+        XCTAssertEqual(preview, "…" + query.prefix(limit) + "…")
+    }
+
+    func testExcerptFollowsAnUnfinishedLineThatGrows() throws {
+        var index = TranscriptSearchIndex(query: "needle")
+        let first = String(repeating: "a", count: 420) + "needle"
+        let early = try index.update(with: snapshot(first), isCancelled: { false }).matches
+        let rest = String(repeating: "b", count: 420)
+        let grown = try index.update(
+            with: TranscriptSnapshot(chunks: [Data(rest.utf8)], startOffset: first.utf8.count, historyStart: 0),
+            isCancelled: { false }
+        ).matches
+        XCTAssertEqual(early.map(\.id), grown.map(\.id))
+        XCTAssertEqual(early.first?.preview.hasSuffix("needle"), true)
+        XCTAssertEqual(grown.first?.preview.contains("aneedleb"), true)
+    }
+
+    /// The terminal wraps a long line into rows, and the row with the hit has to be found again.
+    func testRowOfAWrappedLongLineIsFound() throws {
+        let columns = 80
+        for before in [0, 100, 420, 1000, 1990] {
+            let line = String(String(repeating: "abcdefg ", count: 500).prefix(before)) + "needle"
+                + String(repeating: " tuvwxyz", count: 200)
+            let characters = Array(line)
+            let wrapped = stride(from: 0, to: characters.count, by: columns).map {
+                String(characters[$0..<min($0 + columns, characters.count)])
+            }
+            let expected = try XCTUnwrap(wrapped.firstIndex { $0.contains("needle") })
+            let matches = try search(snapshot(line + "\n" + line + "\n"), "needle")
+            XCTAssertEqual(matches.count, 2)
+            for (later, start) in [(0, wrapped.count), (1, 0)] {
+                XCTAssertEqual(
+                    TranscriptRevealResolver.row(
+                        in: wrapped + wrapped, query: "needle", preview: matches[1 - later].preview,
+                        laterIdenticalMatches: later
+                    ),
+                    start + expected, "hit after \(before) characters"
+                )
+            }
+        }
+    }
+
     func testCancellationBeforeTheStartStopsIndexing() async {
         let task = Task.detached {
             while !Task.isCancelled { await Task.yield() }
