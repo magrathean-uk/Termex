@@ -290,14 +290,51 @@ public enum TranscriptRevealResolver {
         let needle = TranscriptSearchIndex.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !needle.isEmpty else { return nil }
         let foldedPreview = TranscriptSearchIndex.fold(preview)
+        let excerpt = Excerpt(preview: preview, needle: needle)
+        // One row of each line: the one with the first hit. The others count only when no row holds that hit
+        // whole, for example because it is wrapped itself.
+        var firstHits: [Int] = []
         var candidates: [Int] = []
         for (index, row) in rows.enumerated() {
             let text = TranscriptSearchIndex.fold(row.trimmingCharacters(in: .whitespacesAndNewlines))
             // A row is a whole line, or one wrapped fragment of the matched line.
-            guard !text.isEmpty, text.contains(needle), foldedPreview.contains(text) else { continue }
-            candidates.append(index)
+            guard !text.isEmpty, let hit = text.range(of: needle) else { continue }
+            if excerpt?.showsFirstHit(of: text, at: hit.lowerBound) == true { firstHits.append(index) }
+            if foldedPreview.contains(text) { candidates.append(index) }
         }
+        if !firstHits.isEmpty { candidates = firstHits }
         let pick = candidates.count - 1 - laterIdenticalMatches
         return candidates.indices.contains(pick) ? candidates[pick] : nil
+    }
+
+    /// A folded preview without the marks at its cut ends, and the place of its first hit.
+    private struct Excerpt {
+        var characters: [Character]
+        var firstHit: Int
+        var isCutAtStart = false
+        var isCutAtEnd = false
+
+        init?(preview: String, needle: String) {
+            var text = Substring(preview)
+            if text.count > TranscriptSearchIndex.maxPreviewCharacters {
+                isCutAtStart = text.first == "…"
+                isCutAtEnd = text.last == "…"
+                text = text.dropFirst(isCutAtStart ? 1 : 0).dropLast(isCutAtEnd ? 1 : 0)
+            }
+            let folded = TranscriptSearchIndex.fold(String(text))
+            guard let hit = folded.range(of: needle) else { return nil }
+            characters = Array(folded)
+            firstHit = folded.distance(from: folded.startIndex, to: hit.lowerBound)
+        }
+
+        /// Whether the row, laid over the excerpt so that its first hit is on the first hit there, says the same.
+        /// It may only reach past an end that was cut off.
+        func showsFirstHit(of row: String, at hit: String.Index) -> Bool {
+            let start = firstHit - row.distance(from: row.startIndex, to: hit)
+            guard start >= 0 || isCutAtStart, start + row.count <= characters.count || isCutAtEnd else { return false }
+            return zip(start..., row).allSatisfy { place, character in
+                !characters.indices.contains(place) || characters[place] == character
+            }
+        }
     }
 }

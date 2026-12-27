@@ -170,6 +170,61 @@ final class TranscriptSearchTests: XCTestCase {
         }
     }
 
+    private func wrap(_ line: String, columns: Int) -> [String] {
+        let characters = Array(line)
+        return stride(from: 0, to: characters.count, by: columns).map {
+            String(characters[$0..<min($0 + columns, characters.count)])
+        }
+    }
+
+    /// Each line counts once, however many of its rows have a hit.
+    func testRowOfTheFirstHitIsFoundWhenSeveralRowsHaveOne() throws {
+        for hits in [[300, 420], [10, 120], [100, 420, 640]] {
+            var line = Array((0..<900).map { Character(String($0 % 7)) })
+            for hit in hits { line.replaceSubrange(hit..<(hit + 5), with: "error") }
+            let rows = wrap(String(line), columns: 80)
+            let matches = try search(snapshot(String(line) + "\n" + String(line) + "\n"), "error")
+            XCTAssertEqual(matches.count, 2)
+            for later in [0, 1] {
+                XCTAssertEqual(
+                    TranscriptRevealResolver.row(
+                        in: rows + rows, query: "error", preview: matches[0].preview, laterIdenticalMatches: later
+                    ),
+                    (later == 0 ? rows.count : 0) + hits[0] / 80, "\(hits), \(later) later"
+                )
+            }
+            XCTAssertNil(TranscriptRevealResolver.row(
+                in: rows, query: "error", preview: matches[0].preview, laterIdenticalMatches: 1
+            ))
+        }
+    }
+
+    func testRowThatIsWiderThanTheExcerptIsFound() throws {
+        for (columns, before) in [(300, 250), (300, 1), (500, 20), (500, 450), (500, 700)] {
+            let line = String((0..<1200).map { Character(String($0 % 7)) }.prefix(before)) + "error"
+                + String((0..<900).map { Character(String($0 % 9)) })
+            let rows = wrap(line, columns: columns)
+            let preview = try XCTUnwrap(search(snapshot(line), "error").first?.preview)
+            XCTAssertEqual(
+                TranscriptRevealResolver.row(in: rows, query: "error", preview: preview, laterIdenticalMatches: 0),
+                before / columns, "\(columns) columns, hit at \(before)"
+            )
+            // Another line with the same hit but other text around it is not taken for it.
+            XCTAssertNil(TranscriptRevealResolver.row(
+                in: ["xerrorx", "another error"], query: "error", preview: preview, laterIdenticalMatches: 0
+            ))
+        }
+    }
+
+    func testAnotherRowWithAHitIsUsedWhenTheFirstHitIsWrapped() throws {
+        let line = String(repeating: "a", count: 78) + "error" + String(repeating: "b", count: 100) + "error"
+        XCTAssertEqual(
+            TranscriptRevealResolver.row(
+                in: wrap(line, columns: 80), query: "error", preview: line, laterIdenticalMatches: 0
+            ), 2
+        )
+    }
+
     func testCancellationBeforeTheStartStopsIndexing() async {
         let task = Task.detached {
             while !Task.isCancelled { await Task.yield() }
