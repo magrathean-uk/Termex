@@ -129,7 +129,7 @@ final class SessionEventStore {
     }
 
     func recentEvents(for serverID: UUID, limit: Int = 20) -> [DiagnosticsEvent] {
-        Array(events.filter { $0.serverID == serverID }.suffix(limit).reversed())
+        Array(events.reversed().lazy.filter { $0.serverID == serverID }.prefix(limit))
     }
 
     func clearAll() {
