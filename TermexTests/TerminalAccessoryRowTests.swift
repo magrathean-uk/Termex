@@ -32,6 +32,17 @@ final class TerminalAccessoryRowTests: XCTestCase {
         XCTAssertEqual(TransferProgressSummary.fraction(for: [record, record]), 1)
     }
 
+    func testProgressUsesFirstCopyBeforeChoosingActiveBatches() {
+        let first = TransferRecord(serverID: "s", kind: .download, localPath: "/l", remotePath: "/r", bytesTotal: 100)
+        first.state = .completedVerified
+        let later = TransferRecord(id: first.id, serverID: "s", kind: .download, localPath: "/l", remotePath: "/r", bytesTotal: 100)
+        later.state = .running
+        later.bytesTransferred = 25
+
+        XCTAssertNil(TransferProgressSummary.fraction(for: [first, later]))
+        XCTAssertEqual(TransferProgressSummary.fraction(for: [later, first]), 0.25)
+    }
+
     func testReportShowsUnknownGridUntilSizeIsKnown() {
         XCTAssertEqual(ConnectionReportView.gridSummary(nil), "Unknown")
         XCTAssertEqual(ConnectionReportView.gridSummary((columns: 0, rows: 0)), "Unknown")
