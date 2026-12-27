@@ -51,7 +51,6 @@ extension AppSettingsValues {
     var defaultOptionAsMeta: Bool { true }
     var defaultDeleteSendsBackspace: Bool { false }
     var defaultForceLineMode: Bool { false }
-    var defaultCloseOnDisconnect: Bool { false }
     var defaultAgentForwarding: Bool { false }
 }
 

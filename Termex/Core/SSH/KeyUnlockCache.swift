@@ -75,11 +75,6 @@ final class KeyUnlockCache {
         return passphrasesByID[id]?.passphrase
     }
 
-    func isMarkedUnlocked(_ id: String, now: Date = Date()) -> Bool {
-        pruneExpiredEntries(now: now)
-        return unlockedIDs.contains(id)
-    }
-
     func allPassphrases(now: Date = Date()) -> [String: String] {
         pruneExpiredEntries(now: now)
         return passphrasesByID.mapValues(\.passphrase)

@@ -42,10 +42,6 @@ enum UITestBootstrap {
         hasEnvironmentFlag("TERMEX_UI_TEST_AUTO_JUMP")
     }
 
-    static var usesFakeSecurityKeySigner: Bool {
-        hasEnvironmentFlag("TERMEX_FAKE_FIDO_SIGNER")
-    }
-
     static var usesFastSSHProbeFailure: Bool {
         hasArgument("-TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")
             || hasEnvironmentFlag("TERMEX_UI_TEST_FAST_SSH_PROBE_FAILURE")

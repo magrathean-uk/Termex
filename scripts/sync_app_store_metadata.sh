@@ -45,7 +45,6 @@ fi
 asc_cli_root="${TERMEX_ASC_CLI_ROOT:-$repo_root/../asc-cli}"
 asc_bin_path="${TERMEX_ASC_BIN:-}"
 app_id="${TERMEX_ASC_APP_ID:-6759266993}"
-app_name="${TERMEX_APP_NAME:-Termex}"
 platform="${TERMEX_ASC_PLATFORM:-ios}"
 privacy_policy_url="${TERMEX_PRIVACY_POLICY_URL:-https://magrathean.uk/solutions/termex/privacy/}"
 marketing_url="${TERMEX_MARKETING_URL:-https://magrathean.uk/solutions/termex/}"
@@ -236,7 +235,6 @@ for locale_dir in "$metadata_root"/*(/N); do
   review_notes_file="$locale_dir/review_notes.txt"
   subtitle_file="$locale_dir/subtitle.txt"
   whats_new_file="$locale_dir/whats_new.txt"
-  name_file="$locale_dir/name.txt"
 
   app_info_localizations_json="$(run_asc app-info-localizations list --app-info-id "$app_info_id" --output json)"
   app_info_localization_id="$(json_find_id "$app_info_localizations_json" locale "$locale")"

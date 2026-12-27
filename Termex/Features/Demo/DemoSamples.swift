@@ -140,9 +140,6 @@ enum DemoSamples {
 
     struct PurgeResult: Equatable {
         var removedServers = 0
-        var removedWorkplaces = 0
-        var removedSnippets = 0
-        var keptServers = 0
     }
 
     /// Removes the samples the user has not touched. Edited samples stay (the
@@ -201,9 +198,6 @@ enum DemoSamples {
         try context.save()
 
         result.removedServers = doomedServers.count
-        result.removedWorkplaces = doomedWorkplaces.count
-        result.removedSnippets = doomedSnippets.count
-        result.keptServers = servers.filter { isSampleServer($0) && !doomedServers.contains($0.id) }.count
 
         dropRestoredRoutes(removedServerIDs: doomedServers, removedWorkplaceIDs: doomedWorkplaceIDs, defaults: defaults)
         return result
