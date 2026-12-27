@@ -15,6 +15,28 @@ final class TranscriptSearchTests: XCTestCase {
         return try index.update(with: snapshot, isCancelled: { false }).matches
     }
 
+    func testTrimReleasesDiscardedPayloadBeforeArrayCompaction() {
+        final class Owner: Sendable {}
+        var buffer = TranscriptBuffer(maxBytes: 4096, trimSlackBytes: 512)
+        weak var payload: Owner?
+
+        func appendTrackedChunk() {
+            let owner = Owner()
+            payload = owner
+            let bytes = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 1)
+            bytes.initializeMemory(as: UInt8.self, repeating: 0x61, count: 4096)
+            buffer.append(Data(bytesNoCopy: bytes, count: 4096, deallocator: .custom { pointer, _ in
+                withExtendedLifetime(owner) { pointer.deallocate() }
+            }))
+        }
+
+        appendTrackedChunk()
+        XCTAssertNotNil(payload)
+        buffer.append(Data([0x62]))
+        XCTAssertEqual(buffer.flattenedData(), Data([0x62]))
+        withExtendedLifetime(buffer) { XCTAssertNil(payload) }
+    }
+
     func testEscapeSequencesAreNotSearchable() throws {
         let text = "\u{1B}[31mred\u{1B}[0m text\r\n\u{1B}]0;title\u{07}prompt$ ls\n"
         XCTAssertEqual(try search(snapshot(text), "t").map(\.preview), ["red text", "prompt$ ls"])
