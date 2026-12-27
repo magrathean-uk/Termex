@@ -20,7 +20,7 @@ SHIPPED = {
     "swift-collections": "Swift Collections",
     "sshconfig": "SshConfig",
 }
-NOT_SHIPPED = {"swift-argument-parser": "swift-argument-parser", "swift-system": "Swift System"}
+NOT_SHIPPED = {"swift-system": "Swift System"}
 FORK = ROOT / "Packages/swift-nio-ssh"
 MOSH = ROOT / "Packages/MoshCore"
 # Every file that tells people where the source of the linked Mosh library is.

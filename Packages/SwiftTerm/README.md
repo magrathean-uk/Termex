@@ -15,13 +15,6 @@ front-ends for this engine for iOS using UIKit, and macOS using AppKit.   A curs
 terminal emulator (to emulate an xterm inside a console application) is available as
 part of the [TermKit](https://github.com/migueldeicaza/TermKit) library. 
 
-**Sample Code** There are a couple of minimal sample apps for Mac and iOS showing how to 
-use the library inside the `TerminalApp` directory.   
-
-* The sample Mac app has much of the functionality of MacOS' Terminal.app, but without the configuration UI.   
-* The sample iOS application uses an SSH library to connect to a remote system (as there is no native shell
-on iOS to run) and includes a login UI to configure the connection. 
-
 ## Companion Apps
 
 [SwiftTermApp](https://github.com/migueldeicaza/SwiftTermApp) builds
@@ -68,7 +61,6 @@ Features
   * Sixel (Use img2sixel to test)
   * iTerm2-style graphic rendering (Use imgcat to test)
   * Kitty graphics (Use kittyimg to test)
-* Terminal session recording and playback with termcast
 * Thread-safe Terminal instances
 * Fuzzed and abused
 * Optional GPU-accelerated rendering via Metal (macOS, iOS, visionOS)
@@ -140,66 +132,11 @@ using a modern SSH stack with [swift-nio-ssh](https://github.com/apple/swift-nio
 and [`SSHLoginView`](https://github.com/migueldeicaza/SwiftTerm/blob/main/TerminalApp/iOSTerminal/SSHLoginView.swift)
 for an example of connecting the `TerminalView` for iOS to an SSH connection.
 
-## Termcast - Terminal Recording and Playback
-
-SwiftTerm includes a `termcast` command-line tool that can record and playback terminal sessions in the [asciinema](https://asciinema.org/) `.cast` format. This tool is built using SwiftTerm's `LocalProcess` functionality.
-
-### Recording Sessions
-
-To record a terminal session:
-
-```bash
-swift run termcast record output.cast
-```
-
-Options:
-- `--command` / `-c`: Specify a command to run (defaults to your shell)
-- `--timeout` / `-t`: Set an automatic timeout in seconds
-
-Examples:
-```bash
-# Record an interactive shell session
-swift run termcast record my-session.cast
-
-# Record a specific command
-swift run termcast record -c "ls -la && echo 'Done'" command-demo.cast
-
-# Record with a 30-second timeout
-swift run termcast record --timeout 30 timed-session.cast
-```
-
-### Playing Back Sessions
-
-To playback a recorded session:
-
-```bash
-swift run termcast playback my-session.cast
-```
-
-The playback will show the recorded terminal session with proper timing, including both input and output as they occurred during recording.
-
-### Features
-
-- **Full input/output capture**: Records both user input and program output with precise timing
-- **Raw terminal mode**: Properly handles terminal control sequences and special keys
-- **asciinema compatibility**: Uses the standard `.cast` format for interoperability
-- **Live display**: Shows the session live while recording
-- **Proper terminal handling**: Maintains correct line endings and terminal state  
-
 Working on SwiftTerm
 ====================
 
-If you are using Xcode, there are two toplevel projects, one for Mac
-and one for iOS in the TerminalApp directory, one called "iOSTerminal.xcodeproj"
-and one called "MacTerminal.xcodeproj".  
-
-This is needed because Xcode does not provide code completion for iOS if you 
-have a Mac project in the project.   So I had to split them up.   Both 
-projects reference the same SwiftTerm package.
-
-When working with these projects, if you choose the terminal application
-it will run this one.   To run the test suite, select the 'SwiftTerm' target
-instead, and you can use 'SwiftTermFuzz' to run the fuzzer.
+This is the copy inside Termex. The sample apps, the `termcast` tool, the benchmarks and the fuzzer
+of the original repository are not included here.
 
 You can use `swift build` to build the package, and `swift test` to
 run the test suite.  For better test coverage, clone the esctest
