@@ -620,9 +620,9 @@ private func hostValues(in directives: [ConfigDirective]) throws -> HostValues {
             }
             values.identitiesOnly = isOn
         case "forwardagent" where seen.insert("forwardagent").inserted:
-            // The path of an agent socket, or a variable that holds it, means yes. Any other word means no.
-            let word = directive.word ?? "no"
-            values.forwardAgent = yesOrNo(word) ?? (word.contains("/") || word.hasPrefix("$"))
+            // OpenSSH also takes the path of one agent socket on that computer. Termex cannot use that agent
+            // and must not offer its own keys instead, so only yes turns forwarding on.
+            values.forwardAgent = directive.word.flatMap(yesOrNo) ?? false
         case "proxyjump" where seen.insert("proxy").inserted:
             guard openSSHWords(in: directive.value).isClosed else {
                 throw refusal("A quotation mark has no end in", directive)
