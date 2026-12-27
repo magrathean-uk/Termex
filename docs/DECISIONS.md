@@ -8,12 +8,12 @@ This file is public. Leave out quotes from private conversations, names of peopl
 
 - **D78.** Termex is free and MIT-licensed. It has no purchase, trial, restore or entitlement path, and every feature is available to everyone. Demo mode stays.
 - **D80.** Anonymous usage data is always on, with no setting. The only switch is Magrathean's remote one: without its permission nothing is sent, and an answer is reused for 24 hours at most. The rules on scrubbing, noise and identifiers do not change. Debug builds send nothing.
-- **D11.** Versions are tagged in Git and have no GitHub release. The one kind of GitHub release holds the source of the Mosh library that the app links, under the tag `mosh-source-<version>`.
+- **D11.** Versions are tagged in Git and have no GitHub release. The releases under `mosh-source-<version>` hold the source of the Mosh library that earlier versions contain. They stay, and no new one is made.
 - **D7.** Hosted CI is switched off, except the code scanning in `.github/workflows/codeql.yml`. Checks run on the developer's machine.
 - **D81.** A server that is added in the form or in the first-run setup keeps a persistent tmux session. Saved, synced and imported servers keep their value, and the default in the data model stays off.
 - **D82.** Downloads go to Documents/Downloads, which the Files app shows. Nothing else may be saved in Documents.
 - **D83.** While demo mode is on, the store opens without iCloud, and demo transfers never run against a real server.
-- **D95.** Mosh stays in the app, and its complete source is published. A new Mosh library is linked only after the release with its source exists.
+- **D95.** Mosh was removed as a feature on 26 December 2026, so the app is MIT with no GPL part. A server saved with it connects over SSH, and the person is told once. The stored value `mosh` is rewritten only when the person saves that server, because an older version on another device would get the change through iCloud.
 
 ## Terminal input
 
@@ -36,7 +36,6 @@ This file is public. Leave out quotes from private conversations, names of peopl
 - **D86.** DNS never answers the question about a host key. The SSHFP check only says what the signed records know, and a stored key decides before any lookup.
 - **D87.** A typed password goes only to the host that refused the login, the destination or one jump host.
 - **D88.** A forward that other devices could use starts by itself only after the user has agreed once on this device.
-- **D89.** Mosh behind a jump host is refused with a reason, because its UDP traffic cannot use the route.
 - **D90.** `PasswordAuthentication`, `PubkeyAuthentication` and `PreferredAuthentications` in an `ssh_config` remove login methods only in Auto mode, because the mode saved with a server wins. `HostKeyAlias` is reported as unused and not applied.
 
 ## Import, archive and sync

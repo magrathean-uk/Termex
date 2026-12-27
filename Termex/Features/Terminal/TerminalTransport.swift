@@ -20,7 +20,7 @@ protocol TerminalTransportSession: Sendable {
     func close() async
     /// Asks the transport whether the peer still answers, without needing any
     /// terminal output. nil: this transport has no probe of its own (local
-    /// shells cannot be interrupted; Mosh keeps its own state).
+    /// shells cannot be interrupted).
     func checkConnectionLiveness() async -> Bool?
 }
 
@@ -164,20 +164,13 @@ struct AnyTerminalTransportDriver: TerminalTransportDriver {
 
 struct TerminalTransportRegistry: Sendable {
     private let sshDriver: AnyTerminalTransportDriver
-    private let moshDriver: AnyTerminalTransportDriver
 
     init(sshTransport: SSHTransportAdapter) {
         self.init(sshDriver: AnyTerminalTransportDriver(SSHTerminalTransportDriver(transport: sshTransport)))
     }
 
-    init(
-        sshDriver: AnyTerminalTransportDriver,
-        moshDriver: AnyTerminalTransportDriver? = nil
-    ) {
+    init(sshDriver: AnyTerminalTransportDriver) {
         self.sshDriver = sshDriver
-        self.moshDriver = moshDriver ?? AnyTerminalTransportDriver(
-            MoshTerminalTransportDriver(clientCoreFactory: MoshClientCoreProviderFactory.makeFactory())
-        )
     }
 
     func transport(for server: ServerProfile) -> AnyTerminalTransportDriver {
@@ -187,8 +180,6 @@ struct TerminalTransportRegistry: Sendable {
         case .local:
             // The session engine opens a local terminal by itself and does not ask for this.
             return AnyTerminalTransportDriver(LocalTerminalTransportDriver())
-        case .mosh:
-            return moshDriver
         case .eternalTerminal:
             return AnyTerminalTransportDriver(EternalTerminalTransportDriver())
         }
@@ -471,136 +462,6 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
 
     private func emit(_ text: String) {
         continuation.yield(Array(text.utf8))
-    }
-}
-
-enum MoshTransportError: Equatable, LocalizedError {
-    case requiresUTF8
-    case clientCoreUnavailable
-    case addressNotFound(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .requiresUTF8:
-            return "Mosh requires UTF-8. Change this server encoding to UTF-8 before connecting."
-        case .clientCoreUnavailable:
-            return "Mosh client core is not bundled in this build. Install bundled Mosh support before using Mosh."
-        case .addressNotFound(let host):
-            return "No address was found for \(host). Mosh connects to the server directly, so this device must be able to look up its name."
-        }
-    }
-}
-
-/// The Mosh client accepts only a numeric address.
-enum MoshAddressResolver {
-    static func numericAddress(for host: String) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            // getaddrinfo blocks its thread until the name server answers.
-            DispatchQueue.global(qos: .userInitiated).async {
-                if let address = lookUp(host) {
-                    continuation.resume(returning: address)
-                } else {
-                    continuation.resume(throwing: MoshTransportError.addressNotFound(host))
-                }
-            }
-        }
-    }
-
-    /// Prefers IPv4 where the device has it, as the `mosh` command does.
-    private static func lookUp(_ host: String) -> String? {
-        var hints = addrinfo()
-        hints.ai_flags = AI_ADDRCONFIG
-        hints.ai_family = AF_UNSPEC
-        hints.ai_socktype = SOCK_DGRAM
-        var list: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, nil, &hints, &list) == 0, let first = list else { return nil }
-        defer { freeaddrinfo(first) }
-
-        let entries = Array(sequence(first: first, next: { $0.pointee.ai_next }))
-        guard let entry = entries.first(where: { $0.pointee.ai_family == AF_INET }) ?? entries.first else {
-            return nil
-        }
-        var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-        let status = getnameinfo(
-            entry.pointee.ai_addr,
-            entry.pointee.ai_addrlen,
-            &name,
-            socklen_t(name.count),
-            nil,
-            0,
-            NI_NUMERICHOST
-        )
-        guard status == 0 else { return nil }
-        return String(decoding: name.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
-    }
-}
-
-typealias MoshClientCoreFactory = @Sendable (
-    MoshConnectInfo,
-    TerminalTransportSize
-) async throws -> any TerminalTransportSession
-
-struct MoshTerminalTransportDriver: TerminalTransportDriver {
-    let kind: ConnectionTransport = .mosh
-    var clientCoreFactory: MoshClientCoreFactory?
-    var commandExecutorFactory: @Sendable (ConnectionPlan) -> any RemoteCommandExecuting = { plan in
-        SSHRemoteCommandExecutor(
-            client: .shared,
-            host: plan.host,
-            auth: plan.auth,
-            proxyHops: plan.proxyHops,
-            forwardAgent: plan.forwardAgent,
-            agentProvider: plan.agentProvider,
-            keepAliveInterval: plan.keepAliveInterval
-        )
-    }
-    var addressResolver: @Sendable (String) async throws -> String = { host in
-        try await MoshAddressResolver.numericAddress(for: host)
-    }
-
-    var clientCoreAvailable: Bool {
-        clientCoreFactory != nil
-    }
-
-    func open(
-        context: TerminalTransportContext,
-        progress: (@Sendable (SSHConnectionProgress) -> Void)?
-    ) async throws -> TerminalTransportSession {
-        _ = progress
-        switch MoshReadiness.evaluate(
-            textEncoding: context.runtimeSettings.textEncoding,
-            clientCoreAvailable: clientCoreAvailable
-        ) {
-        case .ready:
-            break
-        case .blocked(.requiresUTF8):
-            throw MoshTransportError.requiresUTF8
-        case .blocked(.clientCoreUnavailable):
-            throw MoshTransportError.clientCoreUnavailable
-        }
-
-        guard let connectionPlan = context.connectionPlan else {
-            throw TerminalTransportError.missingConnectionPlan(kind)
-        }
-        try MoshReadiness.requireDirectRoute(jumpHostCount: connectionPlan.proxyHops.count)
-        guard let clientCoreFactory else {
-            throw MoshTransportError.clientCoreUnavailable
-        }
-
-        progress?(.openingShell)
-        // The session engine attaches tmux and sets the environment inside the session, as it does over SSH.
-        let bootstrapPlan = MoshBootstrapPlan.make()
-        let startCommand = context.command.map { "\(bootstrapPlan.command) -- \($0)" } ?? bootstrapPlan.command
-        let commandResult = try await commandExecutorFactory(connectionPlan)
-            .execute(startCommand)
-        let serverAddress = try await addressResolver(connectionPlan.host.hostname)
-        let connectInfo = try MoshBootstrapParser.parse(
-            stdout: commandResult.stdout,
-            stderr: commandResult.stderr,
-            exitStatus: commandResult.exitStatus,
-            serverAddress: serverAddress
-        )
-        return try await clientCoreFactory(connectInfo, context.terminalSize)
     }
 }
 

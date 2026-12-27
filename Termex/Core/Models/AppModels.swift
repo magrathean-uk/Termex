@@ -69,16 +69,18 @@ struct PortForwardConfig: Codable, Identifiable, Hashable {
 
 enum ConnectionTransport: String, Codable, CaseIterable, Identifiable {
     case ssh
-    case mosh
     case eternalTerminal
     case local
+
+    /// Stored by versions that had Mosh. It reads as SSH and stays in the store until the person saves
+    /// that server, because an older version on another device would get the change through iCloud.
+    static let removedMoshRawValue = "mosh"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .ssh: return "SSH"
-        case .mosh: return "Mosh"
         case .eternalTerminal: return "Eternal Terminal"
         case .local: return "Local"
         }

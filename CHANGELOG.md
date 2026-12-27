@@ -5,6 +5,8 @@ release metadata, not here.
 
 ## Unreleased
 
+- Mosh is removed. Servers that used it connect over SSH with their other settings unchanged, tmux sessions made over
+  Mosh are still found, and Termex says so once. The app now contains no GPL code.
 - A setting in an `ssh_config` that has only a comment after it is read as not set. Before, the comment or the next line
   could become its value. Lines with non-breaking spaces are read like others, and a comment after `Port` is allowed.
   A port or a yes with an open quotation mark is refused, and `ForwardAgent` without a value means no.
@@ -23,9 +25,8 @@ release metadata, not here.
   `no` in small letters did. Yes and no are read in any letter case for `IdentitiesOnly`, `PasswordAuthentication` and
   `PubkeyAuthentication` too. A `ForwardAgent` with the path of an agent socket is off, because Termex cannot use that
   agent.
-- SSH and Mosh attach the same tmux session. The session is still found after the host or user name of its server
-  changes. A lost session keeps retrying while the app is in front, and a memory warning ends only sessions that had
-  already stopped.
+- A tmux session is still found after the host or user name of its server changes. A lost session keeps retrying while
+  the app is in front, and a memory warning ends only sessions that had already stopped.
 - Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra
   keys act at once and repeat while held.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
@@ -41,7 +42,6 @@ release metadata, not here.
   with an impossible port and keys that do not match the ones on this device.
 - Nothing connects before App Lock is unlocked. Diagnostics are redacted from the text without its colour codes, and
   preparing them no longer freezes the app.
-- The licence of Mosh and the address of its published source stand below the transport choice when Mosh is selected.
 - A password that an archive import brings for a changed destination no longer shares its Keychain entry with the old
   one, so another device cannot send the old password to the new host.
 - Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
@@ -91,8 +91,7 @@ release metadata, not here.
   start script into your shell. The server needs tmux 2.2 or later.
 - Leaving tmux with its detach key, or typing `exit` in a plain shell, ends the session quietly instead of being reported
   as a lost connection. A session that you renamed on the server is found again.
-- Startup Environment values reach every window of a new tmux session and no longer leak into others. With Mosh they no
-  longer appear in the server's process list. Mosh behind a jump host is refused with an explanation.
+- Startup Environment values reach every window of a new tmux session and no longer leak into others.
 - Idle Session Timeout works in tmux sessions: only your own input counts there.
 - After a restart every window returns to its own screen, also on iPhone after the app was swiped away. tmux sessions that
   no window opened again are listed under Sessions to Resume.

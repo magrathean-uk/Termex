@@ -15,12 +15,6 @@ only under `fuzz/`; the app does not depend on them and **no product source is m
 | `terminal-utf8` | `TerminalKit.UTF8StreamDecoder`, `ANSITextSanitizer`, `PasteSanitizer`, `BracketedPaste`, `TerminalPaste`, `TerminalLinkPolicy` | decoding is independent of chunking, output is valid UTF-8 and the identity on valid input, sanitiser output has no ESC and is idempotent, a paste can never contain the bracket-end sequence, link policy only opens http(s) | input 64 KiB |
 | `terminal-osc7` | `TerminalKit.OSC7Parser` | result independent of chunking, cwd never longer than the 4096 byte OSC buffer, a second feed never clears the cwd | input 64 KiB |
 
-| `mosh-terminal` | C++: upstream mosh 1.4.0 terminal emulator (UTF-8 parser, VT state machine, `Framebuffer`), `Display::new_frame`, SSP `Complete::diff_from` / `apply_string`, resize | ASan only by default; `MOSH_FUZZ_STRICT=1` adds a replica check (see Mosh) | input 64 KiB, terminal at most 200x100 |
-| `mosh-fragment` | C++: `Fragment` parse, `FragmentAssembly`, `Fragmenter` round trip, zlib decompression, protobuf `Instruction` / `HostMessage` / `UserMessage`, host and user message appliers | Fragment to string to Fragment is the identity; a fragmented `Instruction` reassembles to the same bytes in any order | input 64 KiB |
-
-`MoshCore` itself has no Swift datagram decoder to fuzz (it only wraps the prebuilt blink `mosh` xcframework), so the two mosh
-targets are C++ harnesses over the upstream sources of the same version. See "Mosh" below.
-
 ### Key count and bcrypt rounds
 
 The parser rejects a key file that names a key count other than one, and one that asks for more than 1024 bcrypt rounds
@@ -67,9 +61,8 @@ bash fuzz/smoke.sh                    # 60 s per target, CPUs 0-1, seeds + dicti
 A manual run: `bin/<target> -max_len=<campaign.tsv> -timeout=<s> -rss_limit_mb=<mb> -dict=fuzz/dicts/<target>.dict corpus/ fuzz/seeds/<target>`.
 `fuzz/campaign.tsv` holds `target workers max_len timeout_s rss_mb`. `workers` are relative weights summing to 8 (the SSH
 packet/KEX/message targets carry 5 of 8); `0` means built and smoke-tested but not scheduled by default (`terminal-osc7`, a
-very small parser, and `mosh-fragment`), raise it by taking from another row if a run has spare slots.
-`smoke.sh` and `hostman-build.sh` cover all nine targets; the two mosh targets are built by `fuzz/mosh/build-mosh.sh`
-(called from `hostman-build.sh`, skip with `FUZZ_MOSH=0`).
+very small parser), raise it by taking from another row if a run has spare slots.
+`smoke.sh` and `hostman-build.sh` cover all seven targets.
 
 Seeds: `fuzz/seedgen.py` (python 3 + ssh-keygen; throwaway keys, nothing real) writes seeds for the pure-bytes targets from the
 RFC message layouts and the shapes in the repository tests; `fuzz/build-seedgen.sh` builds the Swift `seedgen` tool that
@@ -89,25 +82,6 @@ apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" termex-fuzz.sif env FZ=/fz HO
 the swift.org toolchain for the host architecture (`install-toolchain.sh`, signature-checked) into `/work/fuzz-swift-toolchain`.
 `taskset` comes from util-linux in the image. Build once on a node with internet access; run anywhere the image is.
 
-## Mosh
-
-`Packages/MoshCore/Sources/MoshCoreBridge` wraps a binary xcframework (blink's `mosh-apple` v1.4.0 plus Protobuf C). The datagram
-path (AES-OCB framing, fragment reassembly, zlib, protobuf `Instruction`, terminal state sync) is C++ inside that binary, so it
-is not harnessable from Swift. `fuzz/mosh/` builds the upstream mosh 1.4.0 sources (downloaded and sha256-checked by
-`build-mosh.sh`, config in `fuzz/mosh/config.h`, `-DNDEBUG` as in the shipped library, no autotools) with clang, ASan and
-libFuzzer. Needs `protoc`, `libprotobuf-dev`, `zlib1g-dev`, `libncurses-dev` and a UTF-8 locale (`C.UTF-8`, set by the harness
-like `mosh-client` does); the Containerfile and `apptainer.def` include them. Seeds come from `fuzz/mosh/mkseeds.py`.
-
-Not covered: the AES-OCB packet layer (a forged datagram fails authentication, so no input gets past it) and the network and
-timing code. Some fatal checks in upstream are by design on authenticated data (`Fragment` needs 10 bytes, `get_assembly` and
-`apply_string` abort on a malformed body), so `mosh-fragment` pre-checks those inputs and only exercises the code after them.
-
-`mosh-terminal` findings, kept as repros in `fuzz/crashes-smoke/`: the replica produced by `diff_from` / `apply_string` is not
-always identical to the source terminal. Seen on a 2x2 screen (cursor one column off, a cell after insert/delete sequences),
-with non-ASCII input in the last column, and on a 24-bit background colour plus reverse index sequence at 28x51. These are
-display-fidelity edge cases without a memory-safety impact that I did not root-cause, so the equality oracle is off by default
-and `MOSH_FUZZ_STRICT=1` turns it back on (ASCII input, screens of at least 10x5) for anyone who wants to chase them.
-
 ## Known-crash guards (`FUZZ_STRICT`)
 
 Product crashes that are already written up must not eat campaign cores, so each is guarded in the harness, on by
@@ -118,4 +92,4 @@ default. `FUZZ_STRICT=1` in the environment switches the guards off to reproduce
 | IPv6 zone id: a channel open with an originator address such as `::%1` does not satisfy `decode(write(m)) == m` | `ssh-message` | a mismatch is tolerated when the message mentions `%` | fatal | `crashes-smoke/ssh-message-ipv6-zone-id.bin` (first prefix byte selects the decoder) |
 
 The bcrypt clamp (3 to 1024 rounds become 2) stays on under `FUZZ_STRICT=1`, because running those rounds is slow and not a
-parser finding. `MOSH_FUZZ_STRICT=1` switches the mosh-terminal equality oracle on.
+parser finding.

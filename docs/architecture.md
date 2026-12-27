@@ -7,7 +7,7 @@
 - `Termex/Features/` - onboarding, terminal, servers, settings, keys, known hosts, snippets
 - `Termex/UI/` - shared design system and common UI
 - `TermexWidgets/` - Live Activity and widget extension
-- `Packages/SSHCore/`, `Packages/SSHHybridKEX/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/`, `Packages/MoshCore/` - local packages
+- `Packages/SSHCore/`, `Packages/SSHHybridKEX/`, `Packages/TerminalKit/`, `Packages/ConfigKit/`, `Packages/AgentKit/` - local packages
 - `Packages/SwiftTerm/`, `Packages/swift-nio-ssh/`, `Packages/magrathean-stats/` - vendored packages
 - `fuzz/` - parser fuzzing on Linux
 - `TermexTests/` - unit and integration coverage

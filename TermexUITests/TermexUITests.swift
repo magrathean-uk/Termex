@@ -667,7 +667,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(capabilitiesButton, in: app))
         capabilitiesButton.tap()
         XCTAssertTrue(app.navigationBars["Capabilities"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.capability.mosh").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.capability.remoteFiles").firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Ready"].waitForExistence(timeout: 5))
         app.navigationBars["Capabilities"].buttons.element(boundBy: 0).tap()
 

@@ -3,6 +3,9 @@ Copyright © 2026 MAGRATHEAN UK LTD
 
 Termex is licensed under the MIT License. See LICENSE.
 
+Earlier versions contain Mosh under GPL-3.0, and its source stays at
+https://github.com/magrathean-uk/Termex/releases/tag/mosh-source-1.4.0+blink-18.4.5
+
 This product includes third-party material. docs/legal/third-party-notices.md gives the
 exact versions, sources and the full text of each upstream NOTICE file.
 
@@ -74,21 +77,8 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRA
 OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
-Packages/MoshCore/ declares two binary targets, `mosh` fetched at build time and
-`Protobuf_C_` kept in this repository. Neither comes with a licence or notice file:
-
-- `mosh`, from https://github.com/blinksh/mosh-apple (release v1.4.0+blink-18.4.5) —
-  GNU General Public License, version 3 (GPL-3.0).
-- `Protobuf_C_`, kept in Packages/MoshCore/Protobuf_C_.xcframework, from
-  https://github.com/blinksh/protobuf-apple (release v3.21.1) — a build of Google's
-  Protocol Buffers C++ runtime 3.21.9 (CocoaPods pod Protobuf-C++), BSD 3-Clause
-  License, Copyright 2008 Google Inc.
-
-See docs/legal/third-party-notices.md for further detail. This is a factual record, not a
-statement of Termex's distribution obligations under these licences.
-
 Termex is independent. It is not affiliated with, endorsed by or supported by the Linux,
-OpenSSH, tmux or Mosh projects, or by Apple Inc.
+OpenSSH or tmux projects, or by Apple Inc.
 
 magrathean-stats (Packages/magrathean-stats), Magrathean's anonymous usage-statistics
 package, is vendored in this repository under the MIT License, Copyright (c) 2026 MAGRATHEAN

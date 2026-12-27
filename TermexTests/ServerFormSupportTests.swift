@@ -338,8 +338,8 @@ final class ServerFormSupportTests: XCTestCase {
 
     func testDescribedErrorShowsItsOwnText() {
         XCTAssertEqual(
-            SSHDiagnostic.from(MoshTransportError.requiresUTF8).summary,
-            MoshTransportError.requiresUTF8.errorDescription
+            SSHDiagnostic.from(EternalTerminalTransportDriver.NotSupportedError()).summary,
+            EternalTerminalTransportDriver.NotSupportedError().errorDescription
         )
     }
 

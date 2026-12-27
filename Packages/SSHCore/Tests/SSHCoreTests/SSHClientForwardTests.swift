@@ -68,7 +68,7 @@ final class SSHClientForwardTests: XCTestCase {
         try await server.stop()
     }
 
-    /// A Mosh terminal goes on when the SSH connection under its forwards is lost.
+    /// A forward can lose its connection while its listener stays open.
     func testAForwardWhoseConnectionIsLostIsInactiveAndGivesItsPortBack() async throws {
         let server = try await LoopbackSSHServer.start()
         let echo = try await EchoServer.start()

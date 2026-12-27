@@ -374,6 +374,16 @@ struct RootView: View {
                 )
             }
         }
+        .modifier(RemovedMoshNoticeAlert(
+            serverCount: RemovedMoshNotice.serverCount(storedTransports: servers.map(\.connectionTransportRaw)),
+            isOnMainScreen: path.isEmpty,
+            forwardsAgent: {
+                RemovedMoshNotice.forwardsAgent(
+                    servers.filter { $0.connectionTransportRaw == ConnectionTransport.removedMoshRawValue }
+                        .map { ServerSnapshot(server: $0) }
+                )
+            }
+        ))
         .environment(\.termexSceneID, sceneID)
         .background {
             SceneSessionReader { identifier in

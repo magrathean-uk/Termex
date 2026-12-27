@@ -12,6 +12,9 @@ struct EarlierDataOffer: ViewModifier {
 
     /// One window asks for the whole app.
     private static var hasLooked = false
+    private static var looks = 0
+    /// True while a window still looks, so that other notices wait for this one.
+    static var isLooking: Bool { looks > 0 }
 
     func body(content: Content) -> some View {
         content
@@ -41,6 +44,8 @@ struct EarlierDataOffer: ViewModifier {
 
     private func look() async {
         guard !UITestBootstrap.isEnabled, !AppModeManager.isDemoModeEnabled() else { return }
+        Self.looks += 1
+        defer { Self.looks -= 1 }
         let appLock = AppLockCoordinator.shared
         let syncs = TermexModelContainerFactory.launchSyncMode == .appleCloud
         var waitedForSync = 0
