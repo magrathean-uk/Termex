@@ -1013,7 +1013,6 @@ private struct CommandPaletteDestinationSheet: View {
             if let record = transferRecord(id) {
                 List {
                     TransferRowView(
-                        registry: .shared,
                         record: record,
                         onCancel: { engine(for: record)?.cancel(recordID: record.id) },
                         onRetry: { engine(for: record)?.retry(record) },

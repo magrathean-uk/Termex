@@ -2,7 +2,6 @@ import SSHCore
 import SwiftUI
 
 struct TransferRowView: View {
-    var registry: TransferEngineRegistry
     let record: TransferRecord
     let onCancel: () -> Void
     let onRetry: () -> Void
@@ -54,8 +53,9 @@ struct TransferRowView: View {
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .contentTransition(.identity)
-                        if !rateSummary.isEmpty {
-                            Text(rateSummary)
+                        let rate = rateSummary
+                        if !rate.isEmpty {
+                            Text(rate)
                                 .font(TermexDesign.Typography.chromeMeta)
                                 .monospacedDigit()
                                 .lineLimit(2)

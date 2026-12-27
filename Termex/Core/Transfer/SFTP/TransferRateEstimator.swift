@@ -41,8 +41,6 @@ struct TransferRateEstimator {
         return smoothedBytesPerSecond
     }
 
-    var bytesPerSecond: Double { smoothedBytesPerSecond }
-
     /// Seconds remaining to reach `total`, or nil if rate is unknown/zero.
     func eta(bytesTransferred: UInt64, bytesTotal: UInt64) -> TimeInterval? {
         guard smoothedBytesPerSecond > 0, bytesTotal > bytesTransferred,
