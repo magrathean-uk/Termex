@@ -8,6 +8,10 @@ release metadata, not here.
 - A setting in an `ssh_config` that has only a comment after it is read as not set. Before, the comment or the next line
   could become its value. Lines with non-breaking spaces are read like others, and a comment after `Port` is allowed.
   A port or a yes with an open quotation mark is refused, and `ForwardAgent` without a value means no.
+  Termex reads values as OpenSSH does: comments, both kinds of quotation marks, backslashes, line ends, decimal ports,
+  `ssh://` jump hosts and `ClearAllForwardings`. `%h`, `%n`, `%p` and `%r` in a jump host are filled in. A line that
+  looks like a misspelt `Host` or `Match` is refused. A host is refused when a `Match` block that may apply sets its
+  `HostName`, `User`, `Port` or `IdentityFile`. A config over 512 KB or with more than 2,000 blocks is refused.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
   stopped answering no longer delays closing the route.

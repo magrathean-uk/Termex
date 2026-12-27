@@ -168,7 +168,7 @@ enum SSHConfigImportSupport {
         }
         let unreachable = hosts.filter { $0.proxyCommand != nil }.map(\.hostAlias)
         if !unreachable.isEmpty {
-            notices.append("Termex cannot run a ProxyCommand or follow a jump host from a Match block. Choose a jump host yourself for \(shortList(unreachable)).")
+            notices.append("Termex cannot run a ProxyCommand, or use a jump host, HostName, User, Port or IdentityFile from a Match block. Choose a jump host yourself for \(shortList(unreachable)).")
         }
         var ignored: [String] = []
         for directive in hosts.flatMap(\.ignoredDirectives) where !ignored.contains(directive) {
