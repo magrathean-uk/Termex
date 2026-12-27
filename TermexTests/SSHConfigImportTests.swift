@@ -115,6 +115,18 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertNil(ConfigStore.lastImportDate())
     }
 
+    // MARK: Jump hosts
+
+    func testTokensOfAJumpHostAreFilledInForItsTarget() throws {
+        let resolver = try SSHConfigLoader().load(
+            expandedContents: "Host db\n  HostName db.example\n  ProxyJump %r@gate-%n:%p,%h.gate,%x.gate\n"
+        )
+        let config = resolveConfig(name: "", hostname: "db", port: 2200, username: "ops") {
+            resolver.resolve(host: $0)
+        }
+        XCTAssertEqual(config?.proxyJump, ["ops@gate-db:2200", "db.example.gate", "%x.gate"])
+    }
+
     // MARK: Notices
 
     func testImportNamesWhatTermexDoesNotUse() throws {

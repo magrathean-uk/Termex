@@ -693,7 +693,32 @@ func resolveConfig(
     if !username.isEmpty {
         config.user = username
     }
+    expandProxyJumpTokens(in: &config, user: config.user ?? username, port: config.port ?? port)
     return config
+}
+
+/// Fills in the `%r`, `%h`, `%n` and `%p` of the jump hosts with the login that they lead to, as ssh
+/// does. A jump host with any other token stays as written, and `resolveProxyHops` refuses it.
+private func expandProxyJumpTokens(in config: inout ResolvedHostConfig, user: String, port: Int) {
+    let values: [Character: String] = [
+        "%": "%", "r": user, "h": config.hostName, "n": config.hostAlias, "p": String(port)
+    ]
+    config.proxyJump = config.proxyJump.map { jump in
+        var result = ""
+        var isToken = false
+        for character in jump {
+            if isToken {
+                guard let value = values[character] else { return jump }
+                result += value
+                isToken = false
+            } else if character == "%" {
+                isToken = true
+            } else {
+                result.append(character)
+            }
+        }
+        return isToken ? jump : result
+    }
 }
 
 private func expandingLoginTokens(in config: ResolvedHostConfig?, user: String, port: Int) -> ResolvedHostConfig? {
@@ -963,6 +988,10 @@ private func resolveConfiguredJumpHost(
     config?.hostName = host.hostname
     config?.port = host.port
     config?.user = host.username
+    if var expanded = config {
+        expandProxyJumpTokens(in: &expanded, user: host.username, port: host.port)
+        config = expanded
+    }
     return ConfiguredJumpHost(
         host: host,
         config: config,
@@ -1014,7 +1043,16 @@ func resolveProxyHops(
     let ownEndpoint = resolvedEndpoint(of: server, config: config)
     let visitedEndpoints = visitedEndpoints + [ownEndpoint]
 
-    let tokens = config?.proxyJump ?? []
+    var tokens = config?.proxyJump ?? []
+    if tokens.contains(where: { $0.contains("%") }) {
+        // A saved jump host decides the route, so the server stays reachable through it.
+        guard server.jumpHostID != nil else {
+            throw SSHConfigError.invalidConfig(
+                "The SSH config reaches \(server.displayName) through a jump host with a % token that Termex cannot fill in. Termex knows %h, %n, %p and %r. Edit the server and choose a jump host, or import a config without that token."
+            )
+        }
+        tokens = []
+    }
     let profiles = tokens.isEmpty ? [] : (try? context.fetch(FetchDescriptor<ServerProfile>())) ?? []
     var jumpHosts = try tokens.map {
         try resolveConfiguredJumpHost($0, profiles: profiles, fallbackUsername: server.username)
@@ -1077,6 +1115,8 @@ func resolveProxyHops(
         } else {
             jumpHosts.removeAll()
         }
+    } else if config?.matchSetting != nil {
+        throw matchSettingRefusal(for: server.displayName)
     } else if config?.proxyCommand != nil {
         throw SSHConfigError.invalidConfig(
             "The SSH config reaches \(server.displayName) with ProxyCommand, which Termex cannot run. Edit the server and choose a jump host, or import a config without ProxyCommand."
@@ -1113,6 +1153,10 @@ func resolveProxyHops(
             hops.append(contentsOf: routeOutcome.hops)
         }
 
+        // A later hop needs no route of its own, but its address and login must be known.
+        if jumpHost.server.jumpHostID == nil, jumpHost.config?.matchSetting != nil {
+            throw matchSettingRefusal(for: jumpHost.host.hostname)
+        }
         var hopHost = jumpHost.host
         hopHost.sshfpCheck = jumpHost.server.sshfpCheckOverride ?? sshfpCheckDefault
 
@@ -1178,6 +1222,12 @@ func resolveProxyHops(
         throw unusable(.missingProxyJumpCredentials(jumpHost.host.hostname))
     }
     return ProxyHopsOutcome(hops: hops, unlockFailures: failures, readFailures: readFailures, notes: notes)
+}
+
+private func matchSettingRefusal(for name: String) -> SSHConfigError {
+    .invalidConfig(
+        "The SSH config sets HostName, User, Port or IdentityFile for \(name) in a Match block, which Termex cannot check. Edit the server and choose a jump host, or import a config without that setting in the Match block."
+    )
 }
 
 func preferredKeyIDs(

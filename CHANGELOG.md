@@ -5,6 +5,13 @@ release metadata, not here.
 
 ## Unreleased
 
+- A setting in an `ssh_config` that has only a comment after it is read as not set. Before, the comment or the next line
+  could become its value. Lines with non-breaking spaces are read like others, and a comment after `Port` is allowed.
+  A port or a yes with an open quotation mark is refused, and `ForwardAgent` without a value means no.
+  Termex reads values as OpenSSH does: comments, both kinds of quotation marks, backslashes, line ends, decimal ports,
+  `ssh://` jump hosts and `ClearAllForwardings`. `%h`, `%n`, `%p` and `%r` in a jump host are filled in. A line that
+  looks like a misspelt `Host` or `Match` is refused. A host is refused when a `Match` block that may apply sets its
+  `HostName`, `User`, `Port` or `IdentityFile`. A config over 512 KB or with more than 2,000 blocks is refused.
 - Termex no longer freezes in rare cases while it stores whether usage counts may be sent.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
@@ -14,7 +21,8 @@ release metadata, not here.
   keys are not imported.
 - `ForwardAgent No` and `ForwardAgent false` in an imported `ssh_config` now keep agent forwarding off. Before, only
   `no` in small letters did. Yes and no are read in any letter case for `IdentitiesOnly`, `PasswordAuthentication` and
-  `PubkeyAuthentication` too.
+  `PubkeyAuthentication` too. A `ForwardAgent` with the path of an agent socket is off, because Termex cannot use that
+  agent.
 - SSH and Mosh attach the same tmux session. The session is still found after the host or user name of its server
   changes. A lost session keeps retrying while the app is in front, and a memory warning ends only sessions that had
   already stopped.

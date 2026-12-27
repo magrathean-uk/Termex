@@ -10,7 +10,6 @@
 		649A8221D48CC8CD01535BD7 /* MagratheanStats in Frameworks */ = {isa = PBXBuildFile; productRef = 3237F2640D4B495E61DA1EE8 /* MagratheanStats */; };
 		1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 0C297FB9CD2A4F268BFF87A4 /* NIOSSH */; };
 		4A0FD59788A1468EB5B59125 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6F3BDD965AEE46EA8A4E5A30 /* NIOCore */; };
-		5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */ = {isa = PBXBuildFile; productRef = F73C5724CA9B4877A09B8DA8 /* SshConfig */; };
 		9E4C6A107F2940C1B8A49021 /* MoshCoreBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */; };
 		A300001A0000000000000001 /* TermexWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A30000010000000000000001 /* TermexWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A300001B0000000000000001 /* TermexLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000020000000000000001 /* TermexLiveActivityAttributes.swift */; };
@@ -134,7 +133,6 @@
 				1A56C782D8E0483BACB69AB3 /* NIOSSH in Frameworks */,
 				C1F87C75010B472A8AC80054 /* Crypto in Frameworks */,
 				B55A1E716D644766B0F6476E /* SwiftTerm in Frameworks */,
-				5CC2AE7C3C0A400E83686AD2 /* SshConfig in Frameworks */,
 				9E4C6A107F2940C1B8A49021 /* MoshCoreBridge in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -217,7 +215,6 @@
 				0C297FB9CD2A4F268BFF87A4 /* NIOSSH */,
 				DA9151A23CD84D078C652F6A /* Crypto */,
 				1C375ED7B561422CA4FF42EC /* SwiftTerm */,
-				F73C5724CA9B4877A09B8DA8 /* SshConfig */,
 				9E4C6A107F2940C1B8A49020 /* MoshCoreBridge */,
 			);
 			productName = Termex;
@@ -333,7 +330,6 @@
 				A1C5D2E3F4B5A6C7D8E9F005 /* XCLocalSwiftPackageReference "swift-nio-ssh" */,
 				2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 				FEADB9815BA843349DDF6E9B /* XCLocalSwiftPackageReference "SwiftTerm" */,
-				995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */,
 				9E4C6A107F2940C1B8A4901F /* XCLocalSwiftPackageReference "MoshCore" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -877,14 +873,6 @@
 				minimumVersion = 5.4.0;
 			};
 		};
-		995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/xxlabaza/SshConfig.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.0.1;
-			};
-		};
 		FB1E561656234561B9C88509 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/apple/swift-nio";
@@ -940,11 +928,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 2BC5B9B1C194434BA41AC007 /* XCRemoteSwiftPackageReference "swift-crypto" */;
 			productName = Crypto;
-		};
-		F73C5724CA9B4877A09B8DA8 /* SshConfig */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 995FD976071E48F58AEEB6F8 /* XCRemoteSwiftPackageReference "SshConfig" */;
-			productName = SshConfig;
 		};
 		FA0ADA9F6DEC4FA68CFFA252 /* NIOPosix */ = {
 			isa = XCSwiftPackageProductDependency;

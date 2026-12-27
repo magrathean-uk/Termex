@@ -29,8 +29,6 @@ docs/legal/third-party-notices.md.
 Swift Atomics 1.3.1 and Swift Collections 1.7.8 — Apache License, Version 2.0 with Runtime
 Library Exception, Copyright Apple Inc. and the Swift project authors.
 
-SshConfig 1.0.1 — Apache License, Version 2.0, Copyright Artem Labazin.
-
 `Packages/SSHCore/Sources/CBcrypt` contains bcrypt and Blowfish code from OpenBSD, in
 the form in which the Citadel project (https://github.com/orlandos-nl/Citadel)
 distributes it. The OpenBSD files keep their own copyright, conditions and disclaimer
