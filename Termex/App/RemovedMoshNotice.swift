@@ -12,13 +12,24 @@ struct RemovedMoshNotice {
         storedTransports.filter { $0 == ConnectionTransport.removedMoshRawValue }.count
     }
 
+    /// The value of the server wins over the imported config, as it does for a connection.
+    static func forwardsAgent(
+        _ servers: [ServerSnapshot],
+        config: (ServerSnapshot) -> Bool? = { (try? resolveConfig(for: $0))?.forwardAgent }
+    ) -> Bool {
+        servers.contains { $0.agentForwardingOverride ?? config($0) ?? false }
+    }
+
     /// nil when there is nothing to tell, or it was told on this device before.
-    func message(serverCount: Int) -> String? {
+    /// `forwardsAgent`: agent forwarding is on for one of these servers. With Mosh, only the command that
+    /// started it had the agent; an SSH session keeps it until the end.
+    func message(serverCount: Int, forwardsAgent: Bool = false) -> String? {
         guard serverCount > 0, !defaults.bool(Self.dismissedKey) else { return nil }
         let subject = serverCount == 1
-            ? "1 server that used Mosh now connects over SSH. Nothing else about it has changed."
-            : "\(serverCount) servers that used Mosh now connect over SSH. Nothing else about them has changed."
-        return "\(subject) Sessions in tmux go on when the connection drops."
+            ? "1 server that used Mosh now connects over SSH. Its other settings are the same."
+            : "\(serverCount) servers that used Mosh now connect over SSH. Their other settings are the same."
+        let agent = forwardsAgent ? " Agent forwarding, where it is on, now lasts for the whole session." : ""
+        return "\(subject)\(agent) Sessions in tmux go on when the connection drops."
     }
 
     func noteDismissed() {
@@ -48,6 +59,8 @@ final class RemovedMoshNoticeTurn {
 struct RemovedMoshNoticeAlert: ViewModifier {
     let serverCount: Int
     let isOnMainScreen: Bool
+    /// Asked only when the notice is about to appear, because it reads the imported config.
+    let forwardsAgent: () -> Bool
 
     private let notice = RemovedMoshNotice()
     @State private var message: String?
@@ -93,7 +106,7 @@ struct RemovedMoshNoticeAlert: ViewModifier {
             // Two in a row, so that an alert which is about to appear goes first.
             clearChecks = canShow ? clearChecks + 1 : 0
             guard clearChecks >= 2, turn.take() else { continue }
-            message = notice.message(serverCount: serverCount)
+            message = notice.message(serverCount: serverCount, forwardsAgent: forwardsAgent())
             return
         }
     }

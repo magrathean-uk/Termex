@@ -86,11 +86,30 @@ final class RemovedMoshTests: XCTestCase {
 
         XCTAssertEqual(
             notice.message(serverCount: 1),
-            "1 server that used Mosh now connects over SSH. Nothing else about it has changed. Sessions in tmux go on when the connection drops."
+            "1 server that used Mosh now connects over SSH. Its other settings are the same. Sessions in tmux go on when the connection drops."
         )
         XCTAssertEqual(
             notice.message(serverCount: 3),
-            "3 servers that used Mosh now connect over SSH. Nothing else about them has changed. Sessions in tmux go on when the connection drops."
+            "3 servers that used Mosh now connect over SSH. Their other settings are the same. Sessions in tmux go on when the connection drops."
+        )
+    }
+
+    func testNoticeSaysWhenAgentForwardingIsOn() {
+        func server(_ forwarding: Bool?) -> ServerSnapshot {
+            ServerSnapshot(server: ServerProfile(
+                name: "Old", hostname: "host.example", username: "deploy",
+                connectionTransportRaw: ConnectionTransport.removedMoshRawValue, agentForwardingOverride: forwarding
+            ))
+        }
+        XCTAssertTrue(RemovedMoshNotice.forwardsAgent([server(false), server(true)], config: { _ in nil }))
+        XCTAssertTrue(RemovedMoshNotice.forwardsAgent([server(nil)], config: { _ in true }))
+        XCTAssertFalse(RemovedMoshNotice.forwardsAgent([server(false)], config: { _ in true }), "the server's own value wins")
+        XCTAssertFalse(RemovedMoshNotice.forwardsAgent([server(nil)], config: { _ in nil }))
+
+        let notice = RemovedMoshNotice(defaults: makeDefaults())
+        XCTAssertEqual(
+            notice.message(serverCount: 1, forwardsAgent: true),
+            "1 server that used Mosh now connects over SSH. Its other settings are the same. Agent forwarding, where it is on, now lasts for the whole session. Sessions in tmux go on when the connection drops."
         )
     }
 
