@@ -1230,6 +1230,25 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertFalse(TermexActivitySnapshot(activeSessions: 0, transfers: []).shouldSurface)
     }
 
+    func testActivitySnapshotKeepsFirstRetryUntilSomethingRuns() {
+        let first = TermexActivityTransfer(id: "a", phase: .retrying, isUpload: true, bytesTransferred: 1, bytesTotal: 10)
+        var second = first
+        second.id = "b"
+        let retries = TermexActivitySnapshot(activeSessions: 0, transfers: [first, second])
+        XCTAssertEqual(retries.runningTransfers, 0)
+        XCTAssertEqual(retries.retryingTransfers, 2)
+        XCTAssertEqual(retries.operationID, "a")
+        XCTAssertTrue(retries.shouldSurface)
+
+        second.phase = .running
+        var third = second
+        third.id = "c"
+        let mixed = TermexActivitySnapshot(activeSessions: 0, transfers: [first, second, third])
+        XCTAssertEqual(mixed.runningTransfers, 2)
+        XCTAssertEqual(mixed.retryingTransfers, 1)
+        XCTAssertEqual(mixed.operationID, "b")
+    }
+
     func testActivityUpdateKeyChangesWhenOperationReplacedInSameBucket() {
         let a = TermexActivityTransfer(id: "a", phase: .running, isUpload: true, bytesTransferred: 100, bytesTotal: 1000)
         var b = a

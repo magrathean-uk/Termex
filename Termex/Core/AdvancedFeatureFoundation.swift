@@ -1220,14 +1220,14 @@ struct TermexActivitySnapshot: Equatable, Sendable {
         self.transferDirection = transferDirection
     }
 
-    /// `transfers` must be ordered; non-running/retrying entries are ignored.
+    /// The caller supplies running and retrying transfers in display order.
     init(activeSessions: Int, transfers: [TermexActivityTransfer]) {
-        let live = transfers.filter { $0.phase == .running || $0.phase == .retrying }
-        let chosen = live.first { $0.phase == .running } ?? live.first
+        let running = transfers.count(where: { $0.phase == .running })
+        let chosen = transfers.first { $0.phase == .running } ?? transfers.first
         self.init(
             activeSessions: activeSessions,
-            runningTransfers: live.filter { $0.phase == .running }.count,
-            retryingTransfers: live.filter { $0.phase == .retrying }.count,
+            runningTransfers: running,
+            retryingTransfers: transfers.count - running,
             operationID: chosen?.id,
             transferPhase: chosen?.phase.rawValue,
             transferBytesTransferred: chosen?.bytesTransferred,
