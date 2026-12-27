@@ -45,6 +45,20 @@ final class ServerListOrderingTests: XCTestCase {
         XCTAssertEqual(ordered.map(\.name), ["api-east", "api-west"])
     }
 
+    func testRecentSearchOnlySortsMatchesAndKeepsTiesStable() {
+        let first = server("Z", user: "deploy")
+        let second = server("A", user: "deploy")
+        let hidden = server("Other")
+        let pinned = server("Pinned", host: "Deploy.local", favorite: true)
+        let rows = ServerListOrdering.ordered(
+            [first, hidden, second, pinned], sort: .recent, search: " deploy "
+        ) { item in
+            XCTAssertFalse(item === hidden)
+            return Date(timeIntervalSince1970: 100)
+        }
+        XCTAssertEqual(rows.map(\.name), ["Pinned", "Z", "A"])
+    }
+
     // MARK: - Row presentation
 
     func testSubtitleOmitsStandardPortButShowsNonStandard() {

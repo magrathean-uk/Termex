@@ -22,9 +22,8 @@ enum ServerListSortKey: String, CaseIterable {
     }
 }
 
-/// Pure ordering for the server list: pinned servers first, then the chosen
-/// sort, then a case-insensitive search filter. Kept free of SwiftUI so it can
-/// be unit-tested with plain `ServerProfile` instances.
+/// Filter first so that only matching servers need sorting. Pinned servers
+/// come first, with the chosen order within each group.
 enum ServerListOrdering {
     static func ordered(
         _ servers: [ServerProfile],
@@ -32,7 +31,13 @@ enum ServerListOrdering {
         search: String,
         lastConnected: (ServerProfile) -> Date? = { _ in nil }
     ) -> [ServerProfile] {
-        let sorted = servers.sorted { lhs, rhs in
+        let query = search.trimmingCharacters(in: .whitespaces)
+        let matches = query.isEmpty ? servers : servers.filter {
+            $0.displayName.localizedCaseInsensitiveContains(query)
+                || $0.hostname.localizedCaseInsensitiveContains(query)
+                || $0.username.localizedCaseInsensitiveContains(query)
+        }
+        return matches.sorted { lhs, rhs in
             if lhs.isFavorite != rhs.isFavorite {
                 return lhs.isFavorite && !rhs.isFavorite
             }
@@ -52,13 +57,6 @@ enum ServerListOrdering {
                     return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
                 }
             }
-        }
-        let query = search.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return sorted }
-        return sorted.filter {
-            $0.displayName.localizedCaseInsensitiveContains(query)
-                || $0.hostname.localizedCaseInsensitiveContains(query)
-                || $0.username.localizedCaseInsensitiveContains(query)
         }
     }
 }
