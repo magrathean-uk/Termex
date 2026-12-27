@@ -66,6 +66,21 @@ struct ImageAndKittySecurityTests {
         #expect(!placementIds.contains(4))
     }
 
+    @Test func kittyErrorsAreSentOnlyForAnImageWithAnIdOrANumber() {
+        let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
+        // One byte where three are needed, a missing image and an action that does not exist.
+        sendKitty(terminal, control: "a=T,f=24,s=1,v=1", payload: [1])
+        sendKitty(terminal, control: "a=t,f=24,s=1,v=1,p=2", payload: [1])
+        sendKitty(terminal, control: "a=p")
+        sendKitty(terminal, control: "a=x")
+        #expect(delegate.sentData.isEmpty)
+
+        sendKitty(terminal, control: "a=T,f=24,s=1,v=1,i=7", payload: [1])
+        #expect(lastResponse(delegate)?.hasPrefix("\(esc)_Gi=7;EINVAL") == true)
+        sendKitty(terminal, control: "a=T,f=24,s=1,v=1,I=8", payload: [1])
+        #expect(lastResponse(delegate)?.hasPrefix("\(esc)_GI=8;EINVAL") == true)
+    }
+
     @Test func kittyMaximumPlacementCellsCanBeConfigured() {
         let defaultDelegate = TerminalTestDelegate()
         let defaultTerminal = Terminal(delegate: defaultDelegate)
