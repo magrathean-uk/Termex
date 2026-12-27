@@ -310,16 +310,19 @@ struct EditServerView: View {
                 if capabilities.showsAuthentication {
                     if authMode != .password, !selectedKeyIDs.isEmpty {
                         Section("Key Certificates") {
-                            ForEach(selectedKeys) { key in
+                            let selected = selectedKeys
+                            let lookup = ServerFormCertificateLookup(selected.isEmpty ? [] : certificates)
+                            ForEach(selected) { key in
+                                let attached = lookup.names(for: key)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(key.displayName)
                                         .font(TermexDesign.Typography.body)
-                                    if attachedCertificateNames(for: key).isEmpty {
+                                    if attached.isEmpty {
                                         Text("No certificates attached.")
                                             .font(TermexDesign.Typography.caption)
                                             .foregroundStyle(.secondary)
                                     } else {
-                                        Text(attachedCertificateNames(for: key).joined(separator: ", "))
+                                        Text(attached.joined(separator: ", "))
                                             .font(TermexDesign.Typography.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -1019,11 +1022,6 @@ struct EditServerView: View {
         }
 
         activeDocumentImport = .certificate
-    }
-
-    private func attachedCertificateNames(for key: KeyRecord) -> [String] {
-        let lookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return key.certificateIDs.compactMap { lookup[$0]?.displayName }
     }
 
     private func deletePortForward(at offsets: IndexSet) {

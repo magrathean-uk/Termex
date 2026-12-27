@@ -5,6 +5,20 @@ import XCTest
 @testable import Termex
 
 final class ServerFormSupportTests: XCTestCase {
+    func testCertificateSummaryKeepsFirstCopyAndKeyOrder() {
+        let first = CertificateRecord(name: "First", certType: "A", publicKeyData: Data())
+        let duplicate = CertificateRecord(id: first.id, name: "Copy", certType: "A", publicKeyData: Data())
+        let other = CertificateRecord(name: "", certType: "B", publicKeyData: Data())
+        let key = KeyRecord(name: "Example", keyType: "Example", keychainID: "example")
+        let lookup = ServerFormCertificateLookup([first, duplicate, other])
+
+        XCTAssertTrue(lookup.names(for: key).isEmpty)
+        key.certificateIDs = [other.id, UUID(), first.id, other.id]
+        XCTAssertEqual(lookup.names(for: key), ["B", "First", "B"])
+        first.name = "Updated"
+        XCTAssertEqual(lookup.names(for: key), ["B", "Updated", "B"])
+    }
+
     private func draft(
         host: String = "example.test",
         port: Int = 22,
