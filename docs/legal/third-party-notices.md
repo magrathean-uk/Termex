@@ -94,10 +94,10 @@ differ from that release: `Buffer.swift`, `BufferLine.swift`, `EscapeSequencePar
 and `iOS/iOSTerminalView.swift`. `Apple/SelectionHandleGeometry.swift` is new and was
 written by Magrathean for Termex. The copy also contains the security fixes of SwiftTerm 1.21.0 for
 GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw, GHSA-ggcc-64xw-85x4 and GHSA-4fp8-c22g-v2h2, partly taken
-over and partly in Termex's own form. The package manifest, the sample app and the README also
-differ, and some upstream development tools are not included. Termex changes to the sources
-are marked `// Termex patch:` where they are made (for example, `AppleTerminalView.swift` makes
-`queuePendingDisplay` public and adds `noteUserInput(sent:)` so Termex's paste keeps SwiftTerm's
+over and partly in Termex's own form. The package manifest, the Makefile and the README also
+differ. The sample apps, `termcast`, the benchmarks, the fuzzer and the other upstream development
+tools are not included. Termex changes to the sources are marked `// Termex patch:` where they are
+made (for example, `AppleTerminalView.swift` makes `queuePendingDisplay` public and adds `noteUserInput(sent:)` so Termex's paste keeps SwiftTerm's
 input side effects). `Packages/SwiftTerm/LICENSE` is the release's licence text.
 
 ## Material inside SwiftTerm
@@ -179,25 +179,11 @@ same line.
 
 ## Resolved but not shipped
 
-The Package.resolved files also pin these packages. None is linked into the app.
+The Package.resolved files also pin this package. It is not linked into the app.
 
 | Component | Version | Licence (SPDX) | Why it does not ship |
 | --- | --- | --- | --- |
-| swift-argument-parser | 1.8.2 | Apache-2.0 WITH Swift-exception | Used only by SwiftTerm's `termcast` command-line tool, which the app does not link |
-| Swift System | 1.9.1 | Apache-2.0 WITH Swift-exception | Not used by the SwiftNIO, Swift Crypto or swift-nio-ssh products the app links; also a package-benchmark dependency |
-| swift-docc-plugin | 1.5.0 | Apache-2.0 WITH Swift-exception | Documentation build plugin |
-| swift-docc-symbolkit | 1.0.0 | Apache-2.0 WITH Swift-exception | Dependency of swift-docc-plugin |
-| package-benchmark | 1.47.0 | Apache-2.0 | Used only by SwiftTerm's benchmark target |
-| hdrhistogram-swift | 0.2.0 | Apache-2.0 | package-benchmark dependency |
-| malloc-interposer | 1.6.2 | Apache-2.0 | package-benchmark dependency; it has its own NOTICE file |
-| swift-numerics | 1.1.1 | Apache-2.0 WITH Swift-exception | hdrhistogram-swift dependency |
-| TextTable | 0.0.2 | MIT (Copyright (c) 2016 Cristian Filipov) | package-benchmark dependency |
-
-The package-benchmark group appears only in `Packages/SwiftTerm/Package.resolved` and the
-SwiftTerm sample project's Package.resolved. SwiftTerm's manifest adds it only for the
-`SwiftTermBenchmarks` target, and the app's own Package.resolved does not include it. The
-SwiftTerm sample project under `Packages/SwiftTerm/TerminalApp` also pins apple/swift-nio-ssh
-0.15.5; that sample is not part of Termex.
+| Swift System | 1.9.1 | Apache-2.0 WITH Swift-exception | Not used by the SwiftNIO, Swift Crypto or swift-nio-ssh products the app links |
 
 ## MoshCore binary targets
 

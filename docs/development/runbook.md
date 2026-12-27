@@ -35,7 +35,7 @@ Run these from the repository root. They need no simulator:
 swift test --package-path Packages/AgentKit --force-resolved-versions
 swift test --package-path Packages/ConfigKit --force-resolved-versions
 swift test --package-path Packages/SSHCore --force-resolved-versions
-swift test --package-path Packages/TerminalKit --force-resolved-versions
+swift test --package-path Packages/TerminalKit
 swift test --package-path Packages/SSHHybridKEX
 swift test --package-path Packages/swift-nio-ssh -j 4
 ```

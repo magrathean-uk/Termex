@@ -23,13 +23,13 @@ Run commands from the repository root. Start with the package you changed, becau
 ```bash
 swift test --package-path Packages/ConfigKit --force-resolved-versions
 swift test --package-path Packages/SSHCore --force-resolved-versions
-swift test --package-path Packages/TerminalKit --force-resolved-versions
+swift test --package-path Packages/TerminalKit
 swift test --package-path Packages/AgentKit --force-resolved-versions
 swift test --package-path Packages/SSHHybridKEX
 swift test --package-path Packages/swift-nio-ssh
 ```
 
-`--force-resolved-versions` keeps the committed dependency versions. The last two packages have no `Package.resolved`, so they run without it. SSHCore needs macOS; ConfigKit, AgentKit, TerminalKit and swift-nio-ssh also run on Linux. The live tests in SSHCore skip themselves without a server: report them as skipped, not as passed.
+`--force-resolved-versions` keeps the committed dependency versions. TerminalKit and the last two packages have no `Package.resolved`, so they run without it. SSHCore needs macOS; ConfigKit, AgentKit, TerminalKit and swift-nio-ssh also run on Linux. The live tests in SSHCore skip themselves without a server: report them as skipped, not as passed.
 
 Build the app with the shared `Termex (Dev)` scheme. Set `DERIVED_DATA` to a folder outside the checkout first:
 
