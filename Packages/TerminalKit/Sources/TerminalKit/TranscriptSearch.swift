@@ -259,16 +259,16 @@ public enum TranscriptRevealResolver {
         laterIdenticalMatches: Int
     ) -> Int? {
         let needle = TranscriptSearchIndex.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !needle.isEmpty else { return nil }
+        guard !needle.isEmpty, laterIdenticalMatches >= 0 else { return nil }
         let foldedPreview = TranscriptSearchIndex.fold(preview)
-        var candidates: [Int] = []
-        for (index, row) in rows.enumerated() {
-            let text = TranscriptSearchIndex.fold(row.trimmingCharacters(in: .whitespacesAndNewlines))
+        var remaining = laterIdenticalMatches
+        for index in rows.indices.reversed() {
+            let text = TranscriptSearchIndex.fold(rows[index].trimmingCharacters(in: .whitespacesAndNewlines))
             // A row is a whole line, or one wrapped fragment of the matched line.
             guard !text.isEmpty, text.contains(needle), foldedPreview.contains(text) else { continue }
-            candidates.append(index)
+            if remaining == 0 { return index }
+            remaining -= 1
         }
-        let pick = candidates.count - 1 - laterIdenticalMatches
-        return candidates.indices.contains(pick) ? candidates[pick] : nil
+        return nil
     }
 }
