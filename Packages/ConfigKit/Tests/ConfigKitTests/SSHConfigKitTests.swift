@@ -498,7 +498,6 @@ final class SSHConfigKitTests: XCTestCase {
         Host direct.corp.example
           ProxyJump none
         Match host web,renamed,*.corp.example,!open.corp.example
-          User ignored
           ProxyJump ops@bastion.corp.example:2200
         Match originalhost tunnel
           ProxyCommand ssh -W %h:%p bastion.corp.example
@@ -507,7 +506,6 @@ final class SSHConfigKitTests: XCTestCase {
             let resolved = try XCTUnwrap(resolver.resolve(host: host))
             XCTAssertNotNil(resolved.proxyCommand, host)
             XCTAssertEqual(resolved.proxyJump, [], host)
-            XCTAssertNotEqual(resolved.user, "ignored", host)
         }
         // The bastion is not its own jump host, and `host` means the HostName of `renamed`.
         for host in ["open.corp.example", "direct.corp.example", "bastion.corp.example", "renamed", "other.example"] {
@@ -998,6 +996,183 @@ final class SSHConfigKitTests: XCTestCase {
         }
     }
 
+    // MARK: As OpenSSH reads it
+
+    private struct OpenSSHCase {
+        var config: String
+        var included: String?
+        var hostName: String
+        var user: String?
+        var port: Int
+        var keys: [String]
+        var jump: [String]
+        var forwardsAgent: Bool
+    }
+
+    /// Every expected value is what `ssh -G` of OpenSSH 10.6 answers for the host `web`.
+    private static let openSSHCases: [OpenSSHCase] = [
+        .init(config: "Host web\n  IdentityFile /k/work # old: /k/personal\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: ["/k/work"], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  IdentityFile '/k/a b'\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: ["/k/a b"], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  IdentityFile /k/a\\ b\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: ["/k/a b"], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  IdentityFile \"/k/a\"b\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: ["/k/ab"], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  HostName 10.0.0.1 # prod\n  User root # admin\n", included: nil,
+              hostName: "10.0.0.1", user: "root", port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  HostName \"a.example\" # c\n  User 'x y'\n", included: nil,
+              hostName: "a.example", user: "x y", port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  User one\n  User two\n  Port 1\n  Port 2\n  HostName a\n  HostName b\n", included: nil,
+              hostName: "a", user: "one", port: 1, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  ProxyJump bastion # ask ops@example.org\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["bastion"], forwardsAgent: false),
+        .init(config: "Host web\n  ProxyJump none # direct\nHost *\n  ForwardAgent yes\n  ProxyJump gate\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: true),
+        .init(config: "Host web\n  ProxyJump one\n  ProxyJump two\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["one"], forwardsAgent: false),
+        .init(config: "Host web\n  ProxyJump ssh://ops@bastion:2222\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["ops@bastion:2222"], forwardsAgent: false),
+        .init(config: "Host web\n  ProxyJump a,b # c\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["a", "b"], forwardsAgent: false),
+        .init(config: "Host web\n  Port 02222\n", included: nil,
+              hostName: "web", user: nil, port: 2222, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  Port '22'\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host 'web'\n  ForwardAgent no\nHost *\n  ForwardAgent yes\n  ProxyJump gate\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["gate"], forwardsAgent: false),
+        .init(config: "Host \"db\" 'web' # x\n  ForwardAgent no\nHost *\n  ForwardAgent yes\n  ProxyJump gate\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["gate"], forwardsAgent: false),
+        .init(config: "Host web#1\n  ForwardAgent yes\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host db # web\n  ForwardAgent yes\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  ForwardAgent no # x\nHost *\n  ForwardAgent yes\n  ProxyJump gate\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["gate"], forwardsAgent: false),
+        .init(config: "Host web\n  ForwardAgent 'no'\nHost *\n  ForwardAgent yes\n  ProxyJump gate\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: ["gate"], forwardsAgent: false),
+        .init(config: "Host web\n  # never:\u{2028}ForwardAgent yes\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  # never:\u{85}ForwardAgent yes\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  # never:\u{0C}ForwardAgent yes\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  # never:\u{0B}ForwardAgent yes\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  # never:\rForwardAgent yes\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "host web\n  user ops\nHOST db\n  FORWARDAGENT yes\n", included: nil,
+              hostName: "web", user: "ops", port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host=web\n  User=ops\n  Port = 2200\n", included: nil,
+              hostName: "web", user: "ops", port: 2200, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\r\n  User ops\r\n  ForwardAgent No\r\nHost *\r\n  ForwardAgent yes\r\n  ProxyJump gate\r\n", included: nil,
+              hostName: "web", user: "ops", port: 22, keys: [], jump: ["gate"], forwardsAgent: false),
+        .init(config: "Host web\n  User a\nMatch host db\n  User b\n  ProxyJump evil\n  ForwardAgent yes\n", included: nil,
+              hostName: "web", user: "a", port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "User all\nHost web\n  User ops\nMatch all\n  Port 2200\n  User late\n", included: nil,
+              hostName: "web", user: "all", port: 2200, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host db\n  User x\nMatch all\n  User everyone\n", included: nil,
+              hostName: "web", user: "everyone", port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  IdentitiesOnly 'yes'\n  IdentityFile /k/a\n  IdentityFile /k/b # x\n", included: nil,
+              hostName: "web", user: nil, port: 22, keys: ["/k/a", "/k/b"], jump: [], forwardsAgent: false),
+        .init(config: "Include c.conf\nForwardAgent no\nUser g\nHost *\n  ForwardAgent yes\n", included: "Host work\n  User w\n",
+              hostName: "web", user: "g", port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Include=c.conf\nHost *\n  ForwardAgent yes\n", included: "Host web\n  ForwardAgent no\n",
+              hostName: "web", user: nil, port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host db\n  Include c.conf\n  User d\nHost *\n  User z\n", included: "User q\n",
+              hostName: "web", user: "z", port: 22, keys: [], jump: [], forwardsAgent: false),
+        .init(config: "Host web\n  Include c.conf\n  Port 2200\n", included: "Host work\n  User w\n",
+              hostName: "web", user: nil, port: 2200, keys: [], jump: [], forwardsAgent: false)
+    ]
+
+    func testValuesAreThoseOfOpenSSH() throws {
+        for test in Self.openSSHCases {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try test.included?.write(to: folder.appendingPathComponent("c.conf"), atomically: true, encoding: .utf8)
+            let url = folder.appendingPathComponent("config")
+            try test.config.write(to: url, atomically: true, encoding: .utf8)
+            let name = test.config.debugDescription
+            let host = try XCTUnwrap(try SSHConfigLoader().load(from: url).resolve(host: "web"), name)
+            XCTAssertEqual(host.hostName, test.hostName, name)
+            XCTAssertEqual(host.user, test.user, name)
+            XCTAssertEqual(host.port ?? 22, test.port, name)
+            XCTAssertEqual(host.identityFiles, test.keys, name)
+            XCTAssertEqual(host.proxyJump, test.jump, name)
+            XCTAssertEqual(host.forwardAgent == true, test.forwardsAgent, name)
+        }
+    }
+
+    func testMisspeltBlockLinesAreRefused() {
+        for line in ["Hosts lab", "Hots lab", "Matches all", "H\u{F6}st lab"] {
+            XCTAssertThrowsError(try loadConfig("Host web\n  User a\n\(line)\n  ForwardAgent yes\n"), line)
+        }
+    }
+
+    func testClearAllForwardings() throws {
+        let forwards = "  LocalForward 8080 localhost:80\n  RemoteForward 9090 localhost:90\n  DynamicForward 1080\n"
+        let cases = [
+            ("Host web\n  ClearAllForwardings yes\n\(forwards)", 0),
+            ("Host web\n\(forwards)Host *\n  ClearAllForwardings yes\n", 0),
+            ("Host web\n  ClearAllForwardings no\nHost *\n  ClearAllForwardings yes\n\(forwards)", 3)
+        ]
+        for (config, count) in cases {
+            let host = try XCTUnwrap(try loadConfig(config).resolve(host: "web"))
+            XCTAssertEqual((host.localForwards + host.remoteForwards + host.dynamicForwards).count, count, config)
+            XCTAssertEqual(host.ignoredDirectives, [], config)
+        }
+    }
+
+    func testProxyCommandKeepsTheWholeLine() throws {
+        let host = try resolveWeb("ProxyCommand tunnel-client %h # note")
+        XCTAssertEqual(host.proxyCommand, "tunnel-client %h # note")
+    }
+
+    func testSizeAndBlockLimits() throws {
+        let blocks = String(repeating: "Host web\n", count: maximumConfigBlocks)
+        XCTAssertNoThrow(try loadConfig(blocks))
+        XCTAssertThrowsError(try loadConfig(blocks + "Host web\n")) { error in
+            XCTAssertEqual(error.localizedDescription, "The SSH config has more than 2000 Host and Match blocks.")
+        }
+        let comment = "#" + String(repeating: "a", count: maximumConfigBytes - 1)
+        XCTAssertNoThrow(try loadConfig(comment))
+        XCTAssertThrowsError(try loadConfig(comment + "a")) { error in
+            XCTAssertEqual(error.localizedDescription, "The SSH config is larger than 512 KB.")
+        }
+        XCTAssertThrowsError(try loadFiles(["config": "Include big.conf\n", "big.conf": comment])) { error in
+            XCTAssertEqual(error.localizedDescription, "The SSH config is larger than 512 KB.")
+        }
+    }
+
+    func testSettingsInAMatchBlockThatMayApplyRefuseTheHost() throws {
+        for line in ["HostName other.example", "User other", "Port 2200", "IdentityFile /keys/other"] {
+            let resolver = try loadConfig("Match host web\n  \(line)\nHost *\n  ProxyJump gate\n")
+            let web = try XCTUnwrap(resolver.resolve(host: "web"))
+            XCTAssertEqual(web.matchSetting, "\(line) (in a Match block)")
+            XCTAssertEqual(web.proxyCommand, web.matchSetting, line)
+            XCTAssertEqual(web.proxyJump, [], line)
+            let db = try XCTUnwrap(resolver.resolve(host: "db"))
+            XCTAssertNil(db.proxyCommand, line)
+            XCTAssertEqual(db.proxyJump, ["gate"], line)
+        }
+    }
+
+    func testMatchSettingThatAnEarlierValueOverrulesRefusesNothing() throws {
+        let resolver = try loadConfig("""
+        Host web
+          HostName web.example
+          User ops
+          Port 22
+        Match exec "test -f /tmp/off-site"
+          HostName other.example
+          User other
+          Port 2200
+        """)
+        XCTAssertNil(resolver.resolve(host: "web")?.proxyCommand)
+        XCTAssertNotNil(resolver.resolve(host: "db")?.proxyCommand)
+    }
+
     // MARK: Values
 
     func testEveryValueKindIsRead() throws {
@@ -1021,16 +1196,19 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertNil(host.proxyCommand)
     }
 
-    func testOnePairOfQuotationMarksIsTakenOff() throws {
+    func testQuotationMarksBackslashesAndComments() throws {
         let cases = [
-            "\"ops\"": "ops", "\"\"ops\"\"": "\"ops\"", "\"ops": "\"ops", "ops\"": "ops\"",
-            "\"a\" \"b\"": "a\" \"b", "\" ops \"": " ops ", "ops # note": "ops # note"
+            "\"ops\"": "ops", "'ops'": "ops", "\"\"ops\"\"": "ops", "\" ops \"": " ops ", "ops # note": "ops",
+            "o\\'ps": "o'ps", "a\\ b": "a b", "DOMAIN\\ops": "DOMAIN\\ops", "ops#1": "ops#1"
         ]
         for (written, read) in cases {
             XCTAssertEqual(try resolveWeb("User \(written)").user, read, written)
         }
+        for written in ["\"ops", "ops\"", "o'ps"] {
+            XCTAssertThrowsError(try resolveWeb("User \(written)"), written)
+        }
         XCTAssertEqual(try resolveWeb("Port \"2200\"").port, 2200)
-        XCTAssertEqual(try resolveWeb("IdentitiesOnly \"no\"").identitiesOnly, false)
+        XCTAssertEqual(try resolveWeb("IdentitiesOnly 'no'").identitiesOnly, false)
     }
 
     func testEqualsSignBeforeAValue() throws {
@@ -1064,11 +1242,11 @@ final class SSHConfigKitTests: XCTestCase {
     }
 
     func testPortForms() throws {
-        let valid = ["22": 22, "0x16": 22, "026": 22, "00": 0, "0": 0, "+22": 22, "65535": 65_535, "22 # ssh": 22, "0xFFFF": 65_535]
+        let valid = ["22": 22, "022": 22, "02222": 2222, "+22": 22, "65535": 65_535, "22 # ssh": 22]
         for (written, port) in valid {
             XCTAssertEqual(try resolveWeb("Port \(written)").port, port, written)
         }
-        let invalid = ["65536", "0x10000", "-1", "0b101", "0o26", "0X16", "08", "0x", "ssh", "2 2", "\"22", "22\""]
+        let invalid = ["65536", "0", "00", "0x16", "0xFFFF", "-1", "0b101", "0o26", "0X16", "0x", "ssh", "2 2", "\"22", "22\""]
         for written in invalid {
             assertRefused("Port \(written)", "The port is not valid in the SSH config line \"Port \(written)\".")
         }
@@ -1114,7 +1292,7 @@ final class SSHConfigKitTests: XCTestCase {
     /// Text copied from a web page often has non-breaking spaces.
     func testLinesWithNonBreakingSpacesAreReadLikeOthers() throws {
         let resolver = try loadConfig("""
-        \u{A0}Host\u{A0}web\u{A0}db
+        \u{A0}Host\u{A0}web db
         \u{A0}\u{A0}User first
         \u{A0}User\u{A0}second
         \u{A0}Compression maybe
@@ -1122,7 +1300,12 @@ final class SSHConfigKitTests: XCTestCase {
         Host\u{A0}other
           User third
           PasswordAuthentication\u{A0}no\u{A0}# note
+        Host one\u{A0}two
+          Port 2222
         """)
+        // Between two words it is part of the word, as in OpenSSH.
+        XCTAssertNil(resolver.resolve(host: "one")?.port)
+        XCTAssertNil(resolver.resolve(host: "two")?.port)
         XCTAssertEqual(resolver.resolve(host: "db")?.user, "first")
         XCTAssertEqual(resolver.resolve(host: "other")?.allowsPassword, false)
         XCTAssertEqual(resolver.resolve(host: "web")?.user, "first")

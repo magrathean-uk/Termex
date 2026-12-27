@@ -10,6 +10,10 @@ release metadata, not here.
 - A setting in an `ssh_config` that has only a comment after it is read as not set. Before, the comment or the next line
   could become its value. Lines with non-breaking spaces are read like others, and a comment after `Port` is allowed.
   A port or a yes with an open quotation mark is refused, and `ForwardAgent` without a value means no.
+  Termex reads values as OpenSSH does: comments, both kinds of quotation marks, backslashes, line ends, decimal ports,
+  `ssh://` jump hosts and `ClearAllForwardings`. `%h`, `%n`, `%p` and `%r` in a jump host are filled in. A line that
+  looks like a misspelt `Host` or `Match` is refused. A host is refused when a `Match` block that may apply sets its
+  `HostName`, `User`, `Port` or `IdentityFile`. A config over 512 KB or with more than 2,000 blocks is refused.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
   stopped answering no longer delays closing the route.
@@ -26,9 +30,8 @@ release metadata, not here.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
   Narrowing the window after certain output no longer reads outside a line, and only common picture formats are drawn.
-- Pictures in the terminal follow their own resolution, so one made for a sharp display is drawn at its intended size.
-  Sixel pictures without colour settings are drawn. A faulty Kitty picture gets an error reply, and one that would cover
-  more than 16.7 million pixels is refused.
+- Sixel pictures without colour settings are drawn. A faulty Kitty picture with an id or a number gets an error reply,
+  and one that would cover more than 16.7 million pixels is refused.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
   readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
   connection no longer fails the queue, and waiting or paused transfers can be cancelled.

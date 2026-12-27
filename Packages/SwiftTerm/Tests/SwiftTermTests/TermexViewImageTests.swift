@@ -76,6 +76,29 @@ import Testing
         #expect(terminal.buffer.hasAnyImages)
     }
 
+    @Test func aStatedResolutionReducesThePictureOnce() throws {
+        let view = makeView()
+        let terminal: Terminal = view.terminal
+        let cell: CGSize = view.cellDimension
+        let scale = view.getImageScale()
+        let width = Int(cell.width * scale) * 8
+        let context = try #require(CGContext(data: nil, width: width, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try #require(context.makeImage())
+        let file = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(file as CFMutableData,
+                                                                        "public.png" as CFString, 1, nil))
+        let resolution = [kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144] as CFDictionary
+        CGImageDestinationAddImage(destination, image, resolution)
+        try #require(CGImageDestinationFinalize(destination))
+
+        view.createImage(source: terminal, data: file as Data, width: .auto, height: .auto, preserveAspectRatio: true)
+
+        let attached = try #require(terminal.buffer.lines[0].images?.first as? TerminalView.AppleImage)
+        #expect(attached.pixelWidth == Int((CGFloat(width) / scale).rounded(.up)))
+    }
+
     @Test func tallImageTakesAtMostFourScreens() throws {
         let view = makeView()
         let terminal: Terminal = view.terminal
@@ -269,6 +292,11 @@ import Testing
     @Test func placeholderPicturesCountWithTheirDecodedSize() throws {
         #expect(TermexImageLimits.decodedBytes(of: .png(try png(width: 30, height: 20))) == 30 * 20 * 4)
         #expect(TermexImageLimits.decodedBytes(of: .png(Data([1, 2, 3]))) == 0)
+        // Sent as `f=100` too.
+        let context = try #require(CGContext(data: nil, width: 30, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        #expect(TermexImageLimits.decodedBytes(of: .png(try encoded(context, as: "public.jpeg"))) == 30 * 20 * 4)
         #expect(TermexImageLimits.decodedBytes(of: .rgba(bytes: [1, 2, 3, 4], width: 1, height: 1)) == 4)
     }
 
