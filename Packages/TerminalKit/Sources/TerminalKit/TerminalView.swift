@@ -542,9 +542,11 @@ public final class TerminalController {
             // Bounded (at most the history limit) and copy-on-write; splitting, folding and matching
             // happen off the main actor. After the first pass it holds only what is new.
             let snapshot = self.transcript.snapshot(from: self.indexedThroughOffset)
+            // Output may arrive while the searcher runs. Only count bytes in this snapshot.
+            let snapshotEnd = self.transcript.endOffset
             guard let results = try? await searcher.update(with: snapshot),
                   !Task.isCancelled, token == self.searchToken else { return }
-            self.publishSearchResults(results, indexedThrough: snapshot.endOffset)
+            self.publishSearchResults(results, indexedThrough: snapshotEnd)
         }
     }
 
