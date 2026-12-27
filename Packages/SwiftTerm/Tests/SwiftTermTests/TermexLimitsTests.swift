@@ -60,7 +60,7 @@ final class TermexLimitsTests {
 
     @Test func kittyPlacementWithTooManyCellsIsRefusedWithAllItsChunks() {
         let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
-        let tooMany = Terminal.kittyMaxPlacementCells + 1
+        let tooMany = terminal.kittyMaxPlacementCellsLimit + 1
         sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,U=1,r=1,c=\(tooMany),m=1")
         sendKitty(terminal, "m=1")
         sendKitty(terminal, "m=0")
@@ -68,7 +68,7 @@ final class TermexLimitsTests {
         #expect(terminal.kittyGraphicsState.placementsByKey.isEmpty)
         #expect(replies(delegate).contains("EINVAL"))
 
-        sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,U=1,r=1,c=\(Terminal.kittyMaxPlacementCells)")
+        sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,U=1,r=1,c=\(terminal.kittyMaxPlacementCellsLimit)")
         #expect(terminal.kittyGraphicsState.placementsByKey.count == 1)
     }
 
@@ -76,7 +76,7 @@ final class TermexLimitsTests {
         let (terminal, delegate) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
         sendKitty(terminal, "a=t,f=24,s=1,v=1,i=1,m=1")
         terminal.kittyGraphicsState.pending?.base64Payload =
-            [UInt8](repeating: UInt8(ascii: "A"), count: EscapeSequenceParser.maximumImageStringLength)
+            [UInt8](repeating: UInt8(ascii: "A"), count: EscapeSequenceParser.maximumApcBytes)
         sendKitty(terminal, "m=1")
         #expect(terminal.kittyGraphicsState.pending == nil)
         #expect(replies(delegate).contains("EINVAL"))
@@ -101,7 +101,7 @@ final class TermexLimitsTests {
 
     @Test func fullResetStopsDiscardingTheChunksOfARefusedKittyTransfer() {
         let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 10, rows: 5)
-        sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,U=1,r=1,c=\(Terminal.kittyMaxPlacementCells + 1),m=1")
+        sendKitty(terminal, "a=T,f=24,s=1,v=1,i=1,U=1,r=1,c=\(terminal.kittyMaxPlacementCellsLimit + 1),m=1")
         #expect(terminal.kittyGraphicsState.discardsChunks)
 
         terminal.feed(text: "\(esc)c")
@@ -185,8 +185,8 @@ final class TermexLimitsTests {
         let (terminal, _) = TerminalTestHarness.makeTerminal()
         let data = Data(count: 200_000)
         let packed = try (data as NSData).compressed(using: .zlib) as Data
-        #expect(terminal.decompressZlib(packed, limit: data.count) == data)
-        #expect(terminal.decompressZlib(packed, limit: data.count - 1) == nil)
+        #expect(Terminal.decompressZlib(packed, limit: data.count) == data)
+        #expect(Terminal.decompressZlib(packed, limit: data.count - 1) == nil)
     }
 
     // MARK: - Sixel
@@ -259,7 +259,7 @@ final class TermexLimitsTests {
             terminal.feed(byteArray: [UInt8](repeating: UInt8(ascii: "r"), count: 4096))
         }
         let handler = try #require(terminal.parser.activeDcsHandler as? Terminal.DECRQSS)
-        #expect(handler.data.count <= 16)
+        #expect((handler.payload.bytes?.count ?? 0) <= 16)
 
         terminal.feed(text: "\(esc)\\")
         #expect(replies(delegate) == "\(esc)P0$r\(esc)\\")
@@ -291,7 +291,7 @@ final class TermexLimitsTests {
     @Test func savedTitlesAreLimitedAndTheNewestStay() {
         // Terminal holds its delegate weakly. Window operations, including the title stack, return at once when it is gone.
         let (terminal, delegate) = TerminalTestHarness.makeTerminal()
-        let limit = Terminal.maximumSavedTitles
+        let limit = Terminal.maximumTitleStackDepth
         for index in 0..<(limit + 5) {
             terminal.feed(text: "\(esc)]1;title \(index)\u{07}\(esc)]2;title \(index)\u{07}\(esc)[22;0t")
         }

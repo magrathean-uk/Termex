@@ -258,6 +258,20 @@ import Testing
     }
 #endif
 
+    @Test func aSmallerCopyFitsAlsoWhenItsShortSideIsRoundedUp() {
+        let limit = TermexImageLimits.maxPixels * 4
+        // 16 bits per channel, in the shape of a camera picture: 3547 by 2365 is just too large.
+        #expect(TermexImageLimits.reducedSide(3547, ratio: 2.0 / 3.0, bytesPerPixel: 8, maxBytes: limit) == 3546)
+        #expect(TermexImageLimits.reducedSide(4096, ratio: 1, bytesPerPixel: 4, maxBytes: limit) == 4096)
+        #expect(TermexImageLimits.reducedSide(1, ratio: 1, bytesPerPixel: 8, maxBytes: 1) == 1)
+    }
+
+    @Test func placeholderPicturesCountWithTheirDecodedSize() throws {
+        #expect(TermexImageLimits.decodedBytes(of: .png(try png(width: 30, height: 20))) == 30 * 20 * 4)
+        #expect(TermexImageLimits.decodedBytes(of: .png(Data([1, 2, 3]))) == 0)
+        #expect(TermexImageLimits.decodedBytes(of: .rgba(bytes: [1, 2, 3, 4], width: 1, height: 1)) == 4)
+    }
+
 #if os(iOS)
     @Test func imageInAViewWithoutASizeIsSkipped() throws {
         let view = TerminalView(frame: .zero)

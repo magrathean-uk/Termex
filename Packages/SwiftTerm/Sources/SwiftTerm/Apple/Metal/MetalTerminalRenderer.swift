@@ -1640,6 +1640,9 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                 }
 
                 let offsetScale = terminalView.getImageScale()
+                guard offsetScale.isFinite, offsetScale > 0, scale.isFinite, scale > 0 else {
+                    continue
+                }
                 let offsetX = CGFloat(record.pixelOffsetX) / offsetScale
                 let offsetY = CGFloat(record.pixelOffsetY) / offsetScale
                 let placementOriginX = lineOrigin.x + CGFloat(placeholder.col - placeholder.placeholderCol) * cellWidth + offsetX
@@ -1649,11 +1652,17 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                                            y: placementOriginY,
                                            width: CGFloat(record.cols) * cellWidth,
                                            height: CGFloat(record.rows) * cellHeight)
-                if placementRect.width <= 0 || placementRect.height <= 0 {
+                guard placementRect.origin.x.isFinite, placementRect.origin.y.isFinite,
+                      placementRect.width.isFinite, placementRect.height.isFinite,
+                      placementRect.width > 0, placementRect.height > 0 else {
                     continue
                 }
                 let imageSize = CGSize(width: CGFloat(texture.width) / scale, height: CGFloat(texture.height) / scale)
                 let imageRect = kittyAspectFitRect(imageSize: imageSize, in: placementRect)
+                guard imageRect.width.isFinite, imageRect.height.isFinite,
+                      imageRect.width > 0, imageRect.height > 0 else {
+                    continue
+                }
                 let cellRect = CGRect(x: lineOrigin.x + CGFloat(placeholder.col) * cellWidth,
                                       y: lineOrigin.y,
                                       width: cellWidth,
@@ -2776,9 +2785,11 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         let texture: MTLTexture?
         switch kittyImage.payload {
         case .png(let data):
-            // Termex: the decoded size is limited, not only the size of the file.
-            if TermexImageLimits.canDecode(data) {
-                texture = try? textureLoader.newTexture(data: data, options: textureOptions())
+            if let decoded = TerminalView.decodeInlineCGImage(
+                data: data,
+                terminal: terminalView.terminal,
+                useKittyLimits: true) {
+                texture = try? textureLoader.newTexture(cgImage: decoded.cgImage, options: textureOptions())
             } else {
                 texture = nil
             }
@@ -2847,7 +2858,8 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
 
     // Termex: internal for tests.
     func textureFromRGBA(bytes: [UInt8], width: Int, height: Int) -> MTLTexture? {
-        guard TermexImageLimits.canDecode(width: width, height: height), bytes.count >= width * height * 4 else {
+        // Termex patch: the copy below reads this many bytes, so a shorter buffer is refused.
+        guard width > 0, height > 0, bytes.count / 4 / width >= height else {
             return nil
         }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,

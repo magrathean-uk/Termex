@@ -6,7 +6,7 @@ Termex is licensed under the MIT License. See LICENSE.
 This product includes third-party material. docs/legal/third-party-notices.md gives the
 exact versions, sources and the full text of each upstream NOTICE file.
 
-SwiftTerm 1.20.0, modified (vendored at Packages/SwiftTerm/) — MIT License, multiple
+SwiftTerm 1.21.0, modified (vendored at Packages/SwiftTerm/) — MIT License, multiple
 copyright holders (Miguel de Icaza, the xterm.js authors, SourceLair and Christopher
 Jeffrey). Full text: Packages/SwiftTerm/LICENSE. SwiftTerm includes colour-conversion
 code ported from libsixel (MIT License, Hayaki Saito) and tables generated from the
