@@ -1257,16 +1257,20 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
     func testOutputDuringCheckConfirmsConnection() async throws {
         let (engine, _, driver, context) = try await connectedSSHEngine()
         let session = try XCTUnwrap(driver.session(attempt: 0))
-        session.livenessGate = Gate()
+        let gate = Gate()
+        session.livenessGate = gate
         session.livenessAnswer = true
 
         suspendAndReturn(engine, context)
         XCTAssertEqual(engine.connectionPhase, .checkingConnection)
+        let checking = await eventually { session.livenessCheckCount == 1 }
+        XCTAssertTrue(checking)
         session.emit("fresh\r\n")
 
         let confirmed = await eventually { engine.connectionPhase == .connected }
         XCTAssertTrue(confirmed)
         engine.disconnect()
+        await gate.open()
     }
 
     func testNetworkRestoreWhileConnectedChecksConnection() async throws {
