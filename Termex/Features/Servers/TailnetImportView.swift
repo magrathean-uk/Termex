@@ -95,7 +95,7 @@ struct TailnetImportView: View {
                     Button("Import") {
                         importSelected()
                     }
-                    .disabled(isImporting || importableSelectionCount == 0)
+                    .disabled(isImporting || !hasImportableSelection)
                 }
             }
             .onAppear {
@@ -123,11 +123,10 @@ struct TailnetImportView: View {
         return .loaded
     }
 
-    private var importableSelectionCount: Int {
-        devices.filter { device in
-            guard let candidate = candidate(for: device) else { return false }
-            return !candidate.isDuplicate && selectedIDs.contains(candidate.id)
-        }.count
+    private var hasImportableSelection: Bool {
+        devices.contains { device in
+            selectedIDs.contains(device.stableID) && candidate(for: device)?.isDuplicate == false
+        }
     }
 
     @ViewBuilder
