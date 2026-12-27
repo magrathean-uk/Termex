@@ -22,9 +22,8 @@ release metadata, not here.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
   Narrowing the window after certain output no longer reads outside a line, and only common picture formats are drawn.
-- Pictures in the terminal follow their own resolution, so one made for a sharp display is drawn at its intended size.
-  Sixel pictures without colour settings are drawn. A faulty Kitty picture gets an error reply, and one that would cover
-  more than 16.7 million pixels is refused.
+- Sixel pictures without colour settings are drawn. A faulty Kitty picture with an id or a number gets an error reply,
+  and one that would cover more than 16.7 million pixels is refused.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
   readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
   connection no longer fails the queue, and waiting or paused transfers can be cancelled.

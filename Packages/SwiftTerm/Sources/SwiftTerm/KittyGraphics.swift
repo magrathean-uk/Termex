@@ -1945,6 +1945,11 @@ extension Terminal {
         if control.suppressResponses != 0 {
             return
         }
+        // Termex patch: a command without `i` or `I` gets no reply, as in kitty. Its sender does not wait
+        // for one, so the reply would appear as typed text at the shell prompt.
+        if control.imageId == nil && control.imageNumber == nil {
+            return
+        }
         var parts: [String] = []
         if let id = control.imageId {
             parts.append("i=\(id)")

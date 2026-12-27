@@ -52,7 +52,8 @@ final class TermexLimitsTests {
 
         terminal.feed(text: "\(esc)_Ga=d,d=r,x=1,y=4294967296\(esc)\\")
         #expect(terminal.kittyGraphicsState.placementsByKey.count == 1)
-        #expect(replies(delegate).contains("EINVAL"))
+        // The command names no image, so there is no reply.
+        #expect(replies(delegate).isEmpty)
 
         terminal.feed(text: "\(esc)_Ga=d,d=r,x=1,y=4294967295\(esc)\\")
         #expect(terminal.kittyGraphicsState.placementsByKey.isEmpty)
