@@ -99,7 +99,6 @@ struct ExtraKeysSettingsView: View {
 
     private func load() {
         let savedIDs = settings.extraKeyIDs
-        enabledIDs = Set(savedIDs)
         // Build ordered list: saved enabled keys first (in saved order), then remaining keys
         // Same resolution as the terminal tray: unknown and repeated ids are dropped. An empty saved
         // list stays empty (no extra keys); it is not replaced by the defaults.
