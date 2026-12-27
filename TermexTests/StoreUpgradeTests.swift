@@ -341,6 +341,73 @@ final class StoreUpgradeTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<ServerProfile>()), 0)
     }
 
+    func testOnlyAFolderWithoutAPresentStoreIsAFirstOpen() throws {
+        for (stores, isFirst) in [
+            ([], true), (["default.store"], true),
+            (["LocalData.store"], false), (["default.store", "LocalData.store"], false),
+            (["SyncedData.store", "LocalData.store"], false), (["SyncedData.store"], false),
+        ] {
+            let directory = try makeDirectory()
+            for name in stores {
+                try Data().write(to: directory.appendingPathComponent(name))
+            }
+            XCTAssertEqual(try EarlierStoreTakeover(directory: directory).prepareToOpen(), isFirst, "\(stores)")
+        }
+    }
+
+    /// A partial restore can bring the local store back without the synced one. Records that were deleted on purpose
+    /// must not return without a question.
+    func testALocalStoreAloneIsNoFirstLaunch() throws {
+        for bringsBack in [true, false] {
+            let directory = try makeDirectory()
+            do {
+                _ = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
+            }
+            for name in ["SyncedData.store", "SyncedData.store-wal", "SyncedData.store-shm"] {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
+            try writeEarlierStore(named: "default.store", in: directory, serverID: UUID())
+            let earlier = EarlierStoreTakeover(directory: directory)
+
+            // Every launch asks until there is an answer.
+            for _ in 0..<2 {
+                let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
+                XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<Snippet>()), 0)
+                XCTAssertTrue(earlier.hasPendingDefaultStore)
+                XCTAssertEqual(try XCTUnwrap(earlier.offer(in: container)).snippets, 1)
+            }
+            do {
+                let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
+                if bringsBack { try earlier.bringBack(into: container) } else { earlier.leaveOut() }
+            }
+            for _ in 0..<2 {
+                let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
+                XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<Snippet>()), bringsBack ? 1 : 0)
+                XCTAssertNil(earlier.offer(in: container))
+            }
+
+            let old = try makeEarlierContainer(named: "default.store", in: directory)
+            XCTAssertEqual(try ModelContext(old).fetchCount(FetchDescriptor<Earlier.Snippet>()), 1)
+        }
+    }
+
+    func testFirstLaunchWithICloudTakesOnlyTheTrustedHostsAndAsksForTheRest() throws {
+        let directory = try makeDirectory()
+        try writeEarlierStore(named: "default.store", in: directory, serverID: UUID())
+        let earlier = EarlierStoreTakeover(directory: directory)
+        XCTAssertTrue(try earlier.prepareToOpen())
+        // The records decide, so the container needs no iCloud account.
+        let container = try TermexModelContainerFactory.makeContainer(syncMode: .localOnly, directory: directory)
+        earlier.takeOverAtLaunch(into: container, isFirstOpen: true, syncMode: .appleCloud)
+
+        let context = ModelContext(container)
+        XCTAssertEqual(try only(KnownHostRecord.self, in: context).keyFingerprint, "SHA256:host")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Snippet>()), 0)
+        XCTAssertEqual(
+            earlier.offer(in: container), .init(servers: 1, keys: 1, certificates: 1, workplaces: 1, snippets: 1)
+        )
+    }
+
     func testTrustedHostsOfVersion3MoveToTheLocalStore() throws {
         let directory = try makeDirectory()
         let serverID = UUID()
