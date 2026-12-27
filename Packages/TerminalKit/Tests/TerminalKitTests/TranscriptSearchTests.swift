@@ -78,6 +78,82 @@ final class TranscriptSearchTests: XCTestCase {
         XCTAssertEqual(results.matches.last?.preview, "hit unfinished")
     }
 
+    func testOnlyTheNewestMatchesKeepTheirPreview() throws {
+        let limit = TranscriptSearchIndex.maxPublishedMatches
+        let count = 50 * limit
+        var index = TranscriptSearchIndex(query: "x")
+        let results = try index.update(
+            with: snapshot(String(repeating: "x\n", count: count)), isCancelled: { false }
+        )
+        XCTAssertEqual(results.matches.count, limit)
+        XCTAssertEqual(results.olderMatchCount, count - limit)
+
+        let stored = Mirror(reflecting: index).children.compactMap { $0.value as? [TranscriptSearchMatch] }
+        let storedCount = stored.reduce(0) { $0 + $1.count }
+        XCTAssertGreaterThanOrEqual(storedCount, limit)
+        XCTAssertLessThanOrEqual(storedCount, 2 * limit)
+    }
+
+    func testOlderMatchesAreCountedExactlyWhereverTheHistoryIsCut() {
+        // Distances of one, two and three bytes, on both sides of each size step.
+        let distances = [1, 2, 127, 128, 129, 16_383, 16_384, 16_385, 65_536, 2_097_151, 2_097_152]
+        var offsets = [40]
+        for distance in distances + distances.reversed() { offsets.append(offsets[offsets.count - 1] + distance) }
+
+        for cut in offsets.flatMap({ [$0 - 1, $0, $0 + 1] }) {
+            var older = TranscriptOlderMatches()
+            offsets.forEach { older.append($0) }
+            older.removeAll(before: cut)
+            XCTAssertEqual(older.count, offsets.filter { $0 >= cut }.count, "cut at \(cut)")
+
+            // What is left can still be added to and cut again.
+            older.append(offsets[offsets.count - 1] + 300)
+            older.removeAll(before: offsets[offsets.count - 1] + 1)
+            XCTAssertEqual(older.count, 1, "cut at \(cut)")
+        }
+    }
+
+    func testRefreshesFindTheSameAsReadingAllLinesAfresh() throws {
+        let limit = TranscriptSearchIndex.maxPublishedMatches
+        var random = SplitMix(state: 182)
+        var index = TranscriptSearchIndex(query: "hit")
+        // Every line ever printed with its offset; the last one is unfinished.
+        var lines: [(offset: Int, text: String)] = [(0, "")]
+        var end = 0
+        var historyStart = 0
+        var sawOlderMatches = false
+
+        for round in 0..<60 {
+            let start = end
+            if round % 3 == 2 {
+                // Any byte up to the unfinished line, not only the start of a line; once, everything before it.
+                let newestCut = lines[lines.count - 1].offset
+                let oldestCut = round == 41 ? newestCut : max(historyStart, newestCut - 60_000)
+                historyStart = Int.random(in: oldestCut...newestCut, using: &random)
+            }
+
+            var output = ""
+            for _ in 0..<Int.random(in: 0...1000, using: &random) {
+                let text = ["hit", "miss", "a longer hit \(round)", ""].randomElement(using: &random)!
+                let isFinished = Int.random(in: 0..<20, using: &random) > 0
+                output += text + (isFinished ? "\n" : "")
+                end += text.utf8.count + (isFinished ? 1 : 0)
+                lines[lines.count - 1].text += text
+                if isFinished { lines.append((end, "")) }
+            }
+            let results = try index.update(
+                with: TranscriptSnapshot(chunks: [Data(output.utf8)], startOffset: start, historyStart: historyStart),
+                isCancelled: { false }
+            )
+            let expected = lines.filter { $0.offset >= historyStart && $0.text.contains("hit") }
+            XCTAssertEqual(results.matches.map(\.offset), expected.suffix(limit).map(\.offset), "round \(round)")
+            XCTAssertEqual(results.matches.map(\.preview), expected.suffix(limit).map(\.text), "round \(round)")
+            XCTAssertEqual(results.olderMatchCount, max(0, expected.count - limit), "round \(round)")
+            sawOlderMatches = sawOlderMatches || results.olderMatchCount > limit
+        }
+        XCTAssertTrue(sawOlderMatches)
+    }
+
     func testOutputWithoutLineEndsIsCutBetweenCharacters() throws {
         let limit = TranscriptLineParser.maxLineBytes
         let text = String(repeating: "é", count: limit) + "needle"
@@ -130,5 +206,18 @@ final class TranscriptSearchTests: XCTestCase {
         // Older occurrence that has scrolled out of the buffer: no row, so only the excerpt is shown.
         XCTAssertNil(TranscriptRevealResolver.row(in: rows, query: "boom", preview: "error: boom", laterIdenticalMatches: 2))
         XCTAssertNil(TranscriptRevealResolver.row(in: rows, query: "missing", preview: "missing", laterIdenticalMatches: 0))
+    }
+}
+
+/// Gives the same numbers in every run.
+private struct SplitMix: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }
