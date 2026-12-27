@@ -159,8 +159,9 @@ struct CertificatesView: View {
                         if isAttached(cert) {
                             StatusBadge(text: "Attached", color: .blue)
                         }
-                        if !cert.principals.isEmpty {
-                            Text("Principals: \(cert.principals.joined(separator: ", "))")
+                        let principals = cert.principals
+                        if !principals.isEmpty {
+                            Text("Principals: \(principals.joined(separator: ", "))")
                                 .font(TermexDesign.Typography.chromeMeta)
                                 .foregroundStyle(.secondary)
                         }
