@@ -26,6 +26,22 @@ struct RemovedMoshNotice {
     }
 }
 
+/// Lets one window at a time show the notice. A window that iOS closes gives its turn back by itself.
+@MainActor
+final class RemovedMoshNoticeTurn {
+    private static weak var holder: RemovedMoshNoticeTurn?
+
+    func take() -> Bool {
+        guard Self.holder == nil || Self.holder === self else { return false }
+        Self.holder = self
+        return true
+    }
+
+    func giveBack() {
+        if Self.holder === self { Self.holder = nil }
+    }
+}
+
 /// Shows the notice on the main screen once nothing else is in front of it. Every window looks only
 /// while it is in front itself, so a window that nobody sees never holds the notice.
 @MainActor
@@ -35,6 +51,7 @@ struct RemovedMoshNoticeAlert: ViewModifier {
 
     private let notice = RemovedMoshNotice()
     @State private var message: String?
+    @State private var turn = RemovedMoshNoticeTurn()
     @Environment(\.scenePhase) private var scenePhase
 
     private struct Occasion: Equatable {
@@ -52,7 +69,7 @@ struct RemovedMoshNoticeAlert: ViewModifier {
                 RemovedMoshNotice.title,
                 isPresented: Binding(
                     get: { message != nil },
-                    set: { if !$0 { message = nil } }
+                    set: { if !$0 { close() } }
                 ),
                 presenting: message
             ) { _ in
@@ -75,10 +92,15 @@ struct RemovedMoshNoticeAlert: ViewModifier {
             }
             // Two in a row, so that an alert which is about to appear goes first.
             clearChecks = canShow ? clearChecks + 1 : 0
-            guard clearChecks >= 2 else { continue }
+            guard clearChecks >= 2, turn.take() else { continue }
             message = notice.message(serverCount: serverCount)
             return
         }
+    }
+
+    private func close() {
+        message = nil
+        turn.giveBack()
     }
 
     private var canShow: Bool {

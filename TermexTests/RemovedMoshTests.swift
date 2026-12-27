@@ -94,6 +94,23 @@ final class RemovedMoshTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testOnlyOneWindowShowsTheNotice() {
+        let first = RemovedMoshNoticeTurn()
+        var second: RemovedMoshNoticeTurn? = RemovedMoshNoticeTurn()
+        XCTAssertTrue(first.take())
+        XCTAssertEqual(second?.take(), false)
+        second?.giveBack()
+        XCTAssertEqual(second?.take(), false, "a window gives back only its own turn")
+
+        first.giveBack()
+        XCTAssertEqual(second?.take(), true)
+        XCTAssertFalse(first.take())
+        second = nil // iOS closed that window
+        XCTAssertTrue(first.take())
+        first.giveBack()
+    }
+
     private func makeDefaults() -> DefaultsAdapter {
         let flags = Flags()
         var defaults = DefaultsAdapter.live
