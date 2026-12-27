@@ -18,6 +18,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.pick.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          mac=true
+          if [ "$EVENT" = pull_request ]; then
+            # Without --no-renames, a file moved out of the app would show only its new path.
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            # Skip the Swift scan only when no changed file can reach the app build. Leave a path off this list when in doubt.
+            safe='^(docs/|marketing/|branding/|icons/|fuzz/|scripts/|\.github/ISSUE_TEMPLATE/|\.github/[^/]+\.md$|[^/]+\.md$|(LICENSE|NOTICE|\.gitleaks\.toml|\.clean-development\.json)$)'
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$safe"; then mac=false; fi
+          fi
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
@@ -43,6 +68,8 @@ jobs:
 
   swift:
     name: Analyze (swift)
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: xcode-27
     timeout-minutes: 120
     permissions:
