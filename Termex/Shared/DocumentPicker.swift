@@ -45,7 +45,6 @@ struct DocumentPicker: UIViewControllerRepresentable {
 }
 
 struct DocumentImportSheet: View {
-    let title: String
     let contentTypes: [UTType]
     let onPick: @MainActor (URL) -> Void
 

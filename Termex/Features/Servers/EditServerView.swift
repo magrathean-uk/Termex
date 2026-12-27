@@ -448,7 +448,6 @@ struct EditServerView: View {
                 switch request {
                 case .key:
                     DocumentImportSheet(
-                        title: "Import Key",
                         contentTypes: [.data, .plainText],
                         onPick: { url in
                             importKeyFile(url)
@@ -456,7 +455,6 @@ struct EditServerView: View {
                     )
                 case .certificate:
                     DocumentImportSheet(
-                        title: "Import Certificate",
                         contentTypes: [.data, .plainText],
                         onPick: { url in
                             importCertificateFile(url)
