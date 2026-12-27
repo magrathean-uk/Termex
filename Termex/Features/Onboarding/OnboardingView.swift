@@ -1409,6 +1409,8 @@ struct OnboardingView: View {
         selectedJumpHostID = result.fields.jumpHostID
         errorMessage = result.jumpHostMessage
         jumpHostChoiceMessage = result.jumpHostMessage
+        // The choice is made in there, and the section is closed at first.
+        if result.jumpHostMessage != nil { showJumpHost = true }
     }
 
     private func deletePortForward(id: UUID) {
