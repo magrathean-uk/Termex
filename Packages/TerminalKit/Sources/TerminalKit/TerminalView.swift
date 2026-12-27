@@ -159,6 +159,8 @@ private struct TranscriptBuffer {
         while byteCount > retainedCount, startIndex < chunks.count {
             byteCount -= chunks[startIndex].count
             droppedBytes += chunks[startIndex].count
+            // Drop the payload now, even when compacting the array can wait.
+            chunks[startIndex] = Data()
             startIndex += 1
         }
         if startIndex > 128, startIndex * 2 > chunks.count {
