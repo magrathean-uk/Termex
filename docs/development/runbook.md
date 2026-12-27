@@ -68,7 +68,7 @@ After a change to a script in `scripts/`, run the test beside it. They use stand
 
 ## Full feature gate
 
-`scripts/run_full_feature_gate.sh` runs the package tests, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.
+`scripts/run_full_feature_gate.sh` runs the tests of all six packages above, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.
 
 - `TERMEX_SWIFTPM_BUILD_ROOT` and `TERMEX_SWIFTPM_CACHE_PATH` set the SwiftPM folders. The defaults are next to `SWIFTPM_SHARED_CACHE`. `TERMEX_SWIFTPM_JOBS` sets the number of jobs (4 by default).
 - The gate runs every interface test that is not in a list in `scripts/ui_test_common.sh`, so a new test is covered by default. It stops when a test skips itself without a server and is in no list.
