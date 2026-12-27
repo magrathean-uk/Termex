@@ -305,7 +305,7 @@ final class SSHConfigKitTests: XCTestCase {
     }
 
     /// The expected values are those that `ssh -G` of OpenSSH 10.6 gives, except that Termex forwards
-    /// nothing for a word that names no socket, and for a line that OpenSSH refuses.
+    /// nothing for the path of a socket or an unknown word, and for a line that OpenSSH refuses.
     func testYesAndNoInAnyLetterCase() throws {
         let off = ["no", "No", "NO", "false", "False", "\"No\"", "No # comment", "no\t#", "\"no\" # comment"]
         let on = ["yes", "Yes", "YES", "true", "True", "\"Yes\"", "yes # comment"]
@@ -332,15 +332,16 @@ final class SSHConfigKitTests: XCTestCase {
         }
     }
 
-    func testForwardAgentIsOnOnlyForYesOrASocket() throws {
+    func testForwardAgentIsOnOnlyForYes() throws {
         let cases = [
-            "/tmp/agent.sock": true, "~/agent.sock": true, "$SSH_AUTH_SOCK": true,
-            "\"~/Library/Group Containers/agent.sock\"": true, "/tmp/agent.sock # note": true,
+            "yes": true, "/tmp/agent.sock": false, "~/agent.sock": false, "$SSH_AUTH_SOCK": false,
+            "\"~/Library/Group Containers/agent.sock\"": false, "/tmp/agent.sock # note": false,
             "none": false, "ask": false, "0": false, "no way": false, "yes no": false, "# comment": false,
             "# yes": false, "#/tmp/agent.sock": false
         ]
         for (value, expected) in cases {
-            let resolver = try loadConfig("Host web\n  ForwardAgent \(value)\n")
+            // The first value counts, so a later yes changes nothing.
+            let resolver = try loadConfig("Host web\n  ForwardAgent \(value)\nHost *\n  ForwardAgent yes\n")
             XCTAssertEqual(resolver.resolve(host: "web")?.forwardAgent, expected, value)
         }
         let resolver = try loadConfig("Host web\n  ForwardAgent\u{A0}No\n")
