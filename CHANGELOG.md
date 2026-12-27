@@ -32,13 +32,13 @@ release metadata, not here.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
   Narrowing the window after certain output no longer reads outside a line, and only common picture formats are drawn.
+- An imported SSH config that cannot be removed stays listed, and Termex says so. Before, it could stay in use after the
+  screen showed none.
 - Sixel pictures without colour settings are drawn. A faulty Kitty picture with an id or a number gets an error reply,
   and one that would cover more than 16.7 million pixels is refused.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
   readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
   connection no longer fails the queue, and waiting or paused transfers can be cancelled.
-- An imported SSH config that cannot be removed stays listed, and Termex says so. Before, it could stay in use after the
-  screen showed none.
 - Wipe All App Data names every device that it reaches, stops transfers first and removes transcripts and temporary
   files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
   with an impossible port and keys that do not match the ones on this device.
