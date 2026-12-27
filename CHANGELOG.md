@@ -5,6 +5,7 @@ release metadata, not here.
 
 ## Unreleased
 
+- Termex no longer freezes in rare cases while it stores whether usage counts may be sent.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
   stopped answering no longer delays closing the route.
