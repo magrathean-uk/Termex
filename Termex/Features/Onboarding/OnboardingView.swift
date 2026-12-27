@@ -775,6 +775,14 @@ struct OnboardingView: View {
 
         if let jumpHostChoiceMessage {
             OnboardingInlineNotice(text: jumpHostChoiceMessage, kind: .warning)
+            // The picker already shows Direct then, so choosing it there may change nothing.
+            if jumpHostMode == .direct {
+                Button("Connect Directly") {
+                    if errorMessage == jumpHostChoiceMessage { errorMessage = nil }
+                    self.jumpHostChoiceMessage = nil
+                }
+                .accessibilityIdentifier("onboarding.jump.connectDirectly")
+            }
         }
 
         switch jumpHostMode {
@@ -1397,15 +1405,8 @@ struct OnboardingView: View {
         selectedKeyIDs = result.fields.keyIDs
         identitiesOnly = result.fields.identitiesOnly
         portForwards = result.fields.portForwards
-        if let jumpID = result.fields.jumpHostID {
-            jumpHostMode = .existing
-            selectedJumpHostID = jumpID
-        } else if jumpHostMode == .existing || result.jumpHostMessage != nil {
-            // Direct, not an empty existing selection: validateJumpHost would fill that with the
-            // first server.
-            jumpHostMode = .direct
-            selectedJumpHostID = nil
-        }
+        jumpHostMode = JumpHostMode(configJumpHostID: result.fields.jumpHostID)
+        selectedJumpHostID = result.fields.jumpHostID
         errorMessage = result.jumpHostMessage
         jumpHostChoiceMessage = result.jumpHostMessage
     }
@@ -1640,10 +1641,16 @@ enum OnboardingStep: Hashable, CaseIterable {
     }
 }
 
-private enum JumpHostMode: String, CaseIterable, Identifiable {
+enum JumpHostMode: String, CaseIterable, Identifiable {
     case direct
     case existing
     case custom
+
+    /// The mode after an SSH config entry was applied, whatever was chosen before. Without a jump host it is
+    /// Direct, not an empty Existing: validation would fill that with the first server.
+    init(configJumpHostID: UUID?) {
+        self = configJumpHostID == nil ? .direct : .existing
+    }
 
     var id: String {
         rawValue
