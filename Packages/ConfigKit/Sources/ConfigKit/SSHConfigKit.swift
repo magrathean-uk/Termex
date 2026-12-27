@@ -1133,6 +1133,10 @@ private func resolveInclude(_ pattern: String, sshDirectory: URL) -> [URL] {
 }
 
 private func wildcardMatch(pattern: String, value: String) -> Bool {
+    // Most host patterns are literal aliases. Avoid two Character arrays for each comparison.
+    if !pattern.utf8.contains(0x2A), !pattern.utf8.contains(0x3F) {
+        return pattern == value
+    }
     let patternChars = Array(pattern)
     let valueChars = Array(value)
     var patternIndex = 0
