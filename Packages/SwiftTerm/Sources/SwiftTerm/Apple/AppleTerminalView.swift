@@ -114,17 +114,19 @@ enum TermexImageLimits {
     /// Decoded placeholder pictures that one redraw may hold. A picture over it is left out.
     static let maxPlaceholderBytes = 256 * 1024 * 1024
 
-    /// The size of a stored picture as 8-bit RGBA. A PNG says it in its header.
+    /// The size of a stored picture as 8-bit RGBA. A compressed file says it in its header.
     static func decodedBytes(of payload: KittyGraphicsPayload) -> Int {
         switch payload {
         case .rgba(let bytes, _, _):
             return bytes.count
         case .png(let data):
-            let header = [UInt8](data.prefix(24))
-            guard header.count == 24 else { return 0 }
-            func side(at offset: Int) -> Int { header[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) } }
-            let (bytes, overflow) = side(at: 16).multipliedReportingOverflow(by: side(at: 20) * 4)
-            return overflow ? Int.max : bytes
+            // Termex patch: `f=100` also takes other formats, such as JPEG, so the header is not read
+            // at the offsets of a PNG.
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let size = Terminal.termexImageSize(of: source) else { return 0 }
+            let (pixels, pixelOverflow) = size.width.multipliedReportingOverflow(by: size.height)
+            let (bytes, byteOverflow) = pixels.multipliedReportingOverflow(by: 4)
+            return pixelOverflow || byteOverflow ? Int.max : bytes
         }
     }
 
@@ -3533,7 +3535,9 @@ extension TerminalView {
             #endif
         }
 
-        let pixelSize = placementContext == nil ? nil : pixelSizeForImage(img)
+        // Termex patch: `.auto` counts pixels, and `img.size` is already smaller for a file that states a
+        // high resolution, which `getPixels` would then divide by the display scale a second time.
+        let pixelSize = pixelSizeForImage(img)
         let widthImageSize: CGFloat
         let heightImageSize: CGFloat
         switch widthRequest {
