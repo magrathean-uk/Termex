@@ -17,6 +17,14 @@ final class SnippetPlaceholdersTests: XCTestCase {
         XCTAssertTrue(SnippetPlaceholders.hasPlaceholders("ping {{host}}"))
     }
 
+    func testLiteralTextPreservesExactBytes() {
+        for command in ["", "echo }", "printf \\\\ \r\n", "e\u{301} 🗺️ 件名", "a\u{0}b"] {
+            XCTAssertFalse(SnippetPlaceholders.hasPlaceholders(command))
+            let result = SnippetPlaceholders.substitute(command, values: ["unused": "x"])
+            XCTAssertEqual(Array(result.utf8), Array(command.utf8))
+        }
+    }
+
     func testSubstituteReplacesAllOccurrences() {
         let result = SnippetPlaceholders.substitute(
             "ssh {{user}}@{{host}}; echo {{host}}",
