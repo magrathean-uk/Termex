@@ -104,7 +104,6 @@ public struct OpenSSHSecurityKeyFlags: OptionSet, Sendable {
 
     public static let userPresenceRequired = OpenSSHSecurityKeyFlags(rawValue: 0x01)
     public static let userVerificationRequired = OpenSSHSecurityKeyFlags(rawValue: 0x04)
-    public static let residentKey = OpenSSHSecurityKeyFlags(rawValue: 0x20)
 }
 
 public struct OpenSSHSecurityKeySignRequest: Equatable, Sendable {
@@ -1033,10 +1032,5 @@ private extension ByteBuffer {
     mutating func readSSHStringAsString() -> String? {
         guard let data = readSSHString() else { return nil }
         return String(data: data, encoding: .utf8)
-    }
-
-    mutating func readSSHStringBuffer() -> ByteBuffer? {
-        guard let length = readInteger(as: UInt32.self) else { return nil }
-        return readSlice(length: Int(length)).map { ByteBuffer(buffer: $0) }
     }
 }

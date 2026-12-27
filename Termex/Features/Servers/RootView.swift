@@ -56,9 +56,6 @@ struct RootView: View {
     @State private var workplacePendingDeletion: Workplace?
     @State private var serverSearch = ""
     @State private var credentialHealth = CredentialHealthStore()
-    #if DEBUG
-    @State private var showingSettingsForTest = false
-    #endif
     /// Profiles of one-off sessions, shared by every window because a session outlives the
     /// window that opened it.
     private static var oneOffServers = OneOffServers()
@@ -288,11 +285,6 @@ struct RootView: View {
                     DemoTerminalView()
                 }
             }
-            #if DEBUG
-            .sheet(isPresented: $showingSettingsForTest) {
-                NavigationStack { SettingsView() }
-            }
-            #endif
             .fullScreenCover(isPresented: $showingTransfersSheet) {
                 TransfersSheet(registry: transferRegistry, onOpenServer: { openServer($0) })
             }
@@ -402,21 +394,6 @@ struct RootView: View {
             }
             _ = sessionStore.isLaunchWindow(sceneID)
             if scenePhase == .active { sessionStore.noteSceneActive(sceneID) }
-            #if DEBUG
-            let args = ProcessInfo.processInfo.arguments
-            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_DEMO_TERMINAL") {
-                showingDemoTerminal = true
-            }
-            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_ADD_SERVER") {
-                showingAddServer = true
-            }
-            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_TRANSFERS") {
-                showingTransfersSheet = true
-            }
-            if !sensitiveContentIsBlocked, args.contains("-TERMEX_UI_TEST_OPEN_SETTINGS") {
-                showingSettingsForTest = true
-            }
-            #endif
             try? AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(modelContext.container))
             consumeIncomingURLIfNeeded()
             if !sensitiveContentIsBlocked {

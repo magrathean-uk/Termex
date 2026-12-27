@@ -37,16 +37,10 @@ enum AgentExtension: String {
 }
 
 enum AgentProtocolError: LocalizedError {
-    case invalidMessage
-    case unsupportedExtension
     case sessionBindFailed
 
     var errorDescription: String? {
         switch self {
-        case .invalidMessage:
-            return "Invalid agent message."
-        case .unsupportedExtension:
-            return "Unsupported agent extension."
         case .sessionBindFailed:
             return "Agent session bind failed."
         }

@@ -71,7 +71,6 @@ z00jQkHg==
 -----END OPENSSH PRIVATE KEY-----
 """
 
-    private let unencryptedPublicKeyLine = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCZ5c6rmGcNFmUVHCd7v3x4JGwKXFYGpL+EWeP1s2H4XL5QzirXyDmKjMpp5Q2D9laEi7AZlNm5hWgqLRT++2Y6lnEQLsRc60aL3NASoEITQKbrZWWFM7JqUwubG51s79oDTlXBc8Pe2BOztvMu10Fv/AohJuG4eumqhZ8+Btxmtkm7eodEvkHUuy6Jtt5PqzswT+dMVU80o7NEmeLQmQNcbC02teSycG2HI9KiqRLnHX+jTUuCY44GP45BIZn1xJe2+rrrYipZIMjKs4RYFxy1wjviUGOESKDWZJ+Ty6nREUJeKH2Q201EufZgHXbZGyau9p2f5+kV2elMY745Rld3 test"
     private let encryptedPublicKeyLine = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQD0xHGKOKYPra2XNht/rdtI45vtvb9LirgG0EZX0OfsMp8lwfxYZeHKNcPWw1mtPGh63KtF+RAeRafxI2yx5kmowm33PpwFxCXImmUZfifBPVKygkYyvJOjMNnuOkSUQ93CZKsjEbmHWysDuvmkpKOBjqkb/CKkQ5W4Xl4iWO/sCjoKU18FtdjQMuu8MD/rJfOUAiQLqYUTjrZIwV8D/IoVoUJWDn8p2vNT1kgTEhYLTZiQOZXS4AGcTv5cPHCdWB5xymwjz2sLlNy6+i9YRq4UsPK3Ysrx8EmaKQYJ/c0a2sMMGLPyEWQ47ggfg3Yg+SLvEoel+me8SNbD+1/aidjZ test"
 
     override class func setUp() {

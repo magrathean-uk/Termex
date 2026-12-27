@@ -17,10 +17,6 @@ final class LivenessGuard {
     var pauseAllActive: () -> Void = {}
     private var backgroundTask: UIBackgroundTaskIdentifier?
 
-    func shouldConfirmQuit() -> Bool {
-        activeTransferCount > 0 || hasActiveTransfers()
-    }
-
     func handleAppDidEnterBackground() {
         guard activeTransferCount > 0 || hasActiveTransfers() else { return }
         // Multiple scenePhase observers can deliver .background twice; ending

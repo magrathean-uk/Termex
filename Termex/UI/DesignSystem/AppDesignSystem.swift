@@ -20,7 +20,6 @@ enum TermexDesign {
 
     enum Control {
         static let minTapSize: CGFloat = 44
-        static let fullButtonMinHeight: CGFloat = 44
         static let compactPillMinHeight: CGFloat = 44
     }
 
@@ -28,13 +27,10 @@ enum TermexDesign {
         static let xs: CGFloat = 8
         static let s: CGFloat = 12
         static let m: CGFloat = 16
-        static let l: CGFloat = 20
-        static let xl: CGFloat = 24
     }
 
     enum Radius {
         static let card: CGFloat = 10
-        static let control: CGFloat = 8
         static let field: CGFloat = 8
     }
 
@@ -48,14 +44,10 @@ enum TermexDesign {
     /// Shared motion language. Use these instead of inline curves so the whole
     /// app feels coherent — see `using-the-motion-tokens` in the design notes.
     enum Motion {
-        /// Tactile button / press feedback. Short and snappy.
-        static let quick: Animation = .spring(response: 0.22, dampingFraction: 0.78)
         /// Default for content updates: list inserts, value changes, badge toggles.
         static let standard: Animation = .spring(response: 0.32, dampingFraction: 0.86)
         /// Hero transitions: onboarding ↔ main, onboarding step changes, sheet entrance.
         static let emphasis: Animation = .spring(response: 0.42, dampingFraction: 0.86)
-        /// Close / dismiss easing — directional, slightly faster than entrance.
-        static let dismissal: Animation = .easeIn(duration: 0.20)
     }
 
     /// "1 item" / "3 items". Counts here are whole numbers with regular English plurals.

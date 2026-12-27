@@ -17,7 +17,6 @@ struct TailnetImportRequest: Equatable, Sendable {
 enum TailnetImportError: LocalizedError, Equatable {
     case missingToken
     case invalidTailnet
-    case invalidEndpoint
     case transport(String)
     case httpStatus(Int, String?)
     case malformedResponse
@@ -28,8 +27,6 @@ enum TailnetImportError: LocalizedError, Equatable {
             return "API token is required."
         case .invalidTailnet:
             return "Tailnet name is invalid."
-        case .invalidEndpoint:
-            return "Tailscale API endpoint is invalid."
         case let .transport(message):
             return "Tailscale API request failed. \(message)"
         case let .httpStatus(status, message):
