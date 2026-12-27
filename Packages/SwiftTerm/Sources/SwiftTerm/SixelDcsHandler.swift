@@ -10,39 +10,72 @@ import Foundation
 // then calls into the front-end to attach the parsed image
 // into its internal representation to display the image.
 class SixelDcsHandler : DcsHandler {
+    // Termex patch: half of the 64 MB of 1.21.0, the same as for the other image strings.
+    static let maximumInputBytes = 32 * 1024 * 1024
+    // Termex patch: a few pixels wide and millions high is within the pixel count below, so each side
+    // has a limit too. 4096 is more than the longest side of an iPad screen.
+    static let maximumDimension = 4096
+    static let maximumPixelBytes = 64 * 1024 * 1024
+    static let maximumPixels = maximumPixelBytes / 4
+    static let maximumPixelWrites = 4 * maximumPixels
+
+    // Keep the limits local to Sixel. Tests can use smaller values to check
+    // each boundary without allocating a full-size bitmap.
+    struct Limits: Sendable {
+        let maximumInputBytes: Int
+        let maximumPixels: Int
+        let maximumPixelWrites: Int
+
+        static let `default` = Limits()
+
+        init(maximumInputBytes: Int = SixelDcsHandler.maximumInputBytes,
+             maximumPixels: Int = SixelDcsHandler.maximumPixels,
+             maximumPixelWrites: Int = SixelDcsHandler.maximumPixelWrites) {
+            precondition(maximumInputBytes >= 0)
+            precondition(maximumPixels > 0 && maximumPixels <= Int.max / 4)
+            precondition(maximumPixelWrites >= 0)
+            self.maximumInputBytes = maximumInputBytes
+            self.maximumPixels = maximumPixels
+            self.maximumPixelWrites = maximumPixelWrites
+        }
+    }
+
+    private let limits: Limits
     var data: [UInt8]
+    private(set) var invalid = false
+    private var pixelWrites = 0
     unowned var terminal: Terminal
 
-    // Termex patch: a few bytes of sixel data can ask for an image of any size, so an image that
-    // passes one of these limits is ignored. 4096 is more than the longest side of an iPad screen.
-    static let maximumDimension = 4096
-    // One for each pixel. Only an image that paints over itself again and again needs more.
-    static let maximumPaintedColumns = maximumDimension * maximumDimension
-    private var isTooLarge = false
-    private var paintedColumns = 0
-
-    public init (terminal: Terminal)
+    init (terminal: Terminal, limits: Limits = .default)
     {
         self.terminal = terminal
+        self.limits = limits
         data = []
     }
     
     func hook (collect: cstring, parameters: [Int],  flag: UInt8)
     {
         data = []
-        isTooLarge = false
+        pixels = []
+        palette = [:]
+        invalid = false
+        pixelWrites = 0
     }
     
     func put (data : ArraySlice<UInt8>) {
-        // Termex patch: the parser keeps sending the rest of a refused image, up to its terminator.
-        if isTooLarge || self.data.count + data.count > EscapeSequenceParser.maximumImageStringLength {
-            isTooLarge = true
-            self.data = []
+        guard !invalid else { return }
+        guard data.count <= limits.maximumInputBytes - self.data.count else {
+            reject()
             return
         }
-        for x in data {
-            self.data.append(x)
-        }
+        self.data.append(contentsOf: data)
+    }
+
+    private func reject() {
+        invalid = true
+        data = []
+        pixels = []
+        palette = [:]
     }
     
     private func nextInt(_ p: inout Int) -> Int? {
@@ -55,14 +88,19 @@ class SixelDcsHandler : DcsHandler {
             
             let digit = Int(c) - 48
             if let existing = result {
-                result = min (10 * existing + digit, EscapeSequenceParser.maximumParameterValue)
+                guard existing <= (Int.max - digit) / 10 else {
+                    reject()
+                    p = data.count
+                    return nil
+                }
+                result = 10 * existing + digit
             } else {
                 result = digit
             }
             
             p += 1
         }
-        return nil
+        return result
     }
     
     private func nextIntArray(_ p: inout Int) -> [Int] {
@@ -77,44 +115,38 @@ class SixelDcsHandler : DcsHandler {
                 break
             }
             
-            // Termex patch: a palette entry has five numbers.
-            if result.count < 5 {
-                result.append(next)
+            guard result.count < 32 else {
+                reject()
+                break
             }
+            result.append(next)
         }
         return result
-    }
-    
-    private func skipToCharacter(_ p: inout Int, _ char: Character) {
-        let value = char.asciiValue
-        while p < data.count {
-            if data[p] == value {
-                return
-            }
-            p += 1
-        }
     }
         
     let poundChar: UInt8 = 0x23 /* # */
     
     func unhook () {
-        guard !isTooLarge else {
+        defer {
+            data = []
+            palette = [:]
+        }
+        guard !invalid, !data.isEmpty else {
             return
         }
-        paintedColumns = 0
         var p = 0
         palette = [Int: UInt32]()
         x = 0
         y = 0
         maxX = 0
         maxY = 0
+        pixelWrites = 0
         
         // First iteration, scan the image to compute the size
-        skipToCharacter(&p, "#")
         let skipped = p
         var colorindex = 15
         
-        while p + 1 < data.count {
+        while p < data.count && !invalid {
             if data[p] == poundChar {
                 p += 1 // jump past #
                 
@@ -127,10 +159,7 @@ class SixelDcsHandler : DcsHandler {
                 continue
             }
             let oldP = p
-            sizePixels(&p, colorindex)
-            guard !isTooLarge else {
-                return
-            }
+            sizePixels(&p)
             // stop if there is no advancement
             if p <= oldP {
                 break
@@ -144,11 +173,13 @@ class SixelDcsHandler : DcsHandler {
         
         // Allocate the buffer, and parse again, this time
         // plotting the data into the pixels buffer
-        pixels = Array.init(repeating: 0, count: maxX*maxY*4)
+        guard !invalid, maxX > 0, maxY > 0 else { return }
+        guard validDimensions(maxX, maxY) else { reject(); return }
+        pixels = Array.init(repeating: 0, count: maxX * maxY * 4)
         p = skipped
         x = 0
         y = 0
-        while p + 1 < data.count {
+        while p < data.count && !invalid {
             if data[p] == poundChar {
                 p += 1 // jump past #
                 
@@ -178,6 +209,7 @@ class SixelDcsHandler : DcsHandler {
             }
         }
 
+        guard !invalid else { return }
         terminal.tdel?.createImageFromBitmap(source: terminal, bytes: &pixels, width: maxX, height: maxY)
     }
     
@@ -207,49 +239,37 @@ class SixelDcsHandler : DcsHandler {
         
         if color.count >= 5 && color[1] == 2 {
             let index = color[0]
-            let color: UInt32 = UInt32 ((pctToByte (color[2]) << 24) | (pctToByte(color [3]) << 16) | (pctToByte(color [4]) << 8) | 0xff)
+            let color: UInt32 = (UInt32(pctToByte(color[2])) << 24) | (UInt32(pctToByte(color[3])) << 16) | (UInt32(pctToByte(color[4])) << 8) | 0xff
             palette[index] = color
         }
     }
 
-    // read lines building up bitmap[y][x] with index into
-    // or -1 to mean transparent
-    private func sizePixels(_ p: inout Int, _ color: Int) {
-        func write(sixel: Int) {
-            if (sixel & 32) != 0 {
-                maxY = max (y&+6, maxY)
-            }
-            if (sixel & 16) != 0 {
-                maxY = max (y&+5, maxY)
-            }
-            if (sixel & 8) != 0 {
-                maxY = max (y&+4, maxY)
-            }
-            if (sixel & 4) != 0 {
-                maxY = max (y&+3, maxY)
-            }
-            if (sixel & 2) != 0 {
-                maxY = max (y&+2, maxY)
-            }
-            if (sixel & 1) != 0 {
-                maxY = max (y&+1, maxY)
-            }
-            x = x &+ 1
-        }
+    private func validDimensions(_ width: Int, _ height: Int) -> Bool {
+        width >= 0 && height >= 0 && width <= limits.maximumPixels && height <= limits.maximumPixels
+            && (height == 0 || width <= limits.maximumPixels / height)
+    }
 
+    // Check dimensions and expanded pixel work before allocating the bitmap.
+    private func sizePixels(_ p: inout Int) {
         var reps = 1
-        while p < data.count && data[p] != poundChar {
+        while p < data.count && data[p] != poundChar && !invalid {
             let c = data[p]
-            p = p &+ 1
+            p += 1
             
             switch c {
-                
             case 33: // ! repeats the next sixel a number of times
                 guard let value = nextInt(&p) else {
-                    // ignore repeat
                     continue
                 }
-                reps = value
+                guard value <= limits.maximumPixels else { reject(); return }
+                reps = max(1, value)
+
+            case 34: // Raster dimensions are hints; the painted area sets the bitmap size.
+                let attributes = nextIntArray(&p)
+                if attributes.count >= 4 && !validDimensions(attributes[2], attributes[3]) {
+                    reject()
+                    return
+                }
 
             // "$"  (dollar sign) character moves the sixel "cursor" to the "beginning of the current (same) line
             case 36:
@@ -258,25 +278,31 @@ class SixelDcsHandler : DcsHandler {
                 
             // (hyphen or minus sign) character moves the sixel "cursor" to the "beginning of the next line
             case 45:
-                y = y &+ 6
+                guard y <= limits.maximumPixels - 6 else { reject(); return }
+                y += 6
                 maxX = max (maxX, x)
                 x = 0
                 
             case 63...126:
-                // Termex patch: checks the whole run before the second pass draws it. Every column
-                // of a run has the same height, so the last one is enough for the size.
-                if reps > 0 {
-                    if c != 63 {
-                        paintedColumns += reps
-                    }
-                    x += reps - 1
-                    write(sixel: Int(c) - 63)
-                    if x > Self.maximumDimension || maxY > Self.maximumDimension || paintedColumns > Self.maximumPaintedColumns {
-                        isTooLarge = true
+                let sixel = Int(c) - 63
+                guard reps <= limits.maximumPixels - x else { reject(); return }
+                // Count only set pixels. Transparent runs are skipped in one
+                // step during decoding, even across many colour passes.
+                let workPerColumn = sixel.nonzeroBitCount
+                if workPerColumn > 0 {
+                    guard reps <= (limits.maximumPixelWrites - pixelWrites) / workPerColumn else {
+                        reject()
                         return
                     }
+                    pixelWrites += reps * workPerColumn
                 }
-                // back to not repeating
+                x += reps
+                for bit in 0..<6 where sixel & (1 << bit) != 0 {
+                    guard y <= limits.maximumPixels - bit - 1 else { reject(); return }
+                    maxY = max(maxY, y + bit + 1)
+                }
+                guard validDimensions(max(maxX, x), maxY),
+                      max(maxX, x) <= Self.maximumDimension, maxY <= Self.maximumDimension else { reject(); return } // Termex patch
                 reps = 1
                 
             case 10, 13:
@@ -296,35 +322,39 @@ class SixelDcsHandler : DcsHandler {
         let rgba: UInt32
         if let known = palette[color] {
             rgba = known
-        } else if color < terminal.defaultAnsiColors.count {
+        } else if color >= 0 && color < terminal.defaultAnsiColors.count {
             let standard = terminal.defaultAnsiColors[color]
-            rgba = UInt32 ((standard.red >> 8) << 24) |
-                UInt32 ((standard.green >> 8) << 16) |
-                UInt32 ((standard.blue >> 8) << 8) |
+            rgba = (UInt32(standard.red >> 8) << 24) |
+                (UInt32(standard.green >> 8) << 16) |
+                (UInt32(standard.blue >> 8) << 8) |
                 UInt32 (0xff)
         } else {
             rgba = transparent
         }
         
         func write(sixel: Int) {
-            var k = 0
-            while k < 6 {
-                let on = (sixel & (1 << k)) != 0
-                if on {
-                    let s = ((y &+ k)*maxX &+ x) * 4
+            guard x >= 0, x < maxX, y >= 0 else {
+                x = x &+ 1
+                return
+            }
+            var bits = sixel
+            while bits != 0 {
+                let k = bits.trailingZeroBitCount
+                if y + k < maxY {
+                    let s = ((y + k) * maxX + x) * 4
                     pixels[s]   = UInt8 (rgba >> 24)
                     pixels[s &+ 1] = UInt8 ((rgba >> 16) & 0xff)
                     pixels[s &+ 2] = UInt8 ((rgba >> 8) & 0xff)
                     pixels[s &+ 3] = UInt8 ((rgba) & 0xff)
                 }
-                k = k &+ 1
+                bits &= bits - 1
             }
             
             x = x &+ 1
         }
     
         var reps = 1
-        while p < data.count && data[p] != poundChar {
+        while p < data.count && data[p] != poundChar && !invalid {
             let c = data[p]
             p += 1
             
@@ -334,7 +364,10 @@ class SixelDcsHandler : DcsHandler {
                     // ignore repeat
                     continue
                 }
-                reps = value
+                reps = max(1, value)
+
+            case 34:
+                _ = nextIntArray(&p) // Raster attributes were checked in the first pass.
 
             // "$"  (dollar sign) character moves the sixel "cursor" to the "beginning of the current (same) line
             case 36:
@@ -346,13 +379,14 @@ class SixelDcsHandler : DcsHandler {
                 x = 0
                 
             case 63...126:
-                // Termex patch: a run of empty sixels only moves the cursor.
+                // Transparent padding changes the column but paints no pixels.
                 if c == 63 {
                     x += reps
-                } else {
-                    for _ in 0..<reps {
-                        write(sixel: Int(c) - 63)
-                    }
+                    reps = 1
+                    continue
+                }
+                for _ in 0..<reps {
+                    write(sixel: Int(c) - 63)
                 }
                 // back to not repeating
                 reps = 1

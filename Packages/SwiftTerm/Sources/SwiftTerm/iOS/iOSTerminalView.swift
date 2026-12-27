@@ -1879,8 +1879,11 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
     
     func scale (image: UIImage, size: CGSize) -> UIImage {
-        // Termex: nothing can be scaled from or to an empty or endless size.
-        guard image.size.termexIsDrawable, size.termexIsDrawable else {
+        guard image.size.width.isFinite, image.size.height.isFinite,
+              image.size.width > 0, image.size.height > 0,
+              size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0,
+              size.width <= 32_768, size.height <= 32_768 else {
             return image
         }
         UIGraphicsBeginImageContext(size)
@@ -1904,14 +1907,25 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     }
     
     func drawImageInStripe (image: TTImage, srcY: CGFloat, width: CGFloat, srcHeight: CGFloat, dstHeight: CGFloat, size: CGSize) -> TTImage? {
-        // Termex: UIKit traps on an empty or endless context.
-        guard image.size.termexIsDrawable, size.termexIsDrawable,
-              CGSize(width: width, height: srcHeight).termexIsDrawable,
-              CGSize(width: width, height: dstHeight).termexIsDrawable else {
+        guard image.size.width.isFinite, image.size.height.isFinite,
+              image.size.width > 0, image.size.height > 0,
+              srcY.isFinite, width.isFinite, srcHeight.isFinite, dstHeight.isFinite,
+              size.width.isFinite, size.height.isFinite,
+              width > 0, srcHeight > 0, dstHeight > 0,
+              size.width > 0, size.height > 0,
+              size.width <= 32_768, size.height <= 32_768 else {
             return nil
         }
-        let srcRect = CGRect(x: 0, y: CGFloat(srcY), width: image.size.width, height: srcHeight)
-        guard let cropCG = image.cgImage?.cropping(to: srcRect) else {
+        guard let source = image.cgImage else {
+            return nil
+        }
+        let scaleX = CGFloat(source.width) / image.size.width
+        let scaleY = CGFloat(source.height) / image.size.height
+        let srcRect = CGRect(x: 0,
+                             y: srcY * scaleY,
+                             width: image.size.width * scaleX,
+                             height: srcHeight * scaleY).integral
+        guard let cropCG = source.cropping(to: srcRect) else {
             return nil
         }
         let uicrop = UIImage (cgImage: cropCG)
@@ -1919,7 +1933,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         let destRect = CGRect(x: 0, y: 0, width: width, height: dstHeight)
         
         UIGraphicsBeginImageContextWithOptions(size, false, 0.0)
-        defer { UIGraphicsEndImageContext() } // Termex: also on the early return.
+        defer { UIGraphicsEndImageContext() }
         guard let ctx = UIGraphicsGetCurrentContext() else {
             return nil
         }

@@ -14,7 +14,7 @@ The app target links these components.
 
 | Component | Version | Licence (SPDX) | Copyright holder | Source |
 | --- | --- | --- | --- | --- |
-| SwiftTerm (vendored, `Packages/SwiftTerm`) | Modified copy of 1.20.0 (commit `5d14406`) | MIT | Miguel de Icaza; the xterm.js authors; SourceLair Private Company; Christopher Jeffrey | https://github.com/migueldeicaza/SwiftTerm |
+| SwiftTerm (vendored, `Packages/SwiftTerm`) | Modified copy of 1.21.0 (commit `222bb3b`) | MIT | Miguel de Icaza; the xterm.js authors; SourceLair Private Company; Christopher Jeffrey | https://github.com/migueldeicaza/SwiftTerm |
 | swift-nio-ssh (vendored, `Packages/swift-nio-ssh`) | Modified copy of 0.3.5 (commit `791437a`) | Apache-2.0 | Apple Inc. and the SwiftNIO project authors | https://github.com/Joannis/swift-nio-ssh, a fork of https://github.com/apple/swift-nio-ssh |
 | SwiftNIO | 2.106.1 (`ba59188`) | Apache-2.0 | Apple Inc. and the SwiftNIO project authors | https://github.com/apple/swift-nio |
 | Swift Crypto | 5.4.0 (`df01f95`) | Apache-2.0 | Apple Inc. and the SwiftCrypto project authors | https://github.com/apple/swift-crypto |
@@ -83,18 +83,18 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Modified SwiftTerm
 
-`Packages/SwiftTerm` is a modified copy of SwiftTerm 1.20.0 (commit `5d14406`,
-https://github.com/migueldeicaza/SwiftTerm). These files under `Sources/SwiftTerm`
-differ from that release: `Buffer.swift`, `BufferLine.swift`, `EscapeSequenceParser.swift`,
-`KittyGraphics.swift`, `SixelDcsHandler.swift`, `Terminal.swift`, `TerminalOptions.swift`,
-`Apple/AppleTerminalView.swift`, `Apple/TerminalViewDelegate.swift`,
+`Packages/SwiftTerm` is a modified copy of SwiftTerm 1.21.0 (commit `222bb3b`,
+https://github.com/migueldeicaza/SwiftTerm). That release comes from an older branch, so the copy
+also contains the changes that only release 1.20.0 (commit `5d14406`) has: the alternate scroll mode,
+the recovery of the Metal renderer and the triple click. These files under `Sources/SwiftTerm`
+differ from 1.21.0: `Buffer.swift`, `BufferLine.swift`, `EscapeSequenceParser.swift`,
+`KittyGraphics.swift`, `SelectionService.swift`, `SixelDcsHandler.swift`, `Terminal.swift`,
+`TerminalOptions.swift`, `Apple/AppleTerminalView.swift`, `Apple/TerminalViewDelegate.swift`,
 `Apple/Metal/CoreTextGlyphRasterizer.swift`, `Apple/Metal/GlyphAtlas.swift`,
-`Apple/Metal/MetalBufferingMode.swift`, `Apple/Metal/MetalTerminalRenderer.swift`,
-`Apple/Metal/Shaders.metal`, `Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift`
-and `iOS/iOSTerminalView.swift`. `Apple/SelectionHandleGeometry.swift` is new and was
-written by Magrathean for Termex. The copy also contains the security fixes of SwiftTerm 1.21.0 for
-GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw, GHSA-ggcc-64xw-85x4 and GHSA-4fp8-c22g-v2h2, partly taken
-over and partly in Termex's own form. The package manifest, the Makefile and the README also
+`Apple/Metal/MetalBufferingMode.swift`, `Apple/Metal/MetalRendererRecovery.swift`,
+`Apple/Metal/MetalTerminalRenderer.swift`, `Apple/Metal/Shaders.metal`,
+`Mac/MacLocalTerminalView.swift`, `Mac/MacTerminalView.swift` and `iOS/iOSTerminalView.swift`.
+`Apple/SelectionHandleGeometry.swift` is new and was written by Magrathean for Termex. The package manifest, the Makefile and the README also
 differ. The sample apps, `termcast`, the benchmarks, the fuzzer and the other upstream development
 tools are not included. Termex changes to the sources are marked `// Termex patch:` where they are
 made (for example, `AppleTerminalView.swift` makes `queuePendingDisplay` public and adds `noteUserInput(sent:)` so Termex's paste keeps SwiftTerm's

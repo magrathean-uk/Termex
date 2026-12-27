@@ -775,7 +775,7 @@ open class Terminal {
         currentBidiState = options.initialBidiState
         bidiArrowKeySwap = options.initialBidiArrowKeySwap
         // This duplicates the setup above, but
-        parser = EscapeSequenceParser()
+        parser = EscapeSequenceParser(maximumOscBytes: options.maximumOscBytes)
         normalBuffer = Buffer(cols: cols, rows: rows, tabStopWidth: tabStopWidth,
                               scrollback: options.scrollback, bidiState: currentBidiState)
         normalBuffer.fillViewportRows()
@@ -1085,35 +1085,88 @@ open class Terminal {
         }
     }
     
+    /// Collects the payload of one DCS request, up to a fixed size.
+    ///
+    /// When the payload is more than the limit, the accumulator discards all
+    /// of it. It never truncates the payload, so a handler cannot answer a
+    /// request from a prefix of it.
+    struct BoundedDcsPayload {
+        /// Largest payload that the accumulator keeps.
+        let limit: Int
+
+        /// The collected bytes, or `nil` when the payload is more than ``limit``.
+        private(set) var bytes: [UInt8]? = []
+
+        init (limit: Int)
+        {
+            self.limit = limit
+        }
+
+        /// Starts a new, empty payload.
+        mutating func reset ()
+        {
+            bytes = []
+        }
+
+        mutating func append (_ data: ArraySlice<UInt8>)
+        {
+            guard let count = bytes?.count else {
+                return
+            }
+            if data.count > limit - count {
+                bytes = nil
+                return
+            }
+            bytes?.append (contentsOf: data)
+        }
+
+        /// Returns the payload, or `nil` when it was discarded, and starts a
+        /// new, empty payload.
+        mutating func take () -> [UInt8]?
+        {
+            defer { bytes = [] }
+            return bytes
+        }
+    }
+
     // DCS $ q Pt ST
     // DECRQSS (https://vt100.net/docs/vt510-rm/DECRQSS.html)
     //   Request Status String (DECRQSS), VT420 and up.
     // Response: DECRPSS (https://vt100.net/docs/vt510-rm/DECRPSS.html)
     class DECRQSS : DcsHandler {
-        // Termex patch: the known requests have one or two characters, so the rest is not kept.
-        static let maximumRequestLength = 16
-        var data: [UInt8]
+        /// Valid DECRQSS request strings handled by ``unhook()``.
+        static let knownRequests = ["\"q", "\"p", "r", "m", "s", " q"]
+
+        /// Largest request payload kept before discarding the request as invalid.
+        /// Matches the length of the longest valid DECRQSS request.
+        static let maximumRequestBytes = 2
+
+        private(set) var payload = BoundedDcsPayload (limit: maximumRequestBytes)
         unowned var terminal: Terminal
 
         public init (terminal: Terminal)
         {
             self.terminal = terminal
-            data = []
         }
 
         func hook (collect: cstring, parameters: [Int],  flag: UInt8)
         {
-            data = []
+            payload.reset ()
         }
         
         func put (data : ArraySlice<UInt8>)
         {
-            self.data.append(contentsOf: data.prefix(max(0, Self.maximumRequestLength - self.data.count)))
+            payload.append (data)
         }
         
         func unhook ()
         {
-            let newData = String (bytes: data, encoding: .ascii)
+            guard let bytes = payload.take () else {
+                terminal.log ("DECRQSS request is more than \(Self.maximumRequestBytes) bytes")
+                terminal.sendResponse (terminal.cc.DCS, "0$r", terminal.cc.ST)
+                return
+            }
+            let newData = String (bytes: bytes, encoding: .ascii)
             var ok = 1 // 0 means the request is valid according to docs, but tests expect 0?
             var result: String
             switch (newData) {
@@ -1143,6 +1196,15 @@ open class Terminal {
             }
             terminal.sendResponse (terminal.cc.DCS, "\(ok)$r\(result)", terminal.cc.ST)
         }
+    }
+
+    var activeDcsHandlerForTesting: DcsHandler? {
+        parser.activeDcsHandler
+    }
+
+    func resetParserForTesting ()
+    {
+        parser.reset ()
     }
 
     // Configures the EscapeSequenceParser with fallback handlers and print handling
@@ -2586,8 +2648,7 @@ open class Terminal {
     
     func resetColor (_ number: Int)
     {
-        // Termex patch: a negative number reached the arrays below.
-        guard (0...255).contains(number) else {
+        guard ansiColors.indices.contains(number), defaultAnsiColors.indices.contains(number) else {
             return
         }
         ansiColors [number] = defaultAnsiColors [number]
@@ -2825,8 +2886,8 @@ open class Terminal {
         /// Parses the dimension specification ("auto", "N%", "Npx" or "N") and returns the enum value for it
         /// puts some artificial limits, to prevent bloat or attacks
         func parseDimension(_ kv: [String:String], key: String) -> ImageSizeRequest {
-            let artificialDimensionSizeLimit = 1024*4
-            let artificialColumnLimit = 200
+            let artificialDimensionSizeLimit = options.inlineImages.maximumDisplayDimension
+            let artificialColumnLimit = options.inlineImages.maximumExplicitColumns
             
             guard let v = kv [key] else {
                 return .auto
@@ -2837,10 +2898,10 @@ open class Terminal {
                 return .auto
             }
             if v.hasSuffix("px") {
-                if let n = Int (v.dropLast(2)), n > 0, n < artificialDimensionSizeLimit { return .pixels (n) }
+                if let n = Int (v.dropLast(2)), n > 0, n <= artificialDimensionSizeLimit { return .pixels (n) }
                 return .auto
             }
-            if let n = Int (v), n > 0, n < artificialColumnLimit { return .cells(n) }
+            if let n = Int (v), n > 0, n <= artificialColumnLimit { return .cells(n) }
             return .auto
         }
         
@@ -4071,29 +4132,25 @@ open class Terminal {
             // https://marc.info/?l=bugtraq&m=104612710031920&w=2
             sendResponse (cc.OSC, "l", cc.ST)
         case [22, 0], [22, 0, 0]:
-            Terminal.saveTitle (terminalTitle, in: &terminalTitleStack)
-            Terminal.saveTitle (iconTitle, in: &terminalIconStack)
+            pushTitleStack(&terminalTitleStack, value: terminalTitle)
+            pushTitleStack(&terminalIconStack, value: iconTitle)
         case [22, 1]:
-            Terminal.saveTitle (iconTitle, in: &terminalIconStack)
+            pushTitleStack(&terminalIconStack, value: iconTitle)
         case [22, 2]:
-            Terminal.saveTitle (terminalTitle, in: &terminalTitleStack)
+            pushTitleStack(&terminalTitleStack, value: terminalTitle)
         case [23, 0], [23, 0, 0]:
-            if let nt = terminalTitleStack.last {
-                terminalTitleStack = terminalTitleStack.dropLast()
+            if let nt = terminalTitleStack.popLast() {
                 setTitle(text: nt)
             }
-            if let nt = terminalIconStack.last {
-                terminalIconStack = terminalIconStack.dropLast()
+            if let nt = terminalIconStack.popLast() {
                 setIconTitle(text: nt)
             }
         case [23, 1]:
-            if let nt = terminalTitleStack.last {
-                terminalTitleStack = terminalTitleStack.dropLast()
+            if let nt = terminalTitleStack.popLast() {
                 setTitle(text: nt)
             }
         case [23, 2]:
-            if let nt = terminalIconStack.last {
-                terminalIconStack = terminalIconStack.dropLast()
+            if let nt = terminalIconStack.popLast() {
                 setIconTitle(text: nt)
             }
 
@@ -4107,8 +4164,9 @@ open class Terminal {
     {
         guard collect.isEmpty else { return }
 
-        // Termex patch: as xterm and Ghostty, ignore a region of fewer than two columns (after the right
-        // margin is limited to the screen). One column cannot hold a wide character.
+        // As xterm and Ghostty: a region must have two columns or more. A
+        // request with left >= right (after right is clamped to the screen)
+        // is ignored. A region of one column cannot hold a wide character.
         let left = max (1, pars.count > 0 ? pars [0] : 1)
         let rightParameter = pars.count > 1 ? pars [1] : 0
         let right = min (cols, rightParameter == 0 ? cols : rightParameter)
@@ -7060,20 +7118,20 @@ open class Terminal {
         abort ()
     }
     
+    // Termex patch: 10 as in xterm, where 1.21.0 keeps 64.
+    static let maximumTitleStackDepth = 10
+
     var terminalTitle: String = ""              // The Xterm terminal title
     var iconTitle: String = ""                  // The Xterm minimized window title
     var terminalTitleStack: [String] = []
     var terminalIconStack: [String] = []
 
-    // Termex patch: a program can save titles without end, so the oldest one goes, as in xterm.
-    static let maximumSavedTitles = 10
-
-    private static func saveTitle (_ title: String, in stack: inout [String])
+    private func pushTitleStack (_ stack: inout [String], value: String)
     {
-        if stack.count >= maximumSavedTitles {
-            stack.removeFirst (stack.count - maximumSavedTitles + 1)
+        if stack.count >= Terminal.maximumTitleStackDepth {
+            stack.removeFirst()
         }
-        stack.append (title)
+        stack.append(value)
     }
     
     public func setTitle (text: String)
