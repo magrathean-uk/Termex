@@ -2,6 +2,7 @@
 """Checks the UI test scripts with a stand-in for xcodebuild. Needs no Xcode."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -138,10 +139,10 @@ class UITestScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, self.gate_calls())
 
-        documented = set()
-        for line in (REPO_ROOT / "docs/development/runbook.md").read_text().splitlines():
-            if line.startswith("swift test --package-path Packages/"):
-                documented.add((line.split()[3].split("/")[1], "--force-resolved-versions" in line))
+        # Every such command in the runbook, also one inside a sentence.
+        commands = re.findall(r"swift test --package-path Packages/(\S+)([^`\n]*)",
+                              (REPO_ROOT / "docs/development/runbook.md").read_text())
+        documented = {(package, "--force-resolved-versions" in flags) for package, flags in commands}
         self.assertEqual({(call[2].split("/")[-1], "--force-resolved-versions" in call) for call in calls}, documented)
 
     def test_gate_uses_the_given_package_folders_and_jobs(self):
