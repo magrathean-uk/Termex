@@ -106,5 +106,7 @@ done
 
 target="$out/$family"
 [[ ! -e "$target" ]] || mv "$target" "$previous"
+# mv would put this set inside a folder that another capture has published in the meantime.
+[[ ! -e "$target" ]] || { echo "Another capture has just written $target. This set is dropped." >&2; exit 1; }
 mv "$captured/$family" "$target"
 print -rl -- "$target"/${^expected}

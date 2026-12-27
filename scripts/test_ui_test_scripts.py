@@ -257,6 +257,16 @@ class CaptureScreenshotTests(unittest.TestCase):
         self.assertEqual(result.returncode, 9, result.stderr)
         self.assert_unchanged(result)
 
+    def test_a_set_published_by_another_capture_is_left_alone(self):
+        (self.root / "bin" / "mv").write_text(
+            f'#!/bin/sh\n{shutil.which("mv")} "$@"\n'
+            '[ -e "$2/other.png" ] || { mkdir -p "$OUT/iphone" && echo other > "$OUT/iphone/other.png"; }\n')
+        (self.root / "bin" / "mv").chmod(0o755)
+        result = self.capture([f"iphone/{shot}" for shot in self.SHOTS], OUT=str(self.out))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Another capture", result.stderr)
+        self.assertEqual([path.name for path in (self.out / "iphone").iterdir()], ["other.png"])
+
     def test_a_failed_test_run_or_conversion_keeps_the_earlier_output(self):
         full = [f"iphone/{shot}" for shot in self.SHOTS]
         result = self.capture(full, STUB_STATUS="65")
