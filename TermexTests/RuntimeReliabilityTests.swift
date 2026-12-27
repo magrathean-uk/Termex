@@ -867,6 +867,64 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(forwards(config(ports: [5432, 6432])), ["5432 db1"])
     }
 
+    func testForwardRemovedInTheFirstRunSetupStaysAwayAfterTheSave() throws {
+        let suite = "forward-setup-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let context = ModelContext(try makeContainer())
+        let store = ArchiveImportMemoryStore()
+        func entry(_ alias: String, ports: [Int]) -> ResolvedHostConfig {
+            ResolvedHostConfig(
+                hostAlias: alias,
+                hostName: "example.com",
+                localForwards: ports.map {
+                    SSHForwardSpec(kind: .local, bindAddress: "127.0.0.1", bindPort: $0, targetHost: "db1", targetPort: 5432)
+                }
+            )
+        }
+        /// The draft that the setup makes once an entry was applied and its rows were edited.
+        func draft(_ entry: ResolvedHostConfig, keeping forwards: [PortForwardConfig]) throws -> OnboardingServerDraft {
+            try XCTUnwrap(ServerProfileDraftBuilder(
+                name: entry.hostAlias, hostname: entry.hostName, port: "22", username: "deploy", password: "",
+                authMode: .auto, selectedKeyIDs: ["key"], selectedCertificateIDs: [], identitiesOnly: false,
+                portForwards: forwards, jumpHost: .direct,
+                configForwards: SSHConfigImportSupport.portForwards(from: entry)
+            ).makeDraft())
+        }
+        func started(_ entry: ResolvedHostConfig, on id: UUID) throws -> [String] {
+            let server = try XCTUnwrap(context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == id })
+            return ForwardingCoordinator.configuredForwards(
+                config: entry, server: ServerSnapshot(server: server), defaults: defaults
+            ).forwards.map { "\($0.bindPort) \($0.targetHost ?? "")" }
+        }
+        let first = entry("first", ports: [5432, 6432])
+        var offered = SSHConfigImportSupport.portForwards(from: first)
+        offered[0].targetAddress = "db2"
+        let own = PortForwardConfig(type: .local, bindPort: 7432, targetAddress: "db3", targetPort: 5432)
+
+        // One changed, one removed and one new. A failed save notes nothing; the same draft can be saved again.
+        let edited = try draft(first, keeping: [offered[0], own])
+        XCTAssertThrowsError(
+            try OnboardingCompletionPolicy.save(edited, context: context, secureStore: store.adapter, defaults: defaults) { _ in
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        )
+        XCTAssertTrue(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
+        let id = try OnboardingCompletionPolicy.save(
+            edited, context: context, secureStore: store.adapter, defaults: defaults
+        )
+        XCTAssertEqual(try started(first, on: id), ["5432 db2", "7432 db3"])
+        XCTAssertEqual(try started(entry("first", ports: [5432, 6432, 8432]), on: id), ["5432 db2", "7432 db3", "8432 db1"])
+
+        // Only the entry that was applied last counts, and only for the server that was saved from it.
+        let second = entry("second", ports: [6432])
+        let other = try OnboardingCompletionPolicy.save(
+            draft(second, keeping: []), context: context, secureStore: store.adapter, defaults: defaults
+        )
+        XCTAssertEqual(try started(second, on: other), [])
+        XCTAssertEqual(try started(first, on: other), ["5432 db1"])
+    }
+
     func testOnlyAddressesOfTheLocalNetworkAskForItsPermission() {
         for host in ["192.168.1.4", "10.0.0.1", "nas.local", "fd00::1", "fc00::1", "FE80::1%en0", "[fd12::1]", "::1"] {
             XCTAssertTrue(LocalNetworkPermissionTrigger.requiresLocalNetworkPermission(for: host), host)
