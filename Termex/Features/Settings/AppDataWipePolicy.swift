@@ -34,7 +34,7 @@ struct AppDataWipeResult: Equatable {
             message += " Some saved passwords or keys could not be removed from this device. Termex tries again when you next open it. Wipe again if you want to be sure."
         }
         if !removedAllFiles {
-            message += " Some temporary files could not be removed. Restart Termex, then wipe again to remove them."
+            message += " Some files, such as temporary files or the imported SSH config, could not be removed. Restart Termex, then wipe again to remove them."
         }
         return message
     }
