@@ -21,7 +21,8 @@ release metadata, not here.
   keys are not imported.
 - `ForwardAgent No` and `ForwardAgent false` in an imported `ssh_config` now keep agent forwarding off. Before, only
   `no` in small letters did. Yes and no are read in any letter case for `IdentitiesOnly`, `PasswordAuthentication` and
-  `PubkeyAuthentication` too.
+  `PubkeyAuthentication` too. A `ForwardAgent` with the path of an agent socket is off, because Termex cannot use that
+  agent.
 - SSH and Mosh attach the same tmux session. The session is still found after the host or user name of its server
   changes. A lost session keeps retrying while the app is in front, and a memory warning ends only sessions that had
   already stopped.
