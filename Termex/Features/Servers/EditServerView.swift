@@ -1082,20 +1082,7 @@ struct EditServerView: View {
 
     private func readUTF8TextFile(from url: URL, logger: Logger) throws -> String {
         logger.debug(" inline import file selected: \(url.lastPathComponent, privacy: .public)")
-        let hasAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if hasAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "Termex.FileImport", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text."
-            ])
-        }
-        return text
+        return try ServerFormFile.readUTF8Text(from: url)
     }
 
     /// Servers available as jump hosts (excludes self to prevent circular reference)
