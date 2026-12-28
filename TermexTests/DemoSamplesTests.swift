@@ -125,6 +125,94 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertEqual(RootRoutePersistence.load(defaults: adapter).kind, .none)
     }
 
+    private enum FixtureError: Error { case injected }
+
+    /// Fails one exit, saves something else from the visible context, and opens the store again before the retry.
+    private func checkFailedExitThenRetry(failFetch: Bool) throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-demo-exit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        func open() throws -> ModelContext {
+            ModelContext(try TermexModelContainerFactory.makeContainer(syncMode: .localOnly, directory: directory))
+        }
+        func members(_ context: ModelContext) throws -> [UUID]? {
+            try context.fetch(FetchDescriptor<Workplace>()).first { $0.name == "Mine" }?.serverIDs
+        }
+
+        let mineID = UUID()
+        let store = Store()
+        RootRoutePersistence.save(.workspace([DemoSamples.demoServerID, mineID]), defaults: store.adapter)
+        store.strings["recentWorkspaceServerIDs"] = "\(DemoSamples.demoServerID.uuidString),\(mineID.uuidString)"
+        let routes = store.strings
+
+        do {
+            let visible = try open()
+            let mine = ServerProfile(id: mineID, name: "Mine", hostname: "box.example.com", username: "me")
+            visible.insert(mine)
+            let workplace = Workplace(name: "Mine")
+            workplace.serverIDs = [mineID, DemoSamples.demoServerID]
+            visible.insert(workplace)
+            try DemoSamples.seed(in: visible)
+            mine.name = "Renamed"
+
+            XCTAssertThrowsError(try DemoSamples.purgeInIsolation(
+                behind: visible,
+                defaults: store.adapter,
+                beforeFetch: { if failFetch { throw FixtureError.injected } },
+                commit: { _ in throw FixtureError.injected }
+            ))
+
+            XCTAssertFalse(visible.hasChanges, "a later save must have nothing of the removal to write")
+            XCTAssertEqual(Set(try servers(visible).map(\.id)), DemoSamples.sampleServerIDs.union([mineID]))
+            XCTAssertEqual(workplace.serverIDs, [mineID, DemoSamples.demoServerID])
+            visible.insert(Snippet(name: "Unrelated", command: "ls"))
+            try visible.save()
+        }
+
+        let reopened = try open()
+        XCTAssertEqual(Set(try servers(reopened).map(\.id)), DemoSamples.sampleServerIDs.union([mineID]))
+        XCTAssertEqual(try servers(reopened).first { $0.id == mineID }?.name, "Renamed")
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<Workplace>()), 2)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<Snippet>()), DemoSamples.snippetSeeds.count + 1)
+        XCTAssertEqual(try members(reopened), [mineID, DemoSamples.demoServerID])
+        XCTAssertEqual(store.strings, routes)
+
+        XCTAssertEqual(
+            try DemoSamples.purgeInIsolation(behind: reopened, defaults: store.adapter).removedServers, 2
+        )
+
+        let cleaned = try open()
+        XCTAssertEqual(try servers(cleaned).map(\.id), [mineID])
+        XCTAssertEqual(try cleaned.fetch(FetchDescriptor<Workplace>()).map(\.name), ["Mine"])
+        XCTAssertEqual(try cleaned.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Unrelated"])
+        XCTAssertEqual(try members(cleaned), [mineID])
+        XCTAssertEqual(RootRoutePersistence.load(defaults: store.adapter).serverIDs, [mineID])
+        XCTAssertEqual(store.strings["recentWorkspaceServerIDs"], mineID.uuidString)
+    }
+
+    func testFailedFetchLeavesNothingForALaterSaveAndCanBeRetried() throws {
+        try checkFailedExitThenRetry(failFetch: true)
+    }
+
+    func testFailedSaveLeavesNothingForALaterSaveAndCanBeRetried() throws {
+        try checkFailedExitThenRetry(failFetch: false)
+    }
+
+    func testAnEditThatIsNotSavedYetKeepsItsSample() throws {
+        let context = try makeContext()
+        context.autosaveEnabled = false
+        try DemoSamples.seed(in: context)
+        let staging = try XCTUnwrap(servers(context).first { $0.id == DemoSamples.stagingServerID })
+        staging.name = "Edited"
+
+        try DemoSamples.purgeInIsolation(behind: context, defaults: Store().adapter)
+
+        let saved = try servers(ModelContext(context.container))
+        XCTAssertEqual(Set(saved.map(\.id)), DemoSamples.sampleServerIDs)
+        XCTAssertTrue(saved.contains { $0.name == "Edited" })
+    }
+
     func testLegacyRandomIDSamplesAreAdoptedNotDuplicated() throws {
         let context = try makeContext()
         context.insert(ServerProfile(name: "Demo Server", hostname: "Demo.Termex.App", username: "demo"))

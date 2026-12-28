@@ -142,16 +142,41 @@ enum DemoSamples {
         var removedServers = 0
     }
 
+    /// Removes the untouched samples from the store behind `visible`, the context that the screens use.
+    /// The removal has its own context, so when it fails, `visible` holds nothing of it that a later
+    /// save could write, and the same call can be made again.
+    @MainActor
+    @discardableResult
+    static func purgeInIsolation(
+        behind visible: ModelContext,
+        defaults: DefaultsAdapter = .live,
+        beforeFetch: () throws -> Void = {},
+        commit: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> PurgeResult {
+        // The other context reads only what is saved, and an edit that still waits can be what keeps a sample.
+        if visible.hasChanges { try visible.save() }
+        let context = ModelContext(visible.container)
+        context.autosaveEnabled = false
+        return try purgeUnmodified(in: context, defaults: defaults, beforeFetch: beforeFetch, commit: commit)
+    }
+
+    static func exitFailedMessage(for error: any Error) -> String {
+        "The samples could not be removed: \(error.localizedDescription)\n\nNothing was deleted. The samples are still here, and Demo Mode stays on so that they cannot connect to a real server. To try again, tap Exit Demo Mode."
+    }
+
     /// Removes the samples the user has not touched. Edited samples stay (the
     /// connect-time guard keeps them inert until the host is changed), and so
     /// does anything the user created. Saved routes that name a removed sample
-    /// are dropped.
+    /// are dropped. A failure leaves its changes in `context`, so the app calls `purgeInIsolation`.
     @MainActor
     @discardableResult
     static func purgeUnmodified(
         in context: ModelContext,
-        defaults: DefaultsAdapter = .live
+        defaults: DefaultsAdapter = .live,
+        beforeFetch: () throws -> Void = {},
+        commit: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> PurgeResult {
+        try beforeFetch()
         var result = PurgeResult()
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let workplaces = try context.fetch(FetchDescriptor<Workplace>())
@@ -195,7 +220,7 @@ enum DemoSamples {
             for serverID in doomedServers { workplace.removeServerID(serverID) }
         }
 
-        try context.save()
+        try commit(context)
 
         result.removedServers = doomedServers.count
 

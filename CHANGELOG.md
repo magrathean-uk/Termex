@@ -46,6 +46,8 @@ release metadata, not here.
   one, so another device cannot send the old password to the new host.
 - Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
   startup snippet that still needs a value is not sent, and the app says which value is missing.
+- When the samples cannot be removed, Demo Mode stays on and says so, and nothing is lost: samples, workspaces and the
+  last opened screen stay as they were until Exit Demo Mode works.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
   when it is used, and 0 means no keepalive.
 

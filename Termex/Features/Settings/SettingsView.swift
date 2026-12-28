@@ -536,6 +536,7 @@ struct SettingsView: View {
     @State private var showingWipeConfirmation = false
     @State private var showingResetConfirmation = false
     @State private var wipeErrorMessage: String?
+    @State private var demoExitErrorMessage: String?
     @State private var accountProblem: CloudKitSyncFailure?
     private let launchSyncMode = TermexModelContainerFactory.launchSyncMode
     private let syncStatus = CloudKitSyncStatus.shared
@@ -886,6 +887,17 @@ struct SettingsView: View {
                     exitDemoMode()
                 }
                 .accessibilityIdentifier("settings.exitDemoMode")
+                .alert(
+                    "Demo Mode Is Still On",
+                    isPresented: Binding(
+                        get: { demoExitErrorMessage != nil },
+                        set: { if !$0 { demoExitErrorMessage = nil } }
+                    )
+                ) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(demoExitErrorMessage ?? "Unknown error")
+                }
             } else {
                 Button("Enter Demo Mode") {
                     enterDemoMode()
@@ -1094,16 +1106,18 @@ extension SettingsView {
         appModeManager.isDemoMode = true
     }
 
-    /// Sessions are simulated, so they go first. Samples follow; if removal
-    /// fails the samples stay, and the connect-time guard keeps them inert.
+    /// The samples go first. If that fails, Demo Mode stays on with its simulated sessions and the saved
+    /// routes, because the next launch without it could copy the samples to iCloud.
     @MainActor
     fileprivate func exitDemoMode() {
-        SessionStore.shared.removeAll()
         do {
-            try DemoSamples.purgeUnmodified(in: modelContext)
+            try DemoSamples.purgeInIsolation(behind: modelContext)
         } catch {
             Log.general.error("Failed to remove demo samples: \(error.localizedDescription, privacy: .private)")
+            demoExitErrorMessage = DemoSamples.exitFailedMessage(for: error)
+            return
         }
+        SessionStore.shared.removeAll()
         appModeManager.isDemoMode = false
     }
 }
