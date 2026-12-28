@@ -180,7 +180,7 @@ struct FatalErrorView: View {
 
     private func cleanupExport() {
         if let exportURL {
-            try? FileManager.default.removeItem(at: exportURL)
+            ExportFolder.remove(exportURL)
         }
         exportURL = nil
     }

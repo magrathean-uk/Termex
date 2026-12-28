@@ -1057,25 +1057,35 @@ enum TermexArchiveTransfer {
         try exportArchive(from: context, password: password, secureStore: .live)
     }
 
+    /// Tests pass their own `folder` and `now`.
     static func exportArchive(
         from context: ModelContext,
         password: String,
-        secureStore: SecureStoreAdapter
+        secureStore: SecureStoreAdapter,
+        in folder: URL? = nil,
+        now: Date = Date()
     ) throws -> URL {
         let password = try validatedExportPassword(password)
-        return try writeArchive(makePayload(from: context, secureStore: secureStore), password: password)
+        return try writeArchive(
+            makePayload(from: context, secureStore: secureStore), password: password, in: folder, now: now
+        )
     }
 
     /// Exports without blocking the screen while the key is derived. When the calling task is
     /// cancelled, no archive is left behind.
-    static func exportArchiveInBackground(from context: ModelContext, password: String) async throws -> URL {
+    static func exportArchiveInBackground(
+        from context: ModelContext,
+        password: String,
+        in folder: URL? = nil,
+        now: Date = Date()
+    ) async throws -> URL {
         let password = try validatedExportPassword(password)
         let payload = try makePayload(from: context, secureStore: .live)
         let url = try await Task.detached(priority: .userInitiated) {
-            try Self.writeArchive(payload, password: password)
+            try Self.writeArchive(payload, password: password, in: folder, now: now)
         }.value
         guard !Task.isCancelled else {
-            try? FileManager.default.removeItem(at: url)
+            ExportFolder.remove(url)
             throw CancellationError()
         }
         return url
@@ -1104,8 +1114,14 @@ enum TermexArchiveTransfer {
         ).build(from: context)
     }
 
-    private nonisolated static func writeArchive(_ payload: TermexArchivePayload, password: String) throws -> URL {
-        try cleanupGeneratedArchives(removeAll: false)
+    private nonisolated static func writeArchive(
+        _ payload: TermexArchivePayload,
+        password: String,
+        in base: URL?,
+        now: Date
+    ) throws -> URL {
+        let base = base ?? archiveBaseURL()
+        try cleanupGeneratedArchives(in: base, removeAll: false)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1114,22 +1130,23 @@ enum TermexArchiveTransfer {
         let envelope = try encrypt(plaintext, password: password)
         let manifest = manifestPolicy.makeManifest(
             appVersion: payload.appVersion,
-            createdAt: Date(),
+            createdAt: now,
             counts: manifestPolicy.counts(for: payload),
             plaintext: plaintext
         )
         let document = TermexArchiveDocumentV2(manifest: manifest, envelope: envelope)
 
-        var folder = archiveBaseURL()
-        let archiveURL = folder.appendingPathComponent(archiveName(), isDirectory: false)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // The file only waits for the share sheet, so it must not reach a device backup.
-        var folderValues = URLResourceValues()
-        folderValues.isExcludedFromBackup = true
-        try? folder.setResourceValues(folderValues)
         let archiveData = try encoder.encode(document)
-        try archiveData.write(to: archiveURL, options: [.atomic, .completeFileProtection])
-        return archiveURL
+        return try ExportFolder.write(in: base) { folder in
+            // The file only waits for the share sheet, so it must not reach a device backup.
+            var folder = folder
+            var folderValues = URLResourceValues()
+            folderValues.isExcludedFromBackup = true
+            try? folder.setResourceValues(folderValues)
+            let archiveURL = folder.appendingPathComponent(archiveName(at: now), isDirectory: false)
+            try archiveData.write(to: archiveURL, options: [.atomic, .completeFileProtection])
+            return archiveURL
+        }
     }
 
     static func importArchive(from url: URL, password: String, into context: ModelContext) throws -> TermexImportSummary {
@@ -1786,9 +1803,9 @@ enum TermexArchiveTransfer {
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
 
-    private nonisolated static func archiveName() -> String {
+    private nonisolated static func archiveName(at date: Date) -> String {
         let formatter = ISO8601DateFormatter()
-        let timestamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let timestamp = formatter.string(from: date).replacingOccurrences(of: ":", with: "-")
         return "\(timestamp).\(archiveExtension)"
     }
 
@@ -1796,16 +1813,15 @@ enum TermexArchiveTransfer {
     /// launch, when no share sheet can be using one.
     static func removeLeftoverArchives() {
         do {
-            try cleanupGeneratedArchives(removeAll: true)
+            try cleanupGeneratedArchives(in: archiveBaseURL(), removeAll: true)
         } catch {
             Log.diagnosticsError("Failed to remove leftover archives: \(error.localizedDescription)")
         }
     }
 
-    private nonisolated static func cleanupGeneratedArchives(removeAll: Bool) throws {
+    private nonisolated static func cleanupGeneratedArchives(in baseURL: URL, removeAll: Bool) throws {
         let fileManager = FileManager.default
         try? fileManager.removeItem(at: legacyArchiveBaseURL())
-        let baseURL = archiveBaseURL()
 
         guard fileManager.fileExists(atPath: baseURL.path) else { return }
         if removeAll {

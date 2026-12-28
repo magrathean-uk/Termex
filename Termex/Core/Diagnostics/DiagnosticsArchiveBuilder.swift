@@ -38,18 +38,33 @@ enum DiagnosticsArchiveBuilder {
     private static let bundleRetention: TimeInterval = 7 * 24 * 60 * 60
 
     /// Blocks the main thread while it redacts; a screen should call `buildArchiveInBackground`.
+    /// Tests pass their own `folder` and `now`.
     @MainActor
-    static func buildArchive(for request: DiagnosticsArchiveRequest) throws -> URL {
-        try writeArchive(from: snapshot(for: request))
+    static func buildArchive(
+        for request: DiagnosticsArchiveRequest,
+        in folder: URL? = nil,
+        now: Date = Date()
+    ) throws -> URL {
+        try writeArchive(from: snapshot(for: request), in: folder, now: now)
     }
 
-    /// Redacting a full transcript can take seconds, so only the copy is made on the main actor.
+    /// Redacting a full transcript can take seconds, so only the copy is made on the main actor. When the calling
+    /// task is cancelled, no bundle is left behind.
     @MainActor
-    static func buildArchiveInBackground(for request: DiagnosticsArchiveRequest) async throws -> URL {
+    static func buildArchiveInBackground(
+        for request: DiagnosticsArchiveRequest,
+        in folder: URL? = nil,
+        now: Date = Date()
+    ) async throws -> URL {
         let copied = snapshot(for: request)
-        return try await Task.detached(priority: .userInitiated) {
-            try Self.writeArchive(from: copied)
+        let url = try await Task.detached(priority: .userInitiated) {
+            try Self.writeArchive(from: copied, in: folder, now: now)
         }.value
+        guard !Task.isCancelled else {
+            ExportFolder.remove(url)
+            throw CancellationError()
+        }
+        return url
     }
 
     @MainActor
@@ -76,9 +91,16 @@ enum DiagnosticsArchiveBuilder {
         )
     }
 
-    private static func writeArchive(from snapshot: DiagnosticsArchiveSnapshot) throws -> URL {
+    private static func writeArchive(from snapshot: DiagnosticsArchiveSnapshot, in base: URL?, now: Date) throws -> URL {
+        let base = base ?? archiveBaseURL()
+        try cleanupGeneratedArchives(in: base, removeAll: false)
+        return try ExportFolder.write(in: base) { folder in
+            try writeBundle(from: snapshot, in: folder, now: now)
+        }
+    }
+
+    private static func writeBundle(from snapshot: DiagnosticsArchiveSnapshot, in folder: URL, now: Date) throws -> URL {
         let request = snapshot.request
-        try cleanupGeneratedArchives(removeAll: false)
         try? Log.flushMirroredLogs()
         let redactedSessionEvents = snapshot.sessionEvents.map(redacted)
         let redactedDiagnosticsEntries = snapshot.diagnosticsEntries.map(redacted)
@@ -88,7 +110,7 @@ enum DiagnosticsArchiveBuilder {
         let crashDiagnostics = CrashDiagnosticsStore.shared.storedPayloadJSON()
             .compactMap { redactedJSON($0) }
         let manifest = DiagnosticsArchiveManifest(
-            generatedAt: Date(),
+            generatedAt: now,
             scopeName: redacted(request.scopeName),
             serverID: request.serverID,
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
@@ -102,9 +124,9 @@ enum DiagnosticsArchiveBuilder {
             crashDiagnosticCount: crashDiagnostics.count
         )
 
-        let archiveURL = archiveBaseURL()
-            .appendingPathComponent(archiveName(for: request.scopeName), isDirectory: true)
-        try FileManager.default.createDirectory(at: archiveURL, withIntermediateDirectories: true)
+        let archiveURL = folder
+            .appendingPathComponent(archiveName(for: request.scopeName, at: now), isDirectory: true)
+        try FileManager.default.createDirectory(at: archiveURL, withIntermediateDirectories: false)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -168,7 +190,7 @@ enum DiagnosticsArchiveBuilder {
         DiagnosticsLogStore.shared.clearAll()
         CrashDiagnosticsStore.shared.clear()
         try? Log.clearMirroredLogs()
-        try cleanupGeneratedArchives(removeAll: true)
+        try cleanupGeneratedArchives(in: archiveBaseURL(), removeAll: true)
     }
 
     private static func archiveBaseURL() -> URL {
@@ -177,8 +199,8 @@ enum DiagnosticsArchiveBuilder {
         return baseURL.appendingPathComponent(bundleDirectoryName, isDirectory: true)
     }
 
-    private static func archiveName(for scopeName: String) -> String {
-        let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+    private static func archiveName(for scopeName: String, at date: Date) -> String {
+        let timestamp = ISO8601DateFormatter().string(from: date).replacingOccurrences(of: ":", with: "-")
         return "\(timestamp)-\(safeSlug(scopeName)).\(bundleExtension)"
     }
 
@@ -253,9 +275,8 @@ enum DiagnosticsArchiveBuilder {
         return Data((scopedLines.joined(separator: "\n") + "\n").utf8)
     }
 
-    private static func cleanupGeneratedArchives(removeAll: Bool) throws {
+    private static func cleanupGeneratedArchives(in baseURL: URL, removeAll: Bool) throws {
         let fileManager = FileManager.default
-        let baseURL = archiveBaseURL()
 
         guard fileManager.fileExists(atPath: baseURL.path) else { return }
 

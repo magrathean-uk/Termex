@@ -461,4 +461,85 @@ final class ArchiveRoundTripTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: unfinished.path))
     }
+
+    // MARK: Exports at the same moment
+
+    /// A folder that only one test uses, and one instant for all its exports.
+    private static let instant = Date(timeIntervalSince1970: 1_700_000_000.1)
+
+    private func makeExportFolder() -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ArchiveRoundTripTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    private func export(in folder: URL) throws -> URL {
+        try TermexArchiveTransfer.exportArchive(
+            from: ArchiveImportFixture.makeContext(), password: Self.password,
+            secureStore: ArchiveImportMemoryStore().adapter, in: folder, now: Self.instant
+        )
+    }
+
+    func testExportsAtTheSameMomentKeepTheirOwnFiles() throws {
+        let folder = makeExportFolder()
+        let first = try export(in: folder)
+        let firstData = try Data(contentsOf: first)
+
+        let second = try export(in: folder)
+
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(first.lastPathComponent, "2023-11-14T22-13-20Z.termexarchive")
+        XCTAssertEqual(second.lastPathComponent, first.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: first), firstData)
+        // What a closing share sheet does.
+        ExportFolder.remove(second)
+        XCTAssertEqual(try Data(contentsOf: first), firstData)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+    }
+
+    func testCancelledOrFailedExportLeavesTheOtherUsable() async throws {
+        let folder = makeExportFolder()
+        let first = try export(in: folder)
+        let firstData = try Data(contentsOf: first)
+        let context = try ArchiveImportFixture.makeContext()
+
+        let cancelled = Task {
+            try await TermexArchiveTransfer.exportArchiveInBackground(
+                from: context, password: Self.password, in: folder, now: Self.instant
+            )
+        }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected the export to stop")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: first), firstData)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        XCTAssertThrowsError(try export(in: folder))
+        XCTAssertEqual(try Data(contentsOf: first), firstData)
+    }
+
+    /// Earlier versions wrote the file straight into the folder.
+    func testExportRemovesOldArchivesOfBothLayouts() throws {
+        let folder = makeExportFolder()
+        let old = try export(in: folder).deletingLastPathComponent()
+        let legacy = folder.appendingPathComponent("2023-11-14T22-13-20Z.termexarchive")
+        try Data("synthetic".utf8).write(to: legacy)
+        for item in [old, legacy] {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSinceNow: -25 * 60 * 60)], ofItemAtPath: item.path
+            )
+        }
+
+        let kept = try export(in: folder)
+
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: folder.path),
+            [kept.deletingLastPathComponent().lastPathComponent]
+        )
+    }
 }

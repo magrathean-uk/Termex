@@ -490,6 +490,85 @@ final class DiagnosticsRedactorTests: XCTestCase {
         }
     }
 
+    /// A folder that only one test uses.
+    private func makeExportFolder() -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiagnosticsExports-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    /// The contents of each file of a bundle, by name.
+    private func files(of bundle: URL) throws -> [String: Data] {
+        let names = try FileManager.default.contentsOfDirectory(atPath: bundle.path)
+        return try Dictionary(uniqueKeysWithValues: names.map {
+            ($0, try Data(contentsOf: bundle.appendingPathComponent($0)))
+        })
+    }
+
+    /// The README lists exactly the other files of its own bundle.
+    private func assertReadmeMatches(_ files: [String: Data], line: UInt = #line) {
+        let listed = String(decoding: files["README.txt"] ?? Data(), as: UTF8.self)
+            .split(separator: "\n")
+            .filter { $0.hasPrefix("- ") }
+            .compactMap { $0.dropFirst(2).split(separator: ":").first.map(String.init) }
+        XCTAssertEqual(listed.sorted(), files.keys.filter { $0 != "README.txt" }.sorted(), line: line)
+    }
+
+    @MainActor
+    func testBundlesOfTheSameScopeAndMomentKeepTheirOwnFiles() throws {
+        let folder = makeExportFolder()
+        let now = Date(timeIntervalSince1970: 1_700_000_000.1)
+        let first = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(scopeName: "app", transcript: Data("$ ls\n".utf8)), in: folder, now: now
+        )
+        let firstFiles = try files(of: first)
+
+        let second = try DiagnosticsArchiveBuilder.buildArchive(
+            for: DiagnosticsArchiveRequest(scopeName: "app"), in: folder, now: now
+        )
+        let secondFiles = try files(of: second)
+
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(first.lastPathComponent, "2023-11-14T22-13-20Z-app.termexdiag")
+        XCTAssertEqual(second.lastPathComponent, first.lastPathComponent)
+        XCTAssertEqual(try files(of: first), firstFiles)
+        XCTAssertNotNil(firstFiles["transcript.txt"])
+        XCTAssertNil(secondFiles["transcript.txt"])
+        assertReadmeMatches(firstFiles)
+        assertReadmeMatches(secondFiles)
+
+        // What a closing share sheet does.
+        ExportFolder.remove(first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        XCTAssertEqual(try files(of: second), secondFiles)
+    }
+
+    @MainActor
+    func testCancelledOrFailedBundleLeavesTheOtherUsable() async throws {
+        let folder = makeExportFolder()
+        let now = Date(timeIntervalSince1970: 1_700_000_000.1)
+        let request = DiagnosticsArchiveRequest(scopeName: "app")
+        let first = try DiagnosticsArchiveBuilder.buildArchive(for: request, in: folder, now: now)
+        let firstFiles = try files(of: first)
+
+        let cancelled = Task {
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: request, in: folder, now: now)
+        }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected the bundle to stop")
+        } catch is CancellationError {}
+        XCTAssertEqual(try files(of: first), firstFiles)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        XCTAssertThrowsError(try DiagnosticsArchiveBuilder.buildArchive(for: request, in: folder, now: now))
+        XCTAssertEqual(try files(of: first), firstFiles)
+    }
+
     /// MetricKit blobs may be pretty-printed; a line like `"reason" : "Cookie: x",` is not
     /// JSON on its own, so text redaction alone would mask past the closing quote.
     @MainActor
