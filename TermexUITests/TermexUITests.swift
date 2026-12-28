@@ -89,32 +89,7 @@ final class TermexUITests: XCTestCase {
     func testOnboardingJumpHostPickersKeepTheDraft() throws {
         let app = configuredApp(directImport: false)
         app.launch()
-
-        startOnboardingSetup(in: app)
-
-        // The destination keeps its password mode, so the only list of keys is the one of the jump host.
-        let createJumpButton = app.buttons["onboarding.jump.mode.custom"]
-        XCTAssertTrue(expandOnboardingDisclosure("onboarding.section.jumpHost", revealing: createJumpButton, in: app))
-        XCTAssertTrue(tapWhenHittable(createJumpButton, in: app, timeout: 5))
-
-        let jumpHostField = app.textFields["onboarding.jump.host"]
-        XCTAssertTrue(scrollToElement(jumpHostField, in: app))
-        jumpHostField.clearAndTypeText("bastion.example.invalid")
-        dismissOnboardingKeyboard(in: app)
-
-        let reuseToggle = app.switches["Use same auth + identities as destination"].firstMatch
-        XCTAssertTrue(scrollToElement(reuseToggle, in: app))
-        if reuseToggle.value as? String == "1" {
-            // The element fills the row, and a tap on the label does not turn the switch inside it.
-            let control = reuseToggle.switches.firstMatch
-            (control.exists ? control : reuseToggle).tap()
-        }
-        let jumpImportButton = app.buttons["onboarding.importKey.jumpHost"]
-        if !jumpImportButton.waitForExistence(timeout: 2) {
-            let keySegments = app.segmentedControls.buttons.matching(NSPredicate(format: "label == %@", "Key"))
-            let jumpKeySegment = keySegments.element(boundBy: max(0, keySegments.count - 1))
-            XCTAssertTrue(tapWhenHittable(jumpKeySegment, in: app))
-        }
+        openJumpHostKeyRows(in: app)
 
         let keyToggle = generateKey(named: "Jump Picker Key", from: "onboarding.generateKey.jumpHost", in: app)
         for button in ["onboarding.importKey.jumpHost", "onboarding.importCertificate.jumpHost"] {
@@ -123,6 +98,42 @@ final class TermexUITests: XCTestCase {
             assertSelected(keyToggle, in: app)
         }
         assertText("bastion.example.invalid", in: "onboarding.jump.host", app: app)
+    }
+
+    @MainActor
+    func testOnboardingKeyPickerKeepsTheSelectedCertificate() throws {
+        let app = certificateImportApp()
+        app.launch()
+        startOnboardingSetup(in: app)
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+        assertKeyPickerKeepsCertificate(
+            importedWith: "onboarding.importCertificate.destination", keyButton: "onboarding.importKey.destination", in: app
+        )
+    }
+
+    @MainActor
+    func testOnboardingJumpHostKeyPickerKeepsTheSelectedCertificate() throws {
+        let app = certificateImportApp()
+        app.launch()
+        openJumpHostKeyRows(in: app)
+        assertKeyPickerKeepsCertificate(
+            importedWith: "onboarding.importCertificate.jumpHost", keyButton: "onboarding.importKey.jumpHost", in: app
+        )
+    }
+
+    @MainActor
+    func testAddServerKeyPickerKeepsTheSelectedCertificate() throws {
+        let app = certificateImportApp()
+        app.launch()
+        openAddServerSheet(in: app)
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+        assertKeyPickerKeepsCertificate(
+            importedWith: "editServer.importCertificate", keyButton: "editServer.importKey", in: app
+        )
     }
 
     @MainActor
@@ -1457,21 +1468,70 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(button, in: app), "The form is not usable after Cancel", file: file, line: line)
     }
 
-    /// The picker belongs to another process, so its button can be listed in the app or in SpringBoard.
+    /// Import Certificate adds a throwaway certificate at once. Without a key to add, Import Key opens the picker.
+    @MainActor
+    private func certificateImportApp() -> XCUIApplication {
+        let app = configuredApp(keyText: "")
+        app.launchEnvironment["TERMEX_UI_TEST_CERT_NAME"] = "Picker Certificate"
+        app.launchEnvironment["TERMEX_UI_TEST_CERT_TEXT"] = MarketingScreenshotTests.demoCertificateText
+        return app
+    }
+
+    @MainActor
+    private func assertKeyPickerKeepsCertificate(
+        importedWith certificateButton: String, keyButton: String, in app: XCUIApplication,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let button = app.buttons[certificateButton].firstMatch
+        XCTAssertTrue(tapWhenHittable(button, in: app, timeout: 10), "\(certificateButton) cannot be tapped", file: file, line: line)
+        let toggle = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Picker Certificate")).firstMatch
+        assertSelected(toggle, in: app, file: file, line: line)
+        openAndCancelDocumentPicker(from: keyButton, in: app, file: file, line: line)
+        openAndCancelDocumentPicker(from: keyButton, in: app, file: file, line: line)
+        assertSelected(toggle, in: app, file: file, line: line)
+    }
+
+    /// Fills in a custom jump host with its own keys. The destination keeps its password mode, so the only lists of
+    /// keys and certificates are those of the jump host.
+    @MainActor
+    private func openJumpHostKeyRows(in app: XCUIApplication) {
+        startOnboardingSetup(in: app)
+        let createJumpButton = app.buttons["onboarding.jump.mode.custom"]
+        XCTAssertTrue(expandOnboardingDisclosure("onboarding.section.jumpHost", revealing: createJumpButton, in: app))
+        XCTAssertTrue(tapWhenHittable(createJumpButton, in: app, timeout: 5))
+
+        let jumpHostField = app.textFields["onboarding.jump.host"]
+        XCTAssertTrue(scrollToElement(jumpHostField, in: app))
+        jumpHostField.clearAndTypeText("bastion.example.invalid")
+        dismissOnboardingKeyboard(in: app)
+
+        let reuseToggle = app.switches["Use same auth + identities as destination"].firstMatch
+        XCTAssertTrue(scrollToElement(reuseToggle, in: app))
+        if reuseToggle.value as? String == "1" {
+            // The element fills the row, and a tap on the label does not turn the switch inside it.
+            let control = reuseToggle.switches.firstMatch
+            (control.exists ? control : reuseToggle).tap()
+        }
+        let keySegments = app.segmentedControls.buttons.matching(NSPredicate(format: "label == %@", "Key"))
+        let jumpKeySegment = keySegments.element(boundBy: max(0, keySegments.count - 1))
+        XCTAssertTrue(tapWhenHittable(jumpKeySegment, in: app))
+    }
+
+    /// The picker belongs to another process, so its button can be listed in the app or in SpringBoard. The form
+    /// behind the picker has a Cancel button too. It is listed but covered, so it must not be taken.
     @MainActor
     private func tapDocumentPickerCancel(in app: XCUIApplication, timeout: TimeInterval = 10) -> Bool {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let containers = [app.otherElements["documentPicker.sheet"], app, springboard]
+        let sheet = app.otherElements["documentPicker.sheet"]
+        let titled = NSPredicate(format: "label IN %@", ["Cancel", "Close"])
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
-            for container in containers {
-                for title in ["Cancel", "Close"] {
-                    let button = container.buttons[title].firstMatch
-                    if button.exists {
-                        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                        return true
-                    }
-                }
+            let ownButtons = [sheet, springboard].map { $0.buttons.matching(titled).firstMatch }
+            let button = ownButtons.first(where: \.exists)
+                ?? app.buttons.matching(titled).allElementsBoundByIndex.first(where: \.isHittable)
+            if let button {
+                button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                return true
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < deadline
