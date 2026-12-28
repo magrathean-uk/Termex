@@ -96,6 +96,7 @@ struct TailnetImportView: View {
                 loadStoredAccount()
             }
             .onChange(of: request) {
+                errorMessage = nil
                 list.sourceChanged(to: request)
             }
             .onDisappear {
