@@ -143,6 +143,8 @@ release metadata, not here.
 - The first screen has "I already use Termex", to import an archive or turn on iCloud sync.
 - Importing known_hosts pins every name on a line, refuses damaged keys and says why entries were skipped.
 - Installing the shell integration again replaces an older version in place.
+- Starting or stopping a remote forward no longer waits for ever for a server that does not answer. A port that the server
+  opens after that is closed again.
 - Port forwards added by hand survive a second drop, a stopped one stays in the list, and one that you changed or removed
   in the server settings is no longer replaced by the one from the SSH config.
 - Duplicate Server copies a server with its settings and password. Quick Connect accepts user names with an @ sign.
