@@ -14,6 +14,8 @@ release metadata, not here.
   `ssh://` jump hosts and `ClearAllForwardings`. `%h`, `%n`, `%p` and `%r` in a jump host are filled in. A line that
   looks like a misspelt `Host` or `Match` is refused. A host is refused when a `Match` block that may apply sets its
   `HostName`, `User`, `Port` or `IdentityFile`. A config over 512 KB or with more than 2,000 blocks is refused.
+- In Demo Mode, a local forward is shown as active, counted and offered for preview only once its preview can be opened.
+  One that cannot start, or that stops later, says so and can be retried.
 - Termex no longer freezes in rare cases while it stores whether usage counts may be sent.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that

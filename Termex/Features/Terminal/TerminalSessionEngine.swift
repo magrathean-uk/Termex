@@ -112,7 +112,7 @@ func inactiveForwardMessage(for forward: SSHForward) -> String {
 
 func shouldClearForwardErrorAfterRecovery(activeForwards: [ForwardSession], recoveredIndex: Int) -> Bool {
     !activeForwards.enumerated().contains { index, forward in
-        index != recoveredIndex && forward.status != .active && !forward.isStoppedByUser
+        index != recoveredIndex && forward.hasIssue
     }
 }
 
@@ -120,7 +120,7 @@ func forwardIssueMessage(for session: ForwardSession) -> String? {
     guard !session.isStoppedByUser else { return nil }
     let lastError = session.lastError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     switch session.status {
-    case .active:
+    case .starting, .active:
         return nil
     case .inactive:
         switch lastError {
@@ -136,7 +136,7 @@ func forwardIssueMessage(for session: ForwardSession) -> String? {
 
 func remainingForwardIssueMessage(activeForwards: [ForwardSession], excluding excludedID: UUID? = nil) -> String? {
     activeForwards
-        .first(where: { $0.id != excludedID && $0.status != .active && !$0.isStoppedByUser })
+        .first(where: { $0.id != excludedID && $0.hasIssue })
         .flatMap(forwardIssueMessage(for:))
 }
 
@@ -294,7 +294,11 @@ final class TerminalSessionEngine {
             keepAliveInterval: keepAliveInterval
         )
     }
-    private var demoForwardServers: [UUID: DemoForwardServer] = [:]
+    /// The preview listeners of the simulated local forwards, by row.
+    private var demoForwardListeners: [UUID: any DemoForwardListener] = [:]
+    /// Starts that wait until their listener is ready, has failed or is stopped, by row.
+    private var demoForwardWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private let makeDemoForwardListener: DemoForwardListenerFactory
     private let isDemoModeEnabledProvider: () -> Bool
     private let transport: SSHTransportAdapter
     private let transportRegistry: TerminalTransportRegistry
@@ -373,6 +377,9 @@ final class TerminalSessionEngine {
         },
         localSessionFactory: @escaping @Sendable (String) -> any TerminalTransportSession = { username in
             LocalTerminalTransportSession(username: username)
+        },
+        makeDemoForwardListener: @escaping DemoForwardListenerFactory = { port, onEvent in
+            DemoForwardServer(port: port, onEvent: onEvent)
         }
     ) {
         self.server = server
@@ -383,6 +390,7 @@ final class TerminalSessionEngine {
         self.trustProgress = trustProgress
         self.hasSavedTmuxSession = hasSavedTmuxSession
         self.localSessionFactory = localSessionFactory
+        self.makeDemoForwardListener = makeDemoForwardListener
         self.connectionReport = ConnectionReport(serverName: server.displayName)
     }
     
@@ -991,7 +999,7 @@ final class TerminalSessionEngine {
         activeConnectionTransport = nil
         
         if isDemoModeEnabled {
-            stopDemoForwardServers()
+            detachAllForwards()
             Task {
                 await currentSession?.close()
             }
@@ -1380,8 +1388,9 @@ final class TerminalSessionEngine {
             status: "Connected to demo server",
             event: "Started demo server session."
         )
+        let generation = connectionGeneration
         Task { @MainActor [weak self] in
-            await self?.startDemoConfiguredForwards()
+            await self?.startDemoConfiguredForwards(generation: generation)
         }
     }
 
@@ -1935,7 +1944,7 @@ final class TerminalSessionEngine {
     @discardableResult
     func startForward(_ forward: SSHForward, source: ForwardSource) async -> ForwardSession? {
         if isDemoModeEnabled {
-            return startDemoForward(forward, source: source)
+            return await startDemoForward(forward, source: source)
         }
         guard let host = cachedHost, let auth = cachedAuth else {
             forwardError = "No active connection."
@@ -1987,9 +1996,14 @@ final class TerminalSessionEngine {
     @MainActor
     @discardableResult
     func retryForward(_ session: ForwardSession) async -> ForwardSession? {
+        if isDemoModeEnabled {
+            guard activeForwards.contains(where: { $0.id == session.id }) else { return nil }
+            releaseDemoForward(session.id)
+            return await startDemoForward(session.forward, source: session.source, replacing: session.id)
+        }
         // The replaced row's handle may still hold a lease (and its port);
         // release it before the new start so no handle is dropped unstopped.
-        if !isDemoModeEnabled, let host = cachedHost {
+        if let host = cachedHost {
             let generation = connectionGeneration
             let epoch = forwardEpoch
             await stopForwardHandles([session.handle], host: host)?.value
@@ -2061,10 +2075,8 @@ final class TerminalSessionEngine {
     @MainActor
     func stopForward(_ session: ForwardSession) async {
         if isDemoModeEnabled {
-            if session.requiresRemoteStop {
-                demoForwardServers.removeValue(forKey: session.handle.id)?.stop()
-            }
             activeForwards.removeAll { $0.id == session.id }
+            releaseDemoForward(session.id)
             forwardError = remainingForwardIssueMessage(activeForwards: activeForwards)
             return
         }
@@ -2099,7 +2111,7 @@ final class TerminalSessionEngine {
         forwardRetryOnPortRelease.removeAll()
         var handles: [SSHForwardHandle] = []
         if isDemoModeEnabled {
-            stopDemoForwardServers()
+            for row in activeForwards { releaseDemoForward(row.id) }
         } else {
             handles = activeForwards.map(\.handle)
         }
@@ -2763,28 +2775,88 @@ final class TerminalSessionEngine {
         isDemoModeEnabledProvider()
     }
 
-    private func startDemoForward(_ forward: SSHForward, source: ForwardSource) -> ForwardSession {
-        let handle = SSHForwardHandle(boundAddress: forward.bindAddress, boundPort: forward.bindPort)
-        if forward.kind == .local, let server = DemoForwardServer(port: forward.bindPort) {
-            demoForwardServers[handle.id] = server
+    /// Shows the row at once and returns it when it is active. A remote or dynamic forward is only simulated.
+    /// A local one opens a listener for the web preview, so it becomes active when that listener is ready.
+    private func startDemoForward(
+        _ forward: SSHForward,
+        source: ForwardSource,
+        replacing replacedID: UUID? = nil
+    ) async -> ForwardSession? {
+        let row = ForwardSession(
+            handle: SSHForwardHandle(boundAddress: forward.bindAddress, boundPort: forward.bindPort),
+            forward: forward,
+            source: source,
+            status: forward.kind == .local ? .starting : .active
+        )
+        if let index = activeForwards.firstIndex(where: { $0.id == replacedID }) {
+            activeForwards[index] = row
+        } else {
+            activeForwards.append(row)
         }
-        let session = ForwardSession(handle: handle, forward: forward, source: source)
-        activeForwards.append(session)
-        forwardError = nil
-        recordEvent(kind: "forward.start", message: "Started simulated \(describeForward(forward)) from \(source.rawValue) configuration.")
-        return session
+        forwardError = remainingForwardIssueMessage(activeForwards: activeForwards)
+        guard row.status == .starting else {
+            recordDemoForwardStart(row)
+            return row
+        }
+
+        let listener = makeDemoForwardListener(forward.bindPort) { [weak self] event in
+            self?.demoForwardListenerDidChange(event, for: row.id)
+        }
+        guard let listener else {
+            demoForwardListenerDidChange(.failed, for: row.id)
+            return nil
+        }
+        demoForwardListeners[row.id] = listener
+        await withCheckedContinuation { demoForwardWaiters[row.id] = $0 }
+        return activeForwards.first { $0.id == row.id && $0.status == .active }
     }
 
-    private func startDemoConfiguredForwards() async {
+    /// Every start has a row ID of its own, so an event that comes after a stop, a retry or a disconnect
+    /// finds no row and changes nothing.
+    private func demoForwardListenerDidChange(_ event: DemoForwardListenerEvent, for id: UUID) {
+        guard let index = activeForwards.firstIndex(where: { $0.id == id }) else { return }
+        let row = activeForwards[index]
+        switch event {
+        case .ready:
+            guard row.status == .starting else { return }
+            activeForwards[index].status = .active
+            recordDemoForwardStart(row)
+            demoForwardWaiters.removeValue(forKey: id)?.resume()
+        case .failed:
+            guard row.requiresRemoteStop else { return }
+            let port = row.forward.bindPort
+            let message = row.status == .starting
+                ? "The demo preview could not start on port \(port). Retry, or use another port."
+                : "The demo preview on port \(port) stopped. Retry to start it again."
+            activeForwards[index].status = .error
+            activeForwards[index].lastError = message
+            forwardError = message
+            recordEvent(kind: "forward.failed", message: "Simulated \(describeForward(row.forward)): \(message)")
+            releaseDemoForward(id)
+        }
+    }
+
+    private func recordDemoForwardStart(_ row: ForwardSession) {
+        recordEvent(
+            kind: "forward.start",
+            message: "Started simulated \(describeForward(row.forward)) from \(row.source.rawValue) configuration."
+        )
+    }
+
+    /// `generation` is that of the demo session that asked for the forwards; a later one starts its own.
+    private func startDemoConfiguredForwards(generation: UInt64) async {
         let forwards = ForwardingCoordinator.configuredForwards(config: nil, server: ServerSnapshot(server: server)).forwards
-        for forward in forwards where !activeForwards.contains(where: { $0.forward.bindPort == forward.bindPort }) {
-            _ = startDemoForward(forward, source: .config)
+        for forward in forwards {
+            guard connectionGeneration == generation else { return }
+            guard !activeForwards.contains(where: { $0.forward.bindPort == forward.bindPort }) else { continue }
+            _ = await startDemoForward(forward, source: .config)
         }
     }
 
-    private func stopDemoForwardServers() {
-        demoForwardServers.values.forEach { $0.stop() }
-        demoForwardServers.removeAll()
+    /// Closes the listener of a row, if it has one, and ends the start that waits for it.
+    private func releaseDemoForward(_ id: UUID) {
+        demoForwardListeners.removeValue(forKey: id)?.stop()
+        demoForwardWaiters.removeValue(forKey: id)?.resume()
     }
 
     // MARK: - Status

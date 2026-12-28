@@ -343,6 +343,7 @@ struct ForwardsView: View {
 
     private func statusColor(for status: ForwardSession.Status) -> Color {
         switch status {
+        case .starting: return .orange
         case .active: return .green
         case .inactive: return .gray
         case .error: return .red
