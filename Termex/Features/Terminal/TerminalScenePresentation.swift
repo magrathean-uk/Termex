@@ -418,16 +418,29 @@ struct SessionLimitView: View {
     }
 
     private func disconnectButton(_ server: ServerProfile) -> some View {
-        // Without the destructive role: a swipe would take the row away before the user has answered.
-        Button("Disconnect") {
-            // Closes SSH; a persistent tmux session keeps running on the server.
-            disconnectQuestion = store.requestDisconnect(of: server.id) { store.remove(serverID: server.id) }
-        }
-        .tint(.red)
-        .accessibilityLabel("Disconnect \(server.displayName)")
+        SessionListDisconnectButton(server: server, store: store, question: $disconnectQuestion)
     }
 
     private func confirmDisconnect(_ question: DisconnectQuestion) {
         store.confirmDisconnect(question) { store.remove(serverID: question.serverID) }
+    }
+}
+
+/// Disconnect in a row of the session list. The list shows the question.
+struct SessionListDisconnectButton: View {
+    let server: ServerProfile
+    let store: SessionStore
+    @Binding var question: DisconnectQuestion?
+
+    var body: some View {
+        // Without the destructive role: a swipe would take the row away before the user has answered.
+        Button("Disconnect", action: disconnect)
+            .tint(.red)
+            .accessibilityLabel("Disconnect \(server.displayName)")
+    }
+
+    /// Closes SSH; a persistent tmux session keeps running on the server.
+    func disconnect() {
+        question = store.requestDisconnect(of: server.id) { store.remove(serverID: server.id) }
     }
 }

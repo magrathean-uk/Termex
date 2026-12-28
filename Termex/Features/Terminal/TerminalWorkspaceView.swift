@@ -600,19 +600,13 @@ struct TerminalWorkspaceView: View {
         guard let id = focusedPaneID(),
               let server = activeServers.first(where: { $0.id == id }),
               let model = existingViewModel(for: id) else { return [:] }
-        let controller = model.terminalController
-        var handlers: [TerminalCommand: () -> Void] = [
-            .closeTerminal: {
-                disconnectQuestion = SessionStore.shared.requestDisconnect(of: id) { remove(server) }
-            },
-            .clearScreen: { controller.clearScreen() },
-            .clearScrollback: { controller.clearScrollback() },
-            .resetTerminal: { controller.resetTerminal() }
-        ]
-        if !model.isConnected {
-            handlers[.reconnect] = { model.recoveryActions(using: modelContext).reconnect() }
-        }
-        return handlers
+        return WorkspacePaneCommands.handlers(
+            for: model,
+            in: .shared,
+            using: modelContext,
+            ask: { disconnectQuestion = $0 },
+            close: { remove(server) }
+        )
     }
 
     /// The pane whose terminal has keyboard focus in this window, if exactly one does.
@@ -826,6 +820,32 @@ private struct WorkspaceServerPicker: View {
                 }
             }
         }
+    }
+}
+
+/// What the Terminal menu and hardware shortcuts do in the focused pane.
+@MainActor
+enum WorkspacePaneCommands {
+    /// `ask` gets the question to show before `close` may run, or nil when the pane has closed at once.
+    static func handlers(
+        for model: TerminalSessionViewModel,
+        in store: SessionStore,
+        using modelContext: ModelContext,
+        ask: @escaping (DisconnectQuestion?) -> Void,
+        close: @escaping () -> Void
+    ) -> [TerminalCommand: () -> Void] {
+        let controller = model.terminalController
+        let serverID = model.server.id
+        var handlers: [TerminalCommand: () -> Void] = [
+            .closeTerminal: { ask(store.requestDisconnect(of: serverID, disconnect: close)) },
+            .clearScreen: { controller.clearScreen() },
+            .clearScrollback: { controller.clearScrollback() },
+            .resetTerminal: { controller.resetTerminal() }
+        ]
+        if !model.isConnected {
+            handlers[.reconnect] = { model.recoveryActions(using: modelContext).reconnect() }
+        }
+        return handlers
     }
 }
 

@@ -5,13 +5,15 @@ import SwiftUI
 import TerminalKit
 import os
 
-/// A disconnect that waits for the user's answer. It names the session, not only its server: the session can
+/// A disconnect that waits for the user's answer. It names the running shell, not only its server: the shell can
 /// end, and another one can start, while the question is on screen.
 struct DisconnectQuestion: Equatable {
     let serverID: UUID
     let serverName: String
-    /// The store's end count of the server when the question was asked. It rises when the session ends.
+    /// The store's end count of the server when the question was asked. It rises when the session is removed.
     let endCount: Int
+    /// Rises when the same session connects again.
+    let connectionGeneration: UInt64
 }
 
 /// Manages long-lived terminal sessions so they survive navigation stack pushes/pops.
@@ -174,14 +176,16 @@ final class SessionStore {
         return DisconnectQuestion(
             serverID: serverID,
             serverName: viewModel.server.displayName,
-            endCount: sessionEndCount(for: serverID)
+            endCount: sessionEndCount(for: serverID),
+            connectionGeneration: viewModel.connectionGeneration
         )
     }
 
-    /// Runs `disconnect` after a yes, unless the session in question has ended or was replaced by another one.
+    /// Runs `disconnect` after a yes, unless the shell in question has ended or was replaced by another one.
     func confirmDisconnect(_ question: DisconnectQuestion, disconnect: () -> Void) {
-        guard viewModels[question.serverID] != nil,
-              sessionEndCount(for: question.serverID) == question.endCount else { return }
+        guard let viewModel = viewModels[question.serverID], viewModel.disconnectStopsCommands,
+              sessionEndCount(for: question.serverID) == question.endCount,
+              viewModel.connectionGeneration == question.connectionGeneration else { return }
         disconnect()
     }
 

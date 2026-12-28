@@ -105,6 +105,56 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(store.sessionServerIDs, [other.id], "the new session was never asked about")
     }
 
+    func testDisconnectQuestionDoesNotReachAShellThatStartedLater() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        try await connect(server, in: store, using: context)
+        let viewModel = try XCTUnwrap(store.existingViewModel(for: server.id))
+        let question = try XCTUnwrap(store.requestDisconnect(of: server.id) {})
+        var disconnects = 0
+
+        driver.sessions.first?.endOutput()
+        let dropped = await eventually { !viewModel.isConnected }
+        XCTAssertTrue(dropped)
+        store.confirmDisconnect(question) { disconnects += 1 }
+        XCTAssertEqual(disconnects, 0, "the shell in question has ended")
+
+        viewModel.recoveryActions(using: context).reconnect()
+        let reconnected = await eventually(timeout: 4) { viewModel.isConnected }
+        XCTAssertTrue(reconnected)
+        XCTAssertTrue(store.disconnectStopsCommands(for: server.id))
+        store.confirmDisconnect(question) { disconnects += 1 }
+        XCTAssertEqual(disconnects, 0, "the new shell was never asked about")
+    }
+
+    func testClosePaneCommandAndSessionListAskBeforeAShellEnds() async throws {
+        for usesList in [true, false] {
+            let store = makeStore()
+            let context = ModelContext(try makeContainer())
+            let server = try makeServer(in: context)
+            try await connect(server, in: store, using: context)
+            let viewModel = try XCTUnwrap(store.existingViewModel(for: server.id))
+            let shown = ShownQuestion()
+            if usesList {
+                SessionListDisconnectButton(server: server, store: store, question: Bindable(shown).question).disconnect()
+            } else {
+                WorkspacePaneCommands.handlers(
+                    for: viewModel,
+                    in: store,
+                    using: context,
+                    ask: { shown.question = $0 },
+                    close: { store.remove(serverID: server.id) }
+                )[.closeTerminal]?()
+            }
+            XCTAssertEqual(store.sessionServerIDs, [server.id], "list: \(usesList)")
+            XCTAssertTrue(viewModel.isConnected)
+            store.confirmDisconnect(try XCTUnwrap(shown.question)) { store.remove(serverID: server.id) }
+            XCTAssertTrue(store.sessionServerIDs.isEmpty)
+        }
+    }
+
     func testDisconnectAsksNothingWhenNoCommandWouldStop() async throws {
         let driver = StubDriver()
         let store = makeStore(driver: driver)
@@ -556,6 +606,11 @@ private func eventually(timeout: TimeInterval = 2, _ condition: @MainActor () ->
 @MainActor
 private final class ProtectedData {
     var isAvailable = true
+}
+
+@MainActor @Observable
+private final class ShownQuestion {
+    var question: DisconnectQuestion?
 }
 
 @MainActor
