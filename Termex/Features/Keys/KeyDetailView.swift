@@ -211,7 +211,10 @@ struct KeyReimportView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { save() }
-                    .disabled(viewModel.keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(
+                        viewModel.isFilePending
+                            || viewModel.keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
             }
         }
         .fileImporter(
@@ -223,9 +226,11 @@ struct KeyReimportView: View {
                 viewModel.loadFile(url: url)
             }
         }
+        .onDisappear { viewModel.discardPendingFile() }
     }
 
     private func save() {
+        guard !viewModel.isFilePending else { return }
         viewModel.errorMessage = nil
         guard key.modelContext != nil else {
             viewModel.errorMessage = "This key was deleted. Import the file as a new key instead."

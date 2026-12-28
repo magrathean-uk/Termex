@@ -8,8 +8,23 @@ final class CertificateImportViewModel {
     var name: String = ""
     var certText: String = ""
     var errorMessage: String?
+    /// A file was read, but its text is not in the form yet. Saving now would save the older text.
+    private(set) var isFilePending = false
+    @ObservationIgnored private var fileGeneration = 0
+    @ObservationIgnored private let updateDelay: PickedFileUpdate.Delay
+
+    init(updateDelay: @escaping PickedFileUpdate.Delay = PickedFileUpdate.afterPickerDismissal) {
+        self.updateDelay = updateDelay
+    }
+
+    /// Drops a file whose text is not in the form yet: a newer one was picked, or the form is closing.
+    func discardPendingFile() {
+        fileGeneration += 1
+        isFilePending = false
+    }
 
     func loadFile(url: URL) {
+        discardPendingFile()
         Log.certImport.debug(" loadFile called for \(url.lastPathComponent)")
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -39,15 +54,19 @@ final class CertificateImportViewModel {
         let fileName = url.deletingPathExtension().lastPathComponent
         Log.certImport.debug(" scheduling property update for text length=\(text.count)")
 
-        // Delay property updates to avoid SwiftUI sheet dismissal bug
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            Log.certImport.debug(" executing delayed property update")
-            self?.certText = text
-            if self?.name.isEmpty == true {
-                self?.name = fileName
-            }
-            self?.errorMessage = nil
-            Log.certImport.debug(" SUCCESS - loaded cert")
+        // Delay updates to avoid SwiftUI dismissing the nested import sheet after file selection.
+        let generation = fileGeneration
+        let draft = certText
+        isFilePending = true
+        updateDelay { [weak self] in
+            guard let self, self.fileGeneration == generation else { return }
+            isFilePending = false
+            // Text that the user has changed meanwhile is newer than the file.
+            guard certText == draft else { return }
+            certText = text
+            if name.isEmpty { name = fileName }
+            errorMessage = nil
+            Log.certImport.debug(" SUCCESS - loaded text length=\(text.count)")
         }
     }
 }
@@ -286,6 +305,7 @@ struct CertificateImportView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { save() }
+                    .disabled(viewModel.isFilePending)
             }
         }
         .fileImporter(
@@ -297,9 +317,11 @@ struct CertificateImportView: View {
                 viewModel.loadFile(url: url)
             }
         }
+        .onDisappear { viewModel.discardPendingFile() }
     }
 
     private func save() {
+        guard !viewModel.isFilePending else { return }
         Log.certImport.debug(" save() called")
         viewModel.errorMessage = nil
         let trimmed = viewModel.certText.trimmingCharacters(in: .whitespacesAndNewlines)

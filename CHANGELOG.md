@@ -157,6 +157,8 @@ release metadata, not here.
   password of at least 12 characters. Older archives still import, and the summary says what they do not contain.
 - Tap a key to change or forget its passphrase or to import its private key again. Passwords and keys that nothing uses any
   more are listed under Unused Secrets.
+- Choosing a file in Import Key, Re-import Key or Import Certificate no longer overwrites text that you change right
+  after, or clears a newer error. Save waits until the file is in the form.
 - Deleting a server that others use as a jump host no longer switches those servers to a direct connection.
 - Links between servers, keys and workplaces are no longer lost when iCloud sync is switched off too early.
 - Wipe All App Data shows its result, and says so when a password or key could not be removed.
