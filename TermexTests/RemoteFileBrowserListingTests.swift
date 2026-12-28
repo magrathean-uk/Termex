@@ -192,6 +192,136 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertEqual(calls, ["rmdir /srv/f", "mv /srv/f /srv/g", "mkdir /srv/new"])
     }
 
+    /// A browser that shows the cached folder /a, and a server that has /a and /b again.
+    private func cachedModel(
+        cache: OfflineRemoteFileCache, refreshFails: Bool = false
+    ) async throws -> (RemoteFileBrowserViewModel, GatedListingBackend) {
+        try cache.save(OfflineRemoteDirectorySnapshot(
+            serverID: serverID, remotePath: "/a", capturedAt: Date(timeIntervalSince1970: 5),
+            entries: [OfflineRemoteDirectoryEntry(filename: "f", path: "/a/f", kindRaw: "file", size: 3)]
+        ))
+        let backend = GatedListingBackend(listings: ["/b": [entry("b.txt", in: "/b")]], failing: ["/a"])
+        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/a", backend: backend, offlineCache: cache)
+        await model.load()
+        guard case .cached = model.listingState else {
+            XCTFail("Expected a cached listing, got \(model.listingState)")
+            return (model, backend)
+        }
+        if !refreshFails { await backend.setListing("/a", [entry("f", in: "/a")]) }
+        await backend.forgetRequests()
+        return (model, backend)
+    }
+
+    func testActionsOnACachedFolderAreCancelledWhenAnotherFolderIsOpened() async throws {
+        let actions: [(String, @MainActor (RemoteFileBrowserViewModel, SFTPClient.DirectoryEntry) async -> Void)] = [
+            ("create", { model, _ in await model.createFolder(named: "new", in: "/a") }),
+            ("rename", { model, entry in await model.rename(entry, to: "g") }),
+            ("delete", { model, entry in await model.delete(entry) }),
+            ("batch delete", { model, entry in _ = await model.deleteEntries(matching: [entry.path]) }),
+            ("chmod", { model, entry in await model.chmod(entry, permissionsText: "600") }),
+            ("batch chmod", { model, entry in _ = await model.chmodEntries(matching: [entry.path], permissionsText: "600") }),
+        ]
+        for (name, action) in actions {
+            // The refresh that was overtaken succeeds, fails or is cancelled.
+            for ending in ["succeeds", "fails", "is cancelled"] {
+                let (cache, root) = tempCache()
+                defer { try? FileManager.default.removeItem(at: root) }
+                let (model, backend) = try await cachedModel(cache: cache, refreshFails: ending == "fails")
+                let cached = model.entries[0]
+
+                await backend.hold("/a")
+                let running = Task { await action(model, cached) }
+                await backend.waitUntilRequested("/a")
+                await model.load(path: "/b")
+                if ending == "is cancelled" { running.cancel() }
+                await backend.release("/a")
+                await running.value
+
+                let mutations = await backend.mutations
+                let chmodCalls = await backend.chmodCalls
+                XCTAssertEqual(mutations + chmodCalls, [], "\(name), refresh \(ending)")
+                XCTAssertEqual(model.errorMessage?.contains("another folder was opened"), true, "\(name), refresh \(ending)")
+                XCTAssertEqual(model.currentPath, "/b")
+                XCTAssertEqual(model.entries.map(\.filename), ["b.txt"])
+            }
+        }
+    }
+
+    func testNewFolderIsCancelledWhileTheOtherFolderIsStillLoading() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, backend) = try await cachedModel(cache: cache)
+
+        await backend.hold("/a")
+        await backend.hold("/b")
+        let creation = Task { await model.createFolder(named: "new", in: "/a") }
+        await backend.waitUntilRequested("/a")
+        let navigation = Task { await model.load(path: "/b") }
+        await backend.waitUntilRequested("/b")
+        await backend.release("/a")
+        await creation.value
+        await backend.release("/b")
+        await navigation.value
+
+        let calls = await backend.mutations
+        XCTAssertEqual(calls, [])
+        XCTAssertEqual(model.errorMessage?.contains("another folder was opened"), true)
+        XCTAssertEqual(model.currentPath, "/b")
+        XCTAssertEqual(model.listingState, .live)
+    }
+
+    /// The folder is captured when Create is tapped, before the task that creates it starts.
+    func testNewFolderStaysWithTheFolderThatWasConfirmed() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = GatedListingBackend(listings: ["/a": [], "/b": []])
+        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/a", backend: backend, offlineCache: cache)
+        await model.load()
+        await model.load(path: "/b")
+
+        await model.createFolder(named: "new", in: "/a")
+        var calls = await backend.mutations
+        XCTAssertEqual(calls, [])
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.currentPath, "/b", "The user's navigation is not undone")
+
+        await model.createFolder(named: "new", in: "/b")
+        calls = await backend.mutations
+        XCTAssertEqual(calls, ["mkdir /b/new"])
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testNewFolderIsCreatedOnceAndTheListingIsReadAgain() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, backend) = try await cachedModel(cache: cache)
+
+        await model.createFolder(named: "first", in: "/a")
+        var listed = await backend.listCount
+        XCTAssertEqual(listed, 2, "Once to confirm the cached folder, once after the change")
+        await model.createFolder(named: "second", in: "/a")
+        listed = await backend.listCount
+        XCTAssertEqual(listed, 3, "A live folder needs no confirmation")
+
+        let calls = await backend.mutations
+        XCTAssertEqual(calls, ["mkdir /a/first", "mkdir /a/second"])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.currentPath, "/a")
+        XCTAssertEqual(model.listingState, .live)
+    }
+
+    func testNewFolderInTheHomeFolderUsesItsRealName() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = GatedListingBackend(listings: ["/home/demo": []], home: "/home/demo")
+        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "~", backend: backend, offlineCache: cache)
+
+        await model.createFolder(named: "new", in: "~")
+        let calls = await backend.mutations
+        XCTAssertEqual(calls, ["mkdir /home/demo/new"])
+        XCTAssertNil(model.errorMessage)
+    }
+
     func testBatchDeleteOnCachedListingRefreshesFirstAndSparesWhatChanged() async throws {
         let (cache, root) = tempCache()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -424,6 +554,7 @@ private actor GatedListingBackend: RemoteFileBrowserBackend {
     private(set) var chmodCalls: [String] = []
     private(set) var mutations: [String] = []
     private(set) var closeCount = 0
+    private(set) var listCount = 0
     /// Whether each link leads to a folder; a link that is missing here is broken.
     private let linkTargets: [String: Bool]
     private let savesFail: Bool
@@ -457,6 +588,12 @@ private actor GatedListingBackend: RemoteFileBrowserBackend {
         await withCheckedContinuation { requestWaiters[path, default: []].append($0) }
     }
 
+    /// Lets a test wait for the next request of a path that was asked for before.
+    func forgetRequests() {
+        requested = []
+        listCount = 0
+    }
+
     func setFileHash(_ hash: String) { fileHash = hash }
 
     func homeDirectory() async throws -> String {
@@ -478,6 +615,7 @@ private actor GatedListingBackend: RemoteFileBrowserBackend {
     }
 
     func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] {
+        listCount += 1
         await pauseIfHeld(path)
         if failing.contains(path), listings[path] == nil { throw Failure() }
         return listings[path] ?? []
