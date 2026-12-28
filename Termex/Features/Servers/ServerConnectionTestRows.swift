@@ -73,6 +73,12 @@ final class ServerConnectionTestModel {
         tracker.invalidate()
     }
 
+    /// Ends a test that still runs and keeps the result of a finished one.
+    func cancelIfRunning() {
+        guard tracker.isTesting else { return }
+        cancel()
+    }
+
     /// Nil when the user cancelled the prompt. Nothing is stored here: the passphrase is kept once it
     /// has opened the key, so that a mistyped one reaches no terminal that waits for the same key.
     func answerPassphrase(_ passphrase: String?) {

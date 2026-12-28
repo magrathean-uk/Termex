@@ -1168,8 +1168,9 @@ struct OnboardingView: View {
         case .server:
             setStep(.welcome, forward: false)
         case .finish:
-            // The server can be changed there, so a test must not go on and report later.
-            connectionTest.cancel()
+            // The server can be changed there, so a running test must not report later. A finished one stays: it
+            // counts until the details change.
+            connectionTest.cancelIfRunning()
             setStep(.server, forward: false)
         }
     }
@@ -1334,11 +1335,6 @@ struct OnboardingView: View {
         return draft
     }
 
-    /// The keys are offered in the saved order, and a set has none of its own.
-    private func ordered(_ selected: Set<String>) -> [String] {
-        ServerKeySelection.ordered(selected, stored: [], listed: keys.map(\.keychainID))
-    }
-
     private var serverDraftBuilder: ServerProfileDraftBuilder {
         let jumpHost: ServerProfileDraftBuilder.JumpHost
         switch jumpHostMode {
@@ -1355,7 +1351,7 @@ struct OnboardingView: View {
                 username: jumpUsername,
                 password: useMainAuth ? password : jumpPassword,
                 authMode: useMainAuth ? authMode : jumpAuthMode,
-                selectedKeyIDs: ordered(useMainAuth ? selectedKeyIDs : jumpSelectedKeyIDs),
+                selectedKeyIDs: useMainAuth ? Array(selectedKeyIDs) : Array(jumpSelectedKeyIDs),
                 selectedCertificateIDs: useMainAuth ? Array(selectedCertificateIDs) : Array(jumpSelectedCertificateIDs),
                 identitiesOnly: useMainAuth ? identitiesOnly : jumpIdentitiesOnly
             ))
@@ -1368,7 +1364,7 @@ struct OnboardingView: View {
             username: username,
             password: password,
             authMode: authMode,
-            selectedKeyIDs: ordered(selectedKeyIDs),
+            selectedKeyIDs: Array(selectedKeyIDs),
             selectedCertificateIDs: Array(selectedCertificateIDs),
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
@@ -1377,6 +1373,7 @@ struct OnboardingView: View {
             tmuxWorkingDirectory: tmuxWorkingDirectory,
             startupCommand: startupCommand
         )
+        .orderingKeys(listed: keys.map(\.keychainID))
     }
 
     private func loadConfigHosts() {

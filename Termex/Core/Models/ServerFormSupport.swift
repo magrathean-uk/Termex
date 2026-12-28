@@ -329,6 +329,8 @@ struct OnboardingProbeTracker: Equatable {
     private var status: OnboardingSSHProbeStatus = .idle
     private var fingerprint: OnboardingProbeFingerprint?
 
+    var isTesting: Bool { status.isTesting }
+
     /// The status to show for the draft as it stands now.
     func visibleStatus(for current: OnboardingProbeFingerprint?) -> OnboardingSSHProbeStatus {
         guard let current, current == fingerprint else { return .idle }
