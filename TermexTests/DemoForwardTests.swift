@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class DemoForwardTests: XCTestCase {
     private let local = SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "localhost", targetPort: 3000)
-    private let listeners = FakeDemoListeners()
+    private lazy var listeners = FakeDemoListeners()
 
     // MARK: - Start
 
@@ -151,6 +151,36 @@ final class DemoForwardTests: XCTestCase {
         await settle()
         XCTAssertTrue(engine.activeForwards.isEmpty)
         XCTAssertEqual(listeners.attempts.count, 1, "the second forward started after the disconnect")
+    }
+
+    func testExitDuringAStartStartsNoMoreConfiguredForwards() async throws {
+        let engine = makeEngine(configuredPorts: [8080, 9090])
+        try startSession(engine)
+        try await waitForAttempts(1)
+        engine.send(ArraySlice(Array("exit\r".utf8)))
+        for _ in 0..<200 where engine.isConnected {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(engine.isConnected)
+        listeners.attempts[0].report(.ready)
+        await settle()
+        XCTAssertEqual(listeners.attempts.count, 1, "the second forward started after the session ended")
+        engine.disconnect()
+        XCTAssertTrue(listeners.attempts[0].isStopped)
+    }
+
+    func testQuickReconnectLeavesTheConfiguredForwardsToTheNewSession() async throws {
+        let engine = makeEngine(configuredPorts: [8080, 9090])
+        try startSession(engine)
+        try await waitForAttempts(1)
+        engine.disconnect()
+        try startSession(engine)
+        try await waitForAttempts(2)
+        await settle()
+        // The first session would have gone on with 9090 while the new one still waits for 8080.
+        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [8080])
+        XCTAssertEqual(listeners.attempts.map(\.isStopped), [true, false])
+        engine.disconnect()
     }
 
     func testDisconnectRightAfterConnectStartsNoConfiguredForward() async throws {

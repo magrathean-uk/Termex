@@ -2844,10 +2844,11 @@ final class TerminalSessionEngine {
     }
 
     /// `generation` is that of the demo session that asked for the forwards; a later one starts its own.
+    /// `exit` ends the session without a new generation, so the connection is checked too.
     private func startDemoConfiguredForwards(generation: UInt64) async {
         let forwards = ForwardingCoordinator.configuredForwards(config: nil, server: ServerSnapshot(server: server)).forwards
         for forward in forwards {
-            guard connectionGeneration == generation else { return }
+            guard connectionGeneration == generation, isConnected else { return }
             guard !activeForwards.contains(where: { $0.forward.bindPort == forward.bindPort }) else { continue }
             _ = await startDemoForward(forward, source: .config)
         }
