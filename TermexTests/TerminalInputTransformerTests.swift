@@ -126,6 +126,17 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(state.altMode, .inactive)
     }
 
+    func testTypedInputUsesOnlyTheSelectedBytesAndReturnsZeroBasedOutput() {
+        let bytes: [UInt8] = [0x7F, 0x61, 0x7F, 0x7F]
+        for backspace in [false, true] {
+            var state = TerminalInputModifierState()
+            let settings = TerminalRuntimeSettings(deleteSendsBackspace: backspace)
+            let output = TerminalInputRouter.applyTypedInput(bytes[1...2], state: &state, settings: settings)
+            XCTAssertEqual(output.startIndex, 0)
+            XCTAssertEqual(Array(output), [0x61, backspace ? 0x08 : 0x7F])
+        }
+    }
+
     func testDeleteCanSendBackspaceWhenRuntimeRequestsIt() {
         var state = TerminalInputModifierState()
         let output = TerminalInputRouter.applyTypedInput(
