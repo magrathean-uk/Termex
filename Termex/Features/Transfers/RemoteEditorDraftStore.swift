@@ -9,6 +9,10 @@ struct RemoteEditorDraft: Codable, Equatable, Sendable {
     var originalContents: Data
     var text: String
     var savedAt: Date
+    /// When the text was last changed. Drafts of older versions do not have it.
+    var editedAt: Date?
+
+    var lastEdit: Date { editedAt ?? savedAt }
 }
 
 /// Keeps drafts in case iOS ends Termex in the background. Remote files often hold secrets, so the drafts can be
@@ -48,7 +52,13 @@ struct RemoteEditorDraftStore: Sendable {
         return draft
     }
 
-    func remove(serverID: UUID, remotePath: String) {
+    /// Removes exactly this draft. One that another editor has stored for the same file since then stays.
+    func remove(_ draft: RemoteEditorDraft) {
+        guard load(serverID: draft.serverID, remotePath: draft.remotePath) == draft else { return }
+        remove(serverID: draft.serverID, remotePath: draft.remotePath)
+    }
+
+    private func remove(serverID: UUID, remotePath: String) {
         try? FileManager.default.removeItem(at: fileURL(serverID: serverID, remotePath: remotePath))
     }
 

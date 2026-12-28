@@ -854,7 +854,11 @@ final class RemoteFileEditorViewModel: Identifiable {
     var errorMessage: String?
     /// Set after Keep a Copy succeeds.
     private(set) var copyNotice: String?
-    var text: String = ""
+    var text: String = "" {
+        didSet { textEditedAt = Date() }
+    }
+    /// Shows which of two editors of the same file has the newer text.
+    @ObservationIgnored var textEditedAt = Date.distantPast
 
     private var generation = 0
     private var copiedText: String?
