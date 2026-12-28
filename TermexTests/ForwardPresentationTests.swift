@@ -125,6 +125,101 @@ final class ForwardPresentationTests: XCTestCase {
         XCTAssertNotEqual(model.phase, .loading)
     }
 
+    /// A start that stays under way until the test ends it.
+    private struct SuspendedStart {
+        let task: Task<ForwardSession?, Never>
+        private let result: AsyncStream<ForwardSession?>.Continuation
+
+        init() {
+            let (stream, continuation) = AsyncStream.makeStream(of: ForwardSession?.self)
+            result = continuation
+            task = Task {
+                for await session in stream { return session }
+                return nil
+            }
+        }
+
+        func end(with session: ForwardSession?) {
+            result.yield(session)
+            result.finish()
+        }
+    }
+
+    private func previewSession(port: Int) -> ForwardSession {
+        session(SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: port, targetHost: "web", targetPort: 80))
+    }
+
+    func testNoPreviewOpensAfterForwardsClosedInEitherOrder() async {
+        for order in [[0, 1], [1, 0]] {
+            let starts = [SuspendedStart(), SuspendedStart()]
+            let previews = ForwardPreviewWaits()
+            var ended: [Int] = []
+            var opened: [Int?] = []
+            let waits = starts.indices.map { index in
+                previews.add(starts[index].task, wanted: true, onEnd: { ended.append(index) }, open: { opened.append($0.port) })
+            }
+
+            previews.cancelAll()
+            // The sheet is open again, with waits of its own, when the old starts end.
+            let reopened = ForwardPreviewWaits()
+            let newStart = SuspendedStart()
+            let newWait = reopened.add(newStart.task, wanted: true, onEnd: {}, open: { opened.append($0.port) })
+            for index in order {
+                XCTAssertFalse(starts[index].task.isCancelled, "closing the sheet must not cancel a start")
+                starts[index].end(with: previewSession(port: 8_000 + index))
+                await waits[index].value
+            }
+            XCTAssertEqual(opened, [], "order \(order)")
+            XCTAssertEqual(ended, order, "each start must release its own button")
+
+            newStart.end(with: previewSession(port: 9_000))
+            await newWait.value
+            XCTAssertEqual(opened, [9_000], "order \(order)")
+        }
+    }
+
+    func testFirstPreviewToEndOpensAloneInEitherOrder() async {
+        for order in [[0, 1], [1, 0]] {
+            let starts = [SuspendedStart(), SuspendedStart()]
+            let previews = ForwardPreviewWaits()
+            var ended: [Int] = []
+            var opened: [Int?] = []
+            let waits = starts.indices.map { index in
+                previews.add(starts[index].task, wanted: true, onEnd: { ended.append(index) }, open: { opened.append($0.port) })
+            }
+
+            for index in order {
+                XCTAssertFalse(starts[index].task.isCancelled, "a preview must not cancel another start")
+                starts[index].end(with: previewSession(port: 8_000 + index))
+                await waits[index].value
+            }
+            XCTAssertEqual(opened, [8_000 + order[0]], "order \(order)")
+            XCTAssertEqual(ended, order, "each start must release its own button")
+        }
+    }
+
+    func testPreviewStillOpensAfterAFailedStartAndOneWithoutPreview() async {
+        let failed = SuspendedStart(), plain = SuspendedStart(), wanted = SuspendedStart()
+        let previews = ForwardPreviewWaits()
+        var ended = 0
+        var opened: [Int?] = []
+        func add(_ start: SuspendedStart, wanted: Bool) -> Task<Void, Never> {
+            previews.add(start.task, wanted: wanted, onEnd: { ended += 1 }, open: { opened.append($0.port) })
+        }
+        let waits = [add(failed, wanted: true), add(plain, wanted: false), add(wanted, wanted: true)]
+
+        failed.end(with: nil)
+        await waits[0].value
+        plain.end(with: previewSession(port: 8_001))
+        await waits[1].value
+        XCTAssertEqual(opened, [])
+
+        wanted.end(with: previewSession(port: 8_002))
+        await waits[2].value
+        XCTAssertEqual(opened, [8_002])
+        XCTAssertEqual(ended, 3)
+    }
+
     // MARK: Ports
 
     func testFormRefusesPortZeroAndOnlyAPreviewMayLeaveThePortEmpty() {
