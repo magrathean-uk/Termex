@@ -101,6 +101,7 @@ release metadata, not here.
   Command-Shift-].
 - After a drop without tmux, Termex says that you are in a new shell. Returning without a network waits for the network
   instead of ending the connection, and a declined host key or a refused login is not repeated after switching apps.
+- A connection that drops again just after a reconnect keeps its status text, which an older timer could clear.
 
 ### Terminal
 
