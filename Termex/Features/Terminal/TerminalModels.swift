@@ -158,7 +158,7 @@ struct ForwardSession: Identifiable {
     }
 
     static func confirmedListenerCount(in sessions: [ForwardSession]) -> Int {
-        sessions.filter(\.hasConfirmedListener).count
+        sessions.count(where: \.hasConfirmedListener)
     }
 
     var directionTitle: String {
