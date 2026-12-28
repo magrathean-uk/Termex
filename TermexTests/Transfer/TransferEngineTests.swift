@@ -663,6 +663,79 @@ final class TransferEngineTests: XCTestCase {
         )
     }
 
+    func testRetryAfterReplaceAllAsksAgainBeforeAnUploadReplacesAnything() async throws {
+        for (answer, flags) in [
+            (OverwritePolicy.UIDecision.cancel, [true, true]),
+            (.rename(applyToAll: false), [true, true, false])
+        ] {
+            let harness = try makeHarness()
+            harness.backend.existingRemotePaths = ["/remote/one.txt", "/remote/two.txt"]
+            harness.backend.transientUploadErrors = [TestTransferError.boom]
+            var asked: [String] = []
+            harness.policy.uiPresenter = { path, _, _ in
+                asked.append(path)
+                return .overwrite(applyToAll: true)
+            }
+            let files = try ["one.txt", "two.txt"].map { try harness.makeLocalFile(named: $0, contents: "1") }
+            harness.engine.enqueueUpload(localFiles: files, to: "/remote")
+            try await harness.waitForRecentCount(2)
+            try await harness.waitForIdle()
+            XCTAssertEqual(asked, ["/remote/one.txt"], "the other pending upload uses the same answer")
+            XCTAssertEqual(harness.backend.uploadOverwriteFlags, [true, true])
+
+            harness.policy.uiPresenter = { path, _, _ in
+                asked.append(path)
+                return answer
+            }
+            harness.engine.retry(try XCTUnwrap(harness.engine.recent.first { $0.state == .failed }))
+            try await harness.waitForIdle()
+
+            XCTAssertEqual(asked, ["/remote/one.txt", "/remote/one.txt"])
+            XCTAssertEqual(harness.backend.uploadOverwriteFlags, flags)
+        }
+    }
+
+    func testRetryAfterReplaceAllLeavesTheExistingDownloadUntilTheUserAnswers() async throws {
+        for (answer, state) in [
+            (OverwritePolicy.UIDecision.cancel, TransferRecord.State.cancelled),
+            (.rename(applyToAll: false), .completedVerified)
+        ] {
+            let harness = try makeHarness()
+            let destinations = ["one.bin", "two.bin"].map { harness.directory.appendingPathComponent($0) }
+            for destination in destinations {
+                try Data("original".utf8).write(to: destination)
+            }
+            harness.backend.downloadError = TestTransferError.boom
+            var prompts = 0
+            harness.policy.uiPresenter = { _, _, _ in
+                prompts += 1
+                return .overwrite(applyToAll: true)
+            }
+            harness.engine.enqueueDownloads(destinations.map { ("/remote/\($0.lastPathComponent)", $0) })
+            try await harness.waitForRecentCount(2)
+            try await harness.waitForIdle()
+            XCTAssertEqual(prompts, 1)
+
+            harness.backend.downloadError = nil
+            harness.policy.uiPresenter = { _, _, _ in
+                prompts += 1
+                return answer
+            }
+            let failed = try XCTUnwrap(harness.engine.recent.first)
+            harness.engine.retry(failed)
+            try await harness.waitForIdle()
+
+            XCTAssertEqual(prompts, 2)
+            XCTAssertEqual(failed.state, state)
+            for destination in destinations {
+                XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
+            }
+            if state == .completedVerified {
+                XCTAssertEqual(try Data(contentsOf: XCTUnwrap(failed.downloadedFileURL())), Data("done".utf8))
+            }
+        }
+    }
+
     func testUploadRenameDecisionFinalisesWithoutOverwrite() async throws {
         let harness = try makeHarness()
         harness.policy.uiPresenter = { _, _, _ in .rename(applyToAll: false) }
@@ -1975,6 +2048,73 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(record.downloadedFileURL())), Data("done".utf8))
     }
 
+    /// A folder needs no check, so the question about a file did not cover it.
+    func testReplaceAllThatKeepsAFileDoesNotReplaceFilesInAFolder() async throws {
+        let harness = try makeHarness()
+        harness.backend.canVerifyFiles = false
+        harness.backend.directories = ["/remote/folder"]
+        let file = harness.directory.appendingPathComponent("file.bin")
+        try Data("original".utf8).write(to: file)
+        let folder = harness.directory.appendingPathComponent("folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: folder.appendingPathComponent("new"))
+        var answers: [Bool] = []
+        harness.policy.uiPresenter = { _, _, canReplace in
+            answers.append(canReplace)
+            return canReplace ? .cancel : .overwrite(applyToAll: true)
+        }
+
+        harness.engine.enqueueDownloads([("/remote/file.bin", file), ("/remote/folder", folder)])
+        try await harness.waitForRecentCount(2)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(answers, [false, true])
+        XCTAssertEqual(try Data(contentsOf: file), Data("original".utf8))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("new")), Data("original".utf8))
+    }
+
+    func testPromiseToKeepTheFileIsNoConsentAfterARetryOrARelaunch() async throws {
+        let harness = try makeHarness()
+        harness.backend.canVerifyFiles = false
+        harness.backend.downloadError = TestTransferError.boom
+        let destination = harness.directory.appendingPathComponent("promised.bin")
+        try Data("original".utf8).write(to: destination)
+        var answers: [Bool] = []
+        harness.policy.uiPresenter = { _, _, canReplace in
+            answers.append(canReplace)
+            return .overwrite(applyToAll: true)
+        }
+        harness.backend.hold("stage:/remote/promised.bin")
+        harness.engine.enqueueDownloads([
+            ("/remote/promised.bin", destination),
+            ("/remote/other.bin", harness.directory.appendingPathComponent("other.bin"))
+        ])
+        try await harness.backend.waitUntilReached("stage:/remote/promised.bin")
+        let record = try XCTUnwrap(harness.engine.active.first)
+        XCTAssertFalse(
+            TransferMemos(defaults: harness.defaults).hasOverwriteConsent(for: record.id),
+            "after a relaunch the answer would have lost its condition"
+        )
+        harness.backend.release("stage:/remote/promised.bin")
+        try await harness.waitForRecentCount(2)
+        try await harness.waitForIdle()
+
+        // The next server can check downloads, so Replace now really replaces.
+        harness.updateHost("other.example.com")
+        harness.backend.canVerifyFiles = true
+        harness.backend.downloadError = nil
+        harness.policy.uiPresenter = { _, _, canReplace in
+            answers.append(canReplace)
+            return .cancel
+        }
+        harness.engine.retry(record)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(answers, [false, true])
+        XCTAssertEqual(record.state, .cancelled)
+        XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
+    }
+
     func testCancelledDownloadPreservesExistingFile() async throws {
         let harness = try makeHarness()
         let destination = harness.directory.appendingPathComponent("cancel.bin")
@@ -3113,6 +3253,7 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
             partial: FileManager.default.contents(atPath: temporaryLocal.path),
             fingerprint: PartialDownloadFingerprint.read(at: temporaryLocal)
         ))
+        await pass("stage:\(remote)")
         if createLocalTempBeforeDownloadError {
             FileManager.default.createFile(atPath: temporaryLocal.path, contents: nil)
             try Data("partial".utf8).write(to: temporaryLocal)
