@@ -91,6 +91,8 @@ public struct SFTPClient: Sendable {
     /// (CLOSE, REMOVE). The packets are still sent; only the wait is bounded,
     /// so a stalled SFTP subsystem cannot hold the caller forever.
     public var cleanupTimeoutNanoseconds: UInt64 = sftpDefaultCleanupTimeoutNanoseconds
+    /// Called after each read of a file on this device that is checked again. For tests.
+    var onVerificationRead: @Sendable () -> Void = {}
     /// Files and folders of one folder transfer that are handled at once.
     static let folderItemsAtOnce = 8
     /// Shared by the files of one folder transfer; nil for a single file.
@@ -259,10 +261,13 @@ public struct SFTPClient: Sendable {
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
+            // Before the rename, because a cancelled or failed read must not
+            // report a failure for an upload that is already in place.
+            let hash = try hashLocalFile(localURL)
             if renameToFinal {
                 try await moveIntoPlace(temporaryRemotePath, remotePath: remotePath, target: target)
             }
-            return try hashLocalFile(localURL)
+            return hash
         } catch {
             try? file.close()
             if !closedHandle {
@@ -608,7 +613,6 @@ public struct SFTPClient: Sendable {
             try file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            try Task.checkCancellation()
             let hash = try hashLocalFile(temporaryLocalURL)
             return StagedDownload(sha256: hash, resumedOffset: startOffset)
         } catch {
@@ -876,7 +880,6 @@ public struct SFTPClient: Sendable {
                     let hash: String
                     if Self.isUnchangedCopy(item.local, of: item.entry.attrs) {
                         // An interrupted run of the same folder has this file already.
-                        try Task.checkCancellation()
                         hash = try client.hashLocalFile(item.local)
                     } else {
                         hash = try await client.download(
@@ -1184,13 +1187,17 @@ public struct SFTPClient: Sendable {
         return 0
     }
 
+    /// Reading a large file again can take long, so this stops between two reads
+    /// when the transfer is cancelled. Call it only before anything is final.
     private func hashLocalFile(_ url: URL) throws -> String {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var hasher = SHA256()
         while true {
+            try Task.checkCancellation()
             let chunk = try file.read(upToCount: Self.defaultChunkSize) ?? Data()
             if chunk.isEmpty { break }
+            onVerificationRead()
             hasher.update(data: chunk)
         }
         return hasher.finalize().hexString

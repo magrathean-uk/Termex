@@ -122,6 +122,7 @@ release metadata, not here.
 - Folder transfers copy several files at a time. One unreadable file no longer ends the transfer, and Transfers names what
   is missing. A paused folder download keeps the files that have arrived.
 - Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
+- Cancel also stops a transfer at once while Termex reads a large file on your device again to check it.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
   keeps growing can be downloaded.

@@ -203,6 +203,97 @@ final class SFTPFolderTransferTests: XCTestCase {
         ])
     }
 
+    // MARK: Checking a file on this device again
+
+    /// Ten reads of the chunk size and a short one.
+    private let large = Data((0..<(SFTPClient.defaultChunkSize * 10 + 5)).map { UInt8(truncatingIfNeeded: $0 / 7) })
+
+    func testCancellingTheCheckOfADownloadStopsAtOnceAndKeepsThePartial() async throws {
+        let server = FolderServer(files: ["/large": large], folders: [:])
+        let partial = try scratchFolder().appendingPathComponent("partial")
+        let reads = ReadCounter()
+
+        var sftp = await server.client()
+        sftp.onVerificationRead = { reads.count(cancellingAt: 3) }
+        await assertCancelled { [sftp] in
+            _ = try await sftp.stageResumableDownload(remotePath: "/large", temporaryLocalURL: partial, resumeOffset: 0)
+        }
+        XCTAssertEqual(reads.total, 3)
+        let open = await server.openHandles
+        XCTAssertEqual(open, 0)
+        XCTAssertEqual(try Data(contentsOf: partial), large, "The next attempt needs what has arrived")
+
+        reads.reset()
+        sftp.onVerificationRead = { reads.count() }
+        let staged = try await sftp.stageResumableDownload(
+            remotePath: "/large", temporaryLocalURL: partial, resumeOffset: UInt64(large.count)
+        )
+        XCTAssertEqual(staged.sha256, hash(large))
+        XCTAssertEqual(staged.resumedOffset, UInt64(large.count))
+        XCTAssertEqual(reads.total, 11)
+    }
+
+    func testCancellingTheCheckOfAReusedFolderFileStopsAtOnce() async throws {
+        let entry = FolderServer.Entry.file("large", size: UInt64(large.count), mtime: 1_000)
+        let server = FolderServer(files: ["/data/large": large], folders: ["/data": [entry]])
+        let destination = try scratchFolder()
+        let reads = ReadCounter()
+        var sftp = await server.client()
+        let first = try await sftp.downloadFolder(remotePath: "/data", localURL: destination)
+
+        sftp.onVerificationRead = { reads.count(cancellingAt: 3) }
+        await assertCancelled { [sftp] in
+            _ = try await sftp.downloadFolder(remotePath: "/data", localURL: destination)
+        }
+        XCTAssertEqual(reads.total, 3)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("large")), large)
+
+        sftp.onVerificationRead = {}
+        let second = try await sftp.downloadFolder(remotePath: "/data", localURL: destination)
+        XCTAssertEqual(second.manifestHash, first.manifestHash)
+        let opened = await server.openedFiles
+        XCTAssertEqual(opened, ["/data/large"], "The reused file was fetched again")
+    }
+
+    func testCancellingTheCheckOfAnUploadLeavesTheTargetAloneAndCanBeRepeated() async throws {
+        let source = try scratchFolder().appendingPathComponent("large")
+        try large.write(to: source)
+        let server = FolderServer(files: [:], folders: ["/up": []])
+        let reads = ReadCounter()
+        var sftp = await server.client()
+
+        sftp.onVerificationRead = { reads.count(cancellingAt: 3) }
+        await assertCancelled { [sftp] in
+            _ = try await sftp.uploadResumable(
+                localURL: source, remotePath: "/up/large", temporaryRemotePath: "/up/.part", resumeOffset: 0
+            )
+        }
+        XCTAssertEqual(reads.total, 3)
+        let open = await server.openHandles
+        XCTAssertEqual(open, 0)
+        let afterCancel = await server.files
+        XCTAssertEqual(afterCancel, ["/up/.part": large], "A cancelled upload must not be in place already")
+
+        reads.reset()
+        sftp.onVerificationRead = { reads.count() }
+        let result = try await sftp.uploadResumable(
+            localURL: source, remotePath: "/up/large", temporaryRemotePath: "/up/.part", resumeOffset: 0
+        )
+        XCTAssertEqual(result, hash(large))
+        XCTAssertEqual(reads.total, 11)
+        let afterRetry = await server.files
+        XCTAssertEqual(afterRetry, ["/up/large": large])
+    }
+
+    private func assertCancelled(
+        line: UInt = #line,
+        _ operation: @escaping @Sendable () async throws -> Void
+    ) async {
+        // A task of its own, because the operation cancels the task it runs in.
+        let result = await Task { try await operation() }.result
+        XCTAssertThrowsError(try result.get(), line: line) { XCTAssertTrue($0 is CancellationError, "\($0)", line: line) }
+    }
+
     /// The STAT that looks for an existing folder must not replace the reason.
     func testUploadReportsWhyTheFolderCouldNotBeCreated() async throws {
         let server = FolderServer(files: [:], folders: [:], refused: ["/root/new"])
@@ -271,9 +362,28 @@ final class SFTPFolderTransferTests: XCTestCase {
         return found
     }
 
-    private func hash(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    private func hash(_ text: String) -> String { hash(Data(text.utf8)) }
+
+    private func hash(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+}
+
+/// Counts the reads of a check and can cancel the task that makes them.
+private final class ReadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads = 0
+    var total: Int { lock.withLock { reads } }
+
+    func count(cancellingAt last: Int? = nil) {
+        let isLast = lock.withLock {
+            reads += 1
+            return reads == last
+        }
+        if isLast { withUnsafeCurrentTask { $0?.cancel() } }
+    }
+
+    func reset() { lock.withLock { reads = 0 } }
 }
 
 /// A small SFTP server in memory that answers each request by itself.
