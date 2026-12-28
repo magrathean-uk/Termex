@@ -9,10 +9,14 @@ import XCTest
 @MainActor
 final class TerminalClipboardWriteTests: XCTestCase {
     private var pasteboardNames: [UIPasteboard.Name] = []
+    /// A display link keeps each view alive until its controller is disposed of.
+    private var controllers: [TerminalController] = []
 
     override func tearDown() async throws {
         for name in pasteboardNames { UIPasteboard.remove(withName: name) }
         pasteboardNames = []
+        controllers.forEach { $0.dispose() }
+        controllers = []
     }
 
     private final class Events {
@@ -49,6 +53,7 @@ final class TerminalClipboardWriteTests: XCTestCase {
             onResize: { _, _ in }
         )
         let coordinator = emulator.makeCoordinator()
+        controllers.append(harness.controller)
         _ = harness.controller.makeOrReuseView(
             delegate: coordinator,
             fontName: "Menlo",

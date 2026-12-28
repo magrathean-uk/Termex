@@ -14,10 +14,14 @@ final class TerminalPasteProductionPathTests: XCTestCase {
     // Each test pastes from its own named app-private pasteboard; the device's general clipboard is
     // never read or written.
     private var pasteboardNames: [UIPasteboard.Name] = []
+    /// A display link keeps each view alive until its controller is disposed of.
+    private var controllers: [TerminalController] = []
 
     override func tearDown() async throws {
         for name in pasteboardNames { UIPasteboard.remove(withName: name) }
         pasteboardNames = []
+        controllers.forEach { $0.dispose() }
+        controllers = []
     }
 
     private func paste(_ text: String, into view: TerminalEmulatorView.UIViewType) {
@@ -54,6 +58,7 @@ final class TerminalPasteProductionPathTests: XCTestCase {
             server: ServerProfile(name: "Test", hostname: "example.com", username: "root")
         )
         let controller = viewModel.terminalController
+        controllers.append(controller)
         let input = TerminalInputSession(
             controller: controller,
             settings: { sink.settings },

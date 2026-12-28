@@ -50,9 +50,13 @@ import UIKit
             if failing { throw SetupError() }
         }
 
-        for failing in [false, true, false] {
-            autoreleasepool { _ = try? useView(failing: failing) }
+        // Not here directly: `autoreleasepool` is not available in an async function.
+        func useViews() {
+            for failing in [false, true, false] {
+                autoreleasepool { _ = try? useView(failing: failing) }
+            }
         }
+        useViews()
 
         #expect(views.count == 3)
         // The delayed redraw may still hold them for a moment.

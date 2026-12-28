@@ -125,7 +125,9 @@ final class TerminalCommandsTests: XCTestCase {
                 onInput: { _ in },
                 onResize: { _, _ in _ = session }
             ).makeCoordinator()
-            coordinator.sizeChanged(source: TerminalView(frame: .zero), newCols: 80, newRows: 24)
+            let view = TerminalView(frame: .zero)
+            defer { view.updateUiClosed() }
+            coordinator.sizeChanged(source: view, newCols: 80, newRows: 24)
         }
         XCTAssertNotNil(held, "the resize handler was not kept, so this test proves nothing")
 
@@ -174,9 +176,17 @@ final class TerminalCommandsTests: XCTestCase {
 
     /// The view's delegate is held weakly, so the test keeps it alive.
     private var coordinator: TerminalEmulatorView.Coordinator?
+    /// A display link keeps each view alive until its controller is disposed of. A second time does nothing.
+    private var controllers: [TerminalController] = []
+
+    override func tearDown() async throws {
+        controllers.forEach { $0.dispose() }
+        controllers = []
+    }
 
     private func makeAttachedController() -> (TerminalController, TerminalEmulatorView.UIViewType) {
         let controller = TerminalController()
+        controllers.append(controller)
         let emulator = TerminalEmulatorView(controller: controller, onPaste: { _ in false }, onInput: { _ in }, onResize: { _, _ in })
         let coordinator = emulator.makeCoordinator()
         self.coordinator = coordinator

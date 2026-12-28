@@ -36,6 +36,8 @@ final class TerminalThemeTests: XCTestCase {
     func testSelectedTextIsReadableInTheTerminalForEveryTheme() {
         for scheme in TerminalColorScheme.allCases {
             let controller = TerminalController()
+            // Its view has a display link, which keeps the view alive until then.
+            defer { controller.dispose() }
             let coordinator = TerminalEmulatorView(controller: controller, onInput: { _ in }, onResize: { _, _ in })
                 .makeCoordinator()
             let view = controller.makeOrReuseView(
