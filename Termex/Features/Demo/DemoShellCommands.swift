@@ -129,6 +129,7 @@ final class DemoShellCommands {
         let targets = args.filter { !$0.hasPrefix("-") }
         let paths = targets.isEmpty ? ["."] : targets
 
+        lazy var formatter = Self.listingDateFormatter()
         var output = ""
         for (index, path) in paths.enumerated() {
             let url = try shell.resolve(path)
@@ -157,7 +158,7 @@ final class DemoShellCommands {
                     let childURL = name == "." ? base : name == ".." ? base.deletingLastPathComponent() : base.appendingPathComponent(name)
                     let attrs = (try? DemoServer.attributes(for: childURL))
                         ?? SFTPFileAttributes(size: 4096, permissions: 0o040755, mtime: UInt32(Date().timeIntervalSince1970))
-                    output += Self.longListingLine(name: colored(name, attrs: attrs), attrs: attrs, humanSizes: human) + "\n"
+                    output += Self.longListingLine(name: colored(name, attrs: attrs), attrs: attrs, formatter: formatter, humanSizes: human) + "\n"
                 }
             } else if !names.isEmpty {
                 output += names.map { name in
@@ -169,7 +170,19 @@ final class DemoShellCommands {
         return output
     }
 
-    static func longListingLine(name: String, attrs: SFTPFileAttributes, humanSizes: Bool = false) -> String {
+    static func listingDateFormatter() -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MMM dd HH:mm"
+        return formatter
+    }
+
+    static func longListingLine(
+        name: String,
+        attrs: SFTPFileAttributes,
+        formatter: DateFormatter,
+        humanSizes: Bool = false
+    ) -> String {
         let permissions = attrs.permissions ?? 0o100644
         let isDirectory = permissions & 0o170000 == 0o040000
         let symbols = ["r", "w", "x"]
@@ -182,9 +195,6 @@ final class DemoShellCommands {
         let size = isDirectory ? 4096 : (attrs.size ?? 0)
         let sizeText = humanSizes ? humanSize(size) : String(size)
         let date = Date(timeIntervalSince1970: TimeInterval(attrs.mtime ?? 0))
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMM dd HH:mm"
         // Narrower than GNU ls (no link count or group) so lines fit a phone.
         return "\(mode) demo \(String(repeating: " ", count: max(0, 6 - sizeText.count)))\(sizeText) \(formatter.string(from: date)) \(name)"
     }
