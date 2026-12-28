@@ -188,6 +188,7 @@ final class TerminalSessionEngine {
     private var receivedOutputDuringCheck = false
     /// Without a network a probe can only fail, and its failure closes the connection.
     @ObservationIgnored var isNetworkAvailable: @MainActor () -> Bool = { NetworkMonitor.shared.isConnected }
+    @ObservationIgnored var countFeatureUse: @MainActor (TermexTelemetry.Feature) -> Void = { TermexTelemetry.feature($0) }
     /// Set when the idle policy closes the session, so the close that follows is
     /// reported as planned rather than as a transport failure and is not retried.
     private var idleDisconnectMessage: String?
@@ -1131,7 +1132,8 @@ final class TerminalSessionEngine {
               establishedSessionKind == .persistentTmux || establishedSessionKind == .plainShell else { return }
         telemetryConnectedAt = Date()
         TermexTelemetry.connection(ok: true)
-        if server.usePersistentTmux { TermexTelemetry.feature(.tmux) }
+        // Not the server's setting: the user can connect without tmux while it stays on.
+        if establishedSessionKind == .persistentTmux { countFeatureUse(.tmux) }
     }
 
     /// Reports the length of a session that was connected.

@@ -662,6 +662,72 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertNil(engine.establishedSessionKind)
     }
 
+    func testOnlyAConfirmedTmuxAttachCountsAsUsingTmux() async throws {
+        var counted: [TermexTelemetry.Feature] = []
+
+        // Bypassed: the server's setting stays on, but the shell is a plain one.
+        let (bypassed, driver, context) = try await connectTmuxEngine()
+        bypassed.countFeatureUse = { counted.append($0) }
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.tmuxMissing.marker + "\r\n")
+        let failed = await eventually { bypassed.pendingTmuxFailure == .tmuxMissing }
+        XCTAssertTrue(failed)
+        bypassed.requestReconnectWithoutTmux(using: context)
+        let bypassConnected = await eventually(timeout: 5) { bypassed.isConnected }
+        XCTAssertTrue(bypassConnected)
+        XCTAssertEqual(bypassed.establishedSessionKind, .plainShell)
+        XCTAssertEqual(counted, [])
+        bypassed.disconnect()
+
+        // Attached, lost and attached again: once for each connection.
+        let (attached, attachedDriver, _) = try await connectTmuxEngine()
+        attached.countFeatureUse = { counted.append($0) }
+        attachedDriver.session(attempt: 0)?.emit(TmuxAttachResult.created.marker + "\r\n")
+        let connected = await eventually { attached.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(counted, [.tmux])
+        attachedDriver.session(attempt: 0)?.endOutput(.connectionLost)
+        let attaching = await eventually(timeout: 5) {
+            attachedDriver.session(attempt: 1)?.sentText.contains("attach-session -t") == true
+        }
+        XCTAssertTrue(attaching)
+        XCTAssertEqual(counted, [.tmux], "an attach that is not confirmed is no use")
+        attachedDriver.session(attempt: 1)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let reconnected = await eventually { attached.isConnected }
+        XCTAssertTrue(reconnected)
+        XCTAssertEqual(counted, [.tmux, .tmux])
+        attached.disconnect()
+    }
+
+    func testSessionsWithoutTmuxDoNotCountAsUsingIt() async throws {
+        var counted: [TermexTelemetry.Feature] = []
+        let (plain, _, _, plainContext) = try makeSSHEngine()
+        plain.countFeatureUse = { counted.append($0) }
+        plain.start(using: plainContext)
+        let plainConnected = await eventually { plain.isConnected }
+        XCTAssertTrue(plainConnected)
+        plain.disconnect()
+
+        let context = ModelContext(try makeContainer())
+        for isDemo in [true, false] {
+            let server = ServerProfile(name: "Line", hostname: "example.com", username: "deploy")
+            server.usePersistentTmux = true
+            if !isDemo { server.connectionTransport = .local }
+            context.insert(server)
+            let driver = LifecycleDriverState()
+            let engine = TerminalSessionEngine(
+                server: server,
+                isDemoModeEnabled: { isDemo },
+                localSessionFactory: { _ in driver.makeNextSession() }
+            )
+            engine.countFeatureUse = { counted.append($0) }
+            engine.start(using: context)
+            let connected = await eventually { engine.isConnected }
+            XCTAssertTrue(connected)
+            engine.disconnect()
+        }
+        XCTAssertEqual(counted, [])
+    }
+
     func testPersistentAttachEstablishesTmuxKindUntilDisconnect() async throws {
         let (engine, driver, _) = try await connectTmuxEngine()
         XCTAssertNil(engine.establishedSessionKind, "not confirmed until tmux attaches")
