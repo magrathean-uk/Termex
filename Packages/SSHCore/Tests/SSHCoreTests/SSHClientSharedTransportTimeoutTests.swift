@@ -59,7 +59,8 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
             } catch is SetupError {}
         }
 
-        try await shutDownClients()
+        // What XCTest calls after a test that threw. It must not leave the clients to the test itself.
+        try await tearDown()
 
         XCTAssertTrue(clients.isEmpty)
         for client in made {
