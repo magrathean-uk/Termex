@@ -44,6 +44,15 @@ final class DemoServerTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasPrefix(".termex-demo") })
     }
 
+    private func makeDemoShell() -> LocalTerminalSession {
+        LocalTerminalSession(
+            rootURL: DemoServer.rootURL,
+            homeURL: DemoServer.homeURL,
+            username: DemoServer.username,
+            shellName: "bash"
+        )
+    }
+
     func testAppendAddsToAnExistingAndANewFile() throws {
         let shell = makeDemoShell()
         let commands = DemoShellCommands()
@@ -263,15 +272,6 @@ final class DemoServerTests: XCTestCase {
         let record = try XCTUnwrap(engine.recent.first, "active: \(engine.active.map { "\($0.state)" })")
         XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
         XCTAssertTrue(FileManager.default.fileExists(atPath: record.localPath))
-    }
-
-    private func makeDemoShell() -> LocalTerminalSession {
-        LocalTerminalSession(
-            rootURL: DemoServer.rootURL,
-            homeURL: DemoServer.homeURL,
-            username: DemoServer.username,
-            shellName: "bash"
-        )
     }
 
     private func output(_ result: LocalTerminalCommandResult) -> String {
