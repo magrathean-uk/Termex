@@ -97,6 +97,8 @@ release metadata, not here.
   no window opened again are listed under Sessions to Resume.
 - A workplace no longer uses up sessions for servers that it does not show, and a session that you add to it comes back
   with its window.
+- When an unavailable server cannot be removed from a workplace, its pane and its place in the workplace both stay, and
+  you can try again. Before, the server could still disappear later.
 - Tap the title of a terminal to switch to another running session. With a hardware keyboard, use Command-Shift-[ and
   Command-Shift-].
 - After a drop without tmux, Termex says that you are in a new shell. Returning without a network waits for the network
