@@ -312,7 +312,8 @@ struct TerminalWorkspaceView: View {
                     command: filled,
                     insertMode: snippet.insertMode,
                     sendMode: snippet.sendMode,
-                    scope: scope
+                    scope: scope,
+                    recipients: snippetRecipients
                 )
             }
         }
@@ -630,7 +631,7 @@ struct TerminalWorkspaceView: View {
         let connected = shown.enumerated().compactMap { index, server -> SnippetRecipient? in
             guard reachable.contains(server.id) else { return nil }
             guard existingViewModel(for: server.id)?.isConnected == true else { return nil }
-            return SnippetRecipient(id: server.id, label: paneLabel(for: server, at: index))
+            return snippetRecipient(for: server, label: paneLabel(for: server, at: index))
         }
         guard !connected.isEmpty else {
             selectionError = "No sessions are connected, so nothing can receive the snippet. Reconnect a pane and try again."
@@ -649,50 +650,49 @@ struct TerminalWorkspaceView: View {
         snippetToConfirm = snippet
     }
 
+    private func snippetRecipient(for server: ServerProfile, label: String) -> SnippetRecipient {
+        SnippetRecipient(id: server.id, label: label, session: snippetSession(of: server.id, in: .shared))
+    }
+
     /// Runs a snippet that Shortcuts or Siri sent to one of the panes. It goes to that pane only.
     private func runShortcutSnippet(_ snippet: Snippet, on server: ServerProfile) {
         TermexTelemetry.feature(.snippets)
         // The user should see where the text goes.
         if switcherIsNeeded { bringToFront(server.id) }
+        let recipient = snippetRecipient(for: server, label: server.displayName)
         let asksFirst = existingViewModel(for: server.id).map { snippetAsksFirst(snippet, in: $0) } ?? true
         guard asksFirst else {
             deliverSnippet(
                 command: SnippetPlaceholders.substitute(snippet.command, values: [:]),
                 insertMode: snippet.insertMode,
                 sendMode: snippet.sendMode,
-                scope: .pane(server.id)
+                scope: .pane(server.id),
+                recipients: [recipient]
             )
             return
         }
         snippetFocusedPaneID = server.id
-        snippetRecipients = [SnippetRecipient(id: server.id, label: server.displayName)]
+        snippetRecipients = [recipient]
         snippetToConfirm = snippet
     }
 
-    /// Sends to the panes chosen in the sheet. Panes that dropped since the sheet opened are skipped and counted.
+    /// Sends to the chosen panes. Those that dropped, moved, closed or got another session since the choice was
+    /// offered are skipped and counted.
     private func deliverSnippet(
         command: String,
         insertMode: SnippetInsertMode,
         sendMode: SnippetSendMode,
-        scope: SnippetDeliveryScope
+        scope: SnippetDeliveryScope,
+        recipients: [SnippetRecipient]
     ) {
         let payload = snippetPayload(command: command, insertMode: insertMode, sendMode: sendMode)
-        let ids = snippetRecipientIDs(for: scope, in: snippetRecipients)
-        var targets: [SnippetDeliveryTarget] = []
-        for id in ids {
-            guard let index = activeServers.firstIndex(where: { $0.id == id }),
-                  let viewModel = existingViewModel(for: id)
-            else {
-                let label = snippetRecipients.first { $0.id == id }?.label ?? "A closed pane"
-                targets.append(SnippetDeliveryTarget(id: id, label: label, target: ClosedSnippetTarget()))
-                continue
-            }
-            targets.append(SnippetDeliveryTarget(
-                id: id,
-                label: snippetRecipients.first { $0.id == id }?.label ?? activeServers[index].displayName,
-                target: SessionSnippetTarget(viewModel)
-            ))
-        }
+        let targets = workspaceSnippetTargets(
+            for: scope,
+            in: recipients,
+            shown: visibleServers.map(\.id),
+            scene: sceneID,
+            store: .shared
+        )
         let report = deliverSnippetPayload(payload, to: targets)
         if scope == .allConnected || !report.isComplete {
             selectionError = report.summary
@@ -819,7 +819,40 @@ private struct WorkspaceServerPicker: View {
     }
 }
 
-/// Stands in for a pane that left the workspace after the sheet opened.
+@MainActor
+func snippetSession(of serverID: UUID, in store: SessionStore) -> SnippetSession? {
+    store.existingViewModel(for: serverID).map {
+        SnippetSession(endCount: store.sessionEndCount(for: serverID), shellGeneration: $0.shellGeneration)
+    }
+}
+
+/// Resolves the chosen recipients again right before a snippet is sent. While the sheet is open, the window can
+/// lose a pane to another window, or a session can end and a new one start for the same server. Such a
+/// recipient is skipped, and its text goes nowhere else.
+@MainActor
+func workspaceSnippetTargets(
+    for scope: SnippetDeliveryScope,
+    in recipients: [SnippetRecipient],
+    shown: [UUID],
+    scene: String,
+    store: SessionStore
+) -> [SnippetDeliveryTarget] {
+    let chosen = snippetRecipientIDs(for: scope, in: recipients)
+    let reachable = WorkspaceFocusTarget.reachable(shown, scene: scene) { store.ownerScene(of: $0) }
+    return recipients.filter { chosen.contains($0.id) }.map { recipient in
+        let target: any SnippetDispatchTarget
+        if reachable.contains(recipient.id),
+           snippetSession(of: recipient.id, in: store) == recipient.session,
+           let viewModel = store.existingViewModel(for: recipient.id) {
+            target = SessionSnippetTarget(viewModel)
+        } else {
+            target = ClosedSnippetTarget()
+        }
+        return SnippetDeliveryTarget(id: recipient.id, label: recipient.label, target: target)
+    }
+}
+
+/// Stands in for a pane whose session can no longer be reached from this window.
 private final class ClosedSnippetTarget: SnippetDispatchTarget {
     var isConnected: Bool { false }
     func sendSnippetPayload(_ payload: String) {}

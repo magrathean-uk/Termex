@@ -311,6 +311,126 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(notified.isSet)
     }
 
+    // MARK: - Workspace snippets
+
+    /// The confirmation sheet names four connected panes of window A. Three of them change before it submits.
+    func testSnippetSkipsPanesThatMovedClosedOrGotANewSessionWhileTheSheetWasOpen() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let servers = try (0..<4).map { _ in try makeServer(in: context) }
+        let ids = servers.map(\.id)
+        for server in servers {
+            try await openPane(server, scene: "A", store: store, context: context)
+        }
+        let labels = ["Kept", "Moved", "Closed", "Replaced"]
+        let recipients = zip(ids, labels).map { id, label in
+            SnippetRecipient(id: id, label: label, session: snippetSession(of: id, in: store))
+        }
+        func submit(_ payload: String, to scope: SnippetDeliveryScope) -> SnippetDeliveryReport {
+            deliverSnippetPayload(payload, to: workspaceSnippetTargets(
+                for: scope, in: recipients, shown: ids, scene: "A", store: store
+            ))
+        }
+
+        XCTAssertEqual(submit("early\r", to: .allConnected).sentLabels, labels, "nothing has changed yet")
+        for index in ids.indices {
+            let arrived = await eventually { driver.sessions[index].sentText.contains("early\r") }
+            XCTAssertTrue(arrived, labels[index])
+        }
+
+        store.moveSurface(for: ids[1], to: "B", using: context)
+        store.remove(serverID: ids[2])
+        store.remove(serverID: ids[3])
+        try await openPane(servers[3], scene: "A", store: store, context: context)
+        XCTAssertEqual(store.existingViewModel(for: ids[1])?.isConnected, true)
+        XCTAssertEqual(store.existingViewModel(for: ids[3])?.isConnected, true)
+
+        let all = submit("late\r", to: .allConnected)
+        XCTAssertEqual(all.sentLabels, ["Kept"])
+        XCTAssertEqual(all.skippedLabels, ["Moved", "Closed", "Replaced"])
+        for index in 1..<4 {
+            let one = submit("late\r", to: .pane(ids[index]))
+            XCTAssertEqual(one.sentLabels, [], labels[index])
+            XCTAssertEqual(one.skippedLabels, [labels[index]])
+        }
+        XCTAssertEqual(submit("last\r", to: .pane(ids[0])).sentLabels, ["Kept"])
+
+        let arrived = await eventually { driver.sessions[0].sentText.contains("last\r") }
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(driver.sessions.count, 5)
+        for session in driver.sessions.dropFirst() {
+            XCTAssertFalse(session.sentText.contains("late"))
+        }
+        for id in ids { store.remove(serverID: id) }
+    }
+
+    func testSnippetSkipsAPaneThatLeftTheWorkspaceAndAcceptsOneThatCameBack() async throws {
+        let store = makeStore()
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        try await openPane(server, scene: "A", store: store, context: context)
+        let recipient = SnippetRecipient(
+            id: server.id, label: "Pane", session: snippetSession(of: server.id, in: store)
+        )
+        func sent(shown: [UUID]) -> [String] {
+            deliverSnippetPayload("ls", to: workspaceSnippetTargets(
+                for: .pane(server.id), in: [recipient], shown: shown, scene: "A", store: store
+            )).sentLabels
+        }
+
+        XCTAssertEqual(sent(shown: []), [])
+        store.moveSurface(for: server.id, to: "B", using: context)
+        XCTAssertEqual(sent(shown: [server.id]), [])
+        store.moveSurface(for: server.id, to: "A", using: context)
+        XCTAssertEqual(sent(shown: [server.id]), ["Pane"], "the session is still the one that was offered")
+        store.remove(serverID: server.id)
+    }
+
+    func testSnippetSkipsAShellThatAReconnectStarted() async throws {
+        let store = makeStore(driver: StubDriver())
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        try await openPane(server, scene: "A", store: store, context: context)
+        let viewModel = try XCTUnwrap(store.existingViewModel(for: server.id))
+        let offered = try XCTUnwrap(snippetSession(of: server.id, in: store))
+
+        viewModel.disconnect()
+        XCTAssertFalse(viewModel.isConnected)
+        let reconnected = await eventually(timeout: 5) {
+            viewModel.connect(using: context)
+            return viewModel.isConnected
+        }
+        XCTAssertTrue(reconnected)
+
+        XCTAssertTrue(store.existingViewModel(for: server.id) === viewModel)
+        XCTAssertEqual(sentLabels(for: server.id, offered: offered, in: store), [])
+        let current = try XCTUnwrap(snippetSession(of: server.id, in: store))
+        XCTAssertEqual(sentLabels(for: server.id, offered: current, in: store), ["Pane"])
+        store.remove(serverID: server.id)
+    }
+
+    func testSnippetReachesTheSameTmuxSessionAfterAReconnectButNotANewOne() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, persistentTmux: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        viewModel.connect(using: context)
+        try await answerTmuxAttach(of: viewModel, driver: driver, connection: 1, with: .attached)
+        let offered = try XCTUnwrap(snippetSession(of: server.id, in: store))
+
+        driver.sessions[0].endOutput()
+        try await answerTmuxAttach(of: viewModel, driver: driver, connection: 2, with: .attached)
+        XCTAssertEqual(sentLabels(for: server.id, offered: offered, in: store), ["Pane"])
+
+        driver.sessions[1].endOutput()
+        try await answerTmuxAttach(of: viewModel, driver: driver, connection: 3, with: .created)
+        XCTAssertEqual(sentLabels(for: server.id, offered: offered, in: store), [])
+        store.remove(serverID: server.id)
+    }
+
     // MARK: - Ended sessions
 
     func testLookingUpAnEndedSessionCreatesNoNewOne() throws {
@@ -410,6 +530,44 @@ final class SessionStoreTests: XCTestCase {
                 )
             }
         )
+    }
+
+    /// The labels that a snippet reaches when window A submits it to the one session that was offered.
+    private func sentLabels(for serverID: UUID, offered: SnippetSession, in store: SessionStore) -> [String] {
+        let recipient = SnippetRecipient(id: serverID, label: "Pane", session: offered)
+        return deliverSnippetPayload("ls", to: workspaceSnippetTargets(
+            for: .pane(serverID), in: [recipient], shown: [serverID], scene: "A", store: store
+        )).sentLabels
+    }
+
+    /// Waits for the given connection, counted from 1, and lets the server answer its tmux attach.
+    private func answerTmuxAttach(
+        of viewModel: TerminalSessionViewModel,
+        driver: StubDriver,
+        connection: Int,
+        with result: TmuxAttachResult
+    ) async throws {
+        let attaching = await eventually(timeout: 8) {
+            driver.sessions.count == connection && viewModel.connectionPhase == .attachingTmux
+        }
+        XCTAssertTrue(attaching)
+        try XCTUnwrap(driver.sessions.last).emit(result.marker + "\r\n")
+        let connected = await eventually { viewModel.isConnected }
+        XCTAssertTrue(connected)
+    }
+
+    /// Opens a connected session that the given window shows.
+    private func openPane(
+        _ server: ServerProfile,
+        scene: String,
+        store: SessionStore,
+        context: ModelContext
+    ) async throws {
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        XCTAssertEqual(store.claimSurface(for: server.id, scene: scene, using: context), .granted)
+        viewModel.connect(using: context)
+        let connected = await eventually { viewModel.isConnected }
+        XCTAssertTrue(connected)
     }
 
     private func makeServer(

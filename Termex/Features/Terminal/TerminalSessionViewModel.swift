@@ -45,6 +45,7 @@ final class TerminalSessionViewModel {
     var canResumePersistentTmux: Bool { engine.canResumePersistentTmux }
     var isDemoSession: Bool { engine.isDemoSession }
     var establishedSessionKind: EstablishedSessionKind? { engine.establishedSessionKind }
+    var shellGeneration: UInt64 { engine.shellGeneration }
     var connectionIndicator: TerminalConnectionIndicator {
         TerminalConnectionIndicator.resolve(
             isConnected: engine.isConnected,

@@ -96,6 +96,17 @@ func snippetActionLabel(insertMode: SnippetInsertMode, sendMode: SnippetSendMode
 struct SnippetRecipient: Identifiable, Equatable {
     let id: UUID
     let label: String
+    /// The session that the pane showed when it was offered. Only the workspace compares it; a terminal on its
+    /// own sends to the session it holds.
+    var session: SnippetSession?
+}
+
+/// Tells the session of a server from a later one of the same server.
+struct SnippetSession: Equatable {
+    /// The store's end count of the server. It rises when the session is removed.
+    let endCount: Int
+    /// Rises when a reconnect starts another shell, but not when it returns to the same tmux session.
+    let shellGeneration: UInt64
 }
 
 /// Who a snippet goes to. Chosen in the confirmation sheet, never inferred at send time.
@@ -124,11 +135,11 @@ struct SnippetDeliveryReport: Equatable {
             if skippedLabels.isEmpty {
                 return "There is no session to send to. Open a session and try again."
             }
-            return "Nothing was sent. No connected session to receive it (\(skippedLabels.joined(separator: ", ")) not connected). Reconnect and try again."
+            return "Nothing was sent. Not connected, moved, closed or restarted: \(skippedLabels.joined(separator: ", ")). Check the terminal and try again."
         }
         let sent = "Sent to \(sentLabels.count) \(sentLabels.count == 1 ? "session" : "sessions") (\(sentLabels.joined(separator: ", ")))."
         guard !skippedLabels.isEmpty else { return sent }
-        return "\(sent) Skipped \(skippedLabels.count) not connected (\(skippedLabels.joined(separator: ", ")))."
+        return "\(sent) Skipped \(skippedLabels.count) not connected, moved, closed or restarted (\(skippedLabels.joined(separator: ", ")))."
     }
 }
 
