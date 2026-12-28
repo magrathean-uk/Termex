@@ -66,6 +66,7 @@ MOCK
 cat > "$test_root/bin/xcrun" <<'MOCK'
 #!/bin/zsh
 print upload > "$TEST_ROOT/upload-called"
+[[ -z "$(print "$TEST_ROOT"/checked/tmp/termex-ipa-validation.??????(N))" ]] || { echo "the unpacked app was still there during the upload" >&2; exit 1; }
 exit "${TEST_FAIL_UPLOAD:-0}"
 MOCK
 cat > "$test_root/bin/op" <<'MOCK'
@@ -243,7 +244,7 @@ check_run 2 'bad CRC' damaged
 check_run 1 'does not have aps-environment = production' fixture TEST_APS_ENVIRONMENT=development
 for signal in INT TERM; do
   check_run 130 'Source commit' fixture "TEST_INTERRUPT=$signal"
-  [[ -s "$test_root/interrupted" ]] || { echo "the $signal did not arrive while the app was unpacked" >&2; exit 1; }
+  grep -q '\.app$' "$test_root/interrupted" || { echo "the $signal did not arrive while the app was unpacked" >&2; exit 1; }
 done
 fi
 echo "release path regression passed ($case_name)"
