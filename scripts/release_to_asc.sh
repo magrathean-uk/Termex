@@ -554,6 +554,12 @@ if [[ -z "$upload_ipa" ]]; then
   export_status=${pipestatus[1]}
   set -e
 
+  # The early check was minutes ago, and another build can use the same path.
+  if [[ -e "$ipa_path" || -L "$ipa_path" ]]; then
+    echo "release output appeared during the build: $ipa_path" >&2
+    exit 1
+  fi
+
   if [[ $export_status -eq 0 ]]; then
     exported_ipa="$(find "$export_path" -maxdepth 1 -name '*.ipa' -print -quit)"
     [[ -n "$exported_ipa" ]] || {

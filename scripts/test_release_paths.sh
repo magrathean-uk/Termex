@@ -35,7 +35,7 @@ else
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == -archivePath ]]; then
       mkdir -p "$2"
-      [[ -z "${TEST_LATE_RECORD:-}" ]] || print late > "$TEST_LATE_RECORD"
+      [[ -z "${TEST_LATE_FILE:-}" ]] || print late > "$TEST_LATE_FILE"
       [[ "${TEST_FAIL_ARCHIVE:-0}" != 1 ]] || exit 42
       break
     fi
@@ -196,8 +196,16 @@ for name in moved linked; do
 done
 [[ "$(cat "$test_root/moved.ipa.source")" == 'commit earlier' && -L "$test_root/linked.ipa.source" && ! -e "$test_root/nowhere" ]] || { echo "release damaged an existing commit record" >&2; exit 1; }
 
+# An IPA that another build has put there meanwhile is not replaced.
+if TEST_LATE_FILE="$test_root/other.ipa" "$release" --skip-upload \
+  --archive-path "$test_root/other-archive" --export-path "$test_root/other-export" --ipa-path "$test_root/other.ipa" > "$test_root/output" 2>&1; then
+  echo "release unexpectedly replaced a late ipa" >&2; exit 1
+fi
+grep -qxF "release output appeared during the build: $test_root/other.ipa" "$test_root/output" || { echo "release failed for a reason other than the late ipa" >&2; exit 1; }
+[[ "$(cat "$test_root/other.ipa")" == late && ! -e "$test_root/other.ipa.source" && -d "$test_root/other-archive" ]] || { echo "release damaged a late ipa or its own archive" >&2; exit 1; }
+
 # A record that appears during the build stays too, and so does the checked build.
-if TEST_LATE_RECORD="$test_root/late.ipa.source" "$release" \
+if TEST_LATE_FILE="$test_root/late.ipa.source" "$release" \
   --archive-path "$test_root/late-archive" --export-path "$test_root/late-export" --ipa-path "$test_root/late.ipa" > "$test_root/output" 2>&1; then
   echo "release unexpectedly replaced a late commit record" >&2; exit 1
 fi
