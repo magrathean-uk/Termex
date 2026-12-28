@@ -3,7 +3,33 @@
 import PackageDescription
 
 #if os(Linux) || os(Windows)
-let platformExcludes = ["Apple", "Mac", "iOS"]
+// Termex patch: file by file, because the tests need the two files in these folders that also build here:
+// Apple/SelectionHandleGeometry.swift and iOS/iOSTextStorage.swift.
+let platformExcludes = [
+    "Mac",
+    "Apple/AppleTerminalView.swift",
+    "Apple/ArabicShapingData.swift",
+    "Apple/BellStyle.swift",
+    "Apple/BidiMirroringData.swift",
+    "Apple/BlockElementRenderer.swift",
+    "Apple/BoxDrawingRenderer.swift",
+    "Apple/CaretView.swift",
+    "Apple/ColorBridge.swift",
+    "Apple/Extensions.swift",
+    "Apple/Metal",
+    "Apple/PowerlineRenderer.swift",
+    "Apple/TerminalBidi.swift",
+    "Apple/TerminalProgressBarView.swift",
+    "Apple/TerminalViewDelegate.swift",
+    "iOS/SwiftUITerminalView.swift",
+    "iOS/iOSAccessoryView.swift",
+    "iOS/iOSCaretView.swift",
+    "iOS/iOSDoubleButton.swift",
+    "iOS/iOSExtensions.swift",
+    "iOS/iOSKeyboardView.swift",
+    "iOS/iOSTerminalView.swift",
+    "iOS/iOSTextInput.swift",
+]
 #else
 let platformExcludes: [String] = []
 #endif
