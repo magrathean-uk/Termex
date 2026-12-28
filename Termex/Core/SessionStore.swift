@@ -319,11 +319,18 @@ final class SessionStore {
 
     func sceneDidBecomeActive(_ sceneID: String, using modelContext: ModelContext) {
         surfaceOwnership.sceneBecameActive(sceneID)
+        resumeSessions(inActiveScene: sceneID, using: modelContext)
+    }
+
+    /// A deferred call can come after the window has closed or gone back to the background. It must not make that
+    /// window active again, or its sessions would run unseen and stay awake when the last window leaves.
+    private func resumeSessions(inActiveScene sceneID: String, using modelContext: ModelContext) {
+        guard surfaceOwnership.activeScenes.contains(sceneID) else { return }
         guard isProtectedDataAvailable() else {
             // Keychain reads fail while the device is locked; resuming now
             // would surface a bogus auth failure instead of reattaching tmux.
             deferredResumes["scene:\(sceneID)"] = { [weak self] in
-                self?.sceneDidBecomeActive(sceneID, using: modelContext)
+                self?.resumeSessions(inActiveScene: sceneID, using: modelContext)
             }
             logger.notice("Deferring session resume until protected data is available")
             return
