@@ -207,6 +207,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     private var findBarOptions: SearchOptions = SearchOptions()
     var debug: TerminalDebugView?
     var pendingDisplay: Bool = false
+    /// Termex: runs the delayed redraw on the main thread. Tests replace it to hold the callback.
+    var termexScheduleDisplay: (DispatchTime, @escaping () -> Void) -> Void = {
+        DispatchQueue.main.asyncAfter(deadline: $0, execute: $1)
+    }
     var textBlinkVisible = true
     var textBlinkTimer: Timer?
     var textBlinkObservers: [(NotificationCenter, NSObjectProtocol)] = []
