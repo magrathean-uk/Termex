@@ -155,11 +155,19 @@ private struct TranscriptBuffer {
 
     private mutating func trimIfNeeded() {
         guard byteCount > maxBytes else { return }
-        let retainedCount = maxBytes - trimSlackBytes
-        while byteCount > retainedCount, startIndex < chunks.count {
+        let trim = TranscriptTrim(
+            chunks: storedChunks, byteCount: byteCount, retaining: maxBytes - trimSlackBytes, slack: trimSlackBytes
+        )
+        for _ in 0..<trim.droppedChunks {
             byteCount -= chunks[startIndex].count
             droppedBytes += chunks[startIndex].count
             startIndex += 1
+        }
+        if trim.cutBytes > 0 {
+            // A copy, so that the memory of the whole chunk is released.
+            chunks[startIndex] = Data(chunks[startIndex].dropFirst(trim.cutBytes))
+            byteCount -= trim.cutBytes
+            droppedBytes += trim.cutBytes
         }
         if startIndex > 128, startIndex * 2 > chunks.count {
             chunks.removeFirst(startIndex)
