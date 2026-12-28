@@ -773,9 +773,7 @@ extension TerminalInputRouter {
         state: inout TerminalInputModifierState,
         settings: TerminalRuntimeSettings
     ) -> ArraySlice<UInt8> {
-        let bytes = snippetBytes(for: payload, bracketedPaste: bracketedPaste)
-        guard settings.forceLineMode else { return bytes[...] }
-        guard payload.utf8.last == 0x0D else {
+        if settings.forceLineMode, payload.utf8.last != 0x0D {
             // Only text with a line break counts as a paste, as in `snippetBytes`.
             if payload.utf8.contains(0x0A) {
                 state.appendLineModePaste(TerminalPaste(text: payload, bracketed: bracketedPaste))
@@ -784,6 +782,8 @@ extension TerminalInputRouter {
             }
             return []
         }
+        let bytes = snippetBytes(for: payload, bracketedPaste: bracketedPaste)
+        guard settings.forceLineMode else { return bytes[...] }
         let heldLine = state.appendLineMode([0x0D], bracketedPaste: bracketedPaste).dropLast()
         return heldLine + bytes
     }
