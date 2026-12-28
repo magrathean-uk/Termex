@@ -26,9 +26,17 @@ final class TermexTelemetryTests: XCTestCase {
     }
 
     func testEverySessionLengthPassesTheFilter() {
-        let lengths = [0, 59, 60, 599, 600, 3599, 3600, 90_000].map { TermexTelemetry.sessionData(lasted: $0) }
-        for data in lengths { assertPasses(data, keys: ["length"]) }
-        XCTAssertEqual(Set(lengths.map { $0["length"]?.json as? String }), ["<1m", "1-10m", "10-60m", ">1h"])
+        let expected: [(seconds: TimeInterval, length: String)] = [
+            (0, "<1m"), (59, "<1m"),
+            (60, "1-10m"), (599, "1-10m"),
+            (600, "10-60m"), (3599, "10-60m"),
+            (3600, ">1h"), (90_000, ">1h"),
+        ]
+        for (seconds, length) in expected {
+            let data = TermexTelemetry.sessionData(lasted: seconds)
+            assertPasses(data, keys: ["length"])
+            XCTAssertEqual(data["length"], .string(length), "a session of \(seconds) seconds")
+        }
     }
 
     /// The filter does drop what this test guards against.
