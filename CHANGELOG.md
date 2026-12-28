@@ -157,10 +157,10 @@ release metadata, not here.
   password of at least 12 characters. Older archives still import, and the summary says what they do not contain.
 - Tap a key to change or forget its passphrase or to import its private key again. Passwords and keys that nothing uses any
   more are listed under Unused Secrets.
-- Choosing a file in Import Key, Re-import Key or Import Certificate no longer overwrites text that you change right
-  after, or clears a newer error. Save waits until the file is in the form.
 - Deleting a server that others use as a jump host no longer switches those servers to a direct connection.
 - Links between servers, keys and workplaces are no longer lost when iCloud sync is switched off too early.
+- Choosing a file in Import Key, Re-import Key or Import Certificate no longer overwrites text that you change right
+  after, or clears a newer error. Save cannot store the older text in that moment.
 - Wipe All App Data shows its result, and says so when a password or key could not be removed.
 - Settings shows when iCloud last synced or why it does not, and names everything that is copied. Demo Mode can be started
   from Settings, no longer uses your network and never sends its samples to your other devices.

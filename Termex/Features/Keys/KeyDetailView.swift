@@ -211,10 +211,7 @@ struct KeyReimportView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { save() }
-                    .disabled(
-                        viewModel.isFilePending
-                            || viewModel.keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
+                    .disabled(viewModel.keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .fileImporter(

@@ -14,8 +14,9 @@ final class KeyImportViewModel {
     var savePassphrase: Bool = false
     var isEncrypted: Bool = false
     var errorMessage: String?
-    /// A file was read, but its text is not in the form yet. Saving now would save the older text.
-    private(set) var isFilePending = false
+    /// A file was read, but its text is not in the form yet. Saving now would save the older text. Not observed:
+    /// it changes before the picker has gone, when a new drawing of the form can close the form's sheet.
+    @ObservationIgnored private(set) var isFilePending = false
     @ObservationIgnored private var fileGeneration = 0
     @ObservationIgnored private let updateDelay: PickedFileUpdate.Delay
 
@@ -539,7 +540,7 @@ struct KeyImportView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { save() }
-                    .disabled(isSaving || viewModel.isFilePending)
+                    .disabled(isSaving)
             }
         }
         .fileImporter(
