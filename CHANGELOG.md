@@ -164,8 +164,8 @@ release metadata, not here.
   from Settings, no longer uses your network and never sends its samples to your other devices.
 - With iCloud sync on, changes from your other devices also arrive while Termex is open.
 - Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
-- Two windows can export a Termex archive or a diagnostics bundle at the same moment. Closing one share sheet no longer
-  removes the file of the other.
+- Two windows can export a Termex archive, a diagnostics bundle, a transcript, known hosts or the SSH config at the same
+  moment. Closing one share sheet no longer removes the file of the other.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
 
 ## 2027.1.1 (build 34), in App Review

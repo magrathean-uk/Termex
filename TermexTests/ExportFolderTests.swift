@@ -30,7 +30,7 @@ final class ExportFolderTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path).count, 1)
     }
 
-    /// The terminal screen also shares transcripts, whose folder can hold the file of another window.
+    /// An item that `write` did not make can lie beside the files of others.
     func testRemovingAnItemOfASharedFolderKeepsItsNeighbours() throws {
         let base = makeBase()
         let export = try write("one", in: base)
