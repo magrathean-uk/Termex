@@ -748,6 +748,40 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         }
     }
 
+    func testAnEndMarkerInTwoPiecesCounts() async throws {
+        let marker = TmuxClientEnd.detached.marker
+        for length in [3, 20] {
+            let (engine, driver, _) = try await connectTmuxEngine()
+            driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+            let connected = await eventually { engine.isConnected }
+            XCTAssertTrue(connected)
+            driver.session(attempt: 0)?.emit("[detached]\r\n" + marker.prefix(length))
+            driver.session(attempt: 0)?.emit(marker.dropFirst(length) + "\r\n")
+            driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+
+            let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+            XCTAssertTrue(ended)
+            XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
+            let shown = String(decoding: engine.terminalController.exportTranscript(), as: UTF8.self)
+            XCTAssertTrue(shown.contains("[detached]"))
+            XCTAssertFalse(shown.contains("TERMEX"), "the marker is on the screen")
+            engine.disconnect()
+        }
+    }
+
+    func testATypedUnderscoreAppearsWithoutMoreOutput() async throws {
+        let (engine, driver, _) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        driver.session(attempt: 0)?.emit("snake_")
+        let shown = await eventually {
+            String(decoding: engine.terminalController.exportTranscript(), as: UTF8.self).hasSuffix("snake_")
+        }
+        XCTAssertTrue(shown)
+        engine.disconnect()
+    }
+
     func testDetachInTheBackgroundIsNotUndoneOnReturn() async throws {
         let (engine, driver, context) = try await connectTmuxEngine()
         driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)

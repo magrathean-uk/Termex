@@ -42,3 +42,42 @@ struct TmuxResumeCoordinator {
         )
     }
 }
+
+/// Finds the markers that arrive after tmux is attached, also when the network cuts one in two. The start of a
+/// possible marker is held back; everything else passes at once.
+struct TmuxRuntimeMarkerFilter {
+    private(set) var held: [UInt8] = []
+
+    /// The held bytes can be ordinary text, such as an underscore that the user has just typed. Once the part
+    /// that all markers share is there, only a marker can follow.
+    var mayHoldOrdinaryText: Bool {
+        !held.isEmpty && !TmuxAttachMonitor.mayContainMarker(held)
+    }
+
+    /// `holdsPartialMarkers` is false for a session without tmux, which has no markers to wait for.
+    mutating func consume(
+        _ chunk: [UInt8], holdsPartialMarkers: Bool
+    ) -> (output: [UInt8], markers: TmuxAttachMonitor.Resolution?) {
+        guard !chunk.isEmpty else { return ([], nil) }
+        var output = held.isEmpty ? chunk : held + chunk
+        held = []
+        var markers: TmuxAttachMonitor.Resolution?
+        if TmuxAttachMonitor.mayContainMarker(output) {
+            let resolution = TmuxAttachMonitor.resolve(buffer: output)
+            output = resolution.cleanedBuffer
+            markers = resolution
+        }
+        if holdsPartialMarkers {
+            let count = TmuxAttachMonitor.partialMarkerCount(atEndOf: output)
+            held = Array(output.suffix(count))
+            output.removeLast(count)
+        }
+        return (output, markers)
+    }
+
+    /// The held bytes, when nothing more comes that could complete a marker.
+    mutating func flush() -> [UInt8] {
+        defer { held = [] }
+        return held
+    }
+}
