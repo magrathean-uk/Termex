@@ -149,6 +149,56 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    func testGenerateKeySelectsOnlyTheKeyOfItsOwnSheet() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+        openAddServerSheet(in: app)
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+
+        let sheet = app.navigationBars["Generate Key"]
+        func openSheet() {
+            XCTAssertTrue(tapWhenHittable(app.buttons["editServer.generateKey"].firstMatch, in: app, timeout: 10))
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        }
+        func generate(_ name: String) {
+            openSheet()
+            let nameField = app.textFields["Name (optional)"]
+            XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+            nameField.tap()
+            nameField.typeText(name)
+            sheet.buttons["Generate"].tap()
+            XCTAssertTrue(sheet.buttons["Done"].waitForExistence(timeout: 5))
+            sheet.buttons["Done"].tap()
+            XCTAssertTrue(waitForVisibility(of: sheet, visible: false))
+        }
+        func row(_ name: String) -> XCUIElement {
+            app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        }
+        func assertRow(_ name: String, isOn: Bool) {
+            XCTAssertTrue(scrollToElement(row(name), in: app), "\(name) is missing")
+            XCTAssertEqual(row(name).value as? String, isOn ? "1" : "0", name)
+        }
+
+        generate("First Key")
+        assertRow("First Key", isOn: true)
+        // The element fills the row, and a tap on the label does not turn the switch inside it.
+        let control = row("First Key").switches.firstMatch
+        (control.exists ? control : row("First Key")).tap()
+        assertRow("First Key", isOn: false)
+
+        openSheet()
+        sheet.buttons["Cancel"].tap()
+        XCTAssertTrue(waitForVisibility(of: sheet, visible: false))
+        assertRow("First Key", isOn: false)
+
+        generate("Second Key")
+        assertRow("Second Key", isOn: true)
+        assertRow("First Key", isOn: false)
+    }
+
+    @MainActor
     func testAddServerPasswordSaveAndEditFlow() throws {
         let app = configuredApp(directImport: false)
         addUIInterruptionMonitor(withDescription: "Password AutoFill save prompt") { interruption in
