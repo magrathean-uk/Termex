@@ -187,6 +187,15 @@ final class ServerFormSupportTests: XCTestCase {
         )
     }
 
+    /// The first-run setup has no stored order. "gone" is a key that is no longer listed.
+    func testTheSameKeysOfANewServerAlwaysGetTheSameOrder() {
+        let listed = (0..<20).map { "key-\($0)" }
+        for _ in 0..<20 {
+            let selected = Set((listed + ["gone"]).shuffled())
+            XCTAssertEqual(ServerKeySelection.ordered(selected, stored: [], listed: listed), listed + ["gone"])
+        }
+    }
+
     func testDefaultKeyIsTickedOnlyForANewServerWithoutKeys() {
         func ticked(
             _ selected: Set<String> = [], mode: AuthMode = .key, isNew: Bool = true, defaultKeyID: String? = "default"

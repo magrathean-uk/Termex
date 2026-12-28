@@ -243,6 +243,22 @@ final class ServerConnectionTestTests: XCTestCase {
         }
     }
 
+    /// Importing another SSH config, and Back from the last step of the first-run setup, change none of the details.
+    func testACancelledTestShowsNoResultForTheSameDetails() {
+        var tracker = OnboardingProbeTracker()
+        let details = OnboardingProbeFingerprint(draft(password: "typed"))
+        let token = tracker.begin(for: details)
+        tracker.complete(generation: token, status: .success("Connected"))
+        XCTAssertEqual(tracker.visibleStatus(for: details), .success("Connected"))
+        tracker.invalidate()
+        XCTAssertEqual(tracker.visibleStatus(for: details), .idle)
+
+        let late = tracker.begin(for: details)
+        tracker.invalidate()
+        XCTAssertFalse(tracker.complete(generation: late, status: .success("Late")))
+        XCTAssertEqual(tracker.visibleStatus(for: details), .idle)
+    }
+
     func testCancelledTestClosesItsPassphrasePrompt() async {
         let model = ServerConnectionTestModel()
         let key = KeyPrompt(keychainID: "connection-test-\(UUID().uuidString)", displayName: "Work")

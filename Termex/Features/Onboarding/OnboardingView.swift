@@ -136,6 +136,8 @@ struct OnboardingView: View {
     @State private var connectionTest = ServerConnectionTestModel()
     @State private var pendingExit: OnboardingExit?
     @FocusState private var focusedField: Field?
+    @State private var focusRequest = OnboardingFocusRequest()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         onComplete: @escaping (OnboardingServerDraft?) -> Void,
@@ -166,6 +168,7 @@ struct OnboardingView: View {
             .onDisappear {
                 // A test must not go on, or wait for a passphrase, behind the next screen.
                 connectionTest.cancel()
+                focusRequest.cancel()
             }
     }
 
@@ -176,7 +179,7 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
                     footer
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(footerTransition)
                 }
                 .background(Color(.systemGroupedBackground).ignoresSafeArea())
                 // The welcome step shows its title below the icon.
@@ -202,6 +205,8 @@ struct OnboardingView: View {
                         Spacer()
                         Button("Done") {
                             focusedField = nil
+                            // The fields of a port forward are not in `Field`.
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         }
                         .accessibilityIdentifier("onboarding.keyboardDone")
                     }
@@ -238,6 +243,8 @@ struct OnboardingView: View {
                 do {
                     // Names what the config changes for saved servers and what Termex does not use.
                     errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
+                    // The new config can send the same details elsewhere, so an earlier result says nothing now.
+                    connectionTest.cancel()
                     loadConfigHosts()
                 } catch {
                     errorMessage = UserFacingMessage.config(error)
@@ -301,7 +308,12 @@ struct OnboardingView: View {
         }
     }
 
+    private var footerTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
+
     private var stepTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
         let insertEdge: Edge = isAdvancing ? .trailing : .leading
         let removeEdge: Edge = isAdvancing ? .leading : .trailing
 
@@ -510,9 +522,16 @@ struct OnboardingView: View {
         }
     }
 
-    private func passwordRow(_ title: String, prompt: String, text: Binding<String>, id: String? = nil) -> some View {
+    private func passwordRow(
+        _ title: String,
+        prompt: String,
+        text: Binding<String>,
+        id: String? = nil,
+        focus: Field
+    ) -> some View {
         LabeledContent(title) {
             SecureField(prompt, text: text)
+                .focused($focusedField, equals: focus)
                 .textContentType(.password)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -591,7 +610,7 @@ struct OnboardingView: View {
             .pickerStyle(.segmented)
 
             if authMode == .password {
-                passwordRow("Password", prompt: "Enter password", text: $password, id: "onboarding.password")
+                passwordRow("Password", prompt: "Enter password", text: $password, id: "onboarding.password", focus: .password)
             }
 
             if authMode == .key {
@@ -747,7 +766,7 @@ struct OnboardingView: View {
         Binding(
             get: { jumpHostMode },
             set: { mode in
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) {
                     jumpHostMode = mode
                 }
                 // Direct and Create are explicit choices; Existing waits for the picker below.
@@ -889,7 +908,7 @@ struct OnboardingView: View {
             .pickerStyle(.segmented)
 
             if jumpAuthMode == .password {
-                passwordRow("Jump Password", prompt: "Enter jump-host password", text: $jumpPassword)
+                passwordRow("Jump Password", prompt: "Enter jump-host password", text: $jumpPassword, focus: .jumpPassword)
             }
 
             if jumpAuthMode == .key {
@@ -1001,7 +1020,8 @@ struct OnboardingView: View {
                     "Directory",
                     prompt: "~/",
                     text: $tmuxWorkingDirectory,
-                    id: "onboarding.tmux.directory"
+                    id: "onboarding.tmux.directory",
+                    focus: .tmuxDirectory
                 )
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -1015,7 +1035,8 @@ struct OnboardingView: View {
                 "Startup Command",
                 prompt: "Optional",
                 text: $startupCommand,
-                id: "onboarding.startupCommand"
+                id: "onboarding.startupCommand",
+                focus: .startupCommand
             )
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -1085,11 +1106,7 @@ struct OnboardingView: View {
             }
 
             Button {
-                if step == .finish {
-                    submitServer()
-                } else {
-                    advance()
-                }
+                advance()
             } label: {
                 Text(footerPrimaryButtonTitle)
             }
@@ -1109,16 +1126,23 @@ struct OnboardingView: View {
 
     private func setStep(_ newStep: OnboardingStep, forward: Bool, focus: Field? = nil) {
         isAdvancing = forward
+        focusRequest.cancel()
         if focus == nil {
             focusedField = nil
         }
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.88, blendDuration: 0.15)) {
+        // With Reduce Motion the step only fades.
+        withAnimation(
+            reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.88, blendDuration: 0.15)
+        ) {
             step = newStep
         }
         if let focus {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                focusedField = focus
-            }
+            // A field that the user has tapped meanwhile keeps the cursor.
+            focusRequest.schedule(
+                after: .milliseconds(160),
+                isWanted: { step == newStep && focusedField == nil },
+                perform: { focusedField = focus }
+            )
         }
     }
 
@@ -1144,6 +1168,8 @@ struct OnboardingView: View {
         case .server:
             setStep(.welcome, forward: false)
         case .finish:
+            // The server can be changed there, so a test must not go on and report later.
+            connectionTest.cancel()
             setStep(.server, forward: false)
         }
     }
@@ -1308,6 +1334,11 @@ struct OnboardingView: View {
         return draft
     }
 
+    /// The keys are offered in the saved order, and a set has none of its own.
+    private func ordered(_ selected: Set<String>) -> [String] {
+        ServerKeySelection.ordered(selected, stored: [], listed: keys.map(\.keychainID))
+    }
+
     private var serverDraftBuilder: ServerProfileDraftBuilder {
         let jumpHost: ServerProfileDraftBuilder.JumpHost
         switch jumpHostMode {
@@ -1324,7 +1355,7 @@ struct OnboardingView: View {
                 username: jumpUsername,
                 password: useMainAuth ? password : jumpPassword,
                 authMode: useMainAuth ? authMode : jumpAuthMode,
-                selectedKeyIDs: useMainAuth ? Array(selectedKeyIDs) : Array(jumpSelectedKeyIDs),
+                selectedKeyIDs: ordered(useMainAuth ? selectedKeyIDs : jumpSelectedKeyIDs),
                 selectedCertificateIDs: useMainAuth ? Array(selectedCertificateIDs) : Array(jumpSelectedCertificateIDs),
                 identitiesOnly: useMainAuth ? identitiesOnly : jumpIdentitiesOnly
             ))
@@ -1337,7 +1368,7 @@ struct OnboardingView: View {
             username: username,
             password: password,
             authMode: authMode,
-            selectedKeyIDs: Array(selectedKeyIDs),
+            selectedKeyIDs: ordered(selectedKeyIDs),
             selectedCertificateIDs: Array(selectedCertificateIDs),
             identitiesOnly: identitiesOnly,
             portForwards: portForwards,
@@ -1674,10 +1705,14 @@ private enum Field: Hashable {
     case host
     case port
     case username
+    case password
+    case tmuxDirectory
+    case startupCommand
     case jumpName
     case jumpHost
     case jumpPort
     case jumpUsername
+    case jumpPassword
 }
 
 enum OnboardingLayoutMetrics {

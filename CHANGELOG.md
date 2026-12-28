@@ -141,6 +141,9 @@ release metadata, not here.
   forward can be saved to its server, and Dynamic says that it means SOCKS5.
 - The web preview says which address was blocked when a site leads outside the tunnel, instead of loading for ever.
 - The first screen has "I already use Termex", to import an archive or turn on iCloud sync.
+- The first-run setup saves chosen keys in a fixed order, respects Reduce Motion, no longer moves the cursor out of a
+  field that you tapped, and Done closes the keyboard for every field. Going back ends a running connection test, and
+  importing another SSH config drops an earlier result, also in Edit Server.
 - Importing known_hosts pins every name on a line, refuses damaged keys and says why entries were skipped.
 - Installing the shell integration again replaces an older version in place.
 - Port forwards added by hand survive a second drop, a stopped one stays in the list, and one that you changed or removed
