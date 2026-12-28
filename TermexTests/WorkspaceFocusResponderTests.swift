@@ -1,6 +1,6 @@
-import TerminalKit
 import UIKit
 import XCTest
+@testable import TerminalKit
 @testable import Termex
 
 /// Runs the workspace's focus requests against real terminal views, and checks the pane in front, the pane of the
