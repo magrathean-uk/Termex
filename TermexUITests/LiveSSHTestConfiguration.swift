@@ -79,6 +79,11 @@ struct LiveSSHCertificateConfiguration {
     let certName: String
     let certText: String
 
+    /// What the app imports. It gets the resolved name, because it has another fallback of its own.
+    var launchEnvironment: [String: String] {
+        ["TERMEX_UI_TEST_CERT_NAME": certName, "TERMEX_UI_TEST_CERT_TEXT": certText]
+    }
+
     static func load(read: (String) -> String?) -> LiveSSHCertificateConfiguration? {
         guard
             let host = read("TERMEX_UI_TEST_CERT_HOST"),
@@ -87,6 +92,8 @@ struct LiveSSHCertificateConfiguration {
         else {
             return nil
         }
+        // The app trims the name too, and takes an empty one for a missing one.
+        let certName = read("TERMEX_UI_TEST_CERT_NAME")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         return LiveSSHCertificateConfiguration(
             host: host,
@@ -95,7 +102,7 @@ struct LiveSSHCertificateConfiguration {
             port: read("TERMEX_UI_TEST_CERT_PORT") ?? "22",
             keyName: read("TERMEX_UI_TEST_CERT_KEY_NAME") ?? "cert_id_ed25519",
             keyText: read("TERMEX_UI_TEST_CERT_KEY_TEXT"),
-            certName: read("TERMEX_UI_TEST_CERT_NAME") ?? "test_id_ed25519-cert.pub",
+            certName: certName.isEmpty ? "test_id_ed25519-cert.pub" : certName,
             certText: certText
         )
     }
