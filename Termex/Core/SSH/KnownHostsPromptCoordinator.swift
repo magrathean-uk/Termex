@@ -379,6 +379,9 @@ final class KnownHostPromptRequest: Identifiable {
         continuations[id] = continuation
     }
 
+    /// How many callers wait for the answer to this prompt.
+    var waiterCount: Int { continuations.count }
+
     func containsContinuation(id: UUID) -> Bool {
         continuations[id] != nil
     }
