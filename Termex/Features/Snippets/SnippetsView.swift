@@ -162,11 +162,12 @@ func snippetRecipientIDs(for scope: SnippetDeliveryScope, in recipients: [Snippe
     }
 }
 
+/// The copy goes one place after the original. `SnippetInsertion` makes room first when there is no higher number.
 func makeSnippetDuplicate(from snippet: Snippet) -> Snippet {
     Snippet(
         name: snippet.name.isEmpty ? "" : "\(snippet.name) Copy",
         command: snippet.command,
-        sortOrder: snippet.sortOrder + 1,
+        sortOrder: snippet.sortOrder == .max ? .max : snippet.sortOrder + 1,
         insertModeRaw: snippet.insertMode.rawValue,
         sendModeRaw: snippet.sendMode.rawValue
     )
@@ -355,12 +356,9 @@ struct SnippetsView: View {
     }
 
     private func duplicate(_ snippet: Snippet) {
-        let duplicate = makeSnippetDuplicate(from: snippet)
-        modelContext.insert(duplicate)
         do {
-            try modelContext.save()
+            try SnippetInsertion.duplicate(snippet, in: modelContext)
         } catch {
-            modelContext.rollback()
             Log.general.error("Failed to duplicate snippet: \(error.localizedDescription, privacy: .private)")
             changeError = ChangeError(title: "Could Not Duplicate Snippet", message: error.localizedDescription)
         }
@@ -506,17 +504,16 @@ struct SnippetEditorView: View {
                 snippet.command = command
                 snippet.insertMode = insertMode
                 snippet.sendMode = sendMode
+                try modelContext.save()
             } else {
                 let snippet = Snippet(
                     name: name,
                     command: command,
-                    sortOrder: nextSortOrder(),
                     insertModeRaw: insertMode.rawValue,
                     sendModeRaw: sendMode.rawValue
                 )
-                modelContext.insert(snippet)
+                try SnippetInsertion.add(snippet, in: modelContext)
             }
-            try modelContext.save()
         } catch {
             modelContext.rollback()
             Log.general.error("Failed to save snippet: \(error.localizedDescription, privacy: .private)")
@@ -524,11 +521,5 @@ struct SnippetEditorView: View {
             return
         }
         dismiss()
-    }
-
-    private func nextSortOrder() -> Int {
-        let descriptor = FetchDescriptor<Snippet>()
-        let existing = (try? modelContext.fetch(descriptor)) ?? []
-        return (existing.map(\.sortOrder).max() ?? -1) + 1
     }
 }
