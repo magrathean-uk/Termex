@@ -60,7 +60,9 @@ struct DemoSandbox: Sendable {
             for path in contents.emptyFolders where !isTaken(path) {
                 try writer.createDirectory(rootURL.appendingPathComponent(path, isDirectory: true))
             }
-            try add(Data(), permissions: nil, at: markerURL)
+            // Later calls stop at the marker, so nothing may be left to clean up. It is empty and needs no staging.
+            try fileManager.removeItem(at: stagingURL)
+            try writer.write(Data(), markerURL)
         }
     }
 

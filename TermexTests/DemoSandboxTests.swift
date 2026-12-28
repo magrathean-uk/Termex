@@ -65,6 +65,22 @@ final class DemoSandboxTests: XCTestCase {
         XCTAssertEqual(failedWrites.last, "file")
     }
 
+    /// The app can stop at any moment, and nothing cleans up once the marker is there.
+    func testStagingFolderIsGoneBeforeTheMarkerIsWritten() throws {
+        let staging = root.appendingPathExtension("staging")
+        let writer = DemoSandbox.Writer(write: { data, url in
+            if url.lastPathComponent == ".termex-demo-1" {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+                throw InjectedFailure()
+            }
+            try data.write(to: url)
+        })
+
+        // Reaching the marker throws, so this also shows that it was checked.
+        XCTAssertThrowsError(try sandbox(writer: writer).prepare()) { XCTAssertTrue($0 is InjectedFailure) }
+        XCTAssertFalse(exists(".termex-demo-1"))
+    }
+
     func testMissingOrOutdatedMarkerKeepsEdits() throws {
         try sandbox().prepare()
         try write("edited", to: "home/demo/README.md")
