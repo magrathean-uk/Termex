@@ -1165,6 +1165,18 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), existing + "ssh-ed25519 AAAA+new= first\n")
     }
 
+    /// A shell that a signal ended must not read as exit 0. The first call skips where no shell can be spawned.
+    func testShellHelperKeepsExitsAndRejectsSignals() throws {
+        let home = FileManager.default.temporaryDirectory
+        for expected: Int32 in [0, 2, 3] {
+            let status = try runShell("exit \(expected)", home: home)
+            XCTAssertEqual(status, expected)
+        }
+        XCTAssertThrowsError(try runShell("kill -KILL $$", home: home)) {
+            XCTAssertEqual($0 as? ChildExitFailure, .signalled(SIGKILL))
+        }
+    }
+
     /// Runs `command` under `/bin/sh` with its own `HOME`. Skips when the platform cannot spawn a shell.
     private func runShell(_ command: String, home: URL) throws -> Int32 {
         let arguments: [String] = ["/bin/sh", "-c", command]
@@ -1180,9 +1192,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         guard spawned == 0 else {
             throw XCTSkip("Cannot spawn /bin/sh here (errno \(spawned))")
         }
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
-        return (status >> 8) & 0xff
+        return try childExitStatus(of: pid)
     }
 
     func testAuthorizedKeysInstallerRunsPlanAndReportsFailure() async throws {
