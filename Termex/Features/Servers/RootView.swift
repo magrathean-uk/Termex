@@ -1255,6 +1255,8 @@ struct RootView: View {
 
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
+            // The lookup that replaced this one owns the task and the request now.
+            guard !Task.isCancelled else { return }
 
             Log.sessionDebug("root timed out waiting to auto-open server id=\(serverID.uuidString)")
             pendingAutoOpenTask = nil
