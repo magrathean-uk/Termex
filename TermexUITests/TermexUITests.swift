@@ -710,6 +710,13 @@ final class TermexUITests: XCTestCase {
 
         XCTAssertTrue(waitForTerminalReady(named: "Demo Server", in: app, timeout: 15))
         XCTAssertFalse(waitForTerminalReady(named: "Another Server", in: app, timeout: 2))
+
+        // The end of the shell shows the same recovery button as a lost connection.
+        app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app))
+        app.typeText("exit\n")
+        XCTAssertTrue(terminalReconnectButton(in: app).waitForExistence(timeout: 10))
+        XCTAssertFalse(waitForTerminalReady(named: "Demo Server", in: app, timeout: 2))
     }
 
     @MainActor
@@ -1772,6 +1779,13 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    private func terminalReconnectButton(in app: XCUIApplication) -> XCUIElement {
+        app.buttons
+            .matching(NSPredicate(format: "label IN %@", TerminalReadiness.reconnectLabels))
+            .firstMatch
+    }
+
+    @MainActor
     private func waitForTerminalReady(
         named name: String,
         in app: XCUIApplication,
@@ -1779,9 +1793,7 @@ final class TermexUITests: XCTestCase {
     ) -> Bool {
         // The bar of a terminal is titled with its server, so another server's button does not count.
         let closeButton = app.navigationBars[name].buttons["terminal.disconnect"]
-        let reconnectButton = app.buttons
-            .matching(NSPredicate(format: "label IN %@", TerminalReadiness.reconnectLabels))
-            .firstMatch
+        let reconnectButton = terminalReconnectButton(in: app)
         let errorSheet = app.navigationBars["Connection Error"]
         let deadline = Date().addingTimeInterval(timeout)
 
