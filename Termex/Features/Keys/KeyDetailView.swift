@@ -219,9 +219,7 @@ struct KeyReimportView: View {
             allowedContentTypes: [.data, .plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case let .success(urls) = result, let url = urls.first {
-                viewModel.loadFile(url: url)
-            }
+            viewModel.filePicked(result)
         }
     }
 

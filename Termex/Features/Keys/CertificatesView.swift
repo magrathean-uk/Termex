@@ -9,6 +9,15 @@ final class CertificateImportViewModel {
     var certText: String = ""
     var errorMessage: String?
 
+    /// What the file picker returned. A failure is shown and leaves the draft as it is.
+    func filePicked(_ result: Result<[URL], any Error>) {
+        do {
+            if let url = try PickedFile.url(from: result) { loadFile(url: url) }
+        } catch {
+            errorMessage = UserFacingMessage.certificateImport(error)
+        }
+    }
+
     func loadFile(url: URL) {
         Log.certImport.debug(" loadFile called for \(url.lastPathComponent)")
         let hasAccess = url.startAccessingSecurityScopedResource()
@@ -293,9 +302,7 @@ struct CertificateImportView: View {
             allowedContentTypes: [.data, .plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case let .success(urls) = result, let url = urls.first {
-                viewModel.loadFile(url: url)
-            }
+            viewModel.filePicked(result)
         }
     }
 
