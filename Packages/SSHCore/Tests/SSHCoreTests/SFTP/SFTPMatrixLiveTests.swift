@@ -308,10 +308,6 @@ private struct SFTPTestVM: Sendable {
 }
 
 private enum SFTPTestVMMatrix {
-    static var sizeMiB: Int {
-        Int(ProcessInfo.processInfo.environment["TERMEX_SFTP_MATRIX_SIZE_MIB"] ?? "16") ?? 16
-    }
-
     static var sizesMiB: [Int] {
         let raw = ProcessInfo.processInfo.environment["TERMEX_SFTP_MATRIX_SIZES_MIB"]
             ?? ProcessInfo.processInfo.environment["TERMEX_SFTP_MATRIX_SIZE_MIB"]
