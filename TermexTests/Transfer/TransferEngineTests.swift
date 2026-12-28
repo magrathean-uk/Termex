@@ -2333,6 +2333,7 @@ final class TransferEngineTests: XCTestCase {
                         XCTAssertTrue(engine.active.isEmpty, label)
                         XCTAssertEqual(engine.recent.map(\.state), [.failed], label)
                         XCTAssertFalse(record.canRetry, label)
+                        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path), label)
                         throw CancellationError()
                     }
                     XCTFail("The copy was cut off: \(label)")
@@ -2345,6 +2346,47 @@ final class TransferEngineTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: copied), Data("abcdef".utf8), label)
             }
         }
+    }
+
+    func testFileCalledPartialThatAnEarlierVersionCutOffIsNotUploaded() throws {
+        let harness = try makeHarness(autoStart: false)
+        let serverID = UUID().uuidString
+        let serverFolder = URL.applicationSupportDirectory.appending(path: "UploadStaging/\(serverID)")
+        defer { try? FileManager.default.removeItem(at: serverFolder) }
+        func restored(_ name: String, contents: String) throws -> TransferRecord {
+            let staged = serverFolder.appending(path: UUID().uuidString).appendingPathComponent(name)
+            try FileManager.default.createDirectory(
+                at: staged.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try Data(contents.utf8).write(to: staged)
+            let record = TransferRecord(
+                serverID: serverID, kind: .upload, localPath: staged.path, remotePath: "/remote/\(name)", bytesTotal: 6
+            )
+            harness.container.mainContext.insert(record)
+            return record
+        }
+        let cutOff = try restored(".partial", contents: "abc")
+        let complete = try restored(".partial", contents: "abcdef")
+        let other = try restored("report.txt", contents: "abc")
+
+        let engine = TransferEngine(
+            serverID: serverID,
+            host: SSHHost(hostname: "example.com", username: "user"),
+            auth: .none,
+            modelContext: harness.container.mainContext,
+            backendFactory: { _ in MockTransferBackend() },
+            livenessGuard: LivenessGuard(),
+            autoStart: false,
+            defaults: harness.defaults
+        )
+        defer { engine.testTearDown() }
+
+        XCTAssertEqual(engine.recent.map(\.id), [cutOff.id])
+        XCTAssertEqual(cutOff.state, .failed)
+        XCTAssertFalse(cutOff.canRetry)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: (cutOff.localPath as NSString).deletingLastPathComponent))
+        XCTAssertEqual(Set(engine.active.map(\.id)), [complete.id, other.id])
+        XCTAssertTrue(complete.canRetry)
     }
 
     func testUploadOfAFileCalledPartialCanBeRetriedAndCancelled() async throws {
