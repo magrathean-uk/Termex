@@ -519,6 +519,7 @@ final class TransferEngine {
             enqueue(record, batchID: batchID, batchSize: localFiles.count)
             stageUpload(record, from: local)
         }
+        if !localFiles.isEmpty { updateLivenessCount() }
         save()
         if autoStart {
             startQueuedTransfers()
@@ -538,6 +539,7 @@ final class TransferEngine {
             )
             enqueue(record, batchID: batchID, batchSize: batchSize)
         }
+        if !downloads.isEmpty { updateLivenessCount() }
         save()
         if autoStart {
             startQueuedTransfers()
@@ -742,6 +744,7 @@ final class TransferEngine {
         releaseAfterStop()
     }
 
+    /// The caller updates the liveness count, once for the whole batch.
     private func enqueue(_ record: TransferRecord, batchID: UUID, batchSize: Int) {
         record.batchID = batchID
         record.batchSize = batchSize
@@ -751,7 +754,6 @@ final class TransferEngine {
         modelContext.insert(record)
         active.append(record)
         if pendingConnection != nil { meantForPendingServer.insert(record.id) }
-        updateLivenessCount()
     }
 
     private func runQueue(workerID id: UUID) async {
@@ -1747,7 +1749,7 @@ final class TransferEngine {
     }
 
     private func updateLivenessCount() {
-        livenessGuard.activeTransferCount = active.filter(\.state.isInProgress).count
+        livenessGuard.activeTransferCount = active.count(where: \.state.isInProgress)
     }
 
     /// Saves once, without retrying. A failure is logged and returned so

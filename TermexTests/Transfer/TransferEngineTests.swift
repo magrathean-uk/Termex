@@ -2257,6 +2257,88 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(download.temporaryPath, "\(NSHomeDirectory())/Downloads/.termex-tmp-report.txt")
     }
 
+    // MARK: - The number of active transfers
+
+    func testABatchPublishesItsCountOnceBeforeItIsSaved() throws {
+        let harness = try makeHarness(autoStart: false)
+        let files = try ["c.txt", "a.txt", "b.txt"].map { try harness.makeLocalFile(named: $0, contents: "abc") }
+        let downloads = ["y.bin", "x.bin"].map {
+            (remotePath: "/remote/\($0)", localFinal: harness.directory.appendingPathComponent($0))
+        }
+        let uploadBatch = UUID()
+        let downloadBatch = UUID()
+        let singleBatch = UUID()
+
+        harness.engine.enqueueUpload(localFiles: files, to: "/remote", batchID: uploadBatch)
+        harness.engine.enqueueDownloads(downloads, batchID: downloadBatch)
+        harness.engine.enqueueDownload(
+            remotePath: "/remote/one.bin",
+            to: harness.directory.appendingPathComponent("one.bin"),
+            batchID: singleBatch
+        )
+
+        XCTAssertEqual(harness.guarder.publications, [
+            .init(count: 3, earlierSaves: 0),
+            .init(count: 5, earlierSaves: 1),
+            .init(count: 6, earlierSaves: 2)
+        ])
+        let active = harness.engine.active
+        XCTAssertEqual(active.map(\.remotePath), [
+            "/remote/c.txt", "/remote/a.txt", "/remote/b.txt", "/remote/y.bin", "/remote/x.bin", "/remote/one.bin"
+        ])
+        XCTAssertEqual(active.map(\.batchID), [
+            uploadBatch, uploadBatch, uploadBatch, downloadBatch, downloadBatch, singleBatch
+        ])
+        XCTAssertEqual(active.map(\.batchSize), [3, 3, 3, 2, 2, 1])
+    }
+
+    func testAnEmptyBatchPublishesNoCount() throws {
+        let harness = try makeHarness(autoStart: false)
+
+        harness.engine.enqueueUpload(localFiles: [], to: "/remote")
+        harness.engine.enqueueDownloads([])
+
+        XCTAssertTrue(harness.guarder.publications.isEmpty)
+        XCTAssertTrue(harness.engine.active.isEmpty)
+    }
+
+    func testABatchCountsOnlyTransfersInProgress() throws {
+        let harness = try makeHarness(autoStart: false)
+        let states: [TransferRecord.State] = [.queued, .running, .retrying, .paused, .resumable]
+        harness.engine.enqueueDownloads(states.indices.map {
+            (remotePath: "/remote/\($0).bin", localFinal: harness.directory.appendingPathComponent("\($0).bin"))
+        })
+        for (record, state) in zip(harness.engine.active, states) {
+            record.state = state
+        }
+        let files = try ["a.txt", "b.txt"].map { try harness.makeLocalFile(named: $0, contents: "abc") }
+
+        harness.engine.enqueueUpload(localFiles: files, to: "/remote")
+
+        XCTAssertEqual(harness.guarder.publications.map(\.count), [5, 5], "3 of the first batch and 2 new ones")
+    }
+
+    func testABatchForAWaitingServerIsCountedOnceAndRunsThere() async throws {
+        let harness = try makeHarness()
+        harness.backend.hold("upload:/remote/running.txt")
+        let running = try harness.makeLocalFile(named: "running.txt", contents: "abcdef")
+        harness.engine.enqueueUpload(localFiles: [running], to: "/remote")
+        try await harness.backend.waitUntilReached("upload:/remote/running.txt")
+        harness.updateHost("192.0.2.7")
+        harness.guarder.publications = []
+
+        harness.engine.enqueueDownloads(["x.bin", "y.bin"].map {
+            (remotePath: "/remote/\($0)", localFinal: harness.directory.appendingPathComponent($0))
+        })
+
+        XCTAssertEqual(harness.guarder.publications.map(\.count), [3])
+        harness.backend.release("upload:/remote/running.txt")
+        try await harness.waitForRecentCount(3)
+        try await harness.waitUntil { harness.guarder.activeTransferCount == 0 }
+        XCTAssertEqual(harness.engine.recent.map(\.state), Array(repeating: .completedVerified, count: 3))
+        XCTAssertEqual(harness.backendHosts.names, ["example.com", "192.0.2.7"])
+    }
+
     // MARK: - Preparing uploads
 
     func testUploadWhoseFileCannotBeReadFailsAndOffersNoRetry() async throws {
@@ -2674,13 +2756,29 @@ private final class SaveSwitch: @unchecked Sendable {
     }
 }
 
+/// Keeps every count that an engine publishes, and how many saves came before it.
+@MainActor
+private final class RecordingLivenessGuard: LivenessGuard {
+    struct Publication: Equatable {
+        let count: Int
+        let earlierSaves: Int
+    }
+    var publications: [Publication] = []
+    var saveAttempts: () -> Int = { 0 }
+    override var activeTransferCount: Int {
+        didSet {
+            publications.append(Publication(count: activeTransferCount, earlierSaves: saveAttempts()))
+        }
+    }
+}
+
 @MainActor
 private final class EngineHarness {
     let saveSwitch = SaveSwitch()
     let container: ModelContainer
     let backend = MockTransferBackend()
     let policy = OverwritePolicy()
-    let guarder = LivenessGuard()
+    let guarder = RecordingLivenessGuard()
     let engine: TransferEngine
     let directory: URL
     let stagingRoot: URL
@@ -2720,6 +2818,7 @@ private final class EngineHarness {
         }
         let testBackend = backend
         let saveSwitch = self.saveSwitch
+        guarder.saveAttempts = { saveSwitch.attempts }
         engine = TransferEngine(
             serverID: "server-1",
             host: SSHHost(hostname: "example.com", username: "user"),
@@ -2746,6 +2845,8 @@ private final class EngineHarness {
                 try context.save()
             }
         )
+        // Opening the store has published a count too.
+        guarder.publications = []
     }
 
     func updateHost(_ hostname: String, auth: SSHAuthentication = .none) {

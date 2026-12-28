@@ -1,8 +1,9 @@
 import Foundation
 import UIKit
 
+/// Not final, so that tests can record the counts it receives.
 @MainActor
-final class LivenessGuard {
+class LivenessGuard {
     var activeTransferCount = 0 {
         didSet {
             // Holding the assertion past the last transfer wastes the
