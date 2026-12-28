@@ -734,7 +734,8 @@ public struct SFTPClient: Sendable {
         overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> SFTPFolderTransferResult {
-        let total = try localDirectoryByteCount(localURL)
+        let items = try localFolderItems(localURL)
+        let total = try items.reduce(UInt64(0)) { try $1.kind == .file ? $0 + localByteCount($1.url) : $0 }
         var files: [FolderUpload] = []
         var skipped: [SFTPFolderTransferResult.SkippedItem] = []
         var failed: [SFTPFolderTransferResult.FailedItem] = []
@@ -742,23 +743,28 @@ public struct SFTPClient: Sendable {
         try await ensureRemoteDirectory(remotePath)
 
         // Folders first and in order, because the files need them.
-        for itemURL in try localDirectoryItems(localURL) {
+        for item in items {
             try Task.checkCancellation()
-            let relative = relativePath(of: itemURL, root: localURL)
+            let relative = relativePath(of: item.url, root: localURL)
             guard !relative.isEmpty, !missingFolders.contains(where: { relative.hasPrefix($0) }) else { continue }
             let destination = join(remoteDirectory: remotePath, name: relative)
-            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-            if values.isDirectory == true {
+            switch item.kind {
+            case .folder(let listingError):
                 do {
                     try await ensureRemoteDirectory(destination)
+                    if let listingError {
+                        failed.append(.init(path: relative, message: listingError))
+                    }
                 } catch where !Task.isCancelled && Self.concernsOneItem(error) {
                     failed.append(.init(path: relative, message: error.localizedDescription))
                     missingFolders.append(relative + "/")
                 }
-            } else if values.isRegularFile == true {
-                files.append(FolderUpload(order: files.count, relative: relative, local: itemURL, remote: destination))
-            } else {
-                skipped.append(.init(path: relative, reason: values.isSymbolicLink == true ? .symbolicLink : .unknownType))
+            case .file:
+                files.append(FolderUpload(order: files.count, relative: relative, local: item.url, remote: destination))
+            case .symbolicLink:
+                skipped.append(.init(path: relative, reason: .symbolicLink))
+            case .unknown:
+                skipped.append(.init(path: relative, reason: .unknownType))
             }
         }
 
@@ -956,6 +962,20 @@ public struct SFTPClient: Sendable {
         case failed(FolderDownload, message: String)
     }
 
+    /// One item of a folder on this device.
+    private struct LocalFolderItem {
+        enum Kind: Equatable {
+            /// `listingError` says why its contents are unknown.
+            case folder(listingError: String?)
+            case file
+            case symbolicLink
+            case unknown
+        }
+
+        let url: URL
+        let kind: Kind
+    }
+
     private struct FolderUpload: Sendable {
         let order: Int
         let relative: String
@@ -1119,37 +1139,37 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    private func localDirectoryByteCount(_ url: URL) throws -> UInt64 {
-        var total: UInt64 = 0
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        ) else {
-            return 0
+    /// What `folder` holds, each folder before its own contents. A folder inside it that cannot be listed
+    /// carries the reason, so that nobody takes it for an empty one. Throws when `folder` itself cannot be listed.
+    private func localFolderItems(_ folder: URL) throws -> [LocalFolderItem] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        var items: [LocalFolderItem] = []
+        func contents(of folder: URL) throws -> [URL] {
+            try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
         }
-        for case let itemURL as URL in enumerator {
-            let values = try itemURL.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                total += try localByteCount(itemURL)
+        func add(_ urls: [URL]) throws {
+            for url in urls {
+                try Task.checkCancellation()
+                let values = try url.resourceValues(forKeys: keys)
+                guard values.isDirectory == true else {
+                    let kind: LocalFolderItem.Kind = values.isRegularFile == true ? .file
+                        : values.isSymbolicLink == true ? .symbolicLink : .unknown
+                    items.append(LocalFolderItem(url: url, kind: kind))
+                    continue
+                }
+                let children: [URL]
+                do {
+                    children = try contents(of: url)
+                } catch {
+                    items.append(LocalFolderItem(url: url, kind: .folder(listingError: error.localizedDescription)))
+                    continue
+                }
+                items.append(LocalFolderItem(url: url, kind: .folder(listingError: nil)))
+                try add(children)
             }
         }
-        return total
-    }
-
-    private func localDirectoryItems(_ url: URL) throws -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: []
-        ) else {
-            return []
-        }
-        var urls: [URL] = []
-        for case let itemURL as URL in enumerator {
-            urls.append(itemURL)
-        }
-        return urls
+        try add(contents(of: folder))
+        return items
     }
 
     private func relativePath(of url: URL, root: URL) -> String {
