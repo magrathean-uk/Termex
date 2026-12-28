@@ -355,6 +355,14 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertEqual(try snippets(context).count, DemoSamples.snippetSeeds.count)
     }
 
+    func testKeptEarlierSnippetsAreNotSeededASecondTime() throws {
+        let context = try purgeAfterSaving(seeding: false) { _ = insertLegacySamples(in: $0) }
+        let kept = Set(try snippets(context).map(\.id))
+        try DemoSamples.seed(in: context)
+        XCTAssertEqual(try servers(context).count, 2)
+        XCTAssertEqual(Set(try snippets(context).map(\.id)), kept)
+    }
+
     func testEditedEarlierWorkspaceKeepsItsServers() throws {
         var members: [UUID] = []
         let context = try purgeAfterSaving(seeding: false) { context in

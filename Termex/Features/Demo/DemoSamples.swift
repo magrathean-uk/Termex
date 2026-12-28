@@ -136,10 +136,11 @@ enum DemoSamples {
             context.insert(workplace)
         }
 
-        let hasLegacySeed = servers.contains { isSampleServer($0) && !sampleServerIDs.contains($0.id) }
         for (index, seed) in snippetSeeds.enumerated() {
-            let present = snippets.contains { $0.id == seed.id }
-                || (hasLegacySeed && snippets.contains { $0.name == seed.name && $0.command == seed.command })
+            // Exit keeps snippets from before provenance existed; the same one is not shown twice.
+            let present = snippets.contains {
+                $0.id == seed.id || ($0.name == seed.name && $0.command == seed.command)
+            }
             if !present {
                 context.insert(Snippet(id: seed.id, name: seed.name, command: seed.command, sortOrder: index))
             }
@@ -238,10 +239,6 @@ enum DemoSamples {
             defaults: defaults
         )
         return result
-    }
-
-    static func isSampleServer(_ server: ServerProfile) -> Bool {
-        sampleServerIDs.contains(server.id) || isSampleHostname(server.hostname)
     }
 
     private static func isPristineDemoServer(_ server: ServerProfile) -> Bool {
