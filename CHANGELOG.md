@@ -128,7 +128,8 @@ release metadata, not here.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
-  the current pane.
+  the current pane. Termex says when the chosen files cannot be read from their provider, and a new choice or leaving the
+  terminal drops an earlier one that still waits for its folder.
 - Replacing a downloaded folder no longer mixes old and new files when it is interrupted. Transfers lists unfinished and
   failed transfers of servers that are not connected.
 

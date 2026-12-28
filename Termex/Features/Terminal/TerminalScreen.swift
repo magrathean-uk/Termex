@@ -94,8 +94,7 @@ struct TerminalSessionScreen: View {
     @State private var webPreviewRequest: WebPreviewRequest?
     @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
-    /// Asks tmux for the shell's folder while the user picks the files to upload.
-    @State private var tmuxFolder: Task<String?, Never>?
+    @State private var uploadSelection = TerminalUploadSelection()
     private let closeNavigation: (() -> Void)?
     private let onShowSession: (_ server: ServerProfile, _ takesKeyboard: Bool) -> Void
     private var theme: TerminalColorScheme {
@@ -109,7 +108,7 @@ struct TerminalSessionScreen: View {
             progress: transferProgress,
             reportsFolder: viewModel.terminalController.remoteCWD != nil,
             onUpload: {
-                tmuxFolder = askTmuxForFolder()
+                uploadSelection.begin(folder: askTmuxForFolder())
                 showingUploadImporter = true
             },
             onBrowse: { showingRemoteFiles = true },
@@ -270,6 +269,8 @@ struct TerminalSessionScreen: View {
                 .onChange(of: transfersAvailable, initial: true) { _, available in
                     if available { _ = currentTransferEngine() }
                 }
+                // Covers another session, another window and a disconnect.
+                .onDisappear { uploadSelection.retire() }
             }
         }
         .terminalNavigationChrome(
@@ -390,12 +391,10 @@ struct TerminalSessionScreen: View {
         .fileImporter(
             isPresented: $showingUploadImporter,
             allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case let .success(urls) = result {
-                prepareUpload(urls)
-            }
-        }
+            allowsMultipleSelection: true,
+            onCompletion: uploadPicked,
+            onCancellation: { uploadSelection.retire() }
+        )
         .sheet(isPresented: $showingShellIntegrationOffer) {
             ShellIntegrationOfferSheet(destination: remoteDestinationLabel) { rcPath, snippet in
                 try await installShellIntegration(rcPath: rcPath, snippet: snippet)
@@ -545,7 +544,10 @@ struct TerminalSessionScreen: View {
         else if showingPalette { showingPalette = false }
         else if showingActions { showingActions = false }
         else if exportURL != nil { cleanupExportURL() }
-        else if showingUploadImporter { showingUploadImporter = false }
+        else if showingUploadImporter {
+            showingUploadImporter = false
+            uploadSelection.retire()
+        }
     }
 
     /// What the Terminal menu and hardware shortcuts can do in this window. While a modal is up the
@@ -638,28 +640,19 @@ struct TerminalSessionScreen: View {
         return Task { await TmuxPaneFolder.current(serverID: serverID, executor: executor) }
     }
 
-    private func prepareUpload(_ urls: [URL]) {
-        guard !urls.isEmpty, let engine = requireTransferEngine(action: "Upload") else {
-            return
-        }
-        guard let question = tmuxFolder else {
-            submitUpload(urls, engine: engine, destination: viewModel.uploadDestination)
-            return
-        }
-        tmuxFolder = nil
-        Task {
-            let folder = await question.value
-            submitUpload(
-                urls,
-                engine: engine,
-                destination: viewModel.uploadDestination.insideTmux(paneFolder: folder)
-            )
-        }
+    private func uploadPicked(_ result: Result<[URL], any Error>) {
+        uploadSelection.finish(
+            result,
+            engine: { requireTransferEngine(action: "Upload") },
+            destination: { viewModel.uploadDestination },
+            submit: submitUpload,
+            fail: { viewModel.errorMessage = $0 }
+        )
     }
 
     /// Always asks first: the folder comes from the terminal's output or from the server, and the user has to see
     /// where the files go.
-    private func submitUpload(_ urls: [URL], engine: TransferEngine, destination: UploadDestination) {
+    private func submitUpload(_ urls: [URL], engine: any UploadEnqueuing, destination: UploadDestination) {
         guard !isClosing else { return }
         // Server, destination and selection are captured here and never resolved again.
         let result = uploadCoordinator.submit(
@@ -691,6 +684,7 @@ struct TerminalSessionScreen: View {
     /// Leaves this window's view only. The session, and any tmux session on the server, keep running.
     private func backToLibrary() {
         guard !isClosing else { return }
+        uploadSelection.retire()
         RootRoutePersistence.clear(scene: sceneID)
         dismiss()
         closeNavigation?()
