@@ -116,6 +116,34 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         XCTAssertEqual(healthStore.issueCount, 0)
     }
 
+    func testAReplacedServerObjectKeepsItsWarning() {
+        let id = UUID()
+        let make = { (password: String) in
+            ServerProfile(id: id, name: "S", hostname: "s.example.com", username: "u", passwordKeychainID: password)
+        }
+        let old = [make("pw-a"), make("pw-b")]
+        let new = [make("pw-a"), make("pw-b")]
+        let counter = LookupCounter()
+        let healthStore = CredentialHealthStore(secureStore: makeStore(counter: counter, missing: ["pw-a", "pw-b"]))
+        healthStore.refresh(servers: old, keys: [])
+        XCTAssertNotEqual(
+            CredentialHealthInputs(servers: old, keys: []), CredentialHealthInputs(servers: new, keys: []),
+            "the dashboard would not ask for a refresh"
+        )
+
+        // The query returns other objects with the same fields. Both share an ID and keep their own row.
+        healthStore.refresh(servers: new, keys: [])
+        XCTAssertEqual(healthStore.issueCount, 2)
+        XCTAssertEqual(new.map(healthStore.summary(for:)), Array(repeating: "Password missing on this device", count: 2))
+        XCTAssertEqual(healthStore.rebuildCount, 2)
+        XCTAssertEqual(counter.all, ["pw-a", "pw-b", "pw-a", "pw-b"])
+
+        // The same objects again are no change.
+        healthStore.refresh(servers: new, keys: [])
+        XCTAssertEqual(healthStore.rebuildCount, 2)
+        withExtendedLifetime(old) {}
+    }
+
     func testDuplicateKeychainIDsKeepFirstRecordAndDoNotTrap() {
         let first = KeyRecord(name: "A", keyType: "ed25519", keychainID: "dup", passphraseKeychainID: "pass-a")
         let second = KeyRecord(name: "B", keyType: "ed25519", keychainID: "dup", passphraseKeychainID: "pass-b")

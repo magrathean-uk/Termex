@@ -196,6 +196,8 @@ struct CredentialHealthSnapshot {
 /// comparing it needs no decoding and no secure-store access.
 struct CredentialHealthInputs: Hashable {
     private struct ServerInput: Hashable {
+        /// The snapshot finds a row by its object, so a new object with the same fields is a change.
+        var object: ObjectIdentifier
         var id: UUID
         var passwordKeychainID: String?
         var preferredKeyIDsData: Data?
@@ -212,7 +214,12 @@ struct CredentialHealthInputs: Hashable {
 
     init(servers: [ServerProfile], keys: [KeyRecord]) {
         self.servers = servers.map {
-            ServerInput(id: $0.id, passwordKeychainID: $0.passwordKeychainID, preferredKeyIDsData: $0.preferredKeyIDsData)
+            ServerInput(
+                object: ObjectIdentifier($0),
+                id: $0.id,
+                passwordKeychainID: $0.passwordKeychainID,
+                preferredKeyIDsData: $0.preferredKeyIDsData
+            )
         }
         self.keys = keys.map {
             KeyInput(id: $0.id, keychainID: $0.keychainID, passphraseKeychainID: $0.passphraseKeychainID)
