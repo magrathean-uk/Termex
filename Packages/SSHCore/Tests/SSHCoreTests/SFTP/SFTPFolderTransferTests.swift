@@ -506,7 +506,13 @@ private actor FolderServer: SFTPWriter {
             return .data(requestID: id, data: Data(data.dropFirst(Int(offset)).prefix(Int(length))))
         case .write(let id, let handle, let offset, let data):
             guard let path = handles[handle]?.path, let stored = files[path] else { return status(id, .failure) }
-            files[path] = stored.prefix(Int(offset)) + data
+            // Writes of one file overtake each other, so each keeps what is there after it.
+            var contents = stored
+            if contents.count < Int(offset) + data.count {
+                contents.append(Data(count: Int(offset) + data.count - contents.count))
+            }
+            contents.replaceSubrange(Int(offset)..<(Int(offset) + data.count), with: data)
+            files[path] = contents
             return status(id, .ok)
         case .close(let id, let handle):
             return status(id, handles.removeValue(forKey: handle) == nil ? .failure : .ok)
