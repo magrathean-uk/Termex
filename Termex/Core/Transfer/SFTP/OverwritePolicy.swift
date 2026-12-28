@@ -45,6 +45,9 @@ final class OverwritePolicy {
         }
 
         let uiDecision = await uiPresenter(path, batchSize, canReplace)
+        // An answer that crossed the cancellation of its transfer must not
+        // count for the rest of the batch.
+        guard !Task.isCancelled else { return .cancel }
         switch uiDecision {
         case .overwrite(let applyToAll):
             if applyToAll, batchSize > 1 {

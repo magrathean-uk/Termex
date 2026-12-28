@@ -319,6 +319,9 @@ final class TransferEngine {
     private var stoppingWorker: Task<Void, Never>?
     private var activeTransferTask: Task<TransferExecutionResult, Error>?
     private var activeTransferRecordID: UUID?
+    /// The overwrite question that the worker waits for, on screen or behind
+    /// another one, so that cancelling its row can withdraw it.
+    private var overwriteWait: (recordID: UUID, task: Task<OverwritePolicy.Decision, Never>)?
     /// Retains ownership while an upload task unwinds after cancellation.
     private var currentUploadPath: String?
     /// The record `runOne` works on, also while a cancelled one unwinds.
@@ -581,6 +584,9 @@ final class TransferEngine {
         // A retried transfer can still be .retrying, so match the record itself.
         if activeTransferRecordID == recordID {
             activeTransferTask?.cancel()
+        }
+        if overwriteWait?.recordID == recordID {
+            overwriteWait?.task.cancel()
         }
         save()
         updateLivenessCount()
@@ -863,6 +869,8 @@ final class TransferEngine {
             var overwriteConsented = false
             var keepsExisting = false
             if try await shouldPromptForOverwrite(record, backend: transferBackend) {
+                // Its row can have been cancelled during that check.
+                try ensureStillWanted(record)
                 let memory = runMemory[record.id] ?? RunMemory()
                 var canReplace = true
                 if record.kind == .download, !isDirectoryDownload {
@@ -874,14 +882,7 @@ final class TransferEngine {
                     // Chosen before a reconnect or a pause; do not stop to ask again.
                     decision = .overwrite
                 } else {
-                    decision = await overwritePolicy.resolve(
-                        path: record.kind == .upload ? record.remotePath : record.localPath,
-                        batchID: record.batchID,
-                        batchSize: record.batchSize,
-                        reusesStickyRename: !memory.passedOverwriteCheck,
-                        reusesStickySkip: !memory.retriedByUser,
-                        canReplace: canReplace
-                    )
+                    decision = try await askAboutOverwrite(record, memory: memory, canReplace: canReplace)
                 }
                 // The prompt can outlive the record: Cancel All, background
                 // expiry, or cancelling its row in Transfers while it waits.
@@ -1096,6 +1097,36 @@ final class TransferEngine {
     nonisolated private static func isFolder(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Waits for the overwrite policy in a task of its own, because cancelling
+    /// one row must not cancel the worker. Throws when the question was
+    /// withdrawn: the row can have been retried since, and the end of the old
+    /// question is no answer for the new attempt.
+    private func askAboutOverwrite(
+        _ record: TransferRecord,
+        memory: RunMemory,
+        canReplace: Bool
+    ) async throws -> OverwritePolicy.Decision {
+        let wait = Task {
+            await overwritePolicy.resolve(
+                path: record.kind == .upload ? record.remotePath : record.localPath,
+                batchID: record.batchID,
+                batchSize: record.batchSize,
+                reusesStickyRename: !memory.passedOverwriteCheck,
+                reusesStickySkip: !memory.retriedByUser,
+                canReplace: canReplace
+            )
+        }
+        overwriteWait = (record.id, wait)
+        defer { overwriteWait = nil }
+        let decision = await withTaskCancellationHandler {
+            await wait.value
+        } onCancel: {
+            wait.cancel()
+        }
+        guard !wait.isCancelled else { throw CancellationError() }
+        return decision
     }
 
     /// Pause and Cancel All cancel the worker; cancelling a row marks it.

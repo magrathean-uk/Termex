@@ -2187,6 +2187,30 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
     }
 
+    func testRowCancelledDuringTheExistenceCheckIsNotAskedAbout() async throws {
+        let harness = try makeHarness()
+        harness.backend.exists = true
+        var asked: [String] = []
+        harness.policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return .overwrite(applyToAll: true)
+        }
+        harness.backend.hold("exists:/remote/cancelled.txt")
+        let files = try ["cancelled.txt", "next.txt"].map { try harness.makeLocalFile(named: $0, contents: $0) }
+        harness.engine.enqueueUpload(localFiles: files, to: "/remote")
+        try await harness.backend.waitUntilReached("exists:/remote/cancelled.txt")
+
+        harness.engine.cancel(recordID: try XCTUnwrap(harness.engine.active.first).id)
+        harness.backend.release("exists:/remote/cancelled.txt")
+        try await harness.waitForRecentCount(2)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(asked, ["/remote/next.txt"])
+        let states = Dictionary(uniqueKeysWithValues: harness.engine.recent.map { ($0.remotePath, $0.state) })
+        XCTAssertEqual(states, ["/remote/cancelled.txt": .cancelled, "/remote/next.txt": .completedVerified])
+        XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/next.txt"])
+    }
+
     func testVerifiedDownloadReplacesExistingFile() async throws {
         let harness = try makeHarness()
         let destination = harness.directory.appendingPathComponent("replace.bin")
