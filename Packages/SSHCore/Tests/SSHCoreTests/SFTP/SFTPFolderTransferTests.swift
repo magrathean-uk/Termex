@@ -226,6 +226,7 @@ final class SFTPFolderTransferTests: XCTestCase {
         }
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: locked.path), "This user, such as root, can read every folder.")
         let server = FolderServer(files: [:], folders: ["/up": []])
         let sftp = await server.client()
         let progress = FolderProgressLog()
