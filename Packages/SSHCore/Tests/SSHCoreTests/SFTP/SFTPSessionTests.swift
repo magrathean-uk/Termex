@@ -366,26 +366,16 @@ final class SFTPSessionTests: XCTestCase {
 }
 
 private actor MockSFTPWriter: SFTPWriter {
-    private var packets: [SFTPPacket] = []
-    private var waiters: [CheckedContinuation<SFTPPacket, Error>] = []
+    private let queue = SFTPPacketQueue()
 
     func write(_ packet: SFTPPacket) async throws {
-        if waiters.isEmpty {
-            packets.append(packet)
-        } else {
-            waiters.removeFirst().resume(returning: packet)
-        }
+        await queue.append(packet)
     }
 
-    var queuedPacketCount: Int { packets.count }
+    var queuedPacketCount: Int { get async { await queue.count } }
 
     func nextPacket() async throws -> SFTPPacket {
-        if !packets.isEmpty {
-            return packets.removeFirst()
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            waiters.append(continuation)
-        }
+        try await queue.next()
     }
 }
 

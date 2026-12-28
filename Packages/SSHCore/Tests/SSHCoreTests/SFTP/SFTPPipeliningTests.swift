@@ -181,37 +181,23 @@ final class SFTPPipeliningTests: XCTestCase {
 
 private actor ManualPipelineWriter: SFTPWriter {
     private weak var session: SFTPSession?
-    private var packets: [SFTPPacket] = []
-    private var waiters: [CheckedContinuation<SFTPPacket, Error>] = []
+    private let queue = SFTPPacketQueue()
 
     func attach(_ session: SFTPSession) {
         self.session = session
     }
 
     func write(_ packet: SFTPPacket) async throws {
-        if waiters.isEmpty {
-            packets.append(packet)
-        } else {
-            waiters.removeFirst().resume(returning: packet)
-        }
+        await queue.append(packet)
     }
 
     /// The next packet, or nil when none arrives for 300 ms.
     func nextPacketIfAny() async throws -> SFTPPacket? {
-        for _ in 0..<30 {
-            if !packets.isEmpty { return packets.removeFirst() }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return nil
+        try await queue.nextIfAny(within: 0.3)
     }
 
     func nextPacket() async throws -> SFTPPacket {
-        if !packets.isEmpty {
-            return packets.removeFirst()
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            waiters.append(continuation)
-        }
+        try await queue.next()
     }
 }
 

@@ -728,13 +728,13 @@ final class SFTPClientTests: XCTestCase {
         guard case .close = try await writer.nextPacket() else {
             return XCTFail("Expected cleanup CLOSE")
         }
-        // Never answer the CLOSE.
-        let started = Date()
-        do {
-            _ = try await task.value
-            XCTFail("Expected the cancelled download to throw")
-        } catch {}
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        // Never answer the CLOSE. The wait has its own end, or a regression would hold the whole run.
+        let ended = expectation(description: "the cancelled download ends without the reply")
+        Task {
+            if case .success = await task.result { XCTFail("Expected the cancelled download to throw") }
+            ended.fulfill()
+        }
+        await fulfillment(of: [ended], timeout: 2)
     }
 
     private func makeResumableDownloadFixture() async throws -> (SFTPClient, SFTPSession, ManualSFTPWriter, URL, URL) {
@@ -1115,8 +1115,7 @@ final class SFTPClientTests: XCTestCase {
 
 private actor ManualSFTPWriter: SFTPWriter {
     private weak var session: SFTPSession?
-    private var packets: [SFTPPacket] = []
-    private var waiters: [CheckedContinuation<SFTPPacket, Error>] = []
+    private let queue = SFTPPacketQueue()
     private(set) var sawRename = false
 
     func attach(_ session: SFTPSession) {
@@ -1127,28 +1126,19 @@ private actor ManualSFTPWriter: SFTPWriter {
         if case .rename = packet {
             sawRename = true
         }
-        if waiters.isEmpty {
-            packets.append(packet)
-        } else {
-            waiters.removeFirst().resume(returning: packet)
-        }
+        await queue.append(packet)
     }
 
     func nextPacket() async throws -> SFTPPacket {
-        if !packets.isEmpty {
-            return packets.removeFirst()
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            waiters.append(continuation)
-        }
+        try await queue.next()
     }
 
     func didSeeRename() -> Bool {
         sawRename
     }
 
-    func queuedPacketCount() -> Int {
-        packets.count
+    func queuedPacketCount() async -> Int {
+        await queue.count
     }
 }
 
