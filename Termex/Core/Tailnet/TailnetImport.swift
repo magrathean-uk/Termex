@@ -12,6 +12,11 @@ struct TailnetImportRequest: Equatable, Sendable {
     var normalizedToken: String {
         apiToken.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Equal for two requests that ask for the same list.
+    var normalized: Self {
+        Self(tailnet: normalizedTailnet, apiToken: normalizedToken)
+    }
 }
 
 enum TailnetImportError: LocalizedError, Equatable {

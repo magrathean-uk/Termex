@@ -14,6 +14,8 @@ release metadata, not here.
   `ssh://` jump hosts and `ClearAllForwardings`. `%h`, `%n`, `%p` and `%r` in a jump host are filled in. A line that
   looks like a misspelt `Host` or `Match` is refused. A host is refused when a `Match` block that may apply sets its
   `HostName`, `User`, `Port` or `IdentityFile`. A config over 512 KB or with more than 2,000 blocks is refused.
+- Import Tailnet drops its devices when the tailnet or the token is edited, and a late answer to an older request is
+  ignored, so only devices of the tailnet on screen can be imported. Closing the form ends a running request.
 - Termex no longer freezes in rare cases while it stores whether usage counts may be sent.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that

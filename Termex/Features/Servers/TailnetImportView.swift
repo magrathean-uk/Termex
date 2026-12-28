@@ -11,14 +11,8 @@ struct TailnetImportView: View {
     @State private var apiToken = ""
     @State private var username = "root"
     @State private var rememberToken = false
-    @State private var devices: [TailnetDevice] = []
-    @State private var selectedIDs: Set<String> = []
+    @State private var list = TailnetDeviceList()
     @State private var errorMessage: String?
-    @State private var summaryMessage: String?
-    @State private var loadError: String?
-    @State private var hasFetched = false
-    @State private var outcome: ImportOutcome?
-    @State private var isLoading = false
     @State private var isImporting = false
 
     var body: some View {
@@ -36,15 +30,15 @@ struct TailnetImportView: View {
                         .autocorrectionDisabled()
 
                     Button {
-                        Task { await loadDevices() }
+                        loadDevices()
                     } label: {
-                        if isLoading {
+                        if list.isLoading {
                             ProgressView()
                         } else {
                             Label("Fetch Devices", systemImage: "arrow.clockwise")
                         }
                     }
-                    .disabled(isLoading || isTokenMissing)
+                    .disabled(list.isLoading || isTokenMissing)
                 } header: {
                     Text("Tailnet")
                 } footer: {
@@ -53,7 +47,7 @@ struct TailnetImportView: View {
                     }
                 }
 
-                if listState != .loaded || hasFetched || isLoading {
+                if listState != .loaded || list.hasFetched || list.isLoading {
                     Section("Devices") {
                         if listState == .loaded {
                             ForEach(devices, id: \.stableID) { device in
@@ -64,17 +58,17 @@ struct TailnetImportView: View {
                                 state: listState,
                                 loadingTitle: "Fetching devices"
                             ) { _ in
-                                Task { await loadDevices() }
+                                loadDevices()
                             }
                         }
                     }
                 }
 
-                if let outcome {
+                if let outcome = list.outcome {
                     ImportOutcomeSummary(outcome: outcome)
                 }
 
-                if let summaryMessage {
+                if let summaryMessage = list.summaryMessage {
                     Text(summaryMessage)
                         .foregroundStyle(.secondary)
                 }
@@ -101,7 +95,24 @@ struct TailnetImportView: View {
             .onAppear {
                 loadStoredAccount()
             }
+            .onChange(of: request) {
+                list.sourceChanged(to: request)
+            }
+            .onDisappear {
+                list.reset()
+            }
         }
+    }
+
+    private var request: TailnetImportRequest {
+        TailnetImportRequest(tailnet: tailnet, apiToken: apiToken)
+    }
+
+    private var devices: [TailnetDevice] { list.devices }
+
+    private var selectedIDs: Set<String> {
+        get { list.selectedIDs }
+        nonmutating set { list.selectedIDs = newValue }
     }
 
     private var isTokenMissing: Bool {
@@ -109,15 +120,15 @@ struct TailnetImportView: View {
     }
 
     private var listState: ImportListState {
-        if isLoading { return .loading }
-        if let loadError {
+        if list.isLoading { return .loading }
+        if let loadError = list.loadError {
             return .unavailable(
                 title: "Devices Unavailable",
                 message: loadError,
                 recovery: .retry
             )
         }
-        if hasFetched && devices.isEmpty {
+        if list.hasFetched && devices.isEmpty {
             return .empty(message: "No devices found.")
         }
         return .loaded
@@ -155,49 +166,27 @@ struct TailnetImportView: View {
         .disabled(disabled)
     }
 
-    private func loadDevices() async {
-        isLoading = true
+    private func loadDevices() {
         errorMessage = nil
-        loadError = nil
-        summaryMessage = nil
-        outcome = nil
-        devices = []
-        selectedIDs = []
-        defer { isLoading = false }
-
-        do {
-            let isDemoMode = appModeManager.isDemoMode
+        let request = request
+        let rememberToken = rememberToken
+        let isDemoMode = appModeManager.isDemoMode
+        list.fetch(request) {
             if !isDemoMode {
                 try TailnetCredentialStore().save(
-                    tailnet: tailnet,
-                    apiToken: apiToken,
+                    tailnet: request.tailnet,
+                    apiToken: request.apiToken,
                     rememberToken: rememberToken
                 )
             }
-            let fetched = try await TailnetAPIClient(isDemoMode: isDemoMode).devices(
-                for: TailnetImportRequest(tailnet: tailnet, apiToken: apiToken)
-            )
-            // Keep the first of any repeated device id; duplicates would collide in the list.
-            var seenIDs = Set<String>()
-            let unique = fetched.filter { seenIDs.insert($0.stableID).inserted }
-            devices = unique
-            hasFetched = true
+            return try await TailnetAPIClient(isDemoMode: isDemoMode).devices(for: request)
+        } preselecting: { devices in
             let candidates = TailnetServerImportPlanner.candidates(
-                from: unique,
+                from: devices,
                 username: username,
                 existingServers: existingServers
             )
-            selectedIDs = Set(candidates.filter { !$0.isDuplicate }.map(\.id))
-            var message = "\(unique.count) devices fetched, \(selectedIDs.count) ready."
-            if unique.count < fetched.count {
-                message += " \(fetched.count - unique.count) repeated entries ignored."
-            }
-            summaryMessage = message
-        } catch {
-            devices = []
-            selectedIDs = []
-            hasFetched = false
-            loadError = error.localizedDescription
+            return Set(candidates.filter { !$0.isDuplicate }.map(\.id))
         }
     }
 
@@ -219,17 +208,9 @@ struct TailnetImportView: View {
 
         do {
             let servers = try modelContext.fetch(FetchDescriptor<ServerProfile>())
-            let plan = TailnetImportPlan.plan(
-                selectedIDs: selectedIDs,
-                devices: devices,
-                username: username,
-                existingServers: servers
-            )
-            var result = ImportOutcome(skipped: plan.skipped)
-            do {
-                // One batch: it commits whole or not at all, so a failure is reported for every entry.
-                result.imported = try ServerProfileWriter.insertImported(
-                    plan.toImport.map {
+            list.importSelected(username: username, savedServers: servers) { candidates in
+                try ServerProfileWriter.insertImported(
+                    candidates.map {
                         ServerProfile(
                             name: $0.name,
                             hostname: $0.hostname,
@@ -240,15 +221,7 @@ struct TailnetImportView: View {
                     },
                     context: modelContext
                 )
-            } catch {
-                result.failed = plan.toImport.map {
-                    ImportOutcome.Entry(id: $0.id, label: $0.name, reason: error.localizedDescription)
-                }
             }
-            outcome = result
-            summaryMessage = nil
-            // Skipped and failed entries stay selected; imported ones are done.
-            selectedIDs = result.retainedSelectionIDs
         } catch {
             errorMessage = error.localizedDescription
         }
