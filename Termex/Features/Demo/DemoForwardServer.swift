@@ -11,6 +11,8 @@ enum DemoForwardListenerEvent: Sendable {
 /// The listener behind the web preview of a simulated local forward.
 protocol DemoForwardListener: Sendable {
     func stop()
+    /// Returns when the listener has let go of its port. Call it after `stop()`.
+    func waitUntilClosed() async
 }
 
 /// Opens a listener on a port, or returns nil when that is not possible. Events arrive on the main actor,
@@ -24,6 +26,8 @@ typealias DemoForwardListenerFactory = @MainActor (
 /// can be opened in the web preview. It never listens beyond 127.0.0.1.
 final class DemoForwardServer: DemoForwardListener, @unchecked Sendable {
     private let listener: NWListener
+    /// Ends when the listener has failed or its cancellation is complete.
+    private let closed: AsyncStream<Void>
     private let queue = DispatchQueue(label: "com.magrathean.TermexApp.demoForward")
 
     init?(port: Int, onEvent: @escaping @MainActor @Sendable (DemoForwardListenerEvent) -> Void = { _ in }) {
@@ -37,10 +41,16 @@ final class DemoForwardServer: DemoForwardListener, @unchecked Sendable {
             return nil
         }
         self.listener = listener
+        let (closed, closing) = AsyncStream.makeStream(of: Void.self)
+        self.closed = closed
         listener.newConnectionHandler = { [queue] connection in
             Self.serve(connection, on: queue)
         }
         listener.stateUpdateHandler = { state in
+            switch state {
+            case .failed, .cancelled: closing.finish()
+            default: break
+            }
             let event: DemoForwardListenerEvent
             switch state {
             case .ready:
@@ -58,6 +68,10 @@ final class DemoForwardServer: DemoForwardListener, @unchecked Sendable {
 
     func stop() {
         listener.cancel()
+    }
+
+    func waitUntilClosed() async {
+        for await _ in closed {}
     }
 
     private static func serve(_ connection: NWConnection, on queue: DispatchQueue) {

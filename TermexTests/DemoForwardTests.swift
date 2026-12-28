@@ -157,11 +157,7 @@ final class DemoForwardTests: XCTestCase {
         let engine = makeEngine(configuredPorts: [8080, 9090])
         try startSession(engine)
         try await waitForAttempts(1)
-        engine.send(ArraySlice(Array("exit\r".utf8)))
-        for _ in 0..<200 where engine.isConnected {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        XCTAssertFalse(engine.isConnected)
+        try await exitShell(of: engine)
         listeners.attempts[0].report(.ready)
         await settle()
         XCTAssertEqual(listeners.attempts.count, 1, "the second forward started after the session ended")
@@ -180,6 +176,53 @@ final class DemoForwardTests: XCTestCase {
         // The first session would have gone on with 9090 while the new one still waits for 8080.
         XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [8080])
         XCTAssertEqual(listeners.attempts.map(\.isStopped), [true, false])
+        engine.disconnect()
+    }
+
+    func testReconnectAfterExitStartsItsOwnForwards() async throws {
+        let engine = makeEngine(configuredPorts: [8080])
+        try startSession(engine)
+        try await waitForAttempts(1)
+        try await exitShell(of: engine)
+
+        try startSession(engine)
+        try await waitForAttempts(2)
+        XCTAssertTrue(listeners.attempts[0].isStopped)
+        for event in [DemoForwardListenerEvent.ready, .failed] {
+            listeners.attempts[0].report(event)
+            assertRow(of: engine, is: .starting)
+            XCTAssertNil(engine.forwardError)
+        }
+        listeners.attempts[1].report(.ready)
+        assertRow(of: engine, is: .active)
+        engine.disconnect()
+    }
+
+    func testStartWaitsUntilTheOldListenerHasLetGoOfItsPort() async throws {
+        let engine = makeEngine(configuredPorts: [8080])
+        try startSession(engine)
+        try await waitForAttempts(1)
+        listeners.attempts[0].report(.ready)
+        listeners.attempts[0].holdsPort = true
+        engine.disconnect()
+
+        try startSession(engine)
+        await settle()
+        assertRow(of: engine, is: .starting)
+        XCTAssertEqual(listeners.attempts.count, 1, "the port was still taken")
+
+        // A start that is stopped while it waits must not open a listener afterwards.
+        await engine.stopForward(try XCTUnwrap(engine.activeForwards.first))
+        let start = Task { await engine.startForward(self.local, source: .manual) }
+        await settle()
+        listeners.attempts[0].holdsPort = false
+        try await waitForAttempts(2)
+        await settle()
+        XCTAssertEqual(listeners.attempts.count, 2)
+        listeners.attempts[1].report(.ready)
+        let started = await start.value
+        XCTAssertNotNil(started)
+        assertRow(of: engine, is: .active)
         engine.disconnect()
     }
 
@@ -229,6 +272,14 @@ final class DemoForwardTests: XCTestCase {
         engine.start(using: ModelContext(try ModelContainer(for: schema, configurations: [configuration])))
     }
 
+    private func exitShell(of engine: TerminalSessionEngine) async throws {
+        engine.send(ArraySlice(Array("exit\r".utf8)))
+        for _ in 0..<200 where engine.isConnected {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(engine.isConnected)
+    }
+
     private func startReady(_ forward: SSHForward, on engine: TerminalSessionEngine) async throws -> ForwardSession {
         let next = listeners.attempts.count
         let start = Task { await engine.startForward(forward, source: .manual) }
@@ -275,6 +326,8 @@ private final class FakeDemoListeners {
     final class Attempt: DemoForwardListener {
         let report: @MainActor @Sendable (DemoForwardListenerEvent) -> Void
         private(set) var isStopped = false
+        /// Keeps the port taken after a stop.
+        var holdsPort = false
 
         init(report: @escaping @MainActor @Sendable (DemoForwardListenerEvent) -> Void) {
             self.report = report
@@ -282,6 +335,12 @@ private final class FakeDemoListeners {
 
         nonisolated func stop() {
             MainActor.assumeIsolated { isStopped = true }
+        }
+
+        func waitUntilClosed() async {
+            while !isStopped || holdsPort {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
         }
     }
 

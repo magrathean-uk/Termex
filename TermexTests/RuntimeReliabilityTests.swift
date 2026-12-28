@@ -1602,6 +1602,7 @@ private final class FailingSecureStore: @unchecked Sendable {
 
 private struct IdleDemoListener: DemoForwardListener {
     func stop() {}
+    func waitUntilClosed() async {}
 }
 
 private actor RecordingSSHTransport {

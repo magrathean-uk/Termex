@@ -298,6 +298,8 @@ final class TerminalSessionEngine {
     private var demoForwardListeners: [UUID: any DemoForwardListener] = [:]
     /// Starts that wait until their listener is ready, has failed or is stopped, by row.
     private var demoForwardWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Stopped listeners that may still hold their port, by row.
+    private var demoForwardClosings: [UUID: Task<Void, Never>] = [:]
     private let makeDemoForwardListener: DemoForwardListenerFactory
     private let isDemoModeEnabledProvider: () -> Bool
     private let transport: SSHTransportAdapter
@@ -1382,6 +1384,8 @@ final class TerminalSessionEngine {
             username: server.username.isEmpty ? DemoServer.username : server.username
         )
         cachedAuth = SSHAuthentication.none
+        // After `exit` the forwards of the ended session are still listed. They must not report into this one.
+        detachAllForwards()
         startLineSession(
             DemoServer.makeTerminalSession(),
             kind: .demo,
@@ -2799,6 +2803,11 @@ final class TerminalSessionEngine {
             return row
         }
 
+        // A quick reconnect or retry asks for the port that the old listener is still giving up.
+        while let closing = demoForwardClosings.values.first {
+            await closing.value
+        }
+        guard activeForwards.contains(where: { $0.id == row.id }) else { return nil }
         let listener = makeDemoForwardListener(forward.bindPort) { [weak self] event in
             self?.demoForwardListenerDidChange(event, for: row.id)
         }
@@ -2856,7 +2865,13 @@ final class TerminalSessionEngine {
 
     /// Closes the listener of a row, if it has one, and ends the start that waits for it.
     private func releaseDemoForward(_ id: UUID) {
-        demoForwardListeners.removeValue(forKey: id)?.stop()
+        if let listener = demoForwardListeners.removeValue(forKey: id) {
+            listener.stop()
+            demoForwardClosings[id] = Task { [weak self] in
+                await listener.waitUntilClosed()
+                self?.demoForwardClosings[id] = nil
+            }
+        }
         demoForwardWaiters.removeValue(forKey: id)?.resume()
     }
 
