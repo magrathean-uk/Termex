@@ -54,7 +54,7 @@ public actor SSHClient {
     private var holders: [UUID: (key: ConnectionKey, connectionID: UUID)] = [:]
     private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
-    private var isShutdown = false
+    private(set) var isShutdown = false
     private let reconnectBackoff: ExponentialBackoff
     private let reconnectSleep: @Sendable (TimeInterval) async throws -> Void
     private let reconnectRandomFraction: @Sendable () -> Double
