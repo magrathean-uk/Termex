@@ -121,6 +121,8 @@ final class RemoteFileBrowserViewModel {
     /// Reasons for items left selected after a partial batch action.
     private(set) var itemFailures: [String: String] = [:]
     private var loadGeneration = 0
+    /// Where "~" leads, once a listing of it was shown.
+    private var homeFolder: String?
     @ObservationIgnored private var snapshotWrite: Task<Void, Never>?
     var errorMessage: String?
     var pendingDeletion: RemoteBrowserPendingDeletion?
@@ -188,20 +190,23 @@ final class RemoteFileBrowserViewModel {
     /// server has confirmed. When the user opens another folder meanwhile, that one does not count, and the operation
     /// is cancelled with a message.
     private func confirmedFolder(_ folder: String, action: String) async -> String? {
-        var movedOn = folder != currentPath
+        var movedOn = !isOnScreen(folder)
         if !movedOn {
-            if hasConfirmedMetadata { return folder }
-            let generation = loadGeneration
-            await load(path: folder)
-            // Without a newer load the listing is the one asked for here, also when "~" got its real name.
-            let isOwnLoad = loadGeneration == generation &+ 1
-            if hasConfirmedMetadata, isOwnLoad || currentPath == folder { return currentPath }
-            movedOn = !isOwnLoad && requestedPath != folder
+            if hasConfirmedMetadata { return currentPath }
+            let path = currentPath
+            await load(path: path)
+            if hasConfirmedMetadata, isOnScreen(folder) { return currentPath }
+            movedOn = requestedPath != path
         }
         errorMessage = movedOn
             ? "\(action) was cancelled because another folder was opened."
             : "\(action) needs details from the server, and this folder could not be refreshed. Try again when the connection is back."
         return nil
+    }
+
+    /// "~" is the same folder before and after its real name is known.
+    private func isOnScreen(_ folder: String) -> Bool {
+        currentPath == (folder == "~" ? homeFolder ?? folder : folder)
     }
 
     /// Opens a folder, or the editor for a file. The listing does not say where a link leads, so that is looked up first.
@@ -773,7 +778,10 @@ final class RemoteFileBrowserViewModel {
             requestedPath = resolvedPath
             listingState = .live
             isLoading = false
-            if path == "~" { saveOfflineHome(resolvedPath) }
+            if path == "~" {
+                homeFolder = resolvedPath
+                saveOfflineHome(resolvedPath)
+            }
             // A newer load can have started when this is done, so it is the last step.
             await saveOfflineSnapshot(path: resolvedPath, entries: listed)
             return
@@ -788,6 +796,8 @@ final class RemoteFileBrowserViewModel {
             let cachedPath = resolvedPath == "~" ? offlineHome() ?? resolvedPath : resolvedPath
             if !loadOfflineSnapshot(path: cachedPath, reason: reason) {
                 listingState = .unavailable(path: path, reason: reason)
+            } else if path == "~" {
+                homeFolder = currentPath
             }
         }
         isLoading = false

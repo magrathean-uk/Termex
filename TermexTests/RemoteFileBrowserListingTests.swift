@@ -322,6 +322,27 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    /// Create can be tapped just before the first listing replaces "~" with the real name.
+    func testNewFolderConfirmedInTheHomeFolderSurvivesItsRealName() async throws {
+        let (cache, root) = tempCache()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = GatedListingBackend(listings: ["/home/demo": [], "/b": []], home: "/home/demo")
+        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "~", backend: backend, offlineCache: cache)
+        await model.load()
+        XCTAssertEqual(model.currentPath, "/home/demo")
+
+        await model.createFolder(named: "new", in: "~")
+        var calls = await backend.mutations
+        XCTAssertEqual(calls, ["mkdir /home/demo/new"])
+        XCTAssertNil(model.errorMessage)
+
+        await model.load(path: "/b")
+        await model.createFolder(named: "other", in: "~")
+        calls = await backend.mutations
+        XCTAssertEqual(calls, ["mkdir /home/demo/new"], "Another folder is open now")
+        XCTAssertNotNil(model.errorMessage)
+    }
+
     func testBatchDeleteOnCachedListingRefreshesFirstAndSparesWhatChanged() async throws {
         let (cache, root) = tempCache()
         defer { try? FileManager.default.removeItem(at: root) }
