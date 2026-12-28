@@ -125,8 +125,9 @@ release metadata, not here.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
   keeps growing can be downloaded.
-- Retry on a failed transfer asks again before it replaces a file, also after Replace All. A Replace All for downloads
-  that cannot be checked no longer counts for files or folders that would really be replaced.
+- Retry on a failed transfer asks again before it replaces a file, also after Replace All. Only a transfer that stopped
+  because Termex closed keeps its answer. A Replace All for downloads that cannot be checked no longer counts for files
+  or folders that would really be replaced.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
