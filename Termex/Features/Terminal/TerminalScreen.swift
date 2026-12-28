@@ -312,6 +312,8 @@ struct TerminalSessionScreen: View {
             }
         }) {
             ForwardsView(viewModel: viewModel) { url in
+                // A start can still end while the sheet slides away; its preview must not open then.
+                guard showingForwards else { return }
                 pendingWebPreviewURL = url
                 showingForwards = false
             }
