@@ -43,6 +43,49 @@ final class LocalTerminalSessionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("dir").path))
     }
 
+    func testTouchReportsAMissingParent() throws {
+        let root = try makeRoot()
+        let shell = LocalTerminalSession(rootURL: root, username: "tester")
+        try Data("note".utf8).write(to: root.appendingPathComponent("note.txt"))
+
+        XCTAssertEqual(shell.execute("touch absent/item"), "termex-local: ~/absent: no such directory\n")
+        XCTAssertEqual(shell.execute("touch note.txt/item"), "termex-local: ~/note.txt: no such directory\n")
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("absent").path))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("note.txt")), Data("note".utf8))
+    }
+
+    func testTouchReportsAFileThatCannotBeCreated() throws {
+        let root = try makeRoot()
+        let shell = LocalTerminalSession(rootURL: root, username: "tester")
+        let folder = root.appendingPathComponent("readonly")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        let output = shell.execute("touch readonly/item")
+
+        XCTAssertTrue(output.hasPrefix("termex-local: "), output)
+        XCTAssertTrue(output.contains("permission"), output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("item").path))
+    }
+
+    func testTouchCreatesAnEmptyFileAndKeepsAnExistingOne() throws {
+        let root = try makeRoot()
+        let shell = LocalTerminalSession(rootURL: root, username: "tester")
+        let existing = root.appendingPathComponent("note.txt")
+        try Data("note".utf8).write(to: existing)
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: existing.path)
+
+        XCTAssertEqual(shell.execute("touch new.txt note.txt"), "")
+
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("new.txt")), Data())
+        XCTAssertEqual(try Data(contentsOf: existing), Data("note".utf8))
+        let modified = try FileManager.default.attributesOfItem(atPath: existing.path)[.modificationDate] as? Date
+        XCTAssertGreaterThan(try XCTUnwrap(modified), old)
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("TermexLocalTerminalTests")

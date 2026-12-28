@@ -114,6 +114,8 @@ release metadata, not here.
 - Snippets can contain templates such as `{{.Names}}` for Docker, Helm or Ansible. A backslash before `{{name}}` sends the
   braces as written. A snippet with several lines that is only meant to be typed is shown first.
 - Keyboard shortcuts no longer act on a terminal behind a prompt or while Termex is locked.
+- In the demo shell, `touch` and the backup script say so when a file cannot be created, and `>>` no longer replaces a
+  file that it could not read.
 
 ### Files
 

@@ -386,12 +386,25 @@ final class DemoShellCommands {
         }
         do {
             let url = try shell.resolve(redirect.path)
-            var data = redirect.append ? ((try? Data(contentsOf: url)) ?? Data()) : Data()
+            guard fileManager.fileExists(atPath: url.deletingLastPathComponent().path) else {
+                return "bash: \(redirect.path): No such file or directory\n"
+            }
+            var data = redirect.append ? try contentsToExtend(at: url) : Data()
             data.append(Data(output.utf8))
             try data.write(to: url, options: .atomic)
             return ""
         } catch {
             return "bash: \(redirect.path): \(error.localizedDescription)\n"
+        }
+    }
+
+    /// What an append adds to. Only a missing file counts as empty: after any
+    /// other read error the write would replace text that nobody has read.
+    private func contentsToExtend(at url: URL) throws -> Data {
+        do {
+            return try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return Data()
         }
     }
 
@@ -576,7 +589,12 @@ final class DemoShellCommands {
             let stamp = Date().formatted(.iso8601.year().month().day())
             let destination = DemoServer.homeURL.appendingPathComponent("backups/site-backup-\(stamp).tar.gz")
             if !fileManager.fileExists(atPath: destination.path) {
-                fileManager.createFile(atPath: destination.path, contents: DemoServerContent.archive(seed: 7, size: 768 * 1024))
+                guard fileManager.fileExists(atPath: destination.deletingLastPathComponent().path) else {
+                    throw DemoServerError.noSuchFile("~/backups")
+                }
+                // Atomic, so that a failed write leaves no partial archive that
+                // the next run would take for a finished one.
+                try DemoServerContent.archive(seed: 7, size: 768 * 1024).write(to: destination, options: .atomic)
             }
             return """
             Creating backups/site-backup-\(stamp).tar.gz
