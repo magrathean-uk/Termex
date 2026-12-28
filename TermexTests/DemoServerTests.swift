@@ -299,6 +299,44 @@ final class DemoServerTests: XCTestCase {
         XCTAssertEqual(try contents(of: root), before)
     }
 
+    func testCopyAndMoveIntoAMissingFolderNameTheTarget() throws {
+        for command in ["cp", "mv"] {
+            let (shell, root) = try makeDisposableShell()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try write("original", to: root.appendingPathComponent("file"))
+
+            let text = output(DemoShellCommands().run("\(command) file nodir/x", in: shell))
+
+            XCTAssertEqual(text, "\(command): No such file or directory: nodir/x\n")
+            XCTAssertEqual(try contents(of: root), ["file": "original"], command)
+        }
+    }
+
+    func testCopyLeavesNoHiddenFolderBehindReadOnlyFolders() throws {
+        let (shell, root) = try makeDisposableShell()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commands = DemoShellCommands()
+        try write("new", to: root.appendingPathComponent("folder/a.txt"))
+        try write("old", to: root.appendingPathComponent("into/folder/readonly/old.txt"))
+        XCTAssertEqual(output(commands.run("chmod 555 into/folder/readonly", in: shell)), "")
+
+        // The replaced folder holds a read-only folder.
+        XCTAssertEqual(output(commands.run("cp folder into", in: shell)), "")
+        XCTAssertEqual(try contents(of: root), ["folder/a.txt": "new", "into/folder/a.txt": "new"])
+
+        // The unfinished copy holds one.
+        try write("first", to: root.appendingPathComponent("folder/readonly/b.txt"))
+        try write("secret", to: root.appendingPathComponent("folder/readonly/locked"))
+        XCTAssertEqual(output(commands.run("chmod 000 folder/readonly/locked", in: shell)), "")
+        XCTAssertEqual(output(commands.run("chmod 555 folder/readonly", in: shell)), "")
+        let text = output(commands.run("cp folder into", in: shell))
+        XCTAssertEqual(output(commands.run("chmod 755 folder/readonly", in: shell)), "")
+
+        XCTAssertEqual(text, "cp: cannot copy 'folder' to 'into': Permission denied\n")
+        let left = try FileManager.default.subpathsOfDirectory(atPath: root.path)
+        XCTAssertFalse(left.contains { $0.contains(".termex-demo") }, "\(left)")
+    }
+
     /// A shell on its own temporary folder, apart from the shared demo files.
     private func makeDisposableShell() throws -> (LocalTerminalSession, URL) {
         let root = FileManager.default.temporaryDirectory

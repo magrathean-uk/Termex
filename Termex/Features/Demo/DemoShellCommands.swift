@@ -310,6 +310,9 @@ final class DemoShellCommands {
         if encloses(destination, source) {
             throw DemoShellError.containsSource(operands[0], operands[1])
         }
+        guard isFolder(destination.deletingLastPathComponent()) else {
+            throw DemoServerError.noSuchFile(operands[1])
+        }
 
         do {
             if move {
@@ -321,7 +324,7 @@ final class DemoShellCommands {
                     try fileManager.copyItem(at: source, to: staged)
                     try place(staged, at: destination)
                 } catch {
-                    try? fileManager.removeItem(at: staged)
+                    discard(staged)
                     throw error
                 }
             }
@@ -331,11 +334,21 @@ final class DemoShellCommands {
         return ""
     }
 
-    /// Moves `item` to `destination`. An existing destination is set aside
-    /// first and put back when the move fails.
+    /// Moves `item` to `destination`. One rename replaces an existing file. A
+    /// folder cannot be replaced that way, so it is set aside first and put
+    /// back when the move fails.
     private func place(_ item: URL, at destination: URL) throws {
         guard fileManager.fileExists(atPath: destination.path) else {
             try fileManager.moveItem(at: item, to: destination)
+            return
+        }
+        guard isFolder(item) || isFolder(destination) else {
+            guard rename(item.path, destination.path) == 0 else {
+                let code = errno
+                throw code == EACCES || code == EPERM
+                    ? CocoaError(.fileWriteNoPermission)
+                    : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
             return
         }
         let setAside = hiddenSibling(of: destination)
@@ -346,7 +359,30 @@ final class DemoShellCommands {
             try? fileManager.moveItem(at: setAside, to: destination)
             throw error
         }
-        try? fileManager.removeItem(at: setAside)
+        discard(setAside)
+    }
+
+    /// Removes a hidden item, also when it holds read-only folders. Left behind,
+    /// it would take up space that neither `ls` nor the file browser shows.
+    private func discard(_ url: URL) {
+        guard (try? fileManager.removeItem(at: url)) == nil else { return }
+        unlockFolders(in: url)
+        try? fileManager.removeItem(at: url)
+    }
+
+    private func unlockFolders(in url: URL) {
+        // The type is that of a link itself, so nothing outside is changed.
+        let type = try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+        guard type == .typeDirectory else { return }
+        try? fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: url.path)
+        for name in (try? fileManager.contentsOfDirectory(atPath: url.path)) ?? [] {
+            unlockFolders(in: url.appendingPathComponent(name))
+        }
+    }
+
+    private func isFolder(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// A free name in the same folder. `ls` and the file browser hide the prefix.
