@@ -748,13 +748,23 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         }
     }
 
+    private func shownText(_ engine: TerminalSessionEngine) -> String {
+        String(decoding: engine.terminalController.exportTranscript(), as: UTF8.self)
+    }
+
+    /// An engine that is attached to tmux.
+    private func attachedTmuxEngine() async throws -> (TerminalSessionEngine, LifecycleDriverState, ModelContext) {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        return (engine, driver, context)
+    }
+
     func testAnEndMarkerInTwoPiecesCounts() async throws {
         let marker = TmuxClientEnd.detached.marker
         for length in [3, 20] {
-            let (engine, driver, _) = try await connectTmuxEngine()
-            driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
-            let connected = await eventually { engine.isConnected }
-            XCTAssertTrue(connected)
+            let (engine, driver, _) = try await attachedTmuxEngine()
             driver.session(attempt: 0)?.emit("[detached]\r\n" + marker.prefix(length))
             driver.session(attempt: 0)?.emit(marker.dropFirst(length) + "\r\n")
             driver.session(attempt: 0)?.endOutput(.exited(status: 0))
@@ -762,23 +772,97 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
             XCTAssertTrue(ended)
             XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
-            let shown = String(decoding: engine.terminalController.exportTranscript(), as: UTF8.self)
-            XCTAssertTrue(shown.contains("[detached]"))
-            XCTAssertFalse(shown.contains("TERMEX"), "the marker is on the screen")
+            XCTAssertTrue(shownText(engine).contains("[detached]"))
+            XCTAssertFalse(shownText(engine).contains("TERMEX"), "the marker is on the screen")
             engine.disconnect()
         }
     }
 
-    func testATypedUnderscoreAppearsWithoutMoreOutput() async throws {
-        let (engine, driver, _) = try await connectTmuxEngine()
-        driver.session(attempt: 0)?.emit(TmuxAttachResult.attached.marker)
+    func testAnEndMarkerWithAPauseInsideCounts() async throws {
+        let marker = TmuxClientEnd.detached.marker
+        let (engine, driver, _) = try await attachedTmuxEngine()
+        driver.session(attempt: 0)?.emit("[detached]\r\n" + marker.prefix(5))
+        let shown = await eventually { self.shownText(engine).hasSuffix(marker.prefix(5)) }
+        XCTAssertTrue(shown)
+        driver.session(attempt: 0)?.emit(marker.dropFirst(5) + "\r\n")
+        driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+        let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
+        engine.disconnect()
+    }
+
+    func testLostConnectionReconnectsEvenAfterADetachMarkerInTwoPieces() async throws {
+        let marker = TmuxClientEnd.detached.marker
+        let (engine, driver, _) = try await attachedTmuxEngine()
+        driver.session(attempt: 0)?.emit(String(marker.prefix(16)))
+        driver.session(attempt: 0)?.emit(String(marker.dropFirst(16)))
+        driver.session(attempt: 0)?.endOutput(.connectionLost)
+        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
+        XCTAssertTrue(reopened)
+        XCTAssertFalse(shownText(engine).contains("TERMEX"))
+        engine.disconnect()
+    }
+
+    /// With the typed loader the login shell is still there after a detach, so Termex has to close it.
+    func testAnEndMarkerInTwoPiecesClosesTheShellOfTheTypedLoader() async throws {
+        let marker = TmuxClientEnd.detached.marker
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        driver.refuseCommand(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
+        XCTAssertTrue(attaching)
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.emit(TmuxAttachResult.created.marker)
         let connected = await eventually { engine.isConnected }
         XCTAssertTrue(connected)
-        driver.session(attempt: 0)?.emit("snake_")
-        let shown = await eventually {
-            String(decoding: engine.terminalController.exportTranscript(), as: UTF8.self).hasSuffix("snake_")
+        session.emit(String(marker.prefix(16)))
+        session.emit(String(marker.dropFirst(16)))
+        let closed = await eventually { session.isClosed && engine.showReconnectPrompt }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
+        engine.disconnect()
+    }
+
+    func testTextLikeTheStartOfAMarkerAppearsWithoutMoreOutput() async throws {
+        let (engine, driver, _) = try await attachedTmuxEngine()
+        for text in ["snake_", "__TERMEX_TMUX_"] {
+            driver.session(attempt: 0)?.emit(text)
+            let shown = await eventually(timeout: 5) { self.shownText(engine).hasSuffix(text) }
+            XCTAssertTrue(shown, text)
         }
-        XCTAssertTrue(shown)
+        engine.disconnect()
+    }
+
+    func testHeldTextAppearsWhenTheOutputEnds() async throws {
+        let (engine, driver, _) = try await attachedTmuxEngine()
+        driver.session(attempt: 0)?.emit("__TERMEX_TMUX_DET")
+        driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+        let ended = await eventually(timeout: 1.5) { !engine.isConnected }
+        XCTAssertTrue(ended)
+        XCTAssertTrue(shownText(engine).hasSuffix("__TERMEX_TMUX_DET"))
+        engine.disconnect()
+    }
+
+    func testAMarkerIsNotJoinedAcrossConnections() async throws {
+        let (engine, driver, context) = try await attachedTmuxEngine()
+        driver.session(attempt: 0)?.emit("ready__TERMEX_TMUX_DET")
+        let held = await eventually { self.shownText(engine).hasSuffix("ready") }
+        XCTAssertTrue(held)
+        engine.disconnect()
+
+        let restarted = await eventually(timeout: 5) {
+            engine.start(using: context)
+            return driver.session(attempt: 1)?.sentText.contains("attach-session -t") == true
+        }
+        XCTAssertTrue(restarted)
+        driver.session(attempt: 1)?.emit(TmuxAttachResult.attached.marker)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        driver.session(attempt: 1)?.emit("ACHED__")
+        let shown = await eventually { self.shownText(engine).hasSuffix("ACHED__") }
+        XCTAssertTrue(shown, "text of the new connection completed a marker of the old one")
+        XCTAssertTrue(engine.isConnected)
         engine.disconnect()
     }
 

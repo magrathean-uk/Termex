@@ -139,7 +139,7 @@ final class TmuxAttachMonitorTests: XCTestCase {
             output += result.output
             if let markers = result.markers { found.append(markers) }
         }
-        return (String(decoding: output + filter.flush(), as: UTF8.self), found)
+        return (String(decoding: output + filter.showHeldOutput(), as: UTF8.self), found)
     }
 
     func testRuntimeMarkersAreFoundAtEverySplit() {
@@ -171,21 +171,66 @@ final class TmuxAttachMonitorTests: XCTestCase {
         }
     }
 
+    /// A pause shows the first piece. The meaning of the marker must survive that.
+    func testAMarkerIsRecognisedAfterItsStartWasShown() {
+        for marker in Self.runtimeMarkers {
+            let whole = TmuxAttachMonitor.resolve(buffer: Array(marker.utf8))
+            let before = Array("a_".utf8)
+            let bytes = before + Array(marker.utf8) + Array("\r\nb".utf8)
+            let markerEnd = before.count + marker.utf8.count
+            for first in before.count...markerEnd {
+                for second in [first, first + 1, first + 9] where second <= markerEnd {
+                    var filter = TmuxRuntimeMarkerFilter()
+                    var output: [UInt8] = []
+                    var found: [TmuxAttachMonitor.Resolution] = []
+                    for piece in [bytes[..<first], bytes[first..<second], bytes[second...]] {
+                        let result = filter.consume(Array(piece), holdsPartialMarkers: true)
+                        output += result.output + filter.showHeldOutput()
+                        XCTAssertFalse(filter.isHoldingOutput)
+                        if let markers = result.markers { found.append(markers) }
+                    }
+                    let place = "\(marker) cut at \(first) and \(second)"
+                    XCTAssertTrue(found.contains {
+                        $0.clientEnd == whole.clientEnd && $0.attachResult == whole.attachResult
+                            && $0.startupCommandFailed == whole.startupCommandFailed
+                    }, place)
+                    // Only what was shown before the marker was complete stays.
+                    let shown = first == markerEnd ? before.count : second == markerEnd ? first : second
+                    XCTAssertEqual(output, bytes[..<shown] + Array("\r\nb".utf8), place)
+                }
+            }
+        }
+    }
+
+    func testTextThatWasShownIsNotShownTwice() {
+        let text = Array("snake_case __TERMEX_TMUX_ __TERMEX_TMUX_DETACHED_x __TE__TERMEX_TMUX_DETACHED__ end".utf8)
+        let expected = "snake_case __TERMEX_TMUX_ __TERMEX_TMUX_DETACHED_x __TE"
+        var filter = TmuxRuntimeMarkerFilter()
+        var output: [UInt8] = []
+        for (index, byte) in text.enumerated() {
+            output += filter.consume([byte], holdsPartialMarkers: true).output
+            if index < expected.utf8.count { output += filter.showHeldOutput() }
+        }
+        XCTAssertEqual(String(decoding: output, as: UTF8.self), expected + " end")
+    }
+
     func testOnlyAPossibleMarkerIsHeldAndOnlyWithTmux() {
         var filter = TmuxRuntimeMarkerFilter()
         XCTAssertEqual(filter.consume(Array("ls -l".utf8), holdsPartialMarkers: true).output, Array("ls -l".utf8))
-        XCTAssertFalse(filter.mayHoldOrdinaryText)
+        XCTAssertFalse(filter.isHoldingOutput)
 
         XCTAssertEqual(filter.consume(Array("a_".utf8), holdsPartialMarkers: true).output, Array("a".utf8))
-        XCTAssertTrue(filter.mayHoldOrdinaryText, "a typed underscore must not wait for more output")
-        XCTAssertEqual(filter.flush(), Array("_".utf8))
+        XCTAssertTrue(filter.isHoldingOutput)
+        XCTAssertFalse(filter.isProbablyMarker, "a typed underscore must not wait long")
+        XCTAssertEqual(filter.showHeldOutput(), Array("_".utf8))
+        XCTAssertEqual(filter.showHeldOutput(), [])
         XCTAssertEqual(filter.consume(Array("b".utf8), holdsPartialMarkers: true).output, Array("b".utf8))
 
         XCTAssertEqual(filter.consume(Array("__TERMEX_TMUX_DET".utf8), holdsPartialMarkers: true).output, [])
-        XCTAssertFalse(filter.mayHoldOrdinaryText, "nothing else starts like this")
-        _ = filter.flush()
+        XCTAssertTrue(filter.isProbablyMarker)
 
+        filter = TmuxRuntimeMarkerFilter()
         XCTAssertEqual(filter.consume(Array("a_".utf8), holdsPartialMarkers: false).output, Array("a_".utf8))
-        XCTAssertTrue(filter.held.isEmpty)
+        XCTAssertFalse(filter.isHoldingOutput)
     }
 }

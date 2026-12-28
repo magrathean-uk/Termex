@@ -272,6 +272,9 @@ final class TerminalSessionEngine {
     /// How long output that may be the start of a marker waits for the rest. It delays the echo of an
     /// underscore, so it has to stay below what a person notices.
     private static let heldOutputDelay = Duration.milliseconds(50)
+    /// The same for output that contains the part all markers share. Only a program that prints it on purpose
+    /// has to wait this long.
+    private static let heldMarkerDelay = Duration.seconds(2)
     private var pendingTmuxStartupCommandFailure = false
     private var didPresentTmuxStartupCommandFailure = false
     private var bypassPersistentTmuxForNextConnect = false
@@ -2196,7 +2199,8 @@ final class TerminalSessionEngine {
         connectionGeneration &+= 1
         invalidateReportedRemoteFolder()
         // The rest of a marker can only come from the same connection.
-        _ = takeHeldOutput()
+        heldOutputTask?.cancel()
+        runtimeMarkerFilter = TmuxRuntimeMarkerFilter()
         return connectionGeneration
     }
 
@@ -2839,9 +2843,10 @@ final class TerminalSessionEngine {
     private func showHeldOutputSoon() {
         heldOutputTask?.cancel()
         heldOutputTask = nil
-        guard runtimeMarkerFilter.mayHoldOrdinaryText else { return }
+        guard runtimeMarkerFilter.isHoldingOutput else { return }
+        let delay = runtimeMarkerFilter.isProbablyMarker ? Self.heldMarkerDelay : Self.heldOutputDelay
         heldOutputTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.heldOutputDelay)
+            try? await Task.sleep(for: delay)
             // Cancelled when more output came or the connection ended.
             guard !Task.isCancelled, let self else { return }
             self.feedTerminal(self.takeHeldOutput())
@@ -2851,7 +2856,7 @@ final class TerminalSessionEngine {
     private func takeHeldOutput() -> [UInt8] {
         heldOutputTask?.cancel()
         heldOutputTask = nil
-        return runtimeMarkerFilter.flush()
+        return runtimeMarkerFilter.showHeldOutput()
     }
 
     private func presentStartupCommandFailureIfNeeded() {

@@ -84,6 +84,10 @@ struct TmuxAttachMonitor {
         buffer.count >= markerSentinel.count && buffer.firstRange(of: markerSentinel) != nil
     }
 
+    static func firstMarkerStart(in buffer: [UInt8]) -> Int? {
+        markers.compactMap { buffer.firstRange(of: $0)?.lowerBound }.min()
+    }
+
     /// How many bytes at the end of `buffer` can be the start of a marker whose rest has not arrived.
     static func partialMarkerCount(atEndOf buffer: [UInt8]) -> Int {
         let tail = buffer.suffix(longestMarkerCount - 1)
