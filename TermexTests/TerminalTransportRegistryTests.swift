@@ -12,7 +12,7 @@ final class TerminalTransportRegistryTests: XCTestCase {
     }
 
     func testLocalTransportSessionStreamsPromptAndCommandOutput() async throws {
-        let session = LocalTerminalTransportSession(rootURL: try makeRoot(), username: "tester")
+        let session = try makeLocalSession()
         var iterator = session.output.makeAsyncIterator()
 
         let greeting = await iterator.next()
@@ -29,7 +29,7 @@ final class TerminalTransportRegistryTests: XCTestCase {
     }
 
     func testLocalTransportDropsKnownEscapeSequencesInsteadOfTypingPrintableTail() async throws {
-        let session = LocalTerminalTransportSession(rootURL: try makeRoot(), username: "tester")
+        let session = try makeLocalSession()
         var iterator = session.output.makeAsyncIterator()
 
         _ = await iterator.next()
@@ -48,9 +48,7 @@ final class TerminalTransportRegistryTests: XCTestCase {
     }
 
     func testLocalTransportPreservesUnicodeAcrossByteBoundaries() async throws {
-        let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
+        let session = try makeLocalSession()
         let text = "café 東京 👩🏽‍💻"
 
         for byte in "echo \(text)\r".utf8 {
@@ -69,9 +67,7 @@ final class TerminalTransportRegistryTests: XCTestCase {
     }
 
     func testLocalTransportBackspaceRemovesWholeUnicodeCharacter() async throws {
-        let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
+        let session = try makeLocalSession()
 
         try await session.send("echo café\u{7F}é\r")
         await session.close()
@@ -84,9 +80,7 @@ final class TerminalTransportRegistryTests: XCTestCase {
     }
 
     func testLocalTransportRecoversFromEscapeBeforeUnicode() async throws {
-        let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
+        let session = try makeLocalSession()
 
         try await session.send("echo \u{1B}éx \u{1B}[東京y\r")
         await session.close()
@@ -151,12 +145,11 @@ final class TerminalTransportRegistryTests: XCTestCase {
         XCTAssertEqual(commands, [nil, "example-command", nil])
     }
 
-    private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TermexTransportRegistryTests")
-            .appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
+    /// A shell on its own folder. It closes before the folder is deleted.
+    private func makeLocalSession() throws -> LocalTerminalTransportSession {
+        let session = LocalTerminalTransportSession(rootURL: try makeOwnedFolder(), username: "tester")
+        addTeardownBlock { await session.close() }
+        return session
     }
 }
 

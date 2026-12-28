@@ -316,8 +316,8 @@ final class DemoShellCommands {
         guard !operands.isEmpty else { throw DemoShellError.missingOperand("rm") }
         for operand in operands {
             let url = try shell.resolve(operand)
-            guard url.path != DemoServer.homeURL.standardizedFileURL.path,
-                  url.path.hasPrefix(DemoServer.homeURL.standardizedFileURL.path + "/") else {
+            guard url.path != shell.homeURL.path,
+                  url.path.hasPrefix(shell.homeURL.path + "/") else {
                 throw DemoServerError.permissionDenied(operand)
             }
             guard fileManager.fileExists(atPath: url.path) else {
@@ -574,7 +574,7 @@ final class DemoShellCommands {
             """
         case "backup.sh":
             let stamp = Date().formatted(.iso8601.year().month().day())
-            let destination = DemoServer.homeURL.appendingPathComponent("backups/site-backup-\(stamp).tar.gz")
+            let destination = shell.homeURL.appendingPathComponent("backups/site-backup-\(stamp).tar.gz")
             if !fileManager.fileExists(atPath: destination.path) {
                 fileManager.createFile(atPath: destination.path, contents: DemoServerContent.archive(seed: 7, size: 768 * 1024))
             }

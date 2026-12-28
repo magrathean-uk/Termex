@@ -28,6 +28,10 @@ final class TransferEngineRegistry {
     private var engines: [String: TransferEngine] = [:]
     /// Where new engines allow downloads to land; tests point it at a scratch folder.
     @ObservationIgnored var downloadRoots: [URL] = TransferEngine.defaultDownloadRoots
+    /// Where new engines keep unfinished downloads and delete abandoned ones; tests replace it too.
+    @ObservationIgnored var downloadStagingRoot: URL = TransferEngine.defaultDownloadStagingRoot
+    /// What new engines use in demo mode; tests give it their own sandbox.
+    @ObservationIgnored var demoBackend: TransferBackendFactory = TransferEngine.demoBackend
     @ObservationIgnored private var followsAppMode = false
 
     init() {
@@ -75,13 +79,14 @@ final class TransferEngineRegistry {
             agentProvider: agentProvider,
             keepAliveInterval: keepAliveInterval,
             modelContext: modelContext,
-            backendFactory: isDemo ? TransferEngine.demoBackend : TransferEngine.liveBackend,
+            backendFactory: isDemo ? demoBackend : TransferEngine.liveBackend,
             overwritePolicy: overwritePolicy,
             livenessGuard: livenessGuard,
             isNetworkAvailable: { NetworkMonitor.shared.isConnected },
             notificationsEnabled: { true },
             notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) },
             downloadRoots: downloadRoots,
+            downloadStagingRoot: downloadStagingRoot,
             isDemo: isDemo
         )
         // Nothing else transfers yet, so no partial file can be in use.
