@@ -113,6 +113,7 @@ release metadata, not here.
 - Large photos shown inline appear as a smaller copy, and programs can no longer ask which characters are on the screen.
 - Snippets can contain templates such as `{{.Names}}` for Docker, Helm or Ansible. A backslash before `{{name}}` sends the
   braces as written. A snippet with several lines that is only meant to be typed is shown first.
+- In the snippet editor, a generated command no longer replaces what you typed while you waited for it.
 - Keyboard shortcuts no longer act on a terminal behind a prompt or while Termex is locked.
 
 ### Files

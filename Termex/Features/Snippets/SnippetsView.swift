@@ -373,18 +373,16 @@ struct SnippetEditorView: View {
 
     private let snippet: Snippet?
     @State private var name = ""
-    @State private var command = ""
+    @State private var draft: SnippetCommandDraft
     @State private var insertMode: SnippetInsertMode = .send
     @State private var sendMode: SnippetSendMode = .enter
     @State private var nlPrompt = ""
-    @State private var generating = false
-    @State private var generationError: String?
     @State private var saveError: String?
 
     init(snippet: Snippet? = nil) {
         self.snippet = snippet
         _name = State(initialValue: snippet?.name ?? "")
-        _command = State(initialValue: snippet?.command ?? "")
+        _draft = State(initialValue: SnippetCommandDraft(command: snippet?.command ?? ""))
         _insertMode = State(initialValue: snippet?.insertMode ?? .send)
         _sendMode = State(initialValue: snippet?.sendMode ?? .enter)
     }
@@ -395,7 +393,7 @@ struct SnippetEditorView: View {
                 Section {
                     TextField("Name (optional)", text: $name)
                         .accessibilityIdentifier("snippetEditor.name")
-                    TextField("Command", text: $command, axis: .vertical)
+                    TextField("Command", text: $draft.command, axis: .vertical)
                         .lineLimit(4...8)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -423,18 +421,18 @@ struct SnippetEditorView: View {
                             .lineLimit(1...3)
                             .accessibilityIdentifier("snippetEditor.nlPrompt")
                         Button {
-                            generateCommand()
+                            draft.generate(from: nlPrompt)
                         } label: {
                             HStack {
                                 Label("Generate command", systemImage: "sparkles")
-                                if generating {
+                                if draft.isGenerating {
                                     Spacer()
                                     ProgressView()
                                 }
                             }
                         }
-                        .disabled(nlPrompt.trimmingCharacters(in: .whitespaces).isEmpty || generating)
-                        if let generationError {
+                        .disabled(nlPrompt.trimmingCharacters(in: .whitespaces).isEmpty || draft.isGenerating)
+                        if let generationError = draft.generationError {
                             Text(generationError)
                                 .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.red)
@@ -467,38 +465,27 @@ struct SnippetEditorView: View {
                     Button("Save") {
                         save()
                     }
-                    .disabled(command.isEmpty)
+                    .disabled(draft.command.isEmpty)
                     .accessibilityIdentifier("snippetEditor.save")
                 }
             }
         }
+        .onDisappear { draft.cancelGeneration() }
     }
 
     /// What the double braces in the command mean, so that a template is not taken for a value or the reverse.
     private var placeholderNote: String {
-        let names = SnippetPlaceholders.names(in: command)
+        let names = SnippetPlaceholders.names(in: draft.command)
         if names.isEmpty {
             return "Write {{name}} where Termex should ask for a value. Other braces, such as {{.Names}}, are sent as written."
         }
         return "Asks before sending for: \(names.joined(separator: ", ")). To send the braces as written, put a backslash before them: \\{{\(names[0])}}."
     }
 
-    private func generateCommand() {
-        let request = nlPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !request.isEmpty else { return }
-        generating = true
-        generationError = nil
-        Task {
-            defer { generating = false }
-            do {
-                command = try await OnDeviceAssistant.generateCommand(from: request)
-            } catch {
-                generationError = "Couldn't generate a command. \(error.localizedDescription)"
-            }
-        }
-    }
-
     private func save() {
+        // A late answer must not change the command that is being saved.
+        draft.cancelGeneration()
+        let command = draft.command
         do {
             if let snippet {
                 try StartupSnippetCopies.update(for: snippet, to: command, in: modelContext)
