@@ -69,6 +69,69 @@ final class SessionStoreTests: XCTestCase {
         }
     }
 
+    func testDisconnectQuestionEndsOnlyTheSessionItWasAskedAbout() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        let other = try makeServer(in: context)
+        for profile in [server, other] { try await connect(profile, in: store, using: context) }
+        var disconnects = 0
+        func disconnect(_ id: UUID) {
+            disconnects += 1
+            store.remove(serverID: id)
+        }
+
+        let question = try XCTUnwrap(store.requestDisconnect(of: server.id) { disconnect(server.id) })
+        XCTAssertEqual(question.serverID, server.id)
+        XCTAssertEqual(question.serverName, server.displayName)
+        XCTAssertEqual(disconnects, 0, "nothing ends before the answer, and Cancel gives none")
+        XCTAssertEqual(store.sessionServerIDs, [server.id, other.id])
+
+        // The other pane takes over the focus and is asked about too: each answer keeps its own session.
+        let otherQuestion = try XCTUnwrap(store.requestDisconnect(of: other.id) { disconnect(other.id) })
+        store.confirmDisconnect(question) { disconnect(question.serverID) }
+        XCTAssertEqual(store.sessionServerIDs, [other.id])
+        store.confirmDisconnect(question) { disconnect(question.serverID) }
+        XCTAssertEqual(disconnects, 1, "a second yes does nothing")
+
+        // The session ends elsewhere and a new one starts while the question is on screen.
+        store.remove(serverID: other.id)
+        store.confirmDisconnect(otherQuestion) { disconnect(other.id) }
+        XCTAssertEqual(disconnects, 1, "the session has ended already")
+        try await connect(other, in: store, using: context)
+        store.confirmDisconnect(otherQuestion) { disconnect(other.id) }
+        XCTAssertEqual(disconnects, 1)
+        XCTAssertEqual(store.sessionServerIDs, [other.id], "the new session was never asked about")
+    }
+
+    func testDisconnectAsksNothingWhenNoCommandWouldStop() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let persistent = try makeServer(in: context, persistentTmux: true)
+        let local = try makeServer(in: context, local: true)
+        let ended = try makeServer(in: context)
+
+        try await connect(local, in: store, using: context)
+        let viewModel = try XCTUnwrap(store.viewModel(for: persistent))
+        viewModel.connect(using: context)
+        let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
+        XCTAssertTrue(attaching)
+        driver.sessions.last?.emit(TmuxAttachResult.created.marker + "\r\n")
+        let attached = await eventually { viewModel.isConnected }
+        XCTAssertTrue(attached)
+        try await connect(ended, in: store, using: context)
+        driver.sessions.last?.endOutput()
+        let dropped = await eventually { store.existingViewModel(for: ended.id)?.isConnected == false }
+        XCTAssertTrue(dropped)
+
+        for server in [ended, persistent, local] {
+            XCTAssertNil(store.requestDisconnect(of: server.id) { store.remove(serverID: server.id) })
+            XCTAssertNil(store.existingViewModel(for: server.id), "the session ends at once")
+        }
+    }
+
     func testRestoredWorkspaceStartsWithTheTerminalInUse() throws {
         let context = ModelContext(try makeContainer())
         let servers = try (0..<3).map { _ in try makeServer(in: context, persistentTmux: true) }
@@ -376,6 +439,13 @@ final class SessionStoreTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func connect(_ server: ServerProfile, in store: SessionStore, using context: ModelContext) async throws {
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        viewModel.connect(using: context)
+        let connected = await eventually { viewModel.isConnected }
+        XCTAssertTrue(connected)
+    }
 
     private func makeStore(
         defaults: MemoryDefaults = MemoryDefaults(),

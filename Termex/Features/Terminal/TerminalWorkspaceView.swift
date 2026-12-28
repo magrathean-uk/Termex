@@ -33,6 +33,8 @@ struct TerminalWorkspaceView: View {
     @State private var snippetToConfirm: Snippet?
     @State private var snippetRecipients: [SnippetRecipient] = []
     @State private var selectionError: String?
+    /// The session that Close Pane was chosen for, while the user is asked. Focus may move meanwhile.
+    @State private var disconnectQuestion: DisconnectQuestion?
     /// Window size measured without the keyboard inset, so the keyboard never changes the arrangement.
     @State private var stableSize: CGSize = .zero
     @State private var hardwareKeyboardConnected = GCKeyboard.coalesced != nil
@@ -327,6 +329,11 @@ struct TerminalWorkspaceView: View {
         } message: {
             Text(selectionError ?? "Unknown error.")
         }
+        .disconnectConfirmation(for: $disconnectQuestion) { question in
+            SessionStore.shared.confirmDisconnect(question) {
+                if let server = resolveServer(question.serverID) { remove(server) }
+            }
+        }
         .onChange(of: servers.map { $0.id }) { _, _ in
             // A named workplace keeps a placeholder for a missing member so the layout
             // survives; only the ad hoc workspace drops profiles that were deleted.
@@ -575,7 +582,7 @@ struct TerminalWorkspaceView: View {
     /// full-screen terminal.
     private var commandActions: TerminalCommandActions {
         TerminalCommandActions.offered(
-            closeTitle: "Close Pane",
+            closeTitle: "Disconnect and Close Pane",
             isBlocked: modalActive,
             isLocked: AppLockCoordinator.shared.isLocked,
             handlers: commandHandlers
@@ -585,6 +592,7 @@ struct TerminalWorkspaceView: View {
     /// Any sheet or alert this window has up, those of its panes included.
     private var modalActive: Bool {
         showingPicker || showingAddServer || showingSnippets || snippetToConfirm != nil || selectionError != nil
+            || disconnectQuestion != nil
             || reachableServers.contains { existingViewModel(for: $0.id)?.hasOpenPrompt == true }
     }
 
@@ -594,7 +602,9 @@ struct TerminalWorkspaceView: View {
               let model = existingViewModel(for: id) else { return [:] }
         let controller = model.terminalController
         var handlers: [TerminalCommand: () -> Void] = [
-            .closeTerminal: { remove(server) },
+            .closeTerminal: {
+                disconnectQuestion = SessionStore.shared.requestDisconnect(of: id) { remove(server) }
+            },
             .clearScreen: { controller.clearScreen() },
             .clearScrollback: { controller.clearScrollback() },
             .resetTerminal: { controller.resetTerminal() }

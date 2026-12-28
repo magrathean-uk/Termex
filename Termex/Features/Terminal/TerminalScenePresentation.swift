@@ -312,6 +312,7 @@ struct SessionLimitView: View {
     @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
     private var store: SessionStore = .shared
     @State private var showingSessions = false
+    @State private var disconnectQuestion: DisconnectQuestion?
 
     init(
         serverName: String,
@@ -357,6 +358,7 @@ struct SessionLimitView: View {
                             .accessibilityIdentifier("terminal.backToLibrary")
                     }
                 }
+                .disconnectConfirmation(for: $disconnectQuestion, action: confirmDisconnect)
                 .navigationTitle("Session Limit Reached")
                 .navigationBarTitleDisplayMode(.inline)
             }
@@ -365,6 +367,7 @@ struct SessionLimitView: View {
         .sheet(isPresented: $showingSessions) {
             NavigationStack {
                 List { sessionsSection(openable: false) }
+                    .disconnectConfirmation(for: $disconnectQuestion, action: confirmDisconnect)
                     .navigationTitle("Sessions")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -415,9 +418,16 @@ struct SessionLimitView: View {
     }
 
     private func disconnectButton(_ server: ServerProfile) -> some View {
-        Button("Disconnect", role: .destructive) {
+        // Without the destructive role: a swipe would take the row away before the user has answered.
+        Button("Disconnect") {
             // Closes SSH; a persistent tmux session keeps running on the server.
-            store.remove(serverID: server.id)
+            disconnectQuestion = store.requestDisconnect(of: server.id) { store.remove(serverID: server.id) }
         }
+        .tint(.red)
+        .accessibilityLabel("Disconnect \(server.displayName)")
+    }
+
+    private func confirmDisconnect(_ question: DisconnectQuestion) {
+        store.confirmDisconnect(question) { store.remove(serverID: question.serverID) }
     }
 }
