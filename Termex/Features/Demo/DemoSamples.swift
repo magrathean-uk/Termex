@@ -50,6 +50,42 @@ enum DemoSamples {
     static let liveConnectionBlockedMessage =
         "This is a sample profile from Demo Mode and points at a simulated destination. Edit its host and credentials to connect to a real server."
 
+    // MARK: Seed values
+
+    /// The samples as they are seeded. Exit compares with these, so a new seed value is compared as well.
+    private static func makeDemoServer() -> ServerProfile {
+        let server = ServerProfile(
+            id: demoServerID,
+            name: demoServerName,
+            hostname: DemoServer.hostname,
+            port: 22,
+            username: DemoServer.username,
+            isFavorite: true
+        )
+        server.portForwards = [
+            PortForwardConfig(
+                type: .local,
+                bindAddress: "127.0.0.1",
+                bindPort: 8080,
+                targetAddress: "localhost",
+                targetPort: 3000
+            )
+        ]
+        return server
+    }
+
+    private static func makeStagingServer(jumpHostID: UUID?) -> ServerProfile {
+        ServerProfile(
+            id: stagingServerID,
+            name: stagingServerName,
+            hostname: stagingHostname,
+            port: 22,
+            username: DemoServer.username,
+            jumpHostID: jumpHostID,
+            usePersistentTmux: true
+        )
+    }
+
     // MARK: Seeding
 
     struct StoreIsSyncing: LocalizedError {
@@ -79,23 +115,7 @@ enum DemoSamples {
         if let demoServer {
             demoID = demoServer.id
         } else {
-            let created = ServerProfile(
-                id: demoServerID,
-                name: demoServerName,
-                hostname: DemoServer.hostname,
-                port: 22,
-                username: DemoServer.username,
-                isFavorite: true
-            )
-            created.portForwards = [
-                PortForwardConfig(
-                    type: .local,
-                    bindAddress: "127.0.0.1",
-                    bindPort: 8080,
-                    targetAddress: "localhost",
-                    targetPort: 3000
-                )
-            ]
+            let created = makeDemoServer()
             context.insert(created)
             demoID = created.id
         }
@@ -104,15 +124,7 @@ enum DemoSamples {
         if let stagingServer {
             stagingID = stagingServer.id
         } else {
-            let created = ServerProfile(
-                id: stagingServerID,
-                name: stagingServerName,
-                hostname: stagingHostname,
-                port: 22,
-                username: DemoServer.username,
-                jumpHostID: demoID,
-                usePersistentTmux: true
-            )
+            let created = makeStagingServer(jumpHostID: demoID)
             context.insert(created)
             stagingID = created.id
         }
@@ -142,64 +154,89 @@ enum DemoSamples {
         var removedServers = 0
     }
 
-    /// Removes the samples the user has not touched. Edited samples stay (the
-    /// connect-time guard keeps them inert until the host is changed), and so
-    /// does anything the user created. Saved routes that name a removed sample
-    /// are dropped.
+    /// Removes the samples that still have every value they were seeded with. Edited samples stay (the
+    /// connect-time guard keeps them inert until the host is changed), with the samples they need, and
+    /// so does anything the user created. Saved routes that name a removed sample are dropped.
     @MainActor
     @discardableResult
     static func purgeUnmodified(
         in context: ModelContext,
         defaults: DefaultsAdapter = .live
     ) throws -> PurgeResult {
-        var result = PurgeResult()
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let workplaces = try context.fetch(FetchDescriptor<Workplace>())
         let snippets = try context.fetch(FetchDescriptor<Snippet>())
 
-        var doomedServers = Set(servers.filter(isPristineSampleServer).map(\.id))
+        // Samples seeded before provenance existed have random ids. A server still names a simulated
+        // destination, and a workplace such servers. A snippet names nothing, so without its id it stays.
+        let legacyDemoIDs = Set(servers.filter { !sampleServerIDs.contains($0.id) && isPristineDemoServer($0) }.map(\.id))
+        let demoIDs = legacyDemoIDs.union([demoServerID])
+        let legacyStagingIDs = Set(servers.filter {
+            !sampleServerIDs.contains($0.id) && isPristineStagingServer($0, demoIDs: demoIDs)
+        }.map(\.id))
+        let stagingIDs = legacyStagingIDs.union([stagingServerID])
+
+        let doomedWorkplaces = workplaces.filter { workplace in
+            guard workplace.name == workplaceName else { return false }
+            let isSeeded = workplace.id == workplaceID
+            return hasMembers(
+                workplace,
+                demoIDs: isSeeded ? demoIDs : legacyDemoIDs,
+                stagingIDs: isSeeded ? stagingIDs : legacyStagingIDs
+            )
+        }
+        let doomedWorkplaceRecords = Set(doomedWorkplaces.map(\.persistentModelID))
+        let keptWorkplaces = workplaces.filter { !doomedWorkplaceRecords.contains($0.persistentModelID) }
+
+        // Records are chosen one by one: another copy with the same id may have been edited.
+        var doomedServers = servers.filter { server in
+            switch server.id {
+            case demoServerID: isPristineDemoServer(server)
+            case stagingServerID: isPristineStagingServer(server, demoIDs: demoIDs)
+            default: isPristineDemoServer(server) || isPristineStagingServer(server, demoIDs: demoIDs)
+            }
+        }
+        // An edited sample workspace keeps its servers, because its members and their order may be the edit.
+        // An earlier one has no id that tells it from the user's own, so any workspace keeps earlier samples.
+        let legacyIDs = legacyDemoIDs.union(legacyStagingIDs)
+        var neededIDs = Set(keptWorkplaces.flatMap { workplace in
+            workplace.serverIDs.filter { workplace.id == workplaceID || legacyIDs.contains($0) }
+        })
         // A kept profile may still jump through a sample; keep that one too.
-        var changed = true
-        while changed {
-            changed = false
-            for server in servers where !doomedServers.contains(server.id) {
-                if let jump = server.jumpHostID, doomedServers.contains(jump) {
-                    doomedServers.remove(jump)
-                    changed = true
-                }
-            }
+        var keptServers: [ServerProfile] = []
+        while true {
+            doomedServers.removeAll { neededIDs.contains($0.id) }
+            let doomedRecords = Set(doomedServers.map(\.persistentModelID))
+            keptServers = servers.filter { !doomedRecords.contains($0.persistentModelID) }
+            let jumpIDs = Set(keptServers.compactMap(\.jumpHostID))
+            if jumpIDs.isSubset(of: neededIDs) { break }
+            neededIDs.formUnion(jumpIDs)
         }
 
-        // Samples seeded before provenance existed have random ids. Their
-        // snippets and workplace are only recognised when a legacy sample
-        // server proves the earlier seed.
-        let hasLegacySeed = servers.contains { isSampleServer($0) && !sampleServerIDs.contains($0.id) }
-        let sampleIDs = Set(servers.filter(isSampleServer).map(\.id))
-        let doomedWorkplaces = workplaces.filter {
-            isPristineSampleWorkplace($0, sampleServerIDs: sampleIDs, allowLegacy: hasLegacySeed)
-        }
-        let doomedSnippets = snippets.filter { snippet in
-            snippetSeeds.contains {
-                $0.name == snippet.name && $0.command == snippet.command
-                    && ($0.id == snippet.id || hasLegacySeed)
-            }
-        }
+        let startupSnippetIDs = Set(keptServers.flatMap(\.startupSnippetIDs))
+        let doomedSnippets = snippets.filter { isPristineSnippet($0) && !startupSnippetIDs.contains($0.id) }
 
-        for server in servers where doomedServers.contains(server.id) { context.delete(server) }
+        // An id that a kept copy still has remains valid in workplaces and routes.
+        let removedServerIDs = Set(doomedServers.map(\.id)).subtracting(keptServers.map(\.id))
+        let removedWorkplaceIDs = Set(doomedWorkplaces.map(\.id)).subtracting(keptWorkplaces.map(\.id))
+        let result = PurgeResult(removedServers: doomedServers.count)
+
+        for server in doomedServers { context.delete(server) }
         for workplace in doomedWorkplaces { context.delete(workplace) }
         for snippet in doomedSnippets { context.delete(snippet) }
         // Kept workplaces must not point at deleted samples.
-        let doomedWorkplaceIDs = Set(doomedWorkplaces.map(\.id))
-        for workplace in workplaces where !doomedWorkplaceIDs.contains(workplace.id) {
+        for workplace in keptWorkplaces {
             // Only the samples: a server that is missing here may still be on its way from iCloud.
-            for serverID in doomedServers { workplace.removeServerID(serverID) }
+            for serverID in removedServerIDs { workplace.removeServerID(serverID) }
         }
 
         try context.save()
 
-        result.removedServers = doomedServers.count
-
-        dropRestoredRoutes(removedServerIDs: doomedServers, removedWorkplaceIDs: doomedWorkplaceIDs, defaults: defaults)
+        dropRestoredRoutes(
+            removedServerIDs: removedServerIDs,
+            removedWorkplaceIDs: removedWorkplaceIDs,
+            defaults: defaults
+        )
         return result
     }
 
@@ -207,41 +244,71 @@ enum DemoSamples {
         sampleServerIDs.contains(server.id) || isSampleHostname(server.hostname)
     }
 
-    private static func isPristineSampleServer(_ server: ServerProfile) -> Bool {
-        if server.id == demoServerID || server.hostname.lowercased() == DemoServer.hostname.lowercased() {
-            return server.name == demoServerName
-                && server.hostname.lowercased() == DemoServer.hostname.lowercased()
-                && server.username == DemoServer.username
-                && server.port == 22
-                && hasNoUserCredentials(server)
-        }
-        if server.id == stagingServerID || server.hostname.lowercased() == stagingHostname {
-            return server.name == stagingServerName
-                && server.hostname.lowercased() == stagingHostname
-                && server.username == DemoServer.username
-                && server.port == 22
-                && hasNoUserCredentials(server)
-        }
-        return false
+    private static func isPristineDemoServer(_ server: ServerProfile) -> Bool {
+        hasSameValues(server, makeDemoServer())
     }
 
-    private static func hasNoUserCredentials(_ server: ServerProfile) -> Bool {
-        server.passwordKeychainID == nil
-            && server.preferredKeyIDsData == nil
-            && server.preferredCertificateIDsData == nil
-            && server.startupCommand == nil
+    private static func isPristineStagingServer(_ server: ServerProfile, demoIDs: Set<UUID>) -> Bool {
+        guard let jumpHostID = server.jumpHostID, demoIDs.contains(jumpHostID) else { return false }
+        return hasSameValues(server, makeStagingServer(jumpHostID: jumpHostID))
     }
 
-    private static func isPristineSampleWorkplace(
-        _ workplace: Workplace,
-        sampleServerIDs: Set<UUID>,
-        allowLegacy: Bool
-    ) -> Bool {
-        guard workplace.name == workplaceName,
-              workplace.id == workplaceID || allowLegacy
-        else { return false }
-        // Anything the user added to it makes it theirs.
-        return Set(workplace.serverIDs).isSubset(of: sampleServerIDs)
+    /// Compares every stored value except the id. Raw values are compared, so one that this version
+    /// cannot read counts as an edit. Add new `ServerProfile` fields here.
+    private static func hasSameValues(_ server: ServerProfile, _ seed: ServerProfile) -> Bool {
+        let sameEndpoint = server.name == seed.name
+            && server.hostname == seed.hostname
+            && server.port == seed.port
+            && server.username == seed.username
+            && server.jumpHostID == seed.jumpHostID
+            && server.connectionTransportRaw == seed.connectionTransportRaw
+            && server.isFavorite == seed.isFavorite
+        let sameLogin = server.passwordKeychainID == seed.passwordKeychainID
+            && server.authModeRaw == seed.authModeRaw
+            && server.preferredKeyIDsData == seed.preferredKeyIDsData
+            && server.preferredCertificateIDsData == seed.preferredCertificateIDsData
+            && server.identitiesOnly == seed.identitiesOnly
+            && server.sshfpCheckOverride == seed.sshfpCheckOverride
+            && server.agentForwardingOverride == seed.agentForwardingOverride
+        let sameSession = server.usePersistentTmux == seed.usePersistentTmux
+            && server.tmuxWorkingDirectory == seed.tmuxWorkingDirectory
+            && server.startupCommand == seed.startupCommand
+            && server.startupSnippetIDsData == seed.startupSnippetIDsData
+            && server.startupSnippetCommandsData == seed.startupSnippetCommandsData
+            && server.environmentVariablesData == seed.environmentVariablesData
+            && server.closeOnDisconnectOverride == seed.closeOnDisconnectOverride
+            && server.keepAliveIntervalOverride == seed.keepAliveIntervalOverride
+        let sameTerminal = server.terminalTypeOverride == seed.terminalTypeOverride
+            && server.textEncodingRaw == seed.textEncodingRaw
+            && server.mouseReportingOverride == seed.mouseReportingOverride
+            && server.optionAsMetaOverride == seed.optionAsMetaOverride
+            && server.deleteSendsBackspaceOverride == seed.deleteSendsBackspaceOverride
+            && server.forceLineModeOverride == seed.forceLineModeOverride
+            && server.allowClipboardWritingOverride == seed.allowClipboardWritingOverride
+        // Every seeded forward gets a new id, so only the rest of it can be compared.
+        let sameForwards = (server.portForwardsData == nil) == (seed.portForwardsData == nil)
+            && server.portForwards.elementsEqual(seed.portForwards) { forward, seeded in
+                var forward = forward
+                forward.id = seeded.id
+                return forward == seeded
+            }
+        return sameEndpoint && sameLogin && sameSession && sameTerminal && sameForwards
+    }
+
+    /// The two samples in the seeded order and nothing else.
+    private static func hasMembers(_ workplace: Workplace, demoIDs: Set<UUID>, stagingIDs: Set<UUID>) -> Bool {
+        let members = workplace.serverIDs
+        return members.count == 2 && demoIDs.contains(members[0]) && stagingIDs.contains(members[1])
+    }
+
+    private static func isPristineSnippet(_ snippet: Snippet) -> Bool {
+        guard let index = snippetSeeds.firstIndex(where: { $0.id == snippet.id }) else { return false }
+        let seed = snippetSeeds[index]
+        return snippet.name == seed.name
+            && snippet.command == seed.command
+            && snippet.sortOrderValue == index
+            && snippet.insertModeRaw == SnippetInsertMode.send.rawValue
+            && snippet.sendModeRaw == SnippetSendMode.enter.rawValue
     }
 
     private static func dropRestoredRoutes(
