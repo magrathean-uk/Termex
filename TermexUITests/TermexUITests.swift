@@ -1125,6 +1125,34 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    func testExtraKeySettingsNameTheSwitchesAndHideThePreview() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        skipOnboarding(in: app)
+        openSettings(in: app)
+
+        let extraKeysButton = app.buttons["settings.extraKeys"]
+        XCTAssertTrue(scrollToElement(extraKeysButton, in: app))
+        extraKeysButton.tap()
+
+        XCTAssertTrue(app.staticTexts["Accessory Bar Preview"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["terminal.extraKeys"].exists)
+        XCTAssertFalse(app.buttons["terminal.extraKey.hideKeyboard"].exists)
+
+        let standardPreset = app.buttons["settings.extraKeys.preset.standard"]
+        XCTAssertTrue(scrollToElement(standardPreset, in: app))
+        standardPreset.tap()
+
+        for (key, name) in [("up", "Arrow Up"), ("pipe", "Pipe")] {
+            let keySwitch = app.switches.matching(identifier: "settings.extraKeys.toggle.\(key)").firstMatch
+            XCTAssertTrue(scrollToElement(keySwitch, in: app), key)
+            XCTAssertEqual(keySwitch.label, name)
+            XCTAssertTrue(waitForValue("1", on: keySwitch))
+        }
+    }
+
+    @MainActor
     func testWorkspacePaneCloseDisconnectsAgainstLiveSSHWhenConfigured() throws {
         let live = try requireLiveSSHConfiguration("Set live SSH config to run the workspace pane close test.")
         let serverName = live.name + " workspace"
