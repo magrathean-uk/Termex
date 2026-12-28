@@ -52,9 +52,11 @@ final class HostVerificationPresentationTests: XCTestCase {
         let first = PromptCaller { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
         defer { first.cancel() }
         try await coordinator.waitForCallers(1)
+        XCTAssertEqual(coordinator.requests.count, 1)
         let second = PromptCaller { await coordinator.requestDecision(for: self.request("b.example.com"), sceneID: "window-2") }
         defer { second.cancel() }
         try await coordinator.waitForCallers(2)
+        XCTAssertEqual(coordinator.requests.count, 2)
 
         XCTAssertEqual(coordinator.requestToShow(in: "window-1")?.hostname, "a.example.com")
         let shown = try XCTUnwrap(coordinator.requestToShow(in: "window-2"))
@@ -78,9 +80,11 @@ final class HostVerificationPresentationTests: XCTestCase {
             let first = PromptCaller { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
             defer { first.cancel() }
             try await coordinator.waitForCallers(1)
+            XCTAssertEqual(coordinator.requests.count, 1)
             let second = PromptCaller { await coordinator.requestDecision(for: self.request("A.Example.com"), sceneID: "window-2") }
             defer { second.cancel() }
             try await coordinator.waitForCallers(2)
+            XCTAssertEqual(coordinator.requests.count, 2)
 
             coordinator.respond(to: try XCTUnwrap(coordinator.requestToShow(in: "window-1")), approved: approved)
             let firstAnswer = try await first.value()
@@ -99,6 +103,7 @@ final class HostVerificationPresentationTests: XCTestCase {
         let first = PromptCaller { await coordinator.requestDecision(for: self.request("Example.com"), sceneID: "window-1") }
         defer { first.cancel() }
         try await coordinator.waitForCallers(1)
+        XCTAssertEqual(coordinator.requests.count, 1)
         let second = PromptCaller { await coordinator.requestDecision(for: self.request("example.com"), sceneID: "window-1") }
         defer { second.cancel() }
         try await coordinator.waitForCallers(2)
