@@ -18,12 +18,20 @@ import UIKit
 @Suite struct TermexViewFeedTests {
     private let esc = "\u{1b}"
 
+    /// Call it in `defer` as soon as the view exists. On iOS a display link keeps the view alive until it is closed.
+    private func close(_ view: TerminalView) {
+        #if os(iOS)
+        view.updateUiClosed()
+        #endif
+    }
+
     private func makeView() -> TerminalView {
         TerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
     }
 
     @Test func fontChangeKeepsTheModesOfTheRunningProgram() {
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         view.feed(text: "\(esc)[?1h\(esc)[?25l")
         let cols = terminal.cols
@@ -38,6 +46,7 @@ import UIKit
     // No line feeds here: the Mac view still clears the selection on each of them.
     @Test func selectionEndsOnlyWhenItsOwnTextChanges() {
         let view = makeView()
+        defer { close(view) }
         view.feed(text: "\(esc)[1;1Hkeep this\(esc)[3;1Hother")
         view.selection.setSelection(start: Position(col: 0, row: 0), end: Position(col: 4, row: 0))
         let text = view.selection.getSelectedText()
@@ -53,6 +62,7 @@ import UIKit
 
     @Test func selectionEndsWhenTheOtherScreenIsShown() {
         let view = makeView()
+        defer { close(view) }
         view.feed(text: "keep this")
         view.selection.setSelection(start: Position(col: 0, row: 0), end: Position(col: 4, row: 0))
 
@@ -64,6 +74,7 @@ import UIKit
 #if os(iOS)
     @Test func outputCannotReadTheScreen() {
         let view = makeView()
+        defer { close(view) }
         let delegate = ReplyCapturingDelegate()
         view.terminalDelegate = delegate
         view.feed(text: "secret\(esc)[7;1;1;1;1;1*y\(esc)]7;file:///tmp\u{07}")
@@ -74,6 +85,7 @@ import UIKit
 
     @Test func selectionStaysWithItsTextWhileOutputScrolls() {
         let view = makeView()
+        defer { close(view) }
         view.feed(text: "first line\r\n")
         view.selection.setSelection(start: Position(col: 0, row: 0), end: Position(col: 5, row: 0))
         let text = view.selection.getSelectedText()

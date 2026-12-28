@@ -15,6 +15,13 @@ import Testing
 
 @MainActor
 @Suite(.serialized) struct TermexViewImageTests {
+    /// Call it in `defer` as soon as the view exists. On iOS a display link keeps the view alive until it is closed.
+    private func close(_ view: TerminalView) {
+        #if os(iOS)
+        view.updateUiClosed()
+        #endif
+    }
+
     private func makeView() -> TerminalView {
         TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
     }
@@ -71,6 +78,7 @@ import Testing
         #expect(TermexImageLimits.image(from: Data("no image".utf8)) == nil)
 
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         view.createImage(source: terminal, data: photo, width: .auto, height: .auto, preserveAspectRatio: true)
         #expect(terminal.buffer.hasAnyImages)
@@ -78,6 +86,7 @@ import Testing
 
     @Test func aStatedResolutionReducesThePictureOnce() throws {
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         let cell: CGSize = view.cellDimension
         let scale = view.getImageScale()
@@ -101,6 +110,7 @@ import Testing
 
     @Test func tallImageTakesAtMostFourScreens() throws {
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         let image = try png(width: 1, height: 100)
 
@@ -115,6 +125,7 @@ import Testing
 
     @Test func imageThinnerThanAPixelIsDrawn() throws {
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         // One row high at this shape, the image is a thousandth of a point wide.
         view.createImage(source: terminal, data: try png(width: 1, height: 20_000),
@@ -146,6 +157,7 @@ import Testing
     @Test func smallFileWithAHugePictureIsNotDrawn() throws {
         for (side, isDrawn) in [(100, true), (10_000, false)] {
             let view = makeView()
+            defer { close(view) }
             let terminal: Terminal = view.terminal
             let file = try blackPng(side: side)
             #expect(file.count < 100_000)
@@ -168,6 +180,7 @@ import Testing
         #expect(TermexImageLimits.image(from: photoshop) == nil)
 
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         terminal.feed(text: "\u{1b}]1337;File=inline=1:\(photoshop.base64EncodedString())\u{07}")
         #expect(!terminal.buffer.hasAnyImages)
@@ -194,6 +207,7 @@ import Testing
     ])
     func outputFromTheAdvisoriesLeavesTheTerminalWorking(output: String) {
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         view.feed(text: output)
         terminal.resize(cols: 10, rows: 5)
@@ -242,6 +256,7 @@ import Testing
             (.cells(10), .auto), (.auto, .cells(3)), (.cells(10), .cells(3))
         ]
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
 
         for request in requests {
@@ -253,6 +268,7 @@ import Testing
     // insertImage checks the size first. These two are the second barrier, so the test calls them.
     @Test func scalingAndCuttingRefuseASizeThatCannotBeDrawn() throws {
         let view = makeView()
+        defer { close(view) }
         let picture = try #require(TTImage(data: try png(width: 4, height: 4)))
         #expect(view.scale(image: picture, size: .zero) === picture)
         #expect(view.drawImageInStripe(image: picture, srcY: 0, width: 4, srcHeight: 1, dstHeight: 1,
@@ -264,6 +280,7 @@ import Testing
 #if os(macOS)
     @Test func imageWhoseShapeGivesAnEndlessWidthIsNotAttached() {
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         let image = TTImage(size: CGSize(width: 1e300, height: 1e-300))
         view.insertImage(image, width: .auto, height: .cells(3), preserveAspectRatio: true)
@@ -272,6 +289,7 @@ import Testing
 
     @Test func requestsToResizeTheTextAreaAreIgnored() {
         let view = makeView()
+        defer { close(view) }
         let terminal: Terminal = view.terminal
 
         terminal.feed(text: "\u{1b}[8;24;80tOK")
@@ -303,6 +321,7 @@ import Testing
 #if os(iOS)
     @Test func imageInAViewWithoutASizeIsSkipped() throws {
         let view = TerminalView(frame: .zero)
+        defer { close(view) }
         let terminal: Terminal = view.terminal
         let image = try png(width: 2, height: 2)
 
@@ -315,6 +334,7 @@ import Testing
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func textureOfRawPixelsStartsWithTheLastRow() throws {
         let view = makeView()
+        defer { close(view) }
         let metalView = MTKView(frame: view.bounds, device: MTLCreateSystemDefaultDevice())
         let renderer = try MetalTerminalRenderer(view: metalView, terminalView: view)
         let top: [UInt8] = [255, 0, 0, 255]
