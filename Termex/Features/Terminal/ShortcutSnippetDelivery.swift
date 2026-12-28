@@ -8,6 +8,8 @@ struct ShortcutSnippetDelivery {
     let modelContext: ModelContext
     /// Sends the snippet, or asks for its values first.
     let run: (Snippet) -> Void
+    /// Reads the snippet from the store. A test replaces it to make the read fail.
+    var fetchSnippets: (ModelContext, FetchDescriptor<Snippet>) throws -> [Snippet] = { try $0.fetch($1) }
 
     /// The shortcut request handed over to a terminal. It is stored in user defaults, which a view does not
     /// observe; its feedback changes right after the hand-over, so reading that first makes a terminal
@@ -47,7 +49,15 @@ struct ShortcutSnippetDelivery {
         let descriptor = FetchDescriptor<Snippet>(
             predicate: #Predicate { $0.id == snippetID }
         )
-        guard let snippet = try? modelContext.fetch(descriptor).first else {
+        let found: Snippet?
+        do {
+            found = try fetchSnippets(modelContext, descriptor).first
+        } catch {
+            // The snippet may still exist. The claim stays used, so only a new request can send it.
+            feedback.show(.failure, "The snippet for this shortcut could not be loaded. Nothing was sent to \(serverName). Run the shortcut again to retry.", requestID: envelope.id)
+            return
+        }
+        guard let snippet = found else {
             feedback.show(.failure, "The snippet for this shortcut no longer exists. Nothing was sent to \(serverName).", requestID: envelope.id)
             return
         }
