@@ -183,6 +183,148 @@ final class DemoServerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: record.localPath))
     }
 
+    func testCopyAndMoveOntoTheSourceKeepIt() throws {
+        for command in ["cp", "mv"] {
+            for target in ["same", "./same", "."] {
+                let (shell, root) = try makeDisposableShell()
+                defer { try? FileManager.default.removeItem(at: root) }
+                try write("original", to: root.appendingPathComponent("same"))
+
+                let text = output(DemoShellCommands().run("\(command) same \(target)", in: shell))
+
+                XCTAssertEqual(text, "\(command): 'same' and '\(target)' are the same file\n")
+                XCTAssertEqual(try contents(of: root), ["same": "original"], "\(command) same \(target)")
+            }
+        }
+    }
+
+    func testCopyAndMoveOfAFolderOntoItselfKeepIt() throws {
+        // A folder as its own target means "into it", as in a real shell.
+        let feedback = [
+            "folder": "'folder' cannot go into itself at 'folder'",
+            "./folder": "'folder' cannot go into itself at './folder'",
+            ".": "'folder' and '.' are the same file",
+            "folder/new": "'folder' cannot go into itself at 'folder/new'",
+        ]
+        for command in ["cp", "mv"] {
+            for (target, message) in feedback {
+                let (shell, root) = try makeDisposableShell()
+                defer { try? FileManager.default.removeItem(at: root) }
+                try write("original", to: root.appendingPathComponent("folder/a.txt"))
+
+                let text = output(DemoShellCommands().run("\(command) folder \(target)", in: shell))
+
+                XCTAssertEqual(text, "\(command): \(message)\n")
+                XCTAssertEqual(try contents(of: root), ["folder/a.txt": "original"], "\(command) folder \(target)")
+            }
+        }
+    }
+
+    func testCopyAndMoveDoNotReplaceAFolderThatContainsTheSource() throws {
+        for command in ["cp", "mv"] {
+            let (shell, root) = try makeDisposableShell()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try write("original", to: root.appendingPathComponent("a/b/a/file.txt"))
+
+            let text = output(DemoShellCommands().run("\(command) a/b/a .", in: shell))
+
+            XCTAssertEqual(text, "\(command): 'a/b/a' cannot replace a folder in '.' that contains it\n")
+            XCTAssertEqual(try contents(of: root), ["a/b/a/file.txt": "original"], command)
+        }
+    }
+
+    func testCopyAndMoveToDistinctTargets() throws {
+        for command in ["cp", "mv"] {
+            let (shell, root) = try makeDisposableShell()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let commands = DemoShellCommands()
+            try write("file", to: root.appendingPathComponent("file"))
+            try write("old", to: root.appendingPathComponent("existing"))
+            try write("inner", to: root.appendingPathComponent("folder/a.txt"))
+            try write("old", to: root.appendingPathComponent("into/folder/old.txt"))
+
+            XCTAssertEqual(output(commands.run("\(command) file existing", in: shell)), "")
+            XCTAssertEqual(output(commands.run("\(command) existing new", in: shell)), "")
+            XCTAssertEqual(output(commands.run("\(command) folder into", in: shell)), "")
+
+            var expected = ["new": "file", "into/folder/a.txt": "inner"]
+            if command == "cp" {
+                expected["file"] = "file"
+                expected["existing"] = "file"
+                expected["folder/a.txt"] = "inner"
+            }
+            XCTAssertEqual(try contents(of: root), expected, command)
+        }
+    }
+
+    func testFailedCopyKeepsTheTarget() throws {
+        let (shell, root) = try makeDisposableShell()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commands = DemoShellCommands()
+        try write("secret", to: root.appendingPathComponent("locked"))
+        try write("target", to: root.appendingPathComponent("target"))
+        try write("first", to: root.appendingPathComponent("folder/a.txt"))
+        try write("secret", to: root.appendingPathComponent("folder/locked"))
+        try write("target", to: root.appendingPathComponent("into/folder/old.txt"))
+        let before = try contents(of: root)
+
+        XCTAssertEqual(output(commands.run("chmod 000 locked folder/locked", in: shell)), "")
+        let fileText = output(commands.run("cp locked target", in: shell))
+        let folderText = output(commands.run("cp folder into", in: shell))
+        XCTAssertEqual(output(commands.run("chmod 644 locked folder/locked", in: shell)), "")
+
+        XCTAssertEqual(fileText, "cp: cannot copy 'locked' to 'target': Permission denied\n")
+        XCTAssertEqual(folderText, "cp: cannot copy 'folder' to 'into': Permission denied\n")
+        XCTAssertEqual(try contents(of: root), before)
+    }
+
+    func testFailedMoveKeepsTheSourceAndTheTarget() throws {
+        let (shell, root) = try makeDisposableShell()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commands = DemoShellCommands()
+        try write("source", to: root.appendingPathComponent("readonly/file"))
+        try write("source", to: root.appendingPathComponent("readonly/folder/a.txt"))
+        try write("target", to: root.appendingPathComponent("target"))
+        try write("target", to: root.appendingPathComponent("into/folder/old.txt"))
+        let before = try contents(of: root)
+
+        // Nothing can be taken out of a folder that cannot be written.
+        XCTAssertEqual(output(commands.run("chmod 555 readonly", in: shell)), "")
+        let fileText = output(commands.run("mv readonly/file target", in: shell))
+        let folderText = output(commands.run("mv readonly/folder into", in: shell))
+        XCTAssertEqual(output(commands.run("chmod 755 readonly", in: shell)), "")
+
+        XCTAssertEqual(fileText, "mv: cannot move 'readonly/file' to 'target': Permission denied\n")
+        XCTAssertEqual(folderText, "mv: cannot move 'readonly/folder' to 'into': Permission denied\n")
+        XCTAssertEqual(try contents(of: root), before)
+    }
+
+    /// A shell on its own temporary folder, apart from the shared demo files.
+    private func makeDisposableShell() throws -> (LocalTerminalSession, URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TermexDemoShellTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return (LocalTerminalSession(rootURL: root), root)
+    }
+
+    private func write(_ text: String, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    /// Every file below `root` with its text, hidden leftovers included.
+    private func contents(of root: URL) throws -> [String: String] {
+        var files: [String: String] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+            let url = root.appendingPathComponent(path)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue else { continue }
+            files[path] = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        }
+        return files
+    }
+
     private func output(_ result: LocalTerminalCommandResult) -> String {
         switch result {
         case .output(let text), .exit(let text):

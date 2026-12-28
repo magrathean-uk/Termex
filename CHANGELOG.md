@@ -165,6 +165,8 @@ release metadata, not here.
 - With iCloud sync on, changes from your other devices also arrive while Termex is open.
 - Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
+- In the demo shell, `cp` and `mv` refuse a target that is the source, lies inside it or contains it. Before, the source
+  could be deleted. A copy or move that fails leaves the existing target as it was.
 
 ## 2027.1.1 (build 34), in App Review
 
