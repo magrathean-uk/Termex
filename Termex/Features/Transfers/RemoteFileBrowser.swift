@@ -679,7 +679,7 @@ final class RemoteFileBrowserViewModel {
             return
         }
         if let stored = draftStore.load(serverID: serverID, remotePath: editor.draft.remotePath),
-           stored != keptDrafts[editor.id], stored.lastEdit > editor.textEditedAt {
+           stored.storedFile != keptDrafts[editor.id]?.storedFile, stored.lastEdit > editor.textEditedAt {
             return
         }
         let draft = RemoteEditorDraft(
@@ -692,8 +692,7 @@ final class RemoteFileBrowserViewModel {
             editedAt: editor.textEditedAt
         )
         do {
-            try draftStore.save(draft)
-            keptDrafts[editor.id] = draft
+            keptDrafts[editor.id] = try draftStore.save(draft)
         } catch {
             Log.general.error("Failed to keep an editor draft: \(error.localizedDescription, privacy: .private)")
         }

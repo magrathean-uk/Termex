@@ -541,6 +541,23 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         }
     }
 
+    func testSaveThatEndsWhileTheDeviceIsLockedLeavesNoDraftInTheWay() async throws {
+        let windows = try await makeTwoWindows()
+        defer { try? FileManager.default.removeItem(at: windows.root) }
+        windows.newer.keepDrafts()
+        // Stands in for the lock: the contents can't be read, the attributes can.
+        let folder = windows.drafts.rootURL.appendingPathComponent(serverID.uuidString)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        XCTAssertNil(windows.drafts.load(serverID: serverID, remotePath: "/srv/f"))
+
+        await windows.newer.finishSave(in: windows.newerEditor) { await windows.newerEditor.save() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "What was saved must not stay on the device")
+        windows.older.keepDrafts()
+        let recovered = try await recoveredText(windows)
+        XCTAssertEqual(recovered, "older text")
+    }
+
     func testDraftFileOfAnOlderVersionIsOfferedAndRemoved() async throws {
         let windows = try await makeTwoWindows()
         defer { try? FileManager.default.removeItem(at: windows.root) }
