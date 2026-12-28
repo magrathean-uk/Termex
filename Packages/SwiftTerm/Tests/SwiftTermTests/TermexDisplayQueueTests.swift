@@ -24,6 +24,13 @@ import Testing
         }
     }
 
+    /// Call it in `defer` as soon as the view exists. On iOS a display link keeps the view alive until it is closed.
+    private func close(_ view: TerminalView) {
+        #if os(iOS) || os(visionOS)
+        view.updateUiClosed()
+        #endif
+    }
+
     private func makeView() -> (TerminalView, Schedule) {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
         let schedule = Schedule()
@@ -35,6 +42,7 @@ import Testing
 
     @Test func anImmediateEchoDoesNotLetASecondCallbackIn() {
         let (view, schedule) = makeView()
+        defer { close(view) }
         for _ in 0..<100 {
             view.queuePendingDisplay()
             view.recordUserInput()
@@ -52,6 +60,7 @@ import Testing
 
     @Test func anEchoIsDrawnWithoutWaitingForTheCallback() {
         let (view, schedule) = makeView()
+        defer { close(view) }
         view.feed(text: "output")
         #expect(schedule.outstanding == 1)
         #expect(view.terminal.getUpdateRange() != nil)
@@ -64,6 +73,7 @@ import Testing
 
     @Test func outputAfterAnEchoIsDrawnByTheCallbackThatIsAlreadyOnItsWay() {
         let (view, schedule) = makeView()
+        defer { close(view) }
         view.queuePendingDisplay()
         view.updateDisplay()
         view.feed(text: "later")
@@ -78,6 +88,7 @@ import Testing
 
     @Test func scrollingKeepsTheCallbackThatIsOnItsWay() {
         let (view, schedule) = makeView()
+        defer { close(view) }
         view.feed(text: String(repeating: "line\r\n", count: 200))
         #expect(schedule.requests == 1)
         view.scrollTo(row: 0)
@@ -89,6 +100,7 @@ import Testing
 
     @Test func synchronizedOutputKeepsItsRowsForTheRedrawAtTheEnd() {
         let (view, schedule) = makeView()
+        defer { close(view) }
         view.queuePendingDisplay()
         view.feed(text: "\u{1b}[?2026hpart")
         #expect(schedule.requests == 1)
@@ -105,7 +117,7 @@ import Testing
     #if os(iOS) || os(visionOS)
     @Test func resumingAsksForOneRedraw() {
         let (view, schedule) = makeView()
-        defer { view.updateUiClosed() }
+        defer { close(view) }
         view.termexSetRenderingSuspended(true)
         #expect(schedule.requests == 0)
         view.updateDisplay()
