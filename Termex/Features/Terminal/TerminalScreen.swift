@@ -269,8 +269,11 @@ struct TerminalSessionScreen: View {
                 .onChange(of: transfersAvailable, initial: true) { _, available in
                     if available { _ = currentTransferEngine() }
                 }
-                // Covers another session, another window and a disconnect.
-                .onDisappear { uploadSelection.retire() }
+                // Covers another session, another window and a disconnect. The full-screen Transfers list can
+                // hide the terminal too, but the user has not left it.
+                .onDisappear {
+                    if !showingTransfersSheet { uploadSelection.retire() }
+                }
             }
         }
         .terminalNavigationChrome(
