@@ -22,6 +22,7 @@ final class SFTPPipeliningTests: XCTestCase {
 
         // 8 bytes, 4-byte chunks, window of 4 → two reads issued concurrently.
         let expected = Data([10, 11, 12, 13, 20, 21, 22, 23])
+        endWithTest(session)
         let task = Task {
             try await sftp.download(
                 remotePath: "/remote/source.bin",
@@ -78,6 +79,7 @@ final class SFTPPipeliningTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let destination = directory.appendingPathComponent("download.bin")
 
+        endWithTest(session)
         let task = Task {
             try await sftp.download(
                 remotePath: "/remote/source.bin",
@@ -129,6 +131,7 @@ final class SFTPPipeliningTests: XCTestCase {
         let payload = Data([0, 1, 2, 3, 4, 5, 6, 7])
         try payload.write(to: source)
 
+        endWithTest(session)
         let task = Task {
             try await sftp.uploadResumable(
                 localURL: source,

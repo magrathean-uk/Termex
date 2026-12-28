@@ -15,9 +15,18 @@ actor SFTPPacketQueue {
         }
     }
 
+    /// Set at the moment of the cancellation, which reaches the actor only later.
+    private final class Waiter: @unchecked Sendable {
+        let id = UUID()
+        private let lock = NSLock()
+        private var cancelled = false
+        var isCancelled: Bool { lock.withLock { cancelled } }
+        func cancel() { lock.withLock { cancelled = true } }
+    }
+
     private var packets: [SFTPPacket] = []
     /// In the order in which they began to wait.
-    private var waiters: [(id: UUID, continuation: CheckedContinuation<SFTPPacket, any Error>)] = []
+    private var waiters: [(waiter: Waiter, continuation: CheckedContinuation<SFTPPacket, any Error>)] = []
     private var sent = 0
     private var last: String?
 
@@ -28,11 +37,12 @@ actor SFTPPacketQueue {
         sent += 1
         // The case name alone: some packets carry a whole chunk of data.
         last = String(describing: packet).prefix { $0 != "(" }.uppercased()
-        if waiters.isEmpty {
-            packets.append(packet)
-        } else {
-            waiters.removeFirst().continuation.resume(returning: packet)
+        while !waiters.isEmpty {
+            let (waiter, continuation) = waiters.removeFirst()
+            guard waiter.isCancelled else { return continuation.resume(returning: packet) }
+            continuation.resume(throwing: CancellationError())
         }
+        packets.append(packet)
     }
 
     /// The next packet, which has to come. A waiter that gave up or was cancelled takes none, so a late packet goes
@@ -40,19 +50,20 @@ actor SFTPPacketQueue {
     func next(within seconds: Double = 5) async throws -> SFTPPacket {
         try Task.checkCancellation()
         if !packets.isEmpty { return packets.removeFirst() }
-        let id = UUID()
+        let waiter = Waiter()
         let timer = Task {
             try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            end(id, with: MissingPacketError(seconds: seconds, sentBefore: sent, last: last))
+            end(waiter, with: MissingPacketError(seconds: seconds, sentBefore: sent, last: last))
         }
         defer { timer.cancel() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                waiters.append((id, continuation))
+                waiters.append((waiter, continuation))
             }
         } onCancel: {
+            waiter.cancel()
             // Reaches this actor only after the waiter was added.
-            Task { await end(id, with: CancellationError()) }
+            Task { await end(waiter, with: CancellationError()) }
         }
     }
 
@@ -66,9 +77,17 @@ actor SFTPPacketQueue {
         return nil
     }
 
-    private func end(_ id: UUID, with error: any Error) {
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+    private func end(_ waiter: Waiter, with error: any Error) {
+        guard let index = waiters.firstIndex(where: { $0.waiter.id == waiter.id }) else { return }
         waiters.remove(at: index).continuation.resume(throwing: error)
+    }
+}
+
+extension XCTestCase {
+    /// Closes the session after the test. A test that gave up half-way leaves a request waiting for its answer, and
+    /// the task behind it would stay for ever.
+    func endWithTest(_ session: SFTPSession) {
+        addTeardownBlock { await session.close() }
     }
 }
 
@@ -130,6 +149,21 @@ final class SFTPPacketQueueTests: XCTestCase {
         let (packets, waiters) = await (queue.count, queue.waiterCount)
         XCTAssertEqual(packets, 0)
         XCTAssertEqual(waiters, 0)
+    }
+
+    func testAPacketRightAfterACancellationGoesToTheNextWaiter() async throws {
+        for _ in 0..<50 {
+            let queue = SFTPPacketQueue()
+            let cancelled = Task { try await queue.next() }
+            try await waitForWaiters(1, in: queue)
+            let waiting = Task { try await queue.next(within: 1) }
+            try await waitForWaiters(2, in: queue)
+
+            cancelled.cancel()
+            await queue.append(close(1))
+            let packet = try await waiting.value
+            XCTAssertEqual(requestID(packet), 1)
+        }
     }
 
     func testACheckForNoPacketDoesNotFail() async throws {
