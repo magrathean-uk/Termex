@@ -257,6 +257,152 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertEqual(model.entries.map(\.filename), ["a.txt"])
     }
 
+    /// A folder with links whose lookups can be held, and stored drafts for the links named "draft".
+    private func makeLinkFolder(savesFail: Bool = false) async throws -> (RemoteFileBrowserViewModel, GatedListingBackend, URL) {
+        let (cache, root) = tempCache()
+        let drafts = RemoteEditorDraftStore(rootURL: root.appendingPathComponent("drafts"))
+        let links = ["first", "second"].flatMap { name in
+            ["file", "folder", "broken", "draft"].map { entry("\(name)-\($0)", in: "/srv", kind: .symlink) }
+        }
+        var targets: [String: Bool] = [:]
+        for name in ["first", "second"] {
+            targets["/srv/\(name)-file"] = false
+            targets["/srv/\(name)-folder"] = true
+            targets["/srv/\(name)-draft"] = false
+            try drafts.save(RemoteEditorDraft(
+                serverID: serverID, remotePath: "/srv/\(name)-draft", originalHash: "v1",
+                originalContents: Data("text".utf8), text: "typed", savedAt: Date()
+            ))
+        }
+        let backend = GatedListingBackend(
+            listings: ["/srv": links + [entry("second-plain", in: "/srv")]], linkTargets: targets, savesFail: savesFail
+        )
+        let model = RemoteFileBrowserViewModel(
+            serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache, draftStore: drafts
+        )
+        await model.load()
+        return (model, backend, root)
+    }
+
+    /// Starts to open an entry of `makeLinkFolder` and returns once its lookup waits for `release`.
+    private func startOpening(
+        _ name: String, in model: RemoteFileBrowserViewModel, _ backend: GatedListingBackend
+    ) async throws -> Task<Void, Never> {
+        let link = try XCTUnwrap(model.entries.first { $0.filename == name })
+        await backend.hold("stat \(link.path)")
+        let opening = Task { await model.open(link) }
+        await backend.waitUntilRequested("stat \(link.path)")
+        return opening
+    }
+
+    func testOnlyTheEntryOpenedLastShowsItsResult() async throws {
+        for firstKind in ["file", "folder", "broken", "draft"] {
+            for secondKind in ["file", "folder", "broken", "draft", "plain"] {
+                for firstEndsFirst in [true, false] {
+                    let (model, backend, root) = try await makeLinkFolder()
+                    defer { try? FileManager.default.removeItem(at: root) }
+                    let order = "\(firstKind), then \(secondKind), first ends first: \(firstEndsFirst)"
+                    let second = "/srv/second-\(secondKind)"
+
+                    let firstOpening = try await startOpening("first-\(firstKind)", in: model, backend)
+                    let secondOpening: Task<Void, Never>
+                    if secondKind == "plain" {
+                        // An ordinary file needs no lookup.
+                        let file = try XCTUnwrap(model.entries.first { $0.path == second })
+                        secondOpening = Task { await model.open(file) }
+                        await secondOpening.value
+                    } else {
+                        secondOpening = try await startOpening("second-\(secondKind)", in: model, backend)
+                    }
+                    if firstEndsFirst {
+                        await backend.release("stat /srv/first-\(firstKind)")
+                        await firstOpening.value
+                        await backend.release("stat \(second)")
+                        await secondOpening.value
+                    } else {
+                        await backend.release("stat \(second)")
+                        await secondOpening.value
+                        await backend.release("stat /srv/first-\(firstKind)")
+                        await firstOpening.value
+                    }
+
+                    XCTAssertEqual(
+                        model.editor?.draft.remotePath, ["file", "plain"].contains(secondKind) ? second : nil, order
+                    )
+                    XCTAssertEqual(model.draftOffer?.remotePath, secondKind == "draft" ? second : nil, order)
+                    XCTAssertEqual(model.currentPath, secondKind == "folder" ? second : "/srv", order)
+                    if secondKind == "broken" {
+                        XCTAssertEqual(model.errorMessage?.contains("second-broken"), true, order)
+                    } else {
+                        XCTAssertNil(model.errorMessage, order)
+                    }
+                }
+            }
+        }
+    }
+
+    func testLinkLookupThatEndsTooLateShowsNothing() async throws {
+        for kind in ["file", "folder", "broken", "draft"] {
+            for reason in ["left the folder", "closed a newer editor", "cancelled"] {
+                let (model, backend, root) = try await makeLinkFolder()
+                defer { try? FileManager.default.removeItem(at: root) }
+                await backend.setListing("/other", [entry("a.txt", in: "/other")])
+                let opening = try await startOpening("first-\(kind)", in: model, backend)
+
+                switch reason {
+                case "left the folder":
+                    await model.load(path: "/other")
+                case "closed a newer editor":
+                    await model.open(try XCTUnwrap(model.entries.first { $0.filename == "second-plain" }))
+                    XCTAssertNotNil(model.editor)
+                    model.editor = nil
+                default:
+                    opening.cancel()
+                }
+                await backend.release("stat /srv/first-\(kind)")
+                await opening.value
+
+                XCTAssertNil(model.editor, "\(kind), \(reason)")
+                XCTAssertNil(model.draftOffer, "\(kind), \(reason)")
+                XCTAssertNil(model.errorMessage, "\(kind), \(reason)")
+                XCTAssertEqual(model.currentPath, reason == "left the folder" ? "/other" : "/srv", "\(kind), \(reason)")
+            }
+        }
+    }
+
+    func testUnsavedTextThatCameBackIsNotReplacedByAnOpenedEntry() async throws {
+        for kind in ["file", "folder", "broken", "draft", "plain"] {
+            let (model, backend, root) = try await makeLinkFolder(savesFail: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let plain = try XCTUnwrap(model.entries.first { $0.filename == "second-plain" })
+            await model.open(plain)
+            let editor = try XCTUnwrap(model.editor)
+            await editor.load()
+            editor.text = "edited"
+            await backend.hold("save \(plain.path)")
+            let save = Task { await model.finishSave(in: editor) { await editor.save() } }
+            await backend.waitUntilRequested("save \(plain.path)")
+            model.editor = nil
+
+            // The save fails while the next entry is being opened, which brings its editor back.
+            let opening = kind == "plain" ? nil : try await startOpening("first-\(kind)", in: model, backend)
+            await backend.release("save \(plain.path)")
+            await save.value
+            if let opening {
+                await backend.release("stat /srv/first-\(kind)")
+                await opening.value
+            } else {
+                await model.open(plain)
+            }
+
+            XCTAssertTrue(model.editor === editor, kind)
+            XCTAssertEqual(model.editor?.text, "edited", kind)
+            XCTAssertNil(model.draftOffer, kind)
+            XCTAssertNil(model.errorMessage, kind)
+            XCTAssertEqual(model.currentPath, "/srv", kind)
+        }
+    }
+
     func testSaveThatEndsAfterItsEditorWasClosedIsReported() async throws {
         let (cache, root) = tempCache()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -473,6 +619,7 @@ private actor GatedListingBackend: RemoteFileBrowserBackend {
     }
 
     func remoteIsDirectory(_ path: String) async throws -> Bool {
+        await pauseIfHeld("stat \(path)")
         guard let isDirectory = linkTargets[path] else { throw Failure() }
         return isDirectory
     }
