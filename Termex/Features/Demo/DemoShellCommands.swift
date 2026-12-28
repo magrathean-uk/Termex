@@ -232,8 +232,9 @@ final class DemoShellCommands {
         var index = 0
         while index < args.count {
             let arg = args[index]
-            if arg == "-n", index + 1 < args.count {
-                count = Int(args[index + 1]) ?? count
+            if arg == "-n" {
+                guard index + 1 < args.count else { throw DemoShellError.missingArgument("n") }
+                count = try lineCount(args[index + 1])
                 index += 2
                 continue
             }
@@ -241,8 +242,9 @@ final class DemoShellCommands {
                 index += 1
                 continue
             }
-            if arg.hasPrefix("-"), let value = Int(arg.dropFirst()) {
-                count = value
+            let digits = arg.dropFirst()
+            if arg.hasPrefix("-"), digits.contains(where: \.isNumber), digits.allSatisfy({ "+-0123456789".contains($0) }) {
+                count = try lineCount(String(digits))
             } else {
                 files.append(arg)
             }
@@ -253,6 +255,12 @@ final class DemoShellCommands {
         if lines.last == "" { lines.removeLast() }
         let selected = command == "head" ? lines.prefix(count) : lines.suffix(count)
         return selected.joined(separator: "\n") + (selected.isEmpty ? "" : "\n")
+    }
+
+    /// `prefix` and `suffix` stop the app on a negative count, so refuse it here.
+    private func lineCount(_ text: String) throws -> Int {
+        guard let count = Int(text), count >= 0 else { throw DemoShellError.invalidLineCount(text) }
+        return count
     }
 
     private func wc(_ args: [String], in shell: LocalTerminalSession) throws -> String {
@@ -607,6 +615,8 @@ private enum DemoShellError: LocalizedError {
     case missingOperand(String)
     case isDirectory(String)
     case invalidMode(String)
+    case invalidLineCount(String)
+    case missingArgument(String)
 
     var errorDescription: String? {
         switch self {
@@ -616,6 +626,10 @@ private enum DemoShellError: LocalizedError {
             return "\(path): Is a directory"
         case .invalidMode(let mode):
             return "invalid mode: '\(mode)'"
+        case .invalidLineCount(let count):
+            return "invalid number of lines: '\(count)'"
+        case .missingArgument(let option):
+            return "option requires an argument -- '\(option)'"
         }
     }
 }

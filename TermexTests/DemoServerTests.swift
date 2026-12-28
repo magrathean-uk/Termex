@@ -44,6 +44,74 @@ final class DemoServerTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasPrefix(".termex-demo") })
     }
 
+    func testHeadAndTailRefuseUnsupportedCounts() throws {
+        let shell = try makeShellWithNumberedLines()
+        let commands = DemoShellCommands()
+        let counts = [
+            ("-n -1", "-1"),
+            ("-n -9223372036854775808", "-9223372036854775808"),
+            ("--5", "-5"),
+            ("-n two", "two"),
+            ("-n 2x", "2x"),
+            ("-n 99999999999999999999", "99999999999999999999"),
+            ("-n -99999999999999999999", "-99999999999999999999"),
+            ("-99999999999999999999", "99999999999999999999"),
+        ]
+
+        for command in ["head", "tail"] {
+            for (option, count) in counts {
+                XCTAssertEqual(
+                    output(commands.run("\(command) \(option) lines.txt", in: shell)),
+                    "\(command): invalid number of lines: '\(count)'\n",
+                    "\(command) \(option)"
+                )
+                XCTAssertEqual(output(commands.run("whoami", in: shell)), "demo\n")
+            }
+            for line in ["\(command) -n", "\(command) lines.txt -n"] {
+                XCTAssertEqual(
+                    output(commands.run(line, in: shell)),
+                    "\(command): option requires an argument -- 'n'\n",
+                    line
+                )
+            }
+            XCTAssertEqual(
+                output(commands.run("\(command) -n -1 lines.txt; whoami", in: shell)),
+                "\(command): invalid number of lines: '-1'\ndemo\n"
+            )
+        }
+    }
+
+    func testHeadAndTailKeepSupportedCounts() throws {
+        let shell = try makeShellWithNumberedLines()
+        let commands = DemoShellCommands()
+        func lines(_ range: ClosedRange<Int>) -> String {
+            range.map { "\($0)\n" }.joined()
+        }
+
+        for command in ["head", "tail"] {
+            let isHead = command == "head"
+            let expected = [
+                ("", lines(isHead ? 1...10 : 3...12)),
+                ("-n 0", ""),
+                ("-0", ""),
+                ("-n 3", lines(isHead ? 1...3 : 10...12)),
+                ("-3", lines(isHead ? 1...3 : 10...12)),
+                ("-n +3", lines(isHead ? 1...3 : 10...12)),
+                ("-n 12", lines(1...12)),
+                ("-n 50", lines(1...12)),
+                ("-n 9223372036854775807", lines(1...12)),
+            ]
+            for (option, text) in expected {
+                XCTAssertEqual(
+                    output(commands.run("\(command) \(option) lines.txt", in: shell)),
+                    text,
+                    "\(command) \(option)"
+                )
+            }
+        }
+        XCTAssertEqual(output(commands.run("tail -f -n 2 lines.txt", in: shell)), lines(11...12))
+    }
+
     func testBrowserBackendEditsRenamesAndDeletes() async throws {
         let backend = DemoRemoteFileBrowserBackend()
         let home = try await backend.homeDirectory()
@@ -181,6 +249,18 @@ final class DemoServerTests: XCTestCase {
         let record = try XCTUnwrap(engine.recent.first, "active: \(engine.active.map { "\($0.state)" })")
         XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
         XCTAssertTrue(FileManager.default.fileExists(atPath: record.localPath))
+    }
+
+    /// A demo shell whose home holds `lines.txt` with the lines 1 to 12.
+    private func makeShellWithNumberedLines() throws -> LocalTerminalSession {
+        let text = (1...12).map { "\($0)\n" }.joined()
+        try Data(text.utf8).write(to: DemoServer.homeURL.appendingPathComponent("lines.txt"))
+        return LocalTerminalSession(
+            rootURL: DemoServer.rootURL,
+            homeURL: DemoServer.homeURL,
+            username: DemoServer.username,
+            shellName: "bash"
+        )
     }
 
     private func output(_ result: LocalTerminalCommandResult) -> String {
