@@ -29,13 +29,14 @@ enum ConnectionResolver {
         passwordOverride: String? = nil,
         jumpHostPasswords: [JumpHostLogin: String] = [:],
         keepAliveInterval: TimeInterval? = nil,
-        agentForwardingDefault: Bool = false
+        agentForwardingDefault: Bool = false,
+        configStorage: ConfigStorage = .standard
     ) async throws -> ConnectionPlan {
         let securityKeyProvider = SecurityKeySignProviderFactory.makeProvider()
         let resolver = keyResolver
             .usingSecureStore(secureStore)
             .usingSecurityKeyProvider(securityKeyProvider)
-        let config = try resolveConfig(for: snapshot)
+        let config = try resolveConfig(for: snapshot, configStorage: configStorage)
         // The server's own value first, then ServerAliveInterval of the SSH config, then the app setting.
         let effectiveKeepAlive: TimeInterval? = snapshot.keepAliveIntervalOverride.map(ServerKeepAliveInput.interval)
             ?? config?.serverAliveInterval.map(ServerKeepAliveInput.interval)
@@ -54,7 +55,8 @@ enum ConnectionResolver {
             context: context,
             keyResolver: resolver,
             secureStore: secureStore,
-            typedPasswords: jumpHostPasswords
+            typedPasswords: jumpHostPasswords,
+            configStorage: configStorage
         )
         let forwardAgent = snapshot.agentForwardingOverride ?? config?.forwardAgent ?? agentForwardingDefault
         var agentProvider: AgentIdentityProvider?

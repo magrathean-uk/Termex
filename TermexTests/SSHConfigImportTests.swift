@@ -8,9 +8,11 @@ import XCTest
 /// about the parts that it does not use.
 @MainActor
 final class SSHConfigImportTests: XCTestCase {
-    override func tearDown() async throws {
-        ConfigStore.clearBookmark()
-        try await super.tearDown()
+    private var sshConfig: SSHConfigFixture!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        sshConfig = try makeSSHConfigFixture()
     }
 
     // MARK: Saved passwords
@@ -96,7 +98,7 @@ final class SSHConfigImportTests: XCTestCase {
 
         XCTAssertThrowsError(try importConfig("Host prod\n  HostName elsewhere.example\n  Port none\n", in: context))
         XCTAssertEqual(server.passwordKeychainID, "prod-password")
-        XCTAssertThrowsError(try ConfigStore.resolveHosts())
+        XCTAssertThrowsError(try ConfigStore.resolveHosts(storage: sshConfig.storage))
     }
 
     func testClearingTheConfigUnlinksThePasswordOfARedirectedServer() throws {
@@ -109,10 +111,10 @@ final class SSHConfigImportTests: XCTestCase {
         context.insert(untouched)
         try context.save()
 
-        XCTAssertEqual(try ConfigStore.clearConfig(in: context)?.contains("prod"), true)
+        XCTAssertEqual(try ConfigStore.clearConfig(in: context, storage: sshConfig.storage)?.contains("prod"), true)
         XCTAssertNil(redirected.passwordKeychainID)
         XCTAssertEqual(untouched.passwordKeychainID, "other-password")
-        XCTAssertNil(ConfigStore.lastImportDate())
+        XCTAssertNil(ConfigStore.lastImportDate(storage: sshConfig.storage))
     }
 
     // MARK: Jump hosts
@@ -145,7 +147,8 @@ final class SSHConfigImportTests: XCTestCase {
             XCTAssertTrue(message.contains(part), "\(part) is missing in: \(message)")
         }
         // The stored copy still knows, so the SSH Config screen can say it later.
-        XCTAssertEqual(try ConfigStore.overview().notices.joined(separator: "\n\n"), message)
+        let stored = try ConfigStore.overview(storage: sshConfig.storage)
+        XCTAssertEqual(stored.notices.joined(separator: "\n\n"), message)
     }
 
     func testPickedFolderBringsItsIncludedFiles() throws {
@@ -161,8 +164,10 @@ final class SSHConfigImportTests: XCTestCase {
             to: included.appendingPathComponent("work"), atomically: true, encoding: .utf8
         )
 
-        XCTAssertNil(try ConfigStore.importConfig(from: folder, in: ArchiveImportFixture.makeContext()))
-        XCTAssertEqual(try ConfigStore.resolveHosts().map(\.hostName), ["work.example"])
+        XCTAssertNil(try ConfigStore.importConfig(
+            from: folder, in: ArchiveImportFixture.makeContext(), storage: sshConfig.storage
+        ))
+        XCTAssertEqual(try ConfigStore.resolveHosts(storage: sshConfig.storage).map(\.hostName), ["work.example"])
     }
 
     // MARK: Jump host of an entry
@@ -230,9 +235,6 @@ final class SSHConfigImportTests: XCTestCase {
     }
 
     private func importConfig(_ text: String, in context: ModelContext) throws -> String? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        return try ConfigStore.importConfig(from: url, in: context)
+        try ConfigStore.importConfig(from: sshConfig.writeSource(text), in: context, storage: sshConfig.storage)
     }
 }
